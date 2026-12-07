@@ -12,7 +12,7 @@ test('button placement: management-help is removed and buttons relocated context
   // 2. Nodes list is a non-collapsible section and backup/quota/logs share .maintenance-band
   const nodesSectionMatch = html.match(/<section[^>]*id="nodes-section"[^>]*>([\s\S]*?)<\/section>/);
   assert(nodesSectionMatch, 'missing <section id="nodes-section">');
-  const maintenanceBandMatch = html.match(/<div class="maintenance-band">([\s\S]*?)<!-- State B: Server Setup -->/);
+  const maintenanceBandMatch = html.match(/<div class="maintenance-band">([\s\S]*?)<!-- State B:/);
   assert(maintenanceBandMatch, 'missing .maintenance-band');
   const bandHtml = maintenanceBandMatch[1];
   assert(bandHtml.includes('id="backup-export"'), '#backup-export must be inside .maintenance-band');
@@ -34,14 +34,16 @@ test('button placement: management-help is removed and buttons relocated context
   assert(downloadHelpHtml.includes('id="btn-rotate"'), '#btn-rotate must be inside #download-help');
   assert(downloadHelpHtml.includes('window.ownlineRotate()'), 'ownlineRotate must be wired');
 
-  // 5. Health check, Copy Diagnostics, and Syslogs are inside #section-logs inside .maintenance-band
-  const sectionLogsMatch = bandHtml.match(/<details[^>]*id="section-logs"[^>]*>([\s\S]*?)<\/details>\s*<\/div>\s*<\/div>\s*$/);
+  // 5. Health check, Copy Diagnostics, and Redacted Log Stream are inside #section-logs without category clutter
+  const sectionLogsMatch = bandHtml.match(/<details[^>]*id="section-logs"[^>]*>([\s\S]*?)<\/details>\s*<\/div>\s*(?:<\/section>\s*)?<\/div>\s*$/);
   assert(sectionLogsMatch, 'missing #section-logs inside .maintenance-band');
   const sectionLogsHtml = sectionLogsMatch[1];
   assert(sectionLogsHtml.includes('window.ownlineHealth()'), 'Health check must be inside #section-logs');
   assert(sectionLogsHtml.includes('id="btn-copy-diag"'), 'Copy diagnostics must be inside #section-logs');
   assert(sectionLogsHtml.includes('id="health"'), '#health result box must be inside #section-logs');
-  assert(sectionLogsHtml.includes('id="syslog-box"'), '#syslog-box must be inside #section-logs');
+  assert(sectionLogsHtml.includes('id="log-list"'), '#log-list must be inside #section-logs');
+  assert.equal(sectionLogsHtml.includes('id="syslog-box"'), false, 'raw service #syslog-box selector removed per Three-Boundary razor');
+  assert.equal(sectionLogsHtml.includes('class="log-tabs"'), false, 'log category filter tabs removed per Three-Boundary razor');
 
   // 6. Footer avoids duplicate Account & Security link (kept in topbar)
   const footerMatch = html.match(/<footer[^>]*class="site-footer"[^>]*>([\s\S]*?)<\/footer>/);
@@ -90,10 +92,6 @@ test('nodeMenu: concise action items without jargon, self-heal hidden when node 
   assert.match(capturedMsg, /在线 · 延迟 151ms/);
   const healthyLabels = capturedItems.map(it => it.label);
   assert.deepEqual([...healthyLabels], [
-    '修改名称与端口',
-    '暂停使用',
-    '绑定住宅 IP',
-    '开启 WARP 清洁出口 (AI 防封)',
     '设置到期提醒',
     '重置密钥（断开所有设备）',
     '删除节点'

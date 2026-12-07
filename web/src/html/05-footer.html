@@ -1,350 +1,174 @@
   <footer class="site-footer">
-    <div style="display:flex;align-items:center;gap:6px">
-      <span style="font-weight:600">Evergreen</span>
-      <span style="color:var(--apple-muted);font-size:12px">OwnLine</span>
-      <span id="footer-version-tag" style="font-size:11px;color:var(--apple-muted);font-family:var(--mono);margin-left:4px">v0.9.3</span>
-    </div>
-    <div class="site-footer-links" style="display:flex;gap:6px;align-items:center">
+    <div class="footer-brand"><span class="footer-brand-name">Evergreen</span><span class="footer-brand-sub">OwnLine</span><span id="footer-version-tag" class="footer-version-tag">v0.9.4</span></div>
+    <div class="site-footer-links">
       <button class="btn tiny footer-link-btn" id="btn-footer-feedback" type="button" onclick="window.openFeedbackDialog()"><span data-i18n="footer_feedback">Feedback</span></button>
       <span class="footer-sep">·</span>
-      <button class="btn tiny footer-link-btn" id="btn-footer-settings" type="button" onclick="window.openSettingsDialog()"><span data-i18n="footer_settings">Preferences</span><span id="settings-update-dot" style="display:none;width:6px;height:6px;border-radius:50%;background:var(--navy);margin-left:4px;vertical-align:middle"></span></button>
+      <button class="btn tiny footer-link-btn" id="btn-footer-settings" type="button" onclick="window.openSettingsDialog()"><span data-i18n="footer_settings">Preferences</span><span id="settings-update-dot" class="settings-update-dot" hidden></span></button>
     </div>
   </footer>
 </div>
 
-<!-- Preferences Modal Dialog -->
-<dialog id="settings-dialog" class="sheet apple-action-sheet" onclick="if(event.target===this)this.close()">
-  <div class="sheet-inner" style="width:min(400px, calc(100vw - 32px))">
+<dialog id="settings-dialog" class="sheet apple-action-sheet" aria-labelledby="settings-title" closedby="any">
+  <div class="sheet-inner sheet-inner-md">
     <div class="apple-sheet-grabber"></div>
     <div class="apple-sheet-header">
       <h2 class="apple-sheet-title" id="settings-title" data-i18n="settings_title">Preferences</h2>
-      <button class="apple-sheet-close" type="button" onclick="document.getElementById('settings-dialog').close()" aria-label="Close">
-        <svg class="ico" width="14" height="14"><use href="#i-x"/></svg>
-      </button>
+      <button class="apple-sheet-close" type="button" onclick="window.ownlineCloseDialog ? window.ownlineCloseDialog('settings-dialog') : document.getElementById('settings-dialog').close()" aria-label="Close"><svg class="ico" width="14" height="14"><use href="#i-x"/></svg></button>
     </div>
-    <div style="margin-bottom:18px">
-      <label style="display:block;font-size:13px;font-weight:600;margin-bottom:10px" id="settings-lbl-lang" data-i18n="settings_lang_lbl">Interface Language</label>
-      <div style="display:flex;gap:10px">
-        <label style="flex:1;display:flex;align-items:center;gap:8px;padding:10px 14px;border:1px solid var(--line);border-radius:8px;cursor:pointer;background:var(--paper-card-subtle)" id="opt-lang-en-wrap">
-          <input type="radio" name="ui_lang" value="en" id="opt-lang-en" onchange="window.setLanguage('en')">
-          <span style="font-size:13.5px;font-weight:500">English</span>
-        </label>
-        <label style="flex:1;display:flex;align-items:center;gap:8px;padding:10px 14px;border:1px solid var(--line);border-radius:8px;cursor:pointer;background:var(--paper-card-subtle)" id="opt-lang-zh-wrap">
-          <input type="radio" name="ui_lang" value="zh" id="opt-lang-zh" onchange="window.setLanguage('zh')">
-          <span style="font-size:13.5px;font-weight:500">简体中文</span>
-        </label>
+    <div class="settings-section-block">
+      <div class="settings-version-head"><span class="settings-section-lbl" id="settings-lbl-version" data-i18n="settings_version_lbl">System Version</span><span class="tag version-mono-tag" id="current-version-tag">v0.9.4</span></div>
+      <div id="update-info-card" class="update-info-card">
+        <div class="update-info-copy"><div id="update-status-title" class="update-status-title" data-i18n="update_status_latest">已是最新版本</div><div id="update-status-desc" class="small muted update-status-desc"></div></div>
+        <button class="btn tiny" id="btn-check-update" type="button" onclick="window.ownlineCheckUpdate(true)"><span id="btn-check-update-text" data-i18n="btn_check_update">检查更新</span></button>
       </div>
-    </div>
-
-    <!-- System Version & In-Panel Update Section -->
-    <div style="margin-bottom:18px;padding-top:14px;border-top:1px solid var(--line-light)">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-        <label style="font-size:13px;font-weight:600;margin:0" id="settings-lbl-version" data-i18n="settings_version_lbl">System Version</label>
-        <span class="tag" id="current-version-tag" style="font-family:var(--mono);font-size:11.5px">v0.9.3</span>
+      <div id="update-action-box" class="update-action-box" hidden>
+        <div class="update-action-head"><span class="update-available-title" id="update-available-title" data-i18n="update_found_title">发现新版本</span><span class="tag ok version-mono-tag" id="update-target-version">--</span></div>
+        <div id="update-changelog" class="small muted update-changelog"></div>
+        <div class="update-action-foot"><button class="btn tiny primary" id="btn-perform-upgrade" type="button" onclick="window.ownlinePerformUpgrade()"><span id="btn-perform-upgrade-text" data-i18n="btn_upgrade_now">立即更新</span></button></div>
       </div>
-      <div id="update-info-card" style="padding:10px 12px;background:var(--paper-card-subtle);border-radius:8px;border:1px solid var(--line-light);display:flex;align-items:center;justify-content:space-between;gap:10px">
-        <div style="min-width:0;flex:1">
-          <div id="update-status-title" style="font-size:12.5px;font-weight:600;color:var(--apple-fg)" data-i18n="update_status_latest">已是最新版本</div>
-          <div id="update-status-desc" class="small muted" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></div>
-        </div>
-        <button class="btn tiny" id="btn-check-update" type="button" onclick="window.ownlineCheckUpdate(true)">
-          <span id="btn-check-update-text" data-i18n="btn_check_update">检查更新</span>
-        </button>
-      </div>
-      <!-- Update Action Box (Shown when update available) -->
-      <div id="update-action-box" style="display:none;margin-top:10px;padding:12px;background:var(--surface-soft);border-radius:8px;border:1px solid var(--apple-blue)">
-        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
-          <span style="font-size:12px;font-weight:600;color:var(--apple-blue)" id="update-available-title" data-i18n="update_found_title">发现新版本</span>
-          <span class="tag ok" id="update-target-version" style="font-size:11px;font-family:var(--mono)">--</span>
-        </div>
-        <div id="update-changelog" class="small muted" style="max-height:80px;overflow-y:auto;font-size:11.5px;line-height:1.4;margin-bottom:10px;white-space:pre-wrap"></div>
-        <div style="display:flex;justify-content:flex-end;gap:8px">
-          <button class="btn tiny primary" id="btn-perform-upgrade" type="button" onclick="window.ownlinePerformUpgrade()">
-            <span id="btn-perform-upgrade-text" data-i18n="btn_upgrade_now">立即更新</span>
-          </button>
-        </div>
-      </div>
-      <!-- Upgrading In-Progress Box -->
-      <div id="update-progress-box" style="display:none;margin-top:10px;padding:12px;background:var(--surface-soft);border-radius:8px;border:1px solid var(--apple-amber);text-align:center">
-        <div style="font-size:13px;font-weight:600;color:var(--apple-amber);margin-bottom:4px" id="update-progress-title" data-i18n="update_progress_title">正在平滑更新...</div>
-        <div class="small muted" style="font-size:11.5px;line-height:1.4" id="update-progress-desc" data-i18n="update_progress_desc">正在下载核心代码并热重启服务，数据完全保留，请稍候...</div>
+      <div id="update-progress-box" class="update-progress-box" hidden>
+        <div class="update-progress-title" id="update-progress-title" data-i18n="update_progress_title">正在平滑更新...</div>
+        <div class="small muted update-progress-desc" id="update-progress-desc" data-i18n="update_progress_desc">正在下载核心代码并热重启服务，数据完全保留，请稍候...</div>
       </div>
     </div>
-
-    <!-- Custom Domain Binding (Optional) -->
-    <details id="domain-settings-box" style="margin-bottom:4px;padding-top:14px;border-top:1px solid var(--line-light)">
-      <summary class="domain-settings-summary" style="font-size:13px;font-weight:600;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px">
+    <details id="domain-settings-box" class="domain-settings-box">
+      <summary class="domain-settings-summary">
         <span data-i18n="domain_settings_title">自定义域名（可选）</span>
-        <span style="display:inline-flex;align-items:center;gap:6px">
-          <span id="current-domain-tag" class="small muted" style="font-family:var(--mono);font-size:11px;font-weight:normal"></span>
-          <svg class="ico quiet-toggle-chevron" width="13" height="13" aria-hidden="true"><use href="#i-chevron-down"/></svg>
-        </span>
+        <span class="domain-summary-right"><span id="current-domain-tag" class="small muted domain-mono-tag"></span><svg class="ico quiet-toggle-chevron" width="13" height="13" aria-hidden="true"><use href="#i-chevron-down"/></svg></span>
       </summary>
-      <form id="custom-domain-form" onsubmit="window.ownlineChangeDomain(event)" style="display:flex;flex-direction:column;gap:8px;margin-top:10px">
-        <input id="custom-domain-input" type="text" placeholder="vpn.example.com" autocomplete="off" autocapitalize="none" spellcheck="false" required style="width:100%;box-sizing:border-box;padding:7px 10px;border-radius:6px;border:1px solid var(--line);font-size:13px">
-        <label class="small muted" style="display:flex;align-items:center;gap:6px;cursor:pointer">
-          <input id="custom-domain-skip-dns" type="checkbox">
-          <span data-i18n="domain_skip_dns">跳过 DNS 预检（如刚改解析或使用 CDN 代理时勾选）</span>
-        </label>
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <button class="btn tiny" id="btn-save-domain" type="submit" data-i18n="domain_save_btn">绑定域名</button>
-          <span id="custom-domain-status" class="small muted" role="status"></span>
-        </div>
+      <form id="custom-domain-form" class="custom-domain-form" onsubmit="window.ownlineChangeDomain(event)" novalidate>
+        <input id="custom-domain-input" type="text" placeholder="vpn.example.com" autocomplete="off" autocapitalize="none" spellcheck="false" required aria-label="自定义域名">
+        <div class="custom-domain-actions"><button class="btn tiny" id="btn-save-domain" type="submit" data-i18n="domain_save_btn">绑定域名</button><span id="custom-domain-status" class="small muted" role="status"></span></div>
       </form>
     </details>
   </div>
 </dialog>
 
-<!-- Account & Security Modal Dialog (macOS Sequoia Style) -->
-<dialog id="account-dialog" class="sheet apple-action-sheet" onclick="if(event.target===this)this.close()">
-  <div class="sheet-inner" style="width:min(440px, calc(100vw - 32px))">
+<dialog id="account-dialog" class="sheet apple-action-sheet" aria-labelledby="account-dialog-title" closedby="any">
+  <div class="sheet-inner">
     <div class="apple-sheet-grabber"></div>
     <div class="apple-sheet-header">
-      <div style="display:flex;align-items:center;gap:8px">
-        <svg class="ico" width="18" height="18" style="color:var(--navy)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
-        <h2 class="apple-sheet-title" id="account-dialog-title" data-i18n="account_dialog_title">Account & Security</h2>
-      </div>
-      <button class="apple-sheet-close" type="button" onclick="document.getElementById('account-dialog').close()" aria-label="Close">
-        <svg class="ico" width="14" height="14"><use href="#i-x"/></svg>
-      </button>
+      <div class="sheet-title-with-ico"><svg class="ico sheet-title-ico" width="18" height="18" aria-hidden="true"><use href="#i-lock"/></svg><h2 class="apple-sheet-title" id="account-dialog-title" data-i18n="account_dialog_title">Account & Security</h2></div>
+      <button class="apple-sheet-close" type="button" onclick="window.ownlineCloseDialog ? window.ownlineCloseDialog('account-dialog') : document.getElementById('account-dialog').close()" aria-label="Close"><svg class="ico" width="14" height="14"><use href="#i-x"/></svg></button>
     </div>
-
-    <!-- Account Overview Card -->
     <div class="account-card-header">
       <div class="account-avatar-large" id="account-modal-avatar">D</div>
-      <div class="account-info-group">
-        <div class="account-name-row">
-          <strong class="account-username-text" id="settings-display-username">dora</strong>
-          <span class="account-role-badge" id="account-role-badge" data-i18n="account_role_admin">System Admin</span>
-        </div>
-      </div>
+      <div class="account-info-group"><div class="account-name-row"><strong class="account-username-text" id="settings-display-username">dora</strong><span class="account-role-badge" id="account-role-badge" data-i18n="account_role_admin">System Admin</span></div></div>
     </div>
-
-    <!-- Credentials Edit Form -->
-    <form id="settings-cred-form" onsubmit="window.ownlineSaveCredentials(event)" autocomplete="off">
-      <input type="text" style="display:none" tabindex="-1" aria-hidden="true">
-      <input type="password" style="display:none" tabindex="-1" aria-hidden="true">
-
-      <div class="field" style="margin-top:12px">
-        <label for="settings-curr-pass">
-          <span id="account-lbl-curr-pass" data-i18n="account_curr_pass">Current Password</span>
-        </label>
+    <form id="settings-cred-form" onsubmit="window.ownlineSaveCredentials(event)" autocomplete="off" novalidate>
+      <input type="text" hidden tabindex="-1" aria-hidden="true"><input type="password" hidden tabindex="-1" aria-hidden="true">
+      <div class="field">
+        <label for="settings-curr-pass"><span id="account-lbl-curr-pass" data-i18n="account_curr_pass">Current Password</span></label>
         <div class="password-input-wrap">
           <input id="settings-curr-pass" type="password" autocomplete="current-password" required placeholder="••••••••••••" data-lpignore="true" data-1p-ignore="true">
-          <button type="button" class="pwd-eye-btn" onclick="window.togglePasswordVisibility('settings-curr-pass', this)" aria-label="Toggle Password Visibility" tabindex="-1">
-            <svg class="ico eye-open" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-            <svg class="ico eye-closed" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="display:none"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
-          </button>
+          <button type="button" class="pwd-eye-btn" onclick="window.togglePasswordVisibility('settings-curr-pass', this)" aria-label="Toggle Password Visibility" tabindex="-1"><svg class="ico eye-open" width="16" height="16"><use href="#i-eye"/></svg><svg class="ico eye-closed" width="16" height="16" hidden><use href="#i-eye-off"/></svg></button>
         </div>
       </div>
-
-      <!-- Collapsible Change Username Section -->
-      <details class="account-collapse" id="account-user-details" style="margin:12px 0">
-        <summary style="font-size:13px;font-weight:600;color:var(--navy);cursor:pointer;padding:6px 0;display:flex;align-items:center;gap:6px;user-select:none">
-          <svg class="ico details-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 12 15 18 9"/></svg>
-          <span id="account-lbl-opt-user" data-i18n="account_opt_user">Change Login Username</span>
-        </summary>
-        <div class="field" style="margin-top:8px;padding-left:12px;border-left:2px solid var(--line-light)">
+      <details class="account-collapse" id="account-user-details">
+        <summary class="account-collapse-summary"><svg class="ico details-arrow" width="12" height="12"><use href="#i-chevron-down"/></svg><span id="account-lbl-opt-user" data-i18n="account_opt_user">Change Login Username</span></summary>
+        <div class="field account-user-field">
           <label for="settings-username" id="account-lbl-new-user" data-i18n="account_new_user">New Username</label>
           <input id="settings-username" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" data-lpignore="true" data-1p-ignore="true" readonly onfocus="this.removeAttribute('readonly')" placeholder="Leave empty to keep current">
         </div>
       </details>
-
-      <!-- New Password Field -->
-      <div class="field" style="margin-top:10px">
-        <label for="settings-new-pass" style="display:flex;justify-content:space-between">
-          <span id="account-lbl-new-pass" data-i18n="account_new_pass">New Password</span>
-          <span class="small muted" id="account-hint-new-pass" data-i18n="account_hint_new_pass">(at least 12 characters)</span>
-        </label>
+      <div class="field">
+        <label for="settings-new-pass" class="label-split"><span id="account-lbl-new-pass" data-i18n="account_new_pass">New Password</span><span class="small muted" id="account-hint-new-pass" data-i18n="account_hint_new_pass">(at least 12 characters)</span></label>
         <div class="password-input-wrap">
           <input id="settings-new-pass" type="password" autocomplete="new-password" minlength="12" placeholder="Leave empty to keep current" data-lpignore="true" data-1p-ignore="true" oninput="window.updatePasswordStrength(this.value)">
-          <button type="button" class="pwd-eye-btn" onclick="window.togglePasswordVisibility('settings-new-pass', this)" aria-label="Toggle Password Visibility" tabindex="-1">
-            <svg class="ico eye-open" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-            <svg class="ico eye-closed" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="display:none"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
-          </button>
+          <button type="button" class="pwd-eye-btn" onclick="window.togglePasswordVisibility('settings-new-pass', this)" aria-label="Toggle Password Visibility" tabindex="-1"><svg class="ico eye-open" width="16" height="16"><use href="#i-eye"/></svg><svg class="ico eye-closed" width="16" height="16" hidden><use href="#i-eye-off"/></svg></button>
         </div>
-        <!-- Dynamic Password Strength Meter -->
-        <div id="pwd-strength-wrap" style="display:none;margin-top:6px">
-          <div class="pwd-strength-bar">
-            <div class="pwd-strength-seg" id="pwd-seg-1"></div>
-            <div class="pwd-strength-seg" id="pwd-seg-2"></div>
-            <div class="pwd-strength-seg" id="pwd-seg-3"></div>
-            <div class="pwd-strength-seg" id="pwd-seg-4"></div>
-          </div>
-          <div style="display:flex;justify-content:flex-start;align-items:center;margin-top:4px">
-            <span class="small muted" id="pwd-strength-text" style="font-size:11.5px">Password Strength</span>
-          </div>
+        <div id="pwd-strength-wrap" class="pwd-strength-wrap" hidden>
+          <div class="pwd-strength-bar"><div class="pwd-strength-seg" id="pwd-seg-1"></div><div class="pwd-strength-seg" id="pwd-seg-2"></div><div class="pwd-strength-seg" id="pwd-seg-3"></div><div class="pwd-strength-seg" id="pwd-seg-4"></div></div>
+          <div class="pwd-strength-meta"><span class="small muted pwd-strength-text" id="pwd-strength-text">Password Strength</span></div>
         </div>
       </div>
-
-      <!-- Confirm Password Field -->
-      <div class="field" style="margin-top:10px">
+      <div class="field">
         <label for="settings-confirm-pass" id="account-lbl-confirm-pass" data-i18n="account_confirm_pass">Confirm New Password</label>
         <div class="password-input-wrap">
           <input id="settings-confirm-pass" type="password" autocomplete="new-password" minlength="12" placeholder="Re-enter new password" data-lpignore="true" data-1p-ignore="true" oninput="window.checkPasswordMatch()">
-          <button type="button" class="pwd-eye-btn" onclick="window.togglePasswordVisibility('settings-confirm-pass', this)" aria-label="Toggle Password Visibility" tabindex="-1">
-            <svg class="ico eye-open" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-            <svg class="ico eye-closed" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="display:none"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
-          </button>
+          <button type="button" class="pwd-eye-btn" onclick="window.togglePasswordVisibility('settings-confirm-pass', this)" aria-label="Toggle Password Visibility" tabindex="-1"><svg class="ico eye-open" width="16" height="16"><use href="#i-eye"/></svg><svg class="ico eye-closed" width="16" height="16" hidden><use href="#i-eye-off"/></svg></button>
         </div>
-        <div id="pwd-match-text" class="small" style="display:none;margin-top:4px;font-size:11.5px"></div>
+        <div id="pwd-match-text" class="small pwd-match-text" hidden></div>
       </div>
-
-      <p id="settings-status" role="status" style="margin:14px 0 0;font-size:13px;min-height:1.4em;text-align:center"></p>
-
-      <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:18px">
-        <button class="btn sub tiny" type="button" onclick="document.getElementById('account-dialog').close()" id="settings-btn-cancel" data-i18n="account_btn_cancel">Cancel</button>
+      <p id="settings-status" class="settings-status-line" role="status"></p>
+      <div class="dialog-footer-actions">
+        <button class="btn sub tiny" type="button" onclick="window.ownlineCloseDialog ? window.ownlineCloseDialog('account-dialog') : document.getElementById('account-dialog').close()" id="settings-btn-cancel" data-i18n="account_btn_cancel">Cancel</button>
         <button class="btn tiny primary" type="submit" id="settings-btn-save" data-i18n="account_btn_save">Save Changes</button>
       </div>
     </form>
-
-    <!-- Post-Save Success Card -->
-    <div id="account-success-card" style="display:none;text-align:center;padding:20px 8px 10px">
-      <div class="success-icon-circle">
-        <svg class="ico" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="color:var(--green)"><polyline points="20 6 9 17 4 12"/></svg>
-      </div>
-      <h3 style="margin:12px 0 6px;font-size:17px;font-weight:600" id="account-success-title" data-i18n="account_success_title">Credentials Updated</h3>
-      <p class="muted small" style="margin:0 0 18px;line-height:1.5" id="account-success-desc">
-        新账号：<strong id="account-success-user" style="font-family:var(--mono);color:var(--ink)">dora</strong><br>
-        <span id="account-success-subdesc" data-i18n="account_success_subdesc">新凭据已生效，请重新登录。</span>
-      </p>
-      <button class="btn primary" type="button" onclick="window.location.reload()" id="account-btn-relogin" style="width:100%;padding:10px;font-size:14px;font-weight:600" data-i18n="account_btn_relogin">立即使用新凭据登录</button>
+    <div id="account-success-card" class="dialog-success-card" hidden>
+      <div class="success-icon-circle"><svg class="ico text-ok" width="28" height="28"><use href="#i-check"/></svg></div>
+      <h3 class="dialog-success-title" id="account-success-title" data-i18n="account_success_title">Credentials Updated</h3>
+      <p class="muted small dialog-success-desc" id="account-success-desc">新账号：<strong id="account-success-user" class="mono-strong">dora</strong><br><span id="account-success-subdesc" data-i18n="account_success_subdesc">新凭据已生效，请重新登录。</span></p>
+      <button class="btn primary btn-block" type="button" onclick="window.location.reload()" id="account-btn-relogin" data-i18n="account_btn_relogin">立即使用新凭据登录</button>
     </div>
   </div>
 </dialog>
 
-<dialog id="backup-dialog" class="sheet apple-action-sheet" closedby="any" onclick="if(event.target===this)this.close()">
-  <div class="sheet-inner" style="width:min(420px, calc(100vw - 32px))">
+<dialog id="backup-dialog" class="sheet apple-action-sheet" aria-labelledby="backup-dialog-title" closedby="any">
+  <div class="sheet-inner sheet-inner-md">
     <div class="apple-sheet-grabber"></div>
     <div class="apple-sheet-header">
       <h2 class="apple-sheet-title" id="backup-dialog-title" data-i18n="backup_dialog_title">备份加密口令</h2>
-      <button class="apple-sheet-close" type="button" onclick="document.getElementById('backup-dialog').close()" aria-label="关闭">
-        <svg class="ico" width="14" height="14"><use href="#i-x"/></svg>
-      </button>
+      <button class="apple-sheet-close" type="button" onclick="window.ownlineCloseDialog ? window.ownlineCloseDialog('backup-dialog') : document.getElementById('backup-dialog').close()" aria-label="关闭"><svg class="ico" width="14" height="14"><use href="#i-x"/></svg></button>
     </div>
-    <form method="dialog" id="backup-password-form">
-      <p class="small muted" data-i18n="backup_dialog_desc">备份口令仅用于浏览器本地加密与解密，遗失后无法找回，请妥善保管。</p>
-      <div class="field">
-        <label for="backup-password" data-i18n="backup_pwd_lbl">备份口令</label>
-        <input id="backup-password" type="password" autocomplete="new-password" minlength="10" required>
-      </div>
-      <div id="backup-confirm-wrap" class="field">
-        <label for="backup-confirm" data-i18n="backup_confirm_lbl">确认备份口令</label>
-        <input id="backup-confirm" type="password" autocomplete="new-password">
-      </div>
-      <p id="backup-error" class="small" role="status" style="color:var(--bad);margin:8px 0 0"></p>
-      <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:16px"><button class="btn" type="button" id="backup-cancel" data-i18n="backup_cancel">取消</button><button class="btn primary" type="submit" data-i18n="backup_submit">继续</button></div>
+    <form method="dialog" id="backup-password-form" novalidate>
+      <p class="small muted" data-i18n="backup_dialog_desc">仅本机加密，遗失不可找回。</p>
+      <div class="field"><label for="backup-password" data-i18n="backup_pwd_lbl">备份口令</label><input id="backup-password" type="password" autocomplete="new-password" minlength="10" required></div>
+      <div id="backup-confirm-wrap" class="field"><label for="backup-confirm" data-i18n="backup_confirm_lbl">确认备份口令</label><input id="backup-confirm" type="password" autocomplete="new-password"></div>
+      <p id="backup-error" class="small text-bad backup-error-line" role="status"></p>
+      <div class="dialog-footer-actions"><button class="btn" type="button" id="backup-cancel" data-i18n="backup_cancel">取消</button><button class="btn primary" type="submit" data-i18n="backup_submit">继续</button></div>
     </form>
   </div>
 </dialog>
 
-<!-- Quick Feedback Modal Dialog (Apple HIG Style) -->
-<dialog id="feedback-dialog" class="sheet apple-action-sheet" onclick="if(event.target===this)this.close()">
-  <div class="sheet-inner" style="width:min(440px, calc(100vw - 32px))">
+<dialog id="feedback-dialog" class="sheet apple-action-sheet" aria-labelledby="feedback-dialog-title" closedby="any">
+  <div class="sheet-inner">
     <div class="apple-sheet-grabber"></div>
     <div class="apple-sheet-header">
-      <div style="display:flex;align-items:center;gap:8px">
-        <svg class="ico" width="18" height="18" style="color:var(--navy)"><use href="#i-feedback"/></svg>
-        <h2 class="apple-sheet-title" id="feedback-dialog-title" data-i18n="feedback_dialog_title">反馈与建议</h2>
-      </div>
-      <button class="apple-sheet-close" type="button" onclick="document.getElementById('feedback-dialog').close()" aria-label="Close">
-        <svg class="ico" width="14" height="14"><use href="#i-x"/></svg>
-      </button>
+      <div class="sheet-title-with-ico"><svg class="ico sheet-title-ico" width="18" height="18"><use href="#i-feedback"/></svg><h2 class="apple-sheet-title" id="feedback-dialog-title" data-i18n="feedback_dialog_title">反馈与建议</h2></div>
+      <button class="apple-sheet-close" type="button" onclick="window.ownlineCloseDialog ? window.ownlineCloseDialog('feedback-dialog') : document.getElementById('feedback-dialog').close()" aria-label="Close"><svg class="ico" width="14" height="14"><use href="#i-x"/></svg></button>
     </div>
-
-    <!-- Feedback Form -->
     <form id="feedback-form" onsubmit="window.ownlineSubmitFeedback(event)">
-      <!-- 1. Apple Segmented Control: [ 遇到问题 | 想要新功能 ] -->
-      <div class="apple-segmented-bar" style="margin-bottom:12px">
-        <button type="button" class="apple-segment-btn active" id="seg-btn-bug" onclick="window.selectFeedbackIntent('bug')">
-          <svg class="ico" width="13" height="13" style="vertical-align:-2px;margin-right:4px"><use href="#i-bug"/></svg><span data-i18n="feedback_intent_bug">遇到问题</span>
-        </button>
-        <button type="button" class="apple-segment-btn" id="seg-btn-idea" onclick="window.selectFeedbackIntent('idea')">
-          <svg class="ico" width="13" height="13" style="vertical-align:-2px;margin-right:4px"><use href="#i-lightbulb"/></svg><span data-i18n="feedback_intent_idea">想要新功能</span>
-        </button>
+      <div class="field">
+        <label for="feedback-message" id="feedback-lbl-msg" class="label-split"><span data-i18n="feedback_msg_lbl">描述（选填）</span><span class="small muted" id="feedback-char-count" hidden>0/2000</span></label>
+        <textarea id="feedback-message" class="feedback-textarea" rows="3" maxlength="2000" placeholder="描述问题或建议（选填）" oninput="window.updateFeedbackCharCount(this.value)"></textarea>
       </div>
-
-      <!-- Quick Scenario Tags (免输入一键填充) -->
-      <div class="feedback-quick-tags feedback-tags-grid" id="feedback-quick-tags">
-        <button type="button" class="btn tiny quick-tag-btn" onclick="window.insertFeedbackTag('节点连不上')"><svg class="ico" width="11" height="11" style="vertical-align:-1px;margin-right:3px"><use href="#i-alert"/></svg><span data-i18n="tag_node_unreachable">节点连不上</span></button>
-        <button type="button" class="btn tiny quick-tag-btn" onclick="window.insertFeedbackTag('看视频卡顿慢')"><svg class="ico" width="11" height="11" style="vertical-align:-1px;margin-right:3px"><use href="#i-refresh"/></svg><span data-i18n="tag_slow_speed">看视频卡顿</span></button>
-        <button type="button" class="btn tiny quick-tag-btn" onclick="window.insertFeedbackTag('手机无法连接')"><svg class="ico" width="11" height="11" style="vertical-align:-1px;margin-right:3px"><use href="#i-smartphone"/></svg><span data-i18n="tag_mobile_issue">手机无法连接</span></button>
-        <button type="button" class="btn tiny quick-tag-btn" onclick="window.insertFeedbackTag('体验优化建议')"><svg class="ico" width="11" height="11" style="vertical-align:-1px;margin-right:3px"><use href="#i-lightbulb"/></svg><span data-i18n="tag_ux_suggestion">体验建议</span></button>
+      <div class="field">
+        <label for="feedback-contact" id="feedback-lbl-contact" data-i18n="feedback_contact_lbl">联系方式（选填）</label>
+        <input id="feedback-contact" type="text" maxlength="128" placeholder="微信 / 邮箱 / Telegram（方便接收处理进展）">
       </div>
-
-      <!-- 2. Focused Textarea -->
-      <div class="field" style="margin-bottom:12px">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
-          <label for="feedback-message" id="feedback-lbl-msg" style="font-size:12.5px;font-weight:600;margin:0" data-i18n="feedback_msg_lbl">描述（选填）</label>
-          <span class="small muted" id="feedback-char-count" hidden style="font-size:11px">0/2000</span>
-        </div>
-        <textarea id="feedback-message" rows="3" maxlength="2000" placeholder="描述问题或建议（选填）" style="width:100%;box-sizing:border-box;resize:vertical;border-radius:10px;border:1px solid var(--line);padding:10px 12px;font-family:inherit;font-size:13px;background:var(--paper-card-subtle);color:var(--apple-fg);line-height:1.45" oninput="window.updateFeedbackCharCount(this.value)"></textarea>
-      </div>
-
-      <!-- Contact input -->
-      <div class="field" style="margin-bottom:12px">
-        <label for="feedback-contact" id="feedback-lbl-contact" style="font-size:12.5px;font-weight:600;margin-bottom:4px" data-i18n="feedback_contact_lbl">联系方式（选填）</label>
-        <input id="feedback-contact" type="text" maxlength="128" placeholder="微信 / 邮箱 / Telegram（方便接收处理进展）" style="width:100%;box-sizing:border-box;border-radius:8px;border:1px solid var(--line);padding:8px 12px;font-size:13px;background:var(--paper-card-subtle);color:var(--apple-fg)">
-      </div>
-
-      <!-- 3. Apple System Diagnostics Capsule Card -->
-      <div class="feedback-capsule-card" style="margin-bottom:16px;background:var(--surface-soft);border-radius:10px;border:1px solid var(--line-light);padding:10px 12px">
+      <div class="feedback-capsule-card">
         <button type="button" id="feedback-diag-toggle" class="feedback-diag-trigger" aria-expanded="false" aria-controls="feedback-diag-details" onclick="window.toggleFeedbackDiagDetails()">
-          <span style="display:flex;align-items:center;gap:8px;min-width:0">
-            <span class="capsule-dot-live" style="width:7px;height:7px;border-radius:50%;background:var(--green);display:inline-block;flex:none"></span>
-            <span id="feedback-diag-glance" style="font-size:12px;font-weight:500;color:var(--apple-fg)">现场指纹已就绪 · 自动上报客观诊断</span>
-          </span>
-          <svg class="ico details-arrow" id="feedback-diag-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 12 15 18 9"/></svg>
+          <span class="feedback-diag-left"><span class="capsule-dot-live"></span><span id="feedback-diag-glance" class="feedback-diag-glance">现场指纹已就绪 · 自动上报客观诊断</span></span>
+          <svg class="ico details-arrow" id="feedback-diag-arrow" width="12" height="12"><use href="#i-chevron-down"/></svg>
         </button>
-        <div id="feedback-diag-details" hidden style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--line);font-size:11px;color:var(--apple-muted);font-family:var(--mono);line-height:1.5;max-height:110px;overflow-y:auto;white-space:pre-wrap"></div>
+        <div id="feedback-diag-details" class="feedback-diag-details" hidden></div>
       </div>
-
-      <div id="feedback-status" role="status" style="display:none;margin-bottom:12px;font-size:12.5px;text-align:center"></div>
-
-      <!-- 4. Visual Action Hierarchy -->
-      <div style="display:flex;flex-direction:column;gap:10px">
-        <!-- Primary Action: 1-Click Submit to AI Diagnostics Library -->
-        <button class="btn primary" type="submit" id="btn-submit-feedback" style="width:100%;padding:11px 14px;border-radius:999px;font-size:14px;font-weight:600;display:flex;align-items:center;justify-content:center;gap:8px">
-          <svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-feedback"/></svg>
-          <span id="btn-submit-feedback-text" data-i18n="feedback_btn_submit">一键发送给 AI 诊断库</span>
-        </button>
-
+      <div id="feedback-status" class="feedback-status-line" role="status" hidden></div>
+      <div class="feedback-action-stack">
+        <button class="btn primary feedback-submit-pill" type="submit" id="btn-submit-feedback"><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-feedback"/></svg><span id="btn-submit-feedback-text" data-i18n="feedback_btn_submit">一键发送给 AI 诊断库</span></button>
         <details id="feedback-fallback-actions" class="hub-secondary-disclosure">
           <summary data-i18n="feedback_fallback_summary">手动联系作者 / 离线发送</summary>
-          <div style="display:flex;flex-direction:column;gap:8px;padding-top:4px">
-            <div style="display:flex;gap:8px">
-              <button class="btn" type="button" id="btn-copy-feedback" onclick="window.ownlineCopyFeedbackAndDiag(this)" style="flex:1;font-size:12.5px;padding:8px 10px;border-radius:8px;display:flex;align-items:center;justify-content:center;gap:6px">
-                <svg class="ico" width="13" height="13"><use href="#i-copy"/></svg>
-                <span id="btn-copy-feedback-text" data-i18n="feedback_btn_copy">复制排障报告</span>
-              </button>
-              <button class="btn" type="button" id="btn-email-feedback" onclick="window.openMailToAuthor()" style="flex:1;font-size:12.5px;padding:8px 10px;border-radius:8px;display:flex;align-items:center;justify-content:center;gap:6px">
-                <svg class="ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>
-                <span data-i18n="feedback_btn_email">发邮件给作者</span>
-              </button>
+          <div class="feedback-fallback-body">
+            <div class="feedback-fallback-row">
+              <button class="btn tiny flex-fill" type="button" id="btn-copy-feedback" onclick="window.ownlineCopyFeedbackAndDiag(this)"><svg class="ico" width="13" height="13"><use href="#i-copy"/></svg><span id="btn-copy-feedback-text" data-i18n="feedback_btn_copy">复制排障报告</span></button>
+              <button class="btn tiny flex-fill" type="button" id="btn-email-feedback" onclick="window.openMailToAuthor()"><svg class="ico" width="13" height="13"><use href="#i-mail"/></svg><span data-i18n="feedback_btn_email">发邮件给作者</span></button>
             </div>
-            <div style="text-align:center;font-size:11.5px;color:var(--apple-muted)">
-              <span data-i18n="author_email_lbl">作者支持邮箱：</span><a href="mailto:praxiswalker@gmail.com" onclick="event.preventDefault();window.openMailToAuthor()" style="color:var(--navy);text-decoration:underline">praxiswalker@gmail.com</a>
-            </div>
+            <div class="feedback-email-foot"><span data-i18n="author_email_lbl">作者支持邮箱：</span><a href="mailto:praxiswalker@gmail.com" onclick="event.preventDefault();window.openMailToAuthor()">praxiswalker@gmail.com</a></div>
           </div>
         </details>
       </div>
     </form>
-
-    <!-- 5. Apple Feedback Loop Success Card -->
-    <div id="feedback-success-card" style="display:none;text-align:center;padding:26px 8px 14px">
-      <div class="success-icon-circle" style="width:52px;height:52px;border-radius:50%;background:rgba(16, 185, 129, 0.12);display:inline-flex;align-items:center;justify-content:center;margin-bottom:12px">
-        <svg class="ico" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="color:var(--green)"><polyline points="20 6 9 17 4 12"/></svg>
+    <div id="feedback-success-card" class="dialog-success-card" hidden>
+      <div class="success-icon-circle"><svg class="ico text-ok" width="28" height="28"><use href="#i-check"/></svg></div>
+      <h3 class="dialog-success-title" id="feedback-success-title" data-i18n="feedback_success_title">感谢你帮大家踩坑</h3>
+      <p class="muted small dialog-success-desc" id="feedback-success-desc" data-i18n="feedback_success_desc">现场指纹已送达 AI 诊断库。作者修复后会直接推送到云端仓库，届时你只需在偏好设置中点击「检查更新」即可一键升级修复。</p>
+      <div class="feedback-fallback-row">
+        <button class="btn tiny flex-fill" type="button" onclick="window.ownlineCopyFeedbackAndDiag(this)" data-i18n="feedback_btn_recopy">再复制一份报告</button>
+        <button class="btn tiny flex-fill" type="button" onclick="window.openMailToAuthor()" data-i18n="feedback_btn_email">发邮件给作者</button>
       </div>
-      <h3 style="margin:0 0 8px;font-size:17px;font-weight:600;color:var(--apple-fg)" id="feedback-success-title" data-i18n="feedback_success_title">感谢你帮大家踩坑</h3>
-      <p class="muted small" style="margin:0 0 18px;font-size:12.5px;line-height:1.55;color:var(--apple-muted)" id="feedback-success-desc" data-i18n="feedback_success_desc">
-        现场指纹已送达 AI 诊断库。作者修复后会直接推送到云端仓库，届时你只需在偏好设置中点击「检查更新」即可一键升级修复。
-      </p>
-      <div style="display:flex;gap:8px;margin-bottom:12px">
-        <button class="btn tiny" type="button" onclick="window.ownlineCopyFeedbackAndDiag(this)" style="flex:1" data-i18n="feedback_btn_recopy">再复制一份报告</button>
-        <button class="btn tiny" type="button" onclick="window.openMailToAuthor()" style="flex:1" data-i18n="feedback_btn_email">发邮件给作者</button>
-      </div>
-      <button class="btn primary tiny" type="button" onclick="document.getElementById('feedback-dialog').close()" style="width:100%;padding:9px;font-size:13px;font-weight:600" data-i18n="feedback_btn_close">完成</button>
+      <button class="btn primary tiny btn-block feedback-done-btn" type="button" onclick="window.ownlineCloseDialog ? window.ownlineCloseDialog('feedback-dialog') : document.getElementById('feedback-dialog').close()" data-i18n="feedback_btn_close">完成</button>
     </div>
   </div>
 </dialog>
-

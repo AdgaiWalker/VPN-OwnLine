@@ -79,7 +79,7 @@
     {
       "name": "Shadowrocket（小火箭）",
       "url": "https://apps.apple.com/app/shadowrocket/id932747118",
-      "note": "iPhone / iPad 推荐使用（需美区 App Store）"
+      "note": "iPhone / iPad 推荐使用（需美区 App Store）；导入订阅后请额外导入托管防泄漏规则配置并启用「配置」路由"
     }
   ],
   "ios_apple_id": {

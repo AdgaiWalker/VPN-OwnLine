@@ -15,10 +15,10 @@ def main():
         if want and n.get("name") not in want:
             continue
         if n.get("source") == "external":
-            print("%-14s unknown  外部节点，不验证" % n["name"])
+            print(f"{n['name']:<14} unknown  外部节点，不验证")
             continue
         r = verify.run(n)
-        print("%-14s %-14s %s" % (n["name"], r["health"], r.get("detail", "")))
+        print(f"{n['name']:<14} {r['health']:<14} {r.get('detail', '')}")
 
 
 if __name__ == "__main__":

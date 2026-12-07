@@ -15,16 +15,16 @@ test('feedback ui: quick feedback entry points and dialog structure', () => {
   assert(footerMatch[1].includes('id="btn-footer-feedback"'), '#btn-footer-feedback must exist in footer');
   assert(footerMatch[1].includes('window.openFeedbackDialog()'), '#btn-footer-feedback must trigger openFeedbackDialog');
 
-  // 3. Apple HIG Feedback dialog modal structure
+  // 3. Focused External-Speech Feedback dialog without manual category/tag triage
   assert(html.includes('id="feedback-dialog"'), '#feedback-dialog must exist');
   assert(html.includes('id="feedback-form"'), '#feedback-form must exist');
-  assert(html.includes('id="seg-btn-bug"'), '#seg-btn-bug must exist');
-  assert(html.includes('id="seg-btn-idea"'), '#seg-btn-idea must exist');
+  assert.equal(html.includes('id="seg-btn-bug"'), false, '#seg-btn-bug removed per Three-Boundary razor');
+  assert.equal(html.includes('id="seg-btn-idea"'), false, '#seg-btn-idea removed per Three-Boundary razor');
+  assert.equal(html.includes('id="feedback-quick-tags"'), false, '#feedback-quick-tags removed per Three-Boundary razor');
   assert(html.includes('id="feedback-message"'), '#feedback-message textarea must exist');
   assert(html.includes('id="feedback-contact"'), '#feedback-contact input must exist');
   assert(html.includes('id="feedback-diag-glance"'), '#feedback-diag-glance must exist');
   assert(html.includes('id="btn-copy-feedback"'), '#btn-copy-feedback must exist');
-  assert(html.includes('id="feedback-quick-tags"'), '#feedback-quick-tags must exist');
   assert(html.includes('id="btn-submit-feedback"'), '#btn-submit-feedback must exist');
   assert(html.includes('id="btn-email-feedback"'), '#btn-email-feedback must exist');
   assert(html.includes('praxiswalker@gmail.com'), 'praxiswalker@gmail.com must be present');
@@ -33,8 +33,6 @@ test('feedback ui: quick feedback entry points and dialog structure', () => {
 
 test('feedback logic: functions exported and i18n keys present', () => {
   assert(html.includes('window.openFeedbackDialog = openFeedbackDialog;'), 'openFeedbackDialog must be exported to window');
-  assert(html.includes('window.insertFeedbackTag = insertFeedbackTag;'), 'insertFeedbackTag must be exported to window');
-  assert(html.includes('window.selectFeedbackIntent = selectFeedbackIntent;'), 'selectFeedbackIntent must be exported to window');
   assert(html.includes('window.toggleFeedbackDiagDetails = toggleFeedbackDiagDetails;'), 'toggleFeedbackDiagDetails must be exported to window');
   assert(html.includes('window.updateFeedbackCharCount = updateFeedbackCharCount;'), 'updateFeedbackCharCount must be exported to window');
   assert(html.includes('window.ownlineSubmitFeedback = ownlineSubmitFeedback;'), 'ownlineSubmitFeedback must be exported to window');

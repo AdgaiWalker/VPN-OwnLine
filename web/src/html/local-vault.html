@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>OwnLine · 本机安全凭据输入</title><style>/* {{STYLE}} */</style></head>
 <body>
-<svg width="0" height="0" style="position:absolute" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<svg class="svg-sprite" width="0" height="0" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
   <symbol id="i-shield" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.5 3.8 17 5 19 5a1 1 0 0 1 1 1z"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
   <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></symbol>
@@ -10,82 +10,50 @@
 <main>
 <header>
   <div class="brand-lockup">
-    <svg width="22" height="22" viewBox="0 0 32 32" fill="none" aria-hidden="true">
-      <defs>
-        <linearGradient id="eg-loop-v" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stop-color="#34d399"/>
-          <stop offset="55%" stop-color="#10b981"/>
-          <stop offset="100%" stop-color="#0284c7"/>
-        </linearGradient>
-      </defs>
-      <rect width="32" height="32" rx="8" fill="#132620"/>
-      <path d="M9.5 12C7.3 12 5.8 13.7 5.8 16C5.8 18.3 7.3 20 9.5 20C12.8 20 15.6 16 16 16C16.4 16 19.2 20 22.5 20C24.7 20 26.2 18.3 26.2 16C26.2 13.7 24.7 12 22.5 12C19.2 12 16.4 16 16 16C15.6 16 12.8 12 9.5 12Z" stroke="url(#eg-loop-v)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
-      <circle cx="16" cy="16" r="1.9" fill="#ffffff"/>
-    </svg>
-    <strong>Evergreen <small>OwnLine</small></strong>
+    <span class="brand-mark" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 32 32" fill="none"><path d="M9.5 12C7.3 12 5.8 13.7 5.8 16C5.8 18.3 7.3 20 9.5 20C12.8 20 15.6 16 16 16C16.4 16 19.2 20 22.5 20C24.7 20 26.2 18.3 26.2 16C26.2 13.7 24.7 12 22.5 12C19.2 12 16.4 16 16 16C15.6 16 12.8 12 9.5 12Z" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+    <strong>OwnLine <small>Evergreen</small></strong>
   </div>
   <span>本机安全输入</span>
 </header>
 <div class="stage-card">
 <p id="vault-fallback" class="notice" role="status">页面尚未就绪。请确认浏览器未禁用 JavaScript，然后从本地助手续接重新打开此页面。</p>
 <section id="vault-card" hidden aria-labelledby="vault-title">
-<h1 id="vault-title" tabindex="-1">输入本机凭据</h1>
-<p id="vault-context" class="vault-context" hidden></p>
-<div class="vault-badge"><svg class="ico" aria-hidden="true"><use href="#i-shield"/></svg><span>仅存本机内存 · 不落盘 · 不发给 AI</span></div>
-<form id="vault-form" method="post">
-<fieldset id="slot-ssh" hidden disabled aria-label="SSH 服务器凭据">
-<label>服务器地址<input id="vault-ssh-host" name="host" required placeholder="公网 IPv4 或域名" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
-<label for="vault-ssh-credential" class="secret-label" style="margin-top:14px">服务器密码或 SSH 私钥</label>
-<div class="secret-field">
-  <input id="vault-ssh-credential" name="password" type="password" required placeholder="输入密码或粘贴完整私钥" autocomplete="off" spellcheck="false" aria-describedby="vault-ssh-key-status">
-  <button type="button" class="pw-toggle" data-toggle-secret="vault-ssh-credential" aria-label="显示密码" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-eye"/></svg></button>
-</div>
-<span id="vault-ssh-key-status" role="status"></span>
-<details id="vault-ssh-guide" class="guide-disclosure"><summary>去哪里找服务器 IP 与密码/私钥？</summary><div class="guide-body"><p class="field-note">在云控制台实例列表复制公网 IPv4 地址，并准备登录密码或 PEM 私钥。Oracle Cloud 或腾讯云轻量 Ubuntu 镜像若未开启 root，请展开下方「连接设置」把用户名改为 ubuntu（自动提权）。</p></div></details>
-<details id="vault-ssh-options"><summary>连接设置</summary>
-<p class="field-note">默认尝试 root；Oracle / 腾讯云轻量 Ubuntu 镜像可填 ubuntu。</p>
-<div class="row"><label>用户名<input id="vault-ssh-user" name="username" value="root" required autocomplete="off" autocapitalize="off" spellcheck="false"></label><label>SSH 端口<input id="vault-ssh-port" name="ssh_port" type="number" inputmode="numeric" min="1" max="65535" value="22" required></label></div>
-<label>私钥密码（可选）<input id="vault-ssh-passphrase" name="passphrase" type="password" autocomplete="off"></label>
-</details>
-</fieldset>
-<fieldset id="slot-tencent_api" hidden disabled aria-label="腾讯云只读 API 密钥">
-<div class="row">
-<label>SecretId<input id="vault-tencent-id" name="secret_id" type="password" required maxlength="256" autocomplete="off" spellcheck="false"></label>
-<label>SecretKey<input id="vault-tencent-key" name="secret_key" type="password" required maxlength="256" autocomplete="off" spellcheck="false"></label>
-</div>
-</fieldset>
-<fieldset id="slot-webshare_isp" hidden disabled aria-label="Webshare 静态住宅代理">
-<label for="vault-isp-proxy" class="secret-label">静态住宅代理串</label>
-<div class="secret-field">
-  <input id="vault-isp-proxy" name="proxy_url" type="password" required placeholder="粘贴 ip:port:user:pass 或代理串" autocomplete="off" spellcheck="false">
-  <button type="button" class="pw-toggle" data-toggle-secret="vault-isp-proxy" aria-label="显示密码" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-eye"/></svg></button>
-</div>
-<!-- {{VAULT_WEBSHARE_GUIDE}} -->
-</fieldset>
-<fieldset id="slot-panel_auth" hidden disabled aria-label="管理后台密码">
-<label>管理面板地址（可选）<input id="vault-panel-url" name="dashboard_url" type="url" placeholder="https://..." autocomplete="off" autocapitalize="off" spellcheck="false"></label>
-<div class="row" style="margin-top:14px">
-<label>管理员账号<input id="vault-panel-user" name="username" value="admin" required autocomplete="off" autocapitalize="off" spellcheck="false"></label>
-<label>面板密码
-  <div class="secret-field">
-    <input id="vault-panel-password" name="password" type="password" required autocomplete="off">
-    <button type="button" class="pw-toggle" data-toggle-secret="vault-panel-password" aria-label="显示密码" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-eye"/></svg></button>
-  </div>
-</label>
-</div>
-</fieldset>
-<div class="actions">
-<button id="vault-submit" type="submit"><svg class="ico" aria-hidden="true"><use href="#i-shield"/></svg><span>安全存入本机内存</span></button>
-<button id="vault-cancel" class="secondary" type="button">取消</button>
-</div>
-</form>
+  <h1 id="vault-title" tabindex="-1">输入本机凭据</h1>
+  <p id="vault-context" class="vault-context" hidden></p>
+  <div class="vault-badge"><svg class="ico" aria-hidden="true"><use href="#i-shield"/></svg><span>仅存本机内存 · 不落盘 · 不发给 AI</span></div>
+  <form id="vault-form" method="post">
+    <fieldset id="slot-ssh" hidden disabled aria-label="SSH 服务器凭据">
+      <label>服务器地址<input id="vault-ssh-host" name="host" required placeholder="公网 IPv4 或域名" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      <label for="vault-ssh-credential" class="secret-label vault-field-spaced">服务器密码或 SSH 私钥</label>
+      <div class="secret-field"><input id="vault-ssh-credential" name="password" type="password" required placeholder="输入密码或粘贴完整私钥" autocomplete="off" spellcheck="false" aria-describedby="vault-ssh-key-status"><button type="button" class="pw-toggle" data-toggle-secret="vault-ssh-credential" aria-label="显示密码" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-eye"/></svg></button></div>
+      <span id="vault-ssh-key-status" role="status"></span>
+      <div id="vault-ssh-passphrase-wrap" class="passphrase-wrap" hidden><label for="vault-ssh-passphrase">私钥密码<input id="vault-ssh-passphrase" name="passphrase" type="password" autocomplete="off"></label></div>
+    </fieldset>
+    <fieldset id="slot-tencent_api" hidden disabled aria-label="腾讯云只读 API 密钥">
+      <div class="row">
+        <label>SecretId<input id="vault-tencent-id" name="secret_id" type="password" required maxlength="256" autocomplete="off" spellcheck="false"></label>
+        <label>SecretKey<input id="vault-tencent-key" name="secret_key" type="password" required maxlength="256" autocomplete="off" spellcheck="false"></label>
+      </div>
+    </fieldset>
+    <fieldset id="slot-webshare_isp" hidden disabled aria-label="Webshare 静态住宅代理">
+      <label for="vault-isp-proxy" class="secret-label">静态住宅代理串</label>
+      <div class="secret-field"><input id="vault-isp-proxy" name="proxy_url" type="password" required placeholder="粘贴 ip:port:user:pass 或代理串" autocomplete="off" spellcheck="false"><button type="button" class="pw-toggle" data-toggle-secret="vault-isp-proxy" aria-label="显示密码" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-eye"/></svg></button></div>
+      <!-- {{VAULT_WEBSHARE_GUIDE}} -->
+    </fieldset>
+    <fieldset id="slot-panel_auth" hidden disabled aria-label="管理后台密码">
+      <label>管理面板地址（可选）<input id="vault-panel-url" name="dashboard_url" type="url" placeholder="https://..." autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      <div class="row vault-field-spaced">
+        <label>管理员账号<input id="vault-panel-user" name="username" value="admin" required autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+        <label>面板密码<div class="secret-field"><input id="vault-panel-password" name="password" type="password" required autocomplete="off"><button type="button" class="pw-toggle" data-toggle-secret="vault-panel-password" aria-label="显示密码" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-eye"/></svg></button></div></label>
+      </div>
+    </fieldset>
+    <div class="actions"><button id="vault-submit" type="submit"><svg class="ico" aria-hidden="true"><use href="#i-shield"/></svg><span>安全存入本机内存</span></button><button id="vault-cancel" class="secondary" type="button">取消</button></div>
+  </form>
 </section>
 <section id="vault-done" hidden aria-labelledby="vault-done-title">
-<h1 id="vault-done-title" tabindex="-1"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg>已存入本机内存</h1>
-<p>明文凭据未写入磁盘，也未发送给 AI。现在可以关闭此页面，回到刚才的界面继续。</p>
-<div class="target-card">
-<div><strong id="vault-handle-out"></strong><span id="vault-summary-out"></span></div>
-</div>
+  <h1 id="vault-done-title" tabindex="-1"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg>已存入本机内存</h1>
+  <p>凭据仅驻留本机内存，现在可关闭此页面。</p>
+  <div class="target-card"><div><strong id="vault-handle-out"></strong><span id="vault-summary-out"></span></div></div>
 </section>
 <p id="vault-status" role="status" aria-live="polite"></p>
 </div>

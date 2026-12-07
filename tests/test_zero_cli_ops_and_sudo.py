@@ -452,6 +452,150 @@ class ZeroCliWebOpsAndWorkflowTests(unittest.TestCase):
         self.assertEqual(ctx_err.exception.code, "TARGET_NOT_ALLOWED")
         self.assertNotIn("隔离测试目标", ctx_err.exception.message)
 
+    def test_three_boundary_backend_auto_takeover(self):
+        import probe
+
+        # 1. auto_user falls back root -> ubuntu when root auth fails, reusing pinned fingerprint
+        tried_users = []
+
+        class AutoUserSSH:
+            def __init__(self, target, secret):
+                tried_users.append((target["username"], target.get("fingerprint")))
+                if target["username"] == "root":
+                    raise Problem("SSH_AUTH_FAILED", "root rejected")
+                self.fingerprint = "SHA256:" + "B" * 43
+                self.host_key = mock.Mock()
+                self.host_key.get_name.return_value = "ssh-ed25519"
+                self.host_key.get_base64.return_value = base64.b64encode(b"u").decode()
+
+            def python(self, command, timeout=20):
+                return {
+                    "os": "ubuntu",
+                    "version": "24.04",
+                    "architecture": "x86_64",
+                    "root": False,
+                    "sudo_nopasswd": True,
+                    "systemd": True,
+                    "existing_singbox": False,
+                    "singbox_service": "inactive",
+                    "machine_id": "b" * 32,
+                }
+
+            def close(self):
+                pass
+
+        base_target = {
+            "host": "8.8.8.8",
+            "address": "8.8.8.8",
+            "ssh_port": 22,
+            "username": "root",
+            "fingerprint": "SHA256:" + "B" * 43,
+        }
+        with mock.patch.object(node_check, "normalize", return_value=dict(base_target)), \
+             mock.patch.object(node_check, "credentials", return_value={"password": "pw"}), \
+             mock.patch.object(node_check, "SSH", side_effect=AutoUserSSH):
+            auto_res = node_check.check({"auto_user": True})
+        self.assertTrue(auto_res["ready_for_install"])
+        self.assertEqual(auto_res["username"], "ubuntu")
+        self.assertEqual([u for u, _ in tried_users], ["root", "ubuntu"])
+
+        # HOST_KEY_CONFIRMATION on root must immediately surface without silently probing other usernames
+        fp_calls = []
+
+        def raise_host_key(target, secret):
+            fp_calls.append(target["username"])
+            raise Problem("HOST_KEY_CONFIRMATION", "confirm key", 409, {"fingerprint": "SHA256:" + "C" * 43})
+
+        with mock.patch.object(node_check, "normalize", return_value=dict(base_target)), \
+             mock.patch.object(node_check, "credentials", return_value={"password": "pw"}), \
+             mock.patch.object(node_check, "SSH", side_effect=raise_host_key):
+            with self.assertRaises(Problem) as hk_err:
+                node_check.check({"auto_user": True})
+        self.assertEqual(hk_err.exception.code, "HOST_KEY_CONFIRMATION")
+        self.assertEqual(fp_calls, ["root"])
+
+        # 2. auto_dns_fallback allows CDN-proxied domain when DNS resolves, but rejects unresolvable domain
+        raw = _caddy_template()
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            caddyfile = td_path / "Caddyfile"
+            settings = td_path / "settings.json"
+            lockfile = td_path / "reset.lock"
+            caddyfile.write_text(raw, encoding="utf-8")
+            settings.write_text(json.dumps({"domain": "203-0-113-5.sslip.io", "sub_token": "c" * 64, "sub_port": 8443}), encoding="utf-8")
+
+            with self.assertRaisesRegex(ValueError, "未查到 A 记录"):
+                reset_tool.change_domain(
+                    caddyfile,
+                    "unresolvable.example.org",
+                    settings_path=settings,
+                    lock_path=lockfile,
+                    auto_dns_fallback=True,
+                    public_ip_fn=lambda: "203.0.113.5",
+                    resolve_ip_fn=lambda _: "",
+                )
+
+            real_lstat = Path.lstat
+
+            def root_stat(p):
+                actual = real_lstat(p)
+                return types.SimpleNamespace(**{k: (0 if k == "st_uid" else getattr(actual, k)) for k in (
+                    "st_dev", "st_ino", "st_mode", "st_uid", "st_gid", "st_nlink", "st_mtime_ns"
+                )})
+
+            with mock.patch.object(Path, "lstat", root_stat), mock.patch.object(reset_tool.os, "chown"):
+                cdn_out = reset_tool.change_domain(
+                    caddyfile,
+                    "cdn.example.org",
+                    settings_path=settings,
+                    lock_path=lockfile,
+                    auto_dns_fallback=True,
+                    public_ip_fn=lambda: "203.0.113.5",
+                    resolve_ip_fn=lambda _: "104.21.10.20",
+                    runner=lambda *a, **k: types.SimpleNamespace(returncode=0),
+                )
+            self.assertEqual(cdn_out["domain"], "cdn.example.org")
+
+        # /api/domain/change strips https://, port, and path, and passes auto_dns_fallback=True by default
+        dom_calls = []
+        dom_resp = []
+        dom_handler = mock.MagicMock()
+        dom_handler.path = "/api/domain/change"
+        dom_handler._json = lambda code, body: dom_resp.append((code, body))
+        with mock.patch.object(admin, "INITIAL_PASSWORD_MARKER", Path("/nonexistent-marker")), \
+             mock.patch.object(admin.http_utils, "validate_origin", return_value=True), \
+             mock.patch.object(admin.http_utils, "parse_json_body", return_value=(200, {"domain": "https://CDN.Example.org:8443/login"})), \
+             mock.patch.object(admin.password_mod, "change_domain", side_effect=lambda *a, **kw: dom_calls.append((a, kw)) or {"domain": a[1], "dashboard_url": f"https://{a[1]}:8443/"}):
+            admin.H.do_POST(dom_handler)
+        self.assertEqual(dom_resp[0][0], 200)
+        self.assertEqual(dom_calls[0][0][1], "cdn.example.org")
+        self.assertTrue(dom_calls[0][1]["auto_dns_fallback"])
+
+        # 3. probe.cn_probe fails over across controllable domestic vantage nodes
+        nodes = [
+            {"name": "sh-broken", "host": "43.153.1.1", "port": 8443, "role": "relay", "country": "CN", "health": "ok"},
+            {"name": "gz-healthy", "host": "43.153.1.2", "port": 8443, "role": "relay", "country": "CN", "health": "ok"},
+            {"name": "tokyo-exit", "host": "198.51.100.9", "port": 443, "role": "exit", "country": "JP", "health": "ok"},
+        ]
+
+        def fake_run(cmd, **kwargs):
+            target_arg = next(a for a in cmd if "@" in a)
+            if "43.153.1.1" in target_arg:
+                raise subprocess.TimeoutExpired(cmd, 5)
+            out = json.dumps({
+                "sh-broken": {"cn_ok": False, "vantage": "gz-healthy"},
+                "gz-healthy": {"cn_ok": True, "cn_ms": 2, "self_probe": True, "vantage": "gz-healthy"},
+                "tokyo-exit": {"cn_ok": True, "cn_ms": 58, "vantage": "gz-healthy"},
+            })
+            return types.SimpleNamespace(returncode=0, stdout=out, stderr="")
+
+        import subprocess
+        with mock.patch.object(probe.os.path, "exists", return_value=False), \
+             mock.patch.object(probe.subprocess, "run", side_effect=fake_run):
+            cn_res = probe.cn_probe(nodes, preferred_vantage="sh-broken")
+        self.assertEqual(cn_res["tokyo-exit"]["vantage"], "gz-healthy")
+        self.assertTrue(cn_res["gz-healthy"]["self_probe"])
+
 
 if __name__ == "__main__":
     unittest.main()

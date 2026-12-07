@@ -1,415 +1,190 @@
 """In-memory blind credential vault issuing opaque handles for local Agents."""
-
-import copy
-import ipaddress
-import re
-import secrets
-import threading
-import time
-import urllib.parse
-
+import copy, ipaddress, re, secrets, threading, time, urllib.parse
 from .links import LinkError, parse_isp_proxy
 
 SUPPORTED_SLOTS = ("ssh", "tencent_api", "webshare_isp", "panel_auth")
-_PEM_HEADER_RE = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----")
-_PEM_FOOTER_RE = re.compile(r"-----END (?:[A-Z0-9]+ )?PRIVATE KEY-----")
-
+_PEM_H = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----")
+_PEM_F = re.compile(r"-----END (?:[A-Z0-9]+ )?PRIVATE KEY-----")
 
 class VaultError(ValueError):
     def __init__(self, code, message, status=400):
-        super().__init__(message)
-        self.code = code
-        self.message = message
-        self.status = status
+        super().__init__(message); self.code, self.message, self.status = code, message, status
 
+def _mask_secret_id(v):
+    t = str(v or "").strip()
+    return f"{t[:4]}****{t[-4:]}" if len(t) >= 10 else "****"
 
-def _mask_secret_id(value):
-    text = str(value or "").strip()
-    if len(text) >= 10:
-        return text[:4] + "****" + text[-4:]
-    return "****"
+def _parse_port(val, code, msg):
+    try: port = int(val)
+    except (TypeError, ValueError): port = 0
+    if not 1 <= port <= 65535: raise VaultError(code, msg)
+    return port
 
+def _validate_ssh(p):
+    host = str(p.get("host") or "").strip()
+    if not host or len(host) > 253 or any(ch.isspace() or ord(ch) < 32 for ch in host): raise VaultError("VAULT_SSH_HOST_REQUIRED", "请填写有效的服务器公网 IP 或域名。")
+    user = str(p.get("username") or "root").strip() or "root"
+    if not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_-]{0,31}", user): raise VaultError("VAULT_SSH_USER_INVALID", "SSH 用户名格式无效。")
+    port = _parse_port(p.get("ssh_port", 22), "VAULT_SSH_PORT_INVALID", "SSH 端口必须为 1-65535。")
+    pw, key, pp = str(p.get("password") or ""), str(p.get("private_key") or "").strip(), str(p.get("passphrase") or "")
+    if len(pw) > 4096 or len(key) > 65536 or len(pp) > 4096: raise VaultError("VAULT_CREDENTIAL_TOO_LARGE", "凭据内容超过允许大小。")
+    if bool(pw) == bool(key): raise VaultError("VAULT_SSH_CREDENTIAL_REQUIRED", "请在密码和 SSH 私钥中选择一种填写。")
+    if pw and _PEM_H.search(pw): raise VaultError("VAULT_SSH_KEY_INVALID", "检测到截断的 SSH 私钥头，请完整粘贴 PEM 私钥内容。")
+    if key and (not _PEM_H.search(key) or not _PEM_F.search(key)): raise VaultError("VAULT_SSH_KEY_INVALID", "请粘贴完整的 PEM 格式 SSH 私钥。")
+    sec = {"host": host, "username": user, "ssh_port": port, **({"private_key": key, **({"passphrase": pp} if pp else {})} if key else {"password": pw})}
+    return sec, {"host": host, "username": user, "ssh_port": port, "auth_type": "private_key" if key else "password"}
+
+def _validate_tencent(p):
+    sid, skey = str(p.get("secret_id") or "").strip(), str(p.get("secret_key") or "").strip()
+    if not sid or not skey: raise VaultError("VAULT_TENCENT_REQUIRED", "请同时输入腾讯云 SecretId 与 SecretKey。")
+    if len(sid) > 256 or len(skey) > 256: raise VaultError("VAULT_CREDENTIAL_TOO_LARGE", "腾讯云密钥长度超过限制。")
+    return {"secret_id": sid, "secret_key": skey}, {"secret_id_masked": _mask_secret_id(sid)}
+
+def _validate_isp(p):
+    raw_url = str(p.get("proxy_url") or "").strip()
+    if raw_url:
+        try: parsed = parse_isp_proxy(raw_url)
+        except LinkError as exc: raise VaultError("VAULT_ISP_INVALID", str(exc)) from None
+    else:
+        host, proto = str(p.get("host") or "").strip(), str(p.get("protocol") or "socks").strip().lower()
+        if not host or any(ch.isspace() or ord(ch) < 32 for ch in host): raise VaultError("VAULT_ISP_INVALID", "请粘贴 Webshare 代理串或填写有效代理主机。")
+        port = _parse_port(p.get("port") or 0, "VAULT_ISP_INVALID", "住宅代理端口必须为 1-65535。")
+        if proto not in ("socks", "socks5", "http", "https"): raise VaultError("VAULT_ISP_INVALID", "住宅代理协议仅支持 socks5 或 http。")
+        parsed = {"type": "socks" if "socks" in proto else "http", "server": host, "server_port": port}
+        if str(p.get("username") or "").strip(): parsed["username"] = str(p.get("username")).strip()
+        if str(p.get("password") or ""): parsed["password"] = str(p.get("password"))
+    scheme = "socks5" if parsed["type"] == "socks" else "http"
+    uinfo = f"{urllib.parse.quote(parsed.get('username', ''), safe='')}:{urllib.parse.quote(parsed.get('password', ''), safe='')}@" if (parsed.get("username") or parsed.get("password")) else ""
+    return dict(parsed, proxy_url=f"{scheme}://{uinfo}{parsed['server']}:{parsed['server_port']}"), {"host": parsed["server"], "port": parsed["server_port"], "protocol": parsed["type"], "has_auth": bool(uinfo)}
+
+def _validate_panel(p):
+    pw = str(p.get("password") or "")
+    if not pw: raise VaultError("VAULT_PANEL_PASSWORD_REQUIRED", "请输入管理面板密码。")
+    if len(pw) > 4096: raise VaultError("VAULT_CREDENTIAL_TOO_LARGE", "密码长度超过限制。")
+    user, url = str(p.get("username") or "admin").strip() or "admin", str(p.get("dashboard_url") or "").strip()
+    if url:
+        pu = urllib.parse.urlparse(url); h = (pu.hostname or "").strip().lower()
+        try: is_loop = h == "localhost" or (bool(h) and ipaddress.ip_address(h).is_loopback)
+        except ValueError: is_loop = False
+        if not (pu.scheme == "https" or (pu.scheme == "http" and is_loop)) or not pu.netloc:
+            raise VaultError("VAULT_DASHBOARD_URL_INVALID", "管理后台地址必须为有效的 https:// URL。")
+    return {"dashboard_url": url, "username": user, "password": pw}, {"dashboard_url": url, "username": user}
+
+_VALIDATORS = {"ssh": _validate_ssh, "tencent_api": _validate_tencent, "webshare_isp": _validate_isp, "panel_auth": _validate_panel}
 
 def _validate_and_summarize(slot, payload):
-    if not isinstance(payload, dict):
-        raise VaultError("VAULT_PAYLOAD_INVALID", "凭据输入格式无效。")
-
-    if slot == "ssh":
-        host = str(payload.get("host") or "").strip()
-        if not host or len(host) > 253 or any(ch.isspace() or ord(ch) < 32 for ch in host):
-            raise VaultError("VAULT_SSH_HOST_REQUIRED", "请填写有效的服务器公网 IP 或域名。")
-        username = str(payload.get("username") or "root").strip() or "root"
-        if not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_-]{0,31}", username):
-            raise VaultError("VAULT_SSH_USER_INVALID", "SSH 用户名格式无效。")
-        try:
-            ssh_port = int(payload.get("ssh_port", 22))
-        except (TypeError, ValueError):
-            raise VaultError("VAULT_SSH_PORT_INVALID", "SSH 端口必须为 1-65535。") from None
-        if not 1 <= ssh_port <= 65535:
-            raise VaultError("VAULT_SSH_PORT_INVALID", "SSH 端口必须为 1-65535。")
-        password = str(payload.get("password") or "")
-        private_key = str(payload.get("private_key") or "").strip()
-        passphrase = str(payload.get("passphrase") or "")
-        if len(password) > 4096 or len(private_key) > 65536 or len(passphrase) > 4096:
-            raise VaultError("VAULT_CREDENTIAL_TOO_LARGE", "凭据内容超过允许大小。")
-        if bool(password) == bool(private_key):
-            raise VaultError("VAULT_SSH_CREDENTIAL_REQUIRED", "请在密码和 SSH 私钥中选择一种填写。")
-        if password and _PEM_HEADER_RE.search(password):
-            raise VaultError("VAULT_SSH_KEY_INVALID", "检测到截断的 SSH 私钥头，请完整粘贴 PEM 私钥内容。")
-        if private_key and (not _PEM_HEADER_RE.search(private_key) or not _PEM_FOOTER_RE.search(private_key)):
-            raise VaultError("VAULT_SSH_KEY_INVALID", "请粘贴完整的 PEM 格式 SSH 私钥。")
-        secret = {"host": host, "username": username, "ssh_port": ssh_port}
-        if private_key:
-            secret["private_key"] = private_key
-            if passphrase:
-                secret["passphrase"] = passphrase
-        else:
-            secret["password"] = password
-        summary = {
-            "host": host,
-            "username": username,
-            "ssh_port": ssh_port,
-            "auth_type": "private_key" if private_key else "password",
-        }
-        return secret, summary
-
-    if slot == "tencent_api":
-        secret_id = str(payload.get("secret_id") or "").strip()
-        secret_key = str(payload.get("secret_key") or "").strip()
-        if not secret_id or not secret_key:
-            raise VaultError("VAULT_TENCENT_REQUIRED", "请同时输入腾讯云 SecretId 与 SecretKey。")
-        if len(secret_id) > 256 or len(secret_key) > 256:
-            raise VaultError("VAULT_CREDENTIAL_TOO_LARGE", "腾讯云密钥长度超过限制。")
-        secret = {"secret_id": secret_id, "secret_key": secret_key}
-        summary = {"secret_id_masked": _mask_secret_id(secret_id)}
-        return secret, summary
-
-    if slot == "webshare_isp":
-        raw_url = str(payload.get("proxy_url") or "").strip()
-        if raw_url:
-            try:
-                parsed = parse_isp_proxy(raw_url)
-            except LinkError as exc:
-                raise VaultError("VAULT_ISP_INVALID", str(exc)) from None
-        else:
-            host = str(payload.get("host") or "").strip()
-            protocol = str(payload.get("protocol") or "socks").strip().lower()
-            username = str(payload.get("username") or "").strip()
-            password = str(payload.get("password") or "")
-            if not host or any(ch.isspace() or ord(ch) < 32 for ch in host):
-                raise VaultError("VAULT_ISP_INVALID", "请粘贴 Webshare 代理串或填写有效代理主机。")
-            try:
-                port = int(payload.get("port") or 0)
-            except (TypeError, ValueError):
-                port = 0
-            if not 1 <= port <= 65535:
-                raise VaultError("VAULT_ISP_INVALID", "住宅代理端口必须为 1-65535。")
-            if protocol not in ("socks", "socks5", "http", "https"):
-                raise VaultError("VAULT_ISP_INVALID", "住宅代理协议仅支持 socks5 或 http。")
-            parsed = {
-                "type": "socks" if "socks" in protocol else "http",
-                "server": host,
-                "server_port": port,
-            }
-            if username:
-                parsed["username"] = username
-            if password:
-                parsed["password"] = password
-
-        scheme = "socks5" if parsed["type"] == "socks" else "http"
-        userinfo = ""
-        if parsed.get("username") or parsed.get("password"):
-            u = urllib.parse.quote(parsed.get("username", ""), safe="")
-            p = urllib.parse.quote(parsed.get("password", ""), safe="")
-            userinfo = f"{u}:{p}@"
-        normalized_url = f"{scheme}://{userinfo}{parsed['server']}:{parsed['server_port']}"
-        secret = dict(parsed)
-        secret["proxy_url"] = normalized_url
-        summary = {
-            "host": parsed["server"],
-            "port": parsed["server_port"],
-            "protocol": parsed["type"],
-            "has_auth": bool(parsed.get("username") or parsed.get("password")),
-        }
-        return secret, summary
-
-    if slot == "panel_auth":
-        password = str(payload.get("password") or "")
-        if not password:
-            raise VaultError("VAULT_PANEL_PASSWORD_REQUIRED", "请输入管理面板密码。")
-        if len(password) > 4096:
-            raise VaultError("VAULT_CREDENTIAL_TOO_LARGE", "密码长度超过限制。")
-        username = str(payload.get("username") or "admin").strip() or "admin"
-        dashboard_url = str(payload.get("dashboard_url") or "").strip()
-        if dashboard_url:
-            parsed_url = urllib.parse.urlparse(dashboard_url)
-            host_only = (parsed_url.hostname or "").strip().lower()
-            is_loopback = host_only == "localhost"
-            if not is_loopback and host_only:
-                try:
-                    is_loopback = ipaddress.ip_address(host_only).is_loopback
-                except ValueError:
-                    is_loopback = False
-            scheme_ok = parsed_url.scheme == "https" or (parsed_url.scheme == "http" and is_loopback)
-            if not scheme_ok or not parsed_url.netloc:
-                raise VaultError("VAULT_DASHBOARD_URL_INVALID", "管理后台地址必须为有效的 https:// URL。")
-        secret = {"dashboard_url": dashboard_url, "username": username, "password": password}
-        summary = {"dashboard_url": dashboard_url, "username": username}
-        return secret, summary
-
-    raise VaultError("VAULT_SLOT_UNSUPPORTED", f"不支持的凭据类型: {slot}")
-
+    if not isinstance(payload, dict): raise VaultError("VAULT_PAYLOAD_INVALID", "凭据输入格式无效。")
+    if slot not in _VALIDATORS: raise VaultError("VAULT_SLOT_UNSUPPORTED", f"不支持的凭据类型: {slot}")
+    return _VALIDATORS[slot](payload)
 
 class BlindVault:
-    """Ephemeral in-memory store: plaintext secrets never leave this process or hit disk."""
-
     def __init__(self, *, default_ttl=600, request_ttl=300, max_handles=32, clock=time.monotonic, on_event=None):
-        self.default_ttl = max(1, int(default_ttl))
-        self.request_ttl = max(1, int(request_ttl))
-        self.max_handles = max(1, int(max_handles))
-        self._clock = clock
-        self._on_event = on_event
-        self._lock = threading.Lock()
-        self._requests = {}
-        self._handles = {}
+        self.default_ttl, self.request_ttl, self.max_handles = max(1, int(default_ttl)), max(1, int(request_ttl)), max(1, int(max_handles))
+        self._clock, self._on_event, self._lock, self._requests, self._handles = clock, on_event, threading.Lock(), {}, {}
 
-    def _dispatch_events(self, events):
-        if not self._on_event:
-            return
-        for name, detail in events:
-            try:
-                self._on_event(name, detail)
-            except Exception:
-                pass
+    def _run(self, fn):
+        events = []
+        try:
+            with self._lock: events.extend(self._purge_locked()); return fn(events)
+        finally:
+            for name, detail in (events if self._on_event else ()):
+                try: self._on_event(name, detail)
+                except Exception: pass
 
     def _purge_locked(self):
-        now = self._clock()
-        events = []
-        for req_id, req in list(self._requests.items()):
+        now, events = self._clock(), []
+        for rid, req in list(self._requests.items()):
             if req["state"] == "pending" and req["expires_at"] <= now:
-                req["state"] = "expired"
-                events.append(("vault_expired", {"kind": "request", "slot": req["slot"], "request_id": req_id}))
-            elif req["state"] != "pending" and now - req["updated_at"] > max(self.request_ttl, 600):
-                del self._requests[req_id]
-        for handle, entry in list(self._handles.items()):
-            if entry["expires_at"] <= now:
-                entry["secret"].clear()
-                del self._handles[handle]
-                events.append(("vault_expired", {"kind": "handle", "slot": entry["slot"]}))
+                req["state"] = "expired"; events.append(("vault_expired", {"kind": "request", "slot": req["slot"], "request_id": rid}))
+            elif req["state"] != "pending" and now - req["updated_at"] > max(self.request_ttl, 600): del self._requests[rid]
+        for h, e in list(self._handles.items()):
+            if e["expires_at"] <= now:
+                e["secret"].clear(); del self._handles[h]; events.append(("vault_expired", {"kind": "handle", "slot": e["slot"]}))
         return events
 
-    def _store_handle_locked(self, slot, secret, summary, *, label="", ttl=None):
-        if len(self._handles) >= self.max_handles:
-            raise VaultError("VAULT_FULL", "内存凭据数量已达上限，请先清理闲置句柄。", 429)
-        handle_ttl = max(1, int(ttl)) if ttl is not None else self.default_ttl
-        handle = "vh_" + secrets.token_urlsafe(18)
-        now = self._clock()
-        self._handles[handle] = {
-            "handle": handle,
-            "slot": slot,
-            "label": str(label or ""),
-            "secret": secret,
-            "summary": summary,
-            "created_at": now,
-            "expires_at": now + handle_ttl,
-        }
-        return handle, handle_ttl
+    def _store_handle_locked(self, slot, secret, summary, ev, *, label="", ttl=None):
+        if len(self._handles) >= self.max_handles: raise VaultError("VAULT_FULL", "内存凭据数量已达上限，请先清理闲置句柄。", 429)
+        ttl_s, h, now = max(1, int(ttl)) if ttl is not None else self.default_ttl, "vh_" + secrets.token_urlsafe(18), self._clock()
+        self._handles[h] = {"handle": h, "slot": slot, "label": str(label or ""), "secret": secret, "summary": summary, "created_at": now, "expires_at": now + ttl_s}
+        ev.append(("vault_submitted", {"slot": slot, "handle": h, "summary": copy.deepcopy(summary)}))
+        return h, ttl_s
+
+    def _fmt_req(self, req):
+        out = {"request_id": req["request_id"], "slot": req["slot"], "label": req["label"], "target_hint": req["target_hint"], "state": req["state"], "expires_in_seconds": max(0, int(req["expires_at"] - self._clock())) if req["state"] == "pending" else 0}
+        return {**out, "handle": req["handle"], "summary": copy.deepcopy(req["summary"])} if req["state"] == "submitted" else out
+
+    def _fmt_handle(self, e, now):
+        return {"handle": e["handle"], "slot": e["slot"], "label": e["label"], "summary": copy.deepcopy(e["summary"]), "expires_in_seconds": max(0, int(e["expires_at"] - now))}
+
+    def _get(self, store, key, code, msg):
+        if (val := store.get(key)) is None: raise VaultError(code, msg, 404)
+        return val
 
     def create_request(self, slot, *, label="", target_hint="", ttl=None):
-        if slot not in SUPPORTED_SLOTS:
-            raise VaultError("VAULT_SLOT_UNSUPPORTED", f"不支持的凭据类型: {slot}")
-        req_ttl = max(1, int(ttl)) if ttl is not None else self.request_ttl
-        req_id = "vr_" + secrets.token_urlsafe(16)
-        with self._lock:
-            events = self._purge_locked()
+        if slot not in SUPPORTED_SLOTS: raise VaultError("VAULT_SLOT_UNSUPPORTED", f"不支持的凭据类型: {slot}")
+        req_ttl, rid, lbl, hint = max(1, int(ttl)) if ttl is not None else self.request_ttl, "vr_" + secrets.token_urlsafe(16), str(label or ""), str(target_hint or "")
+        def _op(ev):
             now = self._clock()
-            self._requests[req_id] = {
-                "request_id": req_id,
-                "slot": slot,
-                "label": str(label or ""),
-                "target_hint": str(target_hint or ""),
-                "state": "pending",
-                "handle": None,
-                "summary": None,
-                "expires_at": now + req_ttl,
-                "updated_at": now,
-            }
-            events.append(("vault_request_created", {"slot": slot, "request_id": req_id}))
-        self._dispatch_events(events)
-        return {
-            "request_id": req_id,
-            "slot": slot,
-            "label": str(label or ""),
-            "target_hint": str(target_hint or ""),
-            "state": "pending",
-            "expires_in_seconds": req_ttl,
-        }
+            self._requests[rid] = {"request_id": rid, "slot": slot, "label": lbl, "target_hint": hint, "state": "pending", "handle": None, "summary": None, "expires_at": now + req_ttl, "updated_at": now}
+            ev.append(("vault_request_created", {"slot": slot, "request_id": rid}))
+            return {"request_id": rid, "slot": slot, "label": lbl, "target_hint": hint, "state": "pending", "expires_in_seconds": req_ttl}
+        return self._run(_op)
 
     def submit_request(self, request_id, payload, *, handle_ttl=None):
-        with self._lock:
-            events = self._purge_locked()
-            req = self._requests.get(request_id)
-            if req is None:
-                self._dispatch_events(events)
-                raise VaultError("VAULT_REQUEST_NOT_FOUND", "凭据输入请求不存在或已失效。", 404)
-            if req["state"] == "expired":
-                self._dispatch_events(events)
-                raise VaultError("VAULT_REQUEST_EXPIRED", "凭据输入请求已超时，请重新发起。", 410)
-            if req["state"] != "pending":
-                self._dispatch_events(events)
-                raise VaultError("VAULT_REQUEST_NOT_PENDING", "该凭据输入请求已完成或已取消。", 409)
+        def _op(ev):
+            req = self._get(self._requests, request_id, "VAULT_REQUEST_NOT_FOUND", "凭据输入请求不存在或已失效。")
+            if req["state"] == "expired": raise VaultError("VAULT_REQUEST_EXPIRED", "凭据输入请求已超时，请重新发起。", 410)
+            if req["state"] != "pending": raise VaultError("VAULT_REQUEST_NOT_PENDING", "该凭据输入请求已完成或已取消。", 409)
             secret, summary = _validate_and_summarize(req["slot"], payload)
-            handle, ttl_seconds = self._store_handle_locked(
-                req["slot"], secret, summary, label=req["label"], ttl=handle_ttl
-            )
-            req["state"] = "submitted"
-            req["handle"] = handle
-            req["summary"] = copy.deepcopy(summary)
-            req["updated_at"] = self._clock()
-            events.append(("vault_submitted", {"slot": req["slot"], "handle": handle, "summary": copy.deepcopy(summary)}))
-        self._dispatch_events(events)
-        return {
-            "handle": handle,
-            "slot": req["slot"],
-            "summary": copy.deepcopy(summary),
-            "expires_in_seconds": ttl_seconds,
-        }
+            handle, ttl_s = self._store_handle_locked(req["slot"], secret, summary, ev, label=req["label"], ttl=handle_ttl)
+            req.update(state="submitted", handle=handle, summary=copy.deepcopy(summary), updated_at=self._clock())
+            return {"handle": handle, "slot": req["slot"], "summary": copy.deepcopy(summary), "expires_in_seconds": ttl_s}
+        return self._run(_op)
 
     def cancel_request(self, request_id):
-        with self._lock:
-            events = self._purge_locked()
-            req = self._requests.get(request_id)
-            if req is None:
-                self._dispatch_events(events)
-                raise VaultError("VAULT_REQUEST_NOT_FOUND", "凭据输入请求不存在或已失效。", 404)
+        def _op(ev):
+            req = self._get(self._requests, request_id, "VAULT_REQUEST_NOT_FOUND", "凭据输入请求不存在或已失效。")
             if req["state"] == "pending":
-                req["state"] = "cancelled"
-                req["updated_at"] = self._clock()
-                events.append(("vault_cancelled", {"slot": req["slot"], "request_id": request_id}))
-            result = self._format_request_locked(req)
-        self._dispatch_events(events)
-        return result
-
-    def _format_request_locked(self, req):
-        now = self._clock()
-        out = {
-            "request_id": req["request_id"],
-            "slot": req["slot"],
-            "label": req["label"],
-            "target_hint": req["target_hint"],
-            "state": req["state"],
-            "expires_in_seconds": max(0, int(req["expires_at"] - now)) if req["state"] == "pending" else 0,
-        }
-        if req["state"] == "submitted":
-            out["handle"] = req["handle"]
-            out["summary"] = copy.deepcopy(req["summary"])
-        return out
+                req.update(state="cancelled", updated_at=self._clock()); ev.append(("vault_cancelled", {"slot": req["slot"], "request_id": request_id}))
+            return self._fmt_req(req)
+        return self._run(_op)
 
     def request_status(self, request_id):
-        with self._lock:
-            events = self._purge_locked()
-            req = self._requests.get(request_id)
-            if req is None:
-                self._dispatch_events(events)
-                raise VaultError("VAULT_REQUEST_NOT_FOUND", "凭据输入请求不存在或已失效。", 404)
-            result = self._format_request_locked(req)
-        self._dispatch_events(events)
-        return result
+        return self._run(lambda _: self._fmt_req(self._get(self._requests, request_id, "VAULT_REQUEST_NOT_FOUND", "凭据输入请求不存在或已失效。")))
 
     def put_direct(self, slot, payload, *, label="", ttl=None):
-        if slot not in SUPPORTED_SLOTS:
-            raise VaultError("VAULT_SLOT_UNSUPPORTED", f"不支持的凭据类型: {slot}")
+        if slot not in SUPPORTED_SLOTS: raise VaultError("VAULT_SLOT_UNSUPPORTED", f"不支持的凭据类型: {slot}")
         secret, summary = _validate_and_summarize(slot, payload)
-        with self._lock:
-            events = self._purge_locked()
-            handle, ttl_seconds = self._store_handle_locked(slot, secret, summary, label=label, ttl=ttl)
-            events.append(("vault_submitted", {"slot": slot, "handle": handle, "summary": copy.deepcopy(summary)}))
-        self._dispatch_events(events)
-        return {
-            "handle": handle,
-            "slot": slot,
-            "summary": copy.deepcopy(summary),
-            "expires_in_seconds": ttl_seconds,
-        }
+        def _op(ev):
+            handle, ttl_s = self._store_handle_locked(slot, secret, summary, ev, label=label, ttl=ttl)
+            return {"handle": handle, "slot": slot, "summary": copy.deepcopy(summary), "expires_in_seconds": ttl_s}
+        return self._run(_op)
 
     def describe(self, handle):
-        with self._lock:
-            events = self._purge_locked()
-            entry = self._handles.get(handle)
-            if entry is None:
-                self._dispatch_events(events)
-                raise VaultError("VAULT_HANDLE_INVALID", "凭据句柄无效或已过期，请重新输入。", 404)
-            now = self._clock()
-            result = {
-                "handle": entry["handle"],
-                "slot": entry["slot"],
-                "label": entry["label"],
-                "summary": copy.deepcopy(entry["summary"]),
-                "expires_in_seconds": max(0, int(entry["expires_at"] - now)),
-            }
-        self._dispatch_events(events)
-        return result
+        return self._run(lambda _: self._fmt_handle(self._get(self._handles, handle, "VAULT_HANDLE_INVALID", "凭据句柄无效或已过期，请重新输入。"), self._clock()))
 
     def borrow(self, handle, *, expected_slot=None, consume=False):
-        with self._lock:
-            events = self._purge_locked()
-            entry = self._handles.get(handle)
-            if entry is None:
-                self._dispatch_events(events)
-                raise VaultError("VAULT_HANDLE_INVALID", "凭据句柄无效或已过期，请重新输入。", 404)
-            if expected_slot and entry["slot"] != expected_slot:
-                self._dispatch_events(events)
-                raise VaultError(
-                    "VAULT_SLOT_MISMATCH",
-                    f"凭据类型不匹配：需要 {expected_slot}，收到 {entry['slot']}。",
-                    400,
-                )
-            secret_copy = dict(entry["secret"])
+        def _op(ev):
+            e = self._get(self._handles, handle, "VAULT_HANDLE_INVALID", "凭据句柄无效或已过期，请重新输入。")
+            if expected_slot and e["slot"] != expected_slot: raise VaultError("VAULT_SLOT_MISMATCH", f"凭据类型不匹配：需要 {expected_slot}，收到 {e['slot']}。", 400)
+            sec = dict(e["secret"])
             if consume:
-                slot = entry["slot"]
-                entry["secret"].clear()
-                del self._handles[handle]
-                events.append(("vault_consumed", {"slot": slot, "handle": handle}))
-        self._dispatch_events(events)
-        return secret_copy
+                slot = e["slot"]; e["secret"].clear(); del self._handles[handle]; ev.append(("vault_consumed", {"slot": slot, "handle": handle}))
+            return sec
+        return self._run(_op)
 
     def list_handles(self):
-        with self._lock:
-            events = self._purge_locked()
-            now = self._clock()
-            out = [
-                {
-                    "handle": entry["handle"],
-                    "slot": entry["slot"],
-                    "label": entry["label"],
-                    "summary": copy.deepcopy(entry["summary"]),
-                    "expires_in_seconds": max(0, int(entry["expires_at"] - now)),
-                }
-                for entry in self._handles.values()
-            ]
-        self._dispatch_events(events)
-        return out
+        return self._run(lambda _: [self._fmt_handle(e, self._clock()) for e in self._handles.values()])
 
     def clear(self, handle=None):
-        with self._lock:
-            events = self._purge_locked()
-            cleared = 0
+        def _op(ev):
             if handle is not None:
-                entry = self._handles.pop(handle, None)
-                if entry is not None:
-                    slot = entry["slot"]
-                    entry["secret"].clear()
-                    cleared = 1
-                    events.append(("vault_cleared", {"scope": "single", "slot": slot, "cleared": 1}))
-            else:
-                for entry in self._handles.values():
-                    entry["secret"].clear()
-                    cleared += 1
-                self._handles.clear()
-                for req in self._requests.values():
-                    if req["state"] == "pending":
-                        req["state"] = "cancelled"
-                        req["updated_at"] = self._clock()
-                events.append(("vault_cleared", {"scope": "all", "cleared": cleared}))
-        self._dispatch_events(events)
-        return cleared
+                if (e := self._handles.pop(handle, None)) is None: return 0
+                slot = e["slot"]; e["secret"].clear(); ev.append(("vault_cleared", {"scope": "single", "slot": slot, "cleared": 1})); return 1
+            cleared = len(self._handles)
+            for e in self._handles.values(): e["secret"].clear()
+            self._handles.clear()
+            for req in self._requests.values():
+                if req["state"] == "pending": req.update(state="cancelled", updated_at=self._clock())
+            ev.append(("vault_cleared", {"scope": "all", "cleared": cleared})); return cleared
+        return self._run(_op)

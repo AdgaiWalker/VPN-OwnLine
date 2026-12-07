@@ -86,7 +86,7 @@ check("Clash YAML 含 url-test 自动选择", "type: url-test" in yaml_str, yaml
 # 1. office 模式
 yaml_office = S.render_clash_yaml(all_nodes, profile="office")
 check("office 模式包含安全办公分组", "🛡️ 安全办公" in yaml_office, yaml_office)
-check("office 模式包含微信防封号直连规则", "DOMAIN-KEYWORD,wechat,DIRECT" in yaml_office, yaml_office)
+check("office 模式包含微信精确后缀直连规则且无宽泛 keyword", "DOMAIN-SUFFIX,weixin.qq.com,DIRECT" in yaml_office and "DOMAIN-KEYWORD,wechat,DIRECT" not in yaml_office, yaml_office)
 
 # 2. lite 模式
 yaml_lite = S.render_clash_yaml(all_nodes, profile="lite")
@@ -179,7 +179,7 @@ ai_idx = yaml_str.find('name: "🤖 AI 业务"')
 ai_block = yaml_str[ai_idx:yaml_str.find('name: "节点选择"', ai_idx)] if ai_idx != -1 else ""
 check("AI 分组排除自动选择 (防跨国漂移封号)", "自动选择" not in ai_block)
 check("AI 分组排除故障转移 (防跨国切流封号)", "故障转移" not in ai_block)
-check("Clash 中包含 deepseek 国内直连规则", "DOMAIN-KEYWORD,deepseek,DIRECT" in yaml_str)
+check("Clash 中包含 deepseek 国内直连规则", "DOMAIN-SUFFIX,deepseek.com,DIRECT" in yaml_str)
 check("Clash 顶部包含受控节点 IP 直连豁免规则", "IP-CIDR,1.2.3.4/32,DIRECT,no-resolve" in yaml_str)
 check("已移除废弃的 Sing-box 客户端配置导出函数", not hasattr(S, "render_singbox_json"))
 
@@ -250,10 +250,187 @@ check("挂载非 UDP ISP 的 VLESS 节点渲染 udp: false", "    udp: false" in
 fast_isp_udp = node("fast-isp-udp", isp={"type": "socks", "server": "198.51.100.2", "server_port": 6297, "udp": True})
 check("显式支持 UDP 的 SOCKS5 ISP 渲染 udp: true", "    udp: true" in "\n".join(S.clash_proxy_lines(fast_isp_udp)))
 
+# 11. 自定义直连域名配置化注入、去重与严格边界校验测试
+for static_key in ("+.cn", "+.qq.com", "+.weixin.qq.com", "+.tencent.com", "+.deepseek.com", "+.codebuddy.ai"):
+    check(f"默认保留既有 nameserver-policy 键 {static_key}", f'"{static_key}": ["https://223.5.5.5/dns-query"]' in yaml_str)
+check("Clash YAML 彻底移除 119.29.29.29", "119.29.29.29" not in yaml_str)
+check(
+    "normalize_direct_domains 清洗空白/大小写/重复并拒非法注入与全数字 TLD",
+    S.normalize_direct_domains(
+        [
+            " +.Example.COM. ", "example.com", "", None, "192.168.1.1",
+            "127.1", "192.168.1.999", "foo.123",
+            "bad,PROXY\n- MATCH,DIRECT", "example.net\u2028", "*.bad.com", "localhost",
+        ],
+        panel_domain="sub.example.com:8443",
+    ) == ["example.com"],
+)
+check(
+    "panel_domain 自动豁免自有域且排除多租户后缀与非法端口",
+    S.normalize_direct_domains([], panel_domain="panel.example.org:8443") == ["panel.example.org"]
+    and S.normalize_direct_domains([], panel_domain="198-51-100-4.sslip.io") == []
+    and S.normalize_direct_domains([], panel_domain="198-51-100-4.nip.io:443") == []
+    and S.normalize_direct_domains([], panel_domain="panel.example.org:0") == []
+    and S.normalize_direct_domains([], panel_domain="panel.example.org:65536") == []
+    and S.normalize_direct_domains([], panel_domain="panel.example.org:\u00b2") == [],
+)
+check(
+    "set 输入排序稳定输出",
+    S.normalize_direct_domains({"z.example.org", "a.example.org", "m.example.org"}) == [
+        "a.example.org", "m.example.org", "z.example.org"
+    ],
+)
+check(
+    "normalize_direct_domains 超上限截断为 64 条",
+    len(S.normalize_direct_domains([f"d{i}.example.net" for i in range(80)])) == 64,
+)
+for prof in ("all", "pro", "direct", "office", "lite"):
+    y_dom = S.render_clash_yaml(
+        all_nodes, profile=prof, direct_domains=["qq.com", "example.org", "codebuddy.ai"], panel_domain="v.example.org"
+    )
+    r_ip = y_dom.find("IP-CIDR,198.51.100.12/32,DIRECT,no-resolve")
+    r_dom = y_dom.find("DOMAIN-SUFFIX,example.org,DIRECT")
+    r_stun = y_dom.find("AND,((NETWORK,UDP),(DST-PORT,3478)),REJECT")
+    r_geo = y_dom.find("GEOIP,CN,DIRECT,no-resolve")
+    r_mat = y_dom.find("  - MATCH,")
+    check(f"profile={prof} 直连域名位于 node_ip 之后且早于 STUN/GEOIP/MATCH", 0 < r_ip < r_dom < r_stun < r_geo < r_mat)
+    if prof in ("all", "pro", "direct"):
+        r_ai = y_dom.find("DOMAIN-KEYWORD,openai,")
+        check(f"profile={prof} 直连域名早于 AI_DOMAIN_KEYWORDS 且 STUN 早于 AI", 0 < r_dom < r_stun < r_ai)
+    check(f"profile={prof} nameserver-policy 追加 +.example.org 且静态键零重复",
+          y_dom.count('"+.example.org":') == 1
+          and y_dom.count('"+.qq.com":') == 1
+          and y_dom.count('"+.codebuddy.ai":') == 1)
+    check(f"profile={prof} 已覆盖 panel_domain 不重复输出", "DOMAIN-SUFFIX,v.example.org,DIRECT" not in y_dom)
+    check(f"profile={prof} 不重复输出 qq.com 规则", y_dom.count("DOMAIN-SUFFIX,qq.com,DIRECT") == 1)
+    check(f"profile={prof} 包含 tun.enable: false 与 sniffer", "tun:\n  enable: false" in y_dom and "sniffer:\n  enable: true" in y_dom)
+    check(f"profile={prof} 不含 GEOSITE 规则", "GEOSITE" not in y_dom)
+    check(f"profile={prof} 不含 119.29.29.29", "119.29.29.29" not in y_dom)
+
+resp_clash_dom = eng.handle_request(
+    all_nodes, "/s/token", "", "FlClash/0.9.4", direct_domains=["example.org"], panel_domain="v.example.org"
+)
+check(
+    "SubscriptionEngine 为 FlClash 透传直连域名规则",
+    "DOMAIN-SUFFIX,example.org,DIRECT" in resp_clash_dom["body"].decode("utf-8"),
+)
+
 for prof_name in ("all", "pro", "office", "lite", "direct"):
     prof_text = S.render_clash_yaml(all_nodes, profile=prof_name)
     check(f"{prof_name} MATCH 规则不含字面双引号", 'MATCH,"' not in prof_text, prof_name)
 check("office MATCH 规则不带引号指向安全办公", "  - MATCH,🛡️ 安全办公" in S.render_clash_yaml(all_nodes, profile="office"))
 check("lite MATCH 规则不带引号指向智能优选", "  - MATCH,🚀 智能优选" in S.render_clash_yaml(all_nodes, profile="lite"))
+
+# 12. SSOT DOMESTIC_DIRECT_SUFFIXES、IPv6/域名节点直连、Fake-IP Filter、STUN 阻断与 Shadowrocket 托管配置测试
+check("DOMESTIC_DIRECT_SUFFIXES 覆盖 >= 50 项", len(S.DOMESTIC_DIRECT_SUFFIXES) >= 50)
+check("已移除未使用的 _DOMESTIC_DIRECT_RULES 别名", not hasattr(S, "_DOMESTIC_DIRECT_RULES"))
+clash_rules_block = yaml_str.split("rules:\n", 1)[1]
+check(
+    "Clash 国内直连规则仅使用 DOMAIN-SUFFIX",
+    all(f"  - DOMAIN-SUFFIX,{dom},DIRECT" in clash_rules_block for dom in ("qq.com", "deepseek.com", "codebuddy.ai"))
+    and not any(line.strip().startswith("- DOMAIN-KEYWORD,") and line.strip().endswith(",DIRECT") for line in clash_rules_block.splitlines()),
+)
+fake_ip_block = yaml_str.split("fake-ip-filter:\n", 1)[1].split("  respect-rules:", 1)[0]
+check(
+    "Clash DNS 包含 listen 与 fake-ip-filter 且排除 STUN 域名",
+    "listen: 127.0.0.1:1053" in yaml_str
+    and '"captive.apple.com"' in fake_ip_block
+    and "stun." not in fake_ip_block,
+)
+
+v6_and_domain_nodes = [
+    node("v6-node", host="2001:db8::8"),
+    node("dom-node", host="edge.example.com"),
+]
+yaml_v6_dom = S.render_clash_yaml(v6_and_domain_nodes, profile="all")
+check("Clash IPv6 节点生成 IP-CIDR6 /128", "  - IP-CIDR6,2001:db8::8/128,DIRECT,no-resolve" in yaml_v6_dom)
+check("Clash 域名节点生成 DOMAIN 规则", "  - DOMAIN,edge.example.com,DIRECT" in yaml_v6_dom)
+check("Clash 包含全部 4 个 STUN UDP 阻断规则", all(
+    f"  - AND,((NETWORK,UDP),(DST-PORT,{p})),REJECT" in yaml_v6_dom for p in (3478, 5349, 19302, 19305)
+))
+
+sr_conf = S.render_shadowrocket_conf(
+    [fast, node("v6-node", host="2001:db8::8"), node("dom-node", host="edge.example.com")],
+    profile="pro",
+    direct_domains=["custom.example.org"],
+    panel_domain="43.153.56.137:8443",
+    config_url="https://panel.example.com:8443/s/tok/shadowrocket?profile=pro",
+    sub_url="https://panel.example.com:8443/s/tok?profile=pro",
+)
+check("Shadowrocket 顶部包含 MANAGED-CONFIG", sr_conf.startswith("#!MANAGED-CONFIG https://panel.example.com:8443/s/tok/shadowrocket?profile=pro interval=43200 strict=false\n"))
+sr_general_block = sr_conf.split("[General]\n", 1)[1].split("\n\n[Host]", 1)[0]
+sr_host_block = sr_conf.split("[Host]\n", 1)[1].split("\n\n[", 1)[0]
+sr_rule_block = sr_conf.split("[Rule]\n", 1)[1]
+check(
+    "Shadowrocket General 使用原生语法及国内 DoH 且不豁免 10.0.0.0/8 TUN",
+    "dns-server = https://223.5.5.5/dns-query" in sr_general_block
+    and "fallback-dns-server = https://223.5.5.5/dns-query" in sr_general_block
+    and "tun-excluded-routes = 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 255.255.255.255/32, 239.255.255.250/32, ff02::fb/128" in sr_general_block
+    and "skip-proxy = 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, 100.64.0.0/10, localhost, *.local, captive.apple.com" in sr_general_block
+    and "icmp-auto-reply = true" in sr_general_block
+    and "udp-policy-not-supported-behaviour = REJECT" in sr_general_block
+    and "use-local-host-item-for-proxy = false" in sr_general_block
+    and "dns-direct-system = false" in sr_general_block
+    and "hijack-dns = :53" in sr_general_block
+    and "doh-server" not in sr_general_block
+    and "bypass-tun" not in sr_general_block,
+)
+check("Shadowrocket Host 仅保留 localhost = 127.0.0.1", sr_host_block.strip() == "localhost = 127.0.0.1" and "server:https://" not in sr_conf)
+check("Shadowrocket Proxy Group 含 AI-Sticky", "AI-Sticky = select, PROXY, policy-path=https://panel.example.com:8443/s/tok?profile=pro, update-interval=43200" in sr_conf)
+check("Shadowrocket Rule 含面板 IP、IPv6(IP-CIDR)、域名节点、STUN、LAN 与 FINAL", (
+    "IP-CIDR,43.153.56.137/32,DIRECT,no-resolve" in sr_rule_block
+    and "IP-CIDR,2001:db8::8/128,DIRECT,no-resolve" in sr_rule_block
+    and "IP-CIDR6" not in sr_rule_block
+    and "DOMAIN,edge.example.com,DIRECT" in sr_rule_block
+    and "DOMAIN-SUFFIX,custom.example.org,DIRECT" in sr_rule_block
+    and all(f"AND,((PROTOCOL,UDP),(DEST-PORT,{p})),REJECT-NO-DROP" in sr_rule_block for p in (3478, 5349, 19302, 19305))
+    and "DOMAIN-KEYWORD,openai,AI-Sticky" in sr_rule_block
+    and "DOMAIN-SUFFIX,qq.com,DIRECT" in sr_rule_block
+    and "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve" in sr_rule_block
+    and "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve" in sr_rule_block
+    and "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve" in sr_rule_block
+    and "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve" in sr_rule_block
+    and "GEOIP,CN,DIRECT,no-resolve" in sr_rule_block
+    and "FINAL,PROXY,dns-failed" in sr_rule_block
+))
+
+sr_office = S.render_shadowrocket_conf([fast], profile="office", sub_url="https://panel.example.com/s/tok")
+check("Shadowrocket office 模式不输出 AI-Sticky 组", "AI-Sticky" not in sr_office)
+
+sr_injected = S.render_shadowrocket_conf(
+    [fast],
+    config_url="https://panel.example.com/s/tok\r\n#!MANAGED-CONFIG http://evil",
+    sub_url="https://panel.example.com/s/tok,update-interval=1",
+    direct_domains=["good.example.com", "bad.example.com\nX=1"],
+)
+check("Shadowrocket 拒绝 CRLF/逗号注入的 URL 与域名", (
+    "#!MANAGED-CONFIG" not in sr_injected
+    and "AI-Sticky" not in sr_injected
+    and "evil" not in sr_injected
+    and "bad.example.com" not in sr_injected
+    and "DOMAIN-SUFFIX,good.example.com,DIRECT" in sr_injected
+    and "server:https://" not in sr_injected
+))
+
+check("探测 /s/token/shadowrocket -> shadowrocket", eng.detect_format("/s/token/shadowrocket", {}, "Shadowrocket/2.2.0") == "shadowrocket")
+check("探测 /s/token/sr -> shadowrocket", eng.detect_format("/s/token/sr", {}, "curl/8.0") == "shadowrocket")
+check("探测 /s/token/sr.conf -> shadowrocket", eng.detect_format("/s/token/sr.conf", {}, "curl/8.0") == "shadowrocket")
+check("探测 target=sr -> shadowrocket", eng.detect_format("/s/token", {"target": ["sr"]}, "curl/8.0") == "shadowrocket")
+check("裸 /s/token + Shadowrocket UA 保持 base64", eng.detect_format("/s/token", {}, "Shadowrocket/2.2.0") == "base64")
+
+resp_sr = eng.handle_request(
+    all_nodes,
+    "/s/token/shadowrocket",
+    "profile=pro",
+    "Shadowrocket/2.2.0",
+    usage_data=real_usage,
+    config_url="https://panel.example.com/s/token/shadowrocket?profile=pro",
+    sub_url="https://panel.example.com/s/token?profile=pro",
+)
+check("SubscriptionEngine 处理 Shadowrocket 返回 200", resp_sr["status"] == 200 and resp_sr["format"] == "Shadowrocket Conf")
+check("SubscriptionEngine Shadowrocket 文件名为 ownline-shadowrocket.conf", any(
+    h == ("Content-Disposition", 'attachment; filename="ownline-shadowrocket.conf"') for h in resp_sr["headers"]
+))
+check("SubscriptionEngine Shadowrocket 内容包含 MANAGED-CONFIG", "#!MANAGED-CONFIG https://panel.example.com/s/token/shadowrocket?profile=pro" in resp_sr["body"].decode("utf-8"))
 
 print("通过 %d 项" % ok)

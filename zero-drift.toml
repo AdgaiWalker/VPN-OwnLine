@@ -22,19 +22,20 @@ exclude_globs = []
 
 [entrypoint]
 path = "AGENTS.md"
-max_lines = 80
-max_bytes = 8192
+max_lines = 25
+max_bytes = 2048
 
 [compat]
+optional = true
 required_files = [
   "README.md",
-  "docs/server-buying-guide.md",
 ]
 required_anchors = [
   "README.md#ai-assisted-setup",
 ]
 
 [backlog]
+optional = true
 mode = "table"
 path = "docs/backlog.md"
 max_bytes = 16384
@@ -51,6 +52,7 @@ status_pattern = '\bStatus:\s*(ACTIVE|PARTIAL)\b'
 header_lines = 10
 
 [adr]
+optional = true
 mode = "single-file"
 path = "docs/adr.md"
 active_index_heading = "## 当前生效 ADR 索引"

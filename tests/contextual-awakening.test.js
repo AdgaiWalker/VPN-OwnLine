@@ -48,7 +48,7 @@ test('deriveNodeState: accurately computes health, hy2 capability, and evening c
   assert.equal(m3.isDomestic, true);
 });
 
-test('updateContextualAwakening: surfaces Cupertino capsule on congestion and hides when awakened', () => {
+test('updateContextualAwakening: silently auto-heals HY2 on congestion and surfaces paid ISP / relay capsules', () => {
   let innerHTML = '';
   let display = 'none';
   const container = {
@@ -59,6 +59,7 @@ test('updateContextualAwakening: surfaces Cupertino capsule on congestion and hi
       get display() { return display; }
     }
   };
+  const hy2Calls = [];
 
   const c = vm.createContext({
     document: {
@@ -67,7 +68,7 @@ test('updateContextualAwakening: surfaces Cupertino capsule on congestion and hi
     esc: (s) => String(s == null ? '' : s),
     isZh: () => true,
     window: {},
-    toggleHy2: () => {}
+    toggleHy2: (name, host, enable, opts) => { hy2Calls.push({ name, host, enable, opts }); }
   });
 
   vm.runInContext(source('updateContextualAwakening'), c);
@@ -76,31 +77,31 @@ test('updateContextualAwakening: surfaces Cupertino capsule on congestion and hi
     { name: '美西 · 硅谷', host: '43.153.56.137', port: 443, role: 'exit', country: 'US', type: 'vless' }
   ];
 
-  // 1. High latency probe triggers awakening capsule
+  // 1. High latency probe silently auto-heals HY2 without bothering the user with a HY2 toggle button,
+  //    and surfaces the paid domestic relay option if no domestic relay exists
   const highLatencyStatus = {
     '美西 · 硅谷': { ok: true, cn_ok: true, cn_ms: 260 }
   };
   c.updateContextualAwakening(nodes, highLatencyStatus);
 
-  assert.equal(display, 'block', 'container must be visible on congestion');
-  assert.match(innerHTML, /awakening-capsule/, 'Cupertino capsule must be rendered');
-  assert.match(innerHTML, /美西 · 硅谷/, 'target node name must be present');
-  assert.match(innerHTML, /260ms/, 'latency must be present');
-  assert.match(innerHTML, /window\.ownlineAwakenHy2/, 'awaken action button must be wired');
-  assert.match(innerHTML, /window\.ownlineDismissAwakening/, 'dismiss button must be wired');
+  assert.equal(hy2Calls.length, 1, 'congestion must silently trigger HY2 auto-heal once');
+  assert.deepEqual(JSON.parse(JSON.stringify(hy2Calls[0])), { name: '美西 · 硅谷', host: '43.153.56.137', enable: true, opts: { silent: true } });
+  assert.doesNotMatch(innerHTML, /ownlineAwakenHy2/, 'manual HY2 awakening option must not be shown');
+  assert.equal(display, 'block', 'paid domestic relay suggestion surfaces when congested without relay');
+  assert.match(innerHTML, /switchScene\('setup'\)/, 'add relay action button must be wired');
 
-  // 2. Once HY2 is activated cleanly with low latency, capsule disappears
+  // 2. Once HY2 is active and latency is healthy, capsule disappears
   nodes[0].hy2_enabled = true;
   c.updateContextualAwakening(nodes, { '美西 · 硅谷': { ok: true, cn_ok: true, cn_ms: 120 } });
   assert.equal(display, 'none', 'container must be hidden when HY2 is active and healthy');
 
-  // 3. Datacenter hosting IP risk without residential ISP triggers mount_isp awakening
+  // 3. Datacenter hosting IP risk without residential ISP triggers mount_isp awakening (paid asset)
   nodes[0].iphealth = { hosting: true, proxy: false };
   c.updateContextualAwakening(nodes, { '美西 · 硅谷': { ok: true, cn_ok: true, cn_ms: 120 } });
   assert.equal(display, 'block', 'container must surface ISP risk awakening');
   assert.match(innerHTML, /window\.ownlineMountIsp\(0\)/, 'mount ISP action button must be wired');
 
-  // 4. Mounted ISP + active HY2 + peak latency with no relay triggers relay awakening
+  // 4. Mounted ISP + active HY2 + peak latency with no relay triggers relay awakening (paid asset)
   nodes[0].isp = { type: 'socks', server: '198.51.100.1', server_port: 1080 };
   c.updateContextualAwakening(nodes, { '美西 · 硅谷': { ok: true, cn_ok: true, cn_ms: 260 } });
   assert.equal(display, 'block', 'container must surface relay awakening when HY2 is active yet congested');

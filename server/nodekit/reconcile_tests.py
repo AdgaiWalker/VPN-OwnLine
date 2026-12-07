@@ -75,6 +75,11 @@ def test_build_desired_config_and_diff_redaction():
     desired = reconcile.build_desired_config(exit_node, live_params, hy2_node=hy2_node)
     check("ISP+HY2 期望配置含双入站与 DoH", [i["type"] for i in desired["inbounds"]] == ["vless", "hysteria2"] and "dns" in desired)
     check("ISP 期望配置拒绝非支持 UDP", desired["route"]["final"] == "isp-out" and {"network": "udp", "action": "reject"} in desired["route"]["rules"])
+    desired_rules = desired["route"]["rules"]
+    check(
+        "ISP 期望配置在 isp-dns resolve 前拒绝非 DNS UDP",
+        desired_rules.index({"network": "udp", "action": "reject"}) < desired_rules.index({"action": "resolve", "server": "isp-dns", "strategy": "ipv4_only"}),
+    )
 
     direct_cfg = templates.exit_config(443, live_params["uuid"], "www.apple.com", "DIFFERENT_SECRET_KEY", "abcd1234")
     reordered = json.loads(json.dumps(desired))
@@ -165,8 +170,56 @@ def test_sandbox_drift_reconcile_and_rollback():
             check(f"{bad_node['name']} 非受控节点零远端执行", res["status"] == "unmanaged" and len(ssh_calls) == before_calls)
 
 
+def test_roundtrip_extract_to_build_desired_zero_diff():
+    base = dict(port=443, uuid="11111111-1111-4111-8111-111111111111",
+                sni="www.apple.com", private_key="ORIG_PRIV_KEY", sid="abcd1234")
+    hy2_cfg = dict(port=443, password="pw", obfs_password="obfs", sni="www.bing.com")
+    warp_wg = dict(type="wireguard", private_key="WARP_PRIV", local_address=["172.16.0.2/32"])
+    warp_socks = dict(type="socks", server="127.0.0.1", server_port=40000)
+
+    cases = [
+        ("plain_exit", templates.exit_config(**base), {"role": "exit"}),
+        ("hy2_exit", templates.exit_config(hy2=hy2_cfg, **base), {"role": "exit", "hy2_enabled": True}),
+        ("warp_wg", templates.exit_config(warp=warp_wg, **base), {"role": "exit", "warp_enabled": True}),
+        ("warp_socks", templates.exit_config(warp=warp_socks, **base), {"role": "exit", "warp_enabled": True}),
+        (
+            "isp_tcp",
+            templates.exit_config(isp=dict(type="socks", server="198.51.100.1", server_port=1080, username="u", password="p"), **base),
+            {"role": "exit", "isp": dict(type="socks", server="198.51.100.1", server_port=1080, username="u", password="p")},
+        ),
+        (
+            "isp_udp",
+            templates.exit_config(isp=dict(type="socks", server="198.51.100.1", server_port=1080, udp=True), **base),
+            {"role": "exit", "isp": dict(type="socks", server="198.51.100.1", server_port=1080, udp=True)},
+        ),
+        (
+            "isp_http",
+            templates.exit_config(isp=dict(type="http", server="198.51.100.1", server_port=8080, udp=True), **base),
+            {"role": "exit", "isp": dict(type="http", server="198.51.100.1", server_port=8080)},
+        ),
+    ]
+    for label, live_cfg, node_override in cases:
+        live_params = remote_config.extract_live_params(live_cfg)
+        if label == "warp_socks":
+            check("reconcile 场景下 WARP SOCKS 不被误判为 ISP", live_params["isp"] is None, live_params)
+        node = {
+            "name": label,
+            "host": "198.51.100.10",
+            "port": base["port"],
+            "uuid": base["uuid"],
+            "sni": base["sni"],
+            "sid": base["sid"],
+            **node_override,
+        }
+        desired = reconcile.build_desired_config(node, live_params)
+        diffs = reconcile.diff_configs(live_cfg, desired)
+        check(f"{label} extract_live_params -> build_desired_config 零漂移", diffs == [], diffs)
+
+
 if __name__ == "__main__":
+    remote_config._DEFAULT_SLEEP = lambda _s: None
     test_node_capability_modes()
     test_build_desired_config_and_diff_redaction()
     test_sandbox_drift_reconcile_and_rollback()
+    test_roundtrip_extract_to_build_desired_zero_diff()
     print(f"通过 {ok} 项")

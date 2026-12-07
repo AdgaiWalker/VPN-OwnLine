@@ -1,1516 +1,534 @@
 #!/usr/bin/env python3
-"""zero-drift: config-driven documentation and AI context hygiene harness.
-
-Zero third-party dependencies (Python 3.10+ stdlib only).
-"""
-
+"""zero-drift: config-driven documentation and AI context hygiene harness (stdlib only)."""
 from __future__ import annotations
 
-import argparse
-import datetime as _dt
-import json
-import os
-import re
-import sqlite3
-import subprocess
-import sys
+import argparse, datetime as _dt, json, os, re, sqlite3, subprocess, sys
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
 try:
     import tomllib  # Python 3.11+
-except ModuleNotFoundError:  # Python 3.10 fallback
+except ModuleNotFoundError:
     tomllib = None  # type: ignore[assignment]
 
-TOOL_VERSION = "0.1.0"
-SCHEMA_VERSION = 1
-
-DEFAULT_SKIP_DIRS = {
-    ".git",
-    ".hg",
-    ".svn",
-    "node_modules",
-    ".venv",
-    "venv",
-    "__pycache__",
-    ".pytest_cache",
-    ".mypy_cache",
-    ".next",
-    ".nuxt",
-    "dist",
-    "build",
-    "out",
-    ".ops-private",
-    ".backups-private",
-}
-
-ARCHIVE_SEGMENTS = {"archive", "archives", "historical", "deprecated", "归档"}
-VENDOR_SEGMENTS = {".agents", ".claude", ".cursor", ".codex", "vendor", "third_party", "skills"}
-CONTENT_SEGMENTS = {"content", "contents", "public", "static", "output", "outputs", "posts", "blog", "articles"}
-
+TOOL_VERSION, SCHEMA_VERSION = "0.1.0", 1
+DEFAULT_SKIP_DIRS = frozenset({".git", ".hg", ".svn", "node_modules", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".next", ".nuxt", "dist", "build", "out", ".ops-private", ".backups-private"})
+ARCHIVE_SEGMENTS = frozenset({"archive", "archives", "historical", "deprecated", "归档"})
+VENDOR_SEGMENTS = frozenset({".agents", ".claude", ".cursor", ".codex", "vendor", "third_party", "skills"})
+CONTENT_SEGMENTS = frozenset({"content", "contents", "public", "static", "output", "outputs", "posts", "blog", "articles"})
 FENCED_BLOCK_RE = re.compile(r"(```.*?```|~~~.*?~~~)", re.DOTALL)
 MD_LINK_RE = re.compile(r"\[([^\]]*)\]\(([^)]+)\)")
 BARE_KEY_RE = re.compile(r"[A-Za-z0-9_-]+")
 INT_RE = re.compile(r"^[+-]?(?:0|[1-9](?:_?[0-9])*)$")
 EXTERNAL_SCHEMES = ("http://", "https://", "mailto:", "file://", "data:", "tel:", "javascript:")
+_ESC = {'"': '"', "\\": "\\", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
 
 
-# ---------------------------------------------------------------------------
-# Pure-Python TOML subset parser (Python 3.10+ compatibility)
-# ---------------------------------------------------------------------------
-
-def _skip_ws_and_comments(text: str, pos: int, *, allow_newlines: bool) -> int:
-    n = len(text)
+def _skip_ws(t: str, pos: int, *, nl: bool) -> int:
+    n = len(t)
     while pos < n:
-        ch = text[pos]
-        if ch in (" ", "\t", "\r"):
-            pos += 1
-        elif allow_newlines and ch == "\n":
-            pos += 1
+        ch = t[pos]
+        if ch in (" ", "\t", "\r") or (nl and ch == "\n"): pos += 1
         elif ch == "#":
-            while pos < n and text[pos] != "\n":
-                pos += 1
-            if not allow_newlines:
-                break
-        else:
-            break
+            while pos < n and t[pos] != "\n": pos += 1
+            if not nl: break
+        else: break
     return pos
 
 
-def _parse_basic_string(text: str, pos: int) -> tuple[str, int]:
-    """Parse double-quoted TOML string starting at index of opening quote."""
-    assert text[pos] == '"'
-    pos += 1
-    n = len(text)
-    out: list[str] = []
-    escapes = {
-        '"': '"',
-        "\\": "\\",
-        "b": "\b",
-        "f": "\f",
-        "n": "\n",
-        "r": "\r",
-        "t": "\t",
-    }
+def _parse_basic(t: str, pos: int) -> tuple[str, int]:
+    pos += 1; n, out = len(t), []
     while pos < n:
-        ch = text[pos]
-        if ch == '"':
-            return "".join(out), pos + 1
-        if ch in ("\n", "\r"):
-            raise ValueError("Unterminated basic string before newline")
+        ch = t[pos]
+        if ch == '"': return "".join(out), pos + 1
+        if ch in ("\n", "\r"): raise ValueError("Unterminated basic string")
         if ch == "\\":
             pos += 1
-            if pos >= n:
-                raise ValueError("Unterminated escape in basic string")
-            esc = text[pos]
-            if esc in escapes:
-                out.append(escapes[esc])
-                pos += 1
-            elif esc == "u":
-                hex_part = text[pos + 1 : pos + 5]
-                if len(hex_part) != 4:
-                    raise ValueError("Invalid \\uXXXX escape")
-                out.append(chr(int(hex_part, 16)))
-                pos += 5
-            elif esc == "U":
-                hex_part = text[pos + 1 : pos + 9]
-                if len(hex_part) != 8:
-                    raise ValueError("Invalid \\UXXXXXXXX escape")
-                out.append(chr(int(hex_part, 16)))
-                pos += 9
-            else:
-                raise ValueError(f"Unsupported escape \\{esc} in TOML basic string")
-        else:
-            out.append(ch)
-            pos += 1
+            if pos >= n: raise ValueError("Unterminated escape")
+            e = t[pos]
+            if e in _ESC: out.append(_ESC[e]); pos += 1
+            elif e in ("u", "U"):
+                w = 4 if e == "u" else 8; hx = t[pos + 1 : pos + 1 + w]
+                if len(hx) != w: raise ValueError(f"Invalid \\{e} escape")
+                out.append(chr(int(hx, 16))); pos += 1 + w
+            else: raise ValueError(f"Unsupported escape \\{e}")
+        else: out.append(ch); pos += 1
     raise ValueError("Unterminated basic string at EOF")
 
 
-def _parse_literal_string(text: str, pos: int) -> tuple[str, int]:
-    """Parse single-quoted TOML literal string starting at opening quote."""
-    assert text[pos] == "'"
-    pos += 1
-    n = len(text)
-    start = pos
-    while pos < n:
-        ch = text[pos]
-        if ch == "'":
-            return text[start:pos], pos + 1
-        if ch in ("\n", "\r"):
-            raise ValueError("Unterminated literal string before newline")
+def _parse_lit(t: str, pos: int) -> tuple[str, int]:
+    pos += 1; s = pos
+    while pos < len(t):
+        if t[pos] == "'": return t[s:pos], pos + 1
+        if t[pos] in ("\n", "\r"): raise ValueError("Unterminated literal string")
         pos += 1
     raise ValueError("Unterminated literal string at EOF")
 
 
-def _parse_key_segment(text: str, pos: int) -> tuple[str, int]:
-    n = len(text)
-    pos = _skip_ws_and_comments(text, pos, allow_newlines=False)
-    if pos >= n:
-        raise ValueError("Expected TOML key")
-    if text[pos] == '"':
-        return _parse_basic_string(text, pos)
-    if text[pos] == "'":
-        return _parse_literal_string(text, pos)
-    m = BARE_KEY_RE.match(text, pos)
-    if not m:
-        raise ValueError(f"Invalid TOML bare key at offset {pos}")
-    return m.group(0), m.end()
-
-
-def _parse_dotted_key(text: str, pos: int) -> tuple[list[str], int]:
+def _parse_dkey(t: str, pos: int) -> tuple[list[str], int]:
     parts: list[str] = []
     while True:
-        seg, pos = _parse_key_segment(text, pos)
-        parts.append(seg)
-        pos = _skip_ws_and_comments(text, pos, allow_newlines=False)
-        if pos < len(text) and text[pos] == ".":
-            pos += 1
-            continue
+        pos = _skip_ws(t, pos, nl=False)
+        if pos >= len(t): raise ValueError("Expected TOML key")
+        if t[pos] == '"': seg, pos = _parse_basic(t, pos)
+        elif t[pos] == "'": seg, pos = _parse_lit(t, pos)
+        elif m := BARE_KEY_RE.match(t, pos): seg, pos = m.group(0), m.end()
+        else: raise ValueError(f"Invalid TOML key at {pos}")
+        parts.append(seg); pos = _skip_ws(t, pos, nl=False)
+        if pos < len(t) and t[pos] == ".": pos += 1; continue
         return parts, pos
 
 
-def _parse_toml_value(text: str, pos: int) -> tuple[Any, int]:
-    n = len(text)
-    if pos >= n:
-        raise ValueError("Expected TOML value")
-    ch = text[pos]
-    if ch == '"':
-        return _parse_basic_string(text, pos)
-    if ch == "'":
-        return _parse_literal_string(text, pos)
+def _parse_val(t: str, pos: int) -> tuple[Any, int]:
+    n = len(t)
+    if pos >= n: raise ValueError("Expected TOML value")
+    ch = t[pos]
+    if ch == '"': return _parse_basic(t, pos)
+    if ch == "'": return _parse_lit(t, pos)
     if ch == "[":
-        pos += 1
-        items: list[Any] = []
+        pos += 1; items: list[Any] = []
         while True:
-            pos = _skip_ws_and_comments(text, pos, allow_newlines=True)
-            if pos >= n:
-                raise ValueError("Unterminated TOML array")
-            if text[pos] == "]":
-                return items, pos + 1
-            item, pos = _parse_toml_value(text, pos)
-            items.append(item)
-            pos = _skip_ws_and_comments(text, pos, allow_newlines=True)
-            if pos >= n:
-                raise ValueError("Unterminated TOML array after element")
-            if text[pos] == ",":
-                pos += 1
-                continue
-            if text[pos] == "]":
-                return items, pos + 1
-            raise ValueError(f"Expected ',' or ']' in TOML array at offset {pos}")
-
-    start = pos
-    while pos < n and text[pos] not in (" ", "\t", "\r", "\n", "#", ",", "]"):
-        pos += 1
-    token = text[start:pos]
-    if token == "true":
-        return True, pos
-    if token == "false":
-        return False, pos
-    if INT_RE.match(token):
-        return int(token.replace("_", "")), pos
-    raise ValueError(f"Unsupported TOML value {token!r} at offset {start}")
+            pos = _skip_ws(t, pos, nl=True)
+            if pos >= n: raise ValueError("Unterminated array")
+            if t[pos] == "]": return items, pos + 1
+            v, pos = _parse_val(t, pos); items.append(v); pos = _skip_ws(t, pos, nl=True)
+            if pos < n and t[pos] == ",": pos += 1; continue
+            if pos < n and t[pos] == "]": return items, pos + 1
+            raise ValueError(f"Expected ',' or ']' at {pos}")
+    s = pos
+    while pos < n and t[pos] not in (" ", "\t", "\r", "\n", "#", ",", "]"): pos += 1
+    tok = t[s:pos]
+    if tok == "true": return True, pos
+    if tok == "false": return False, pos
+    if INT_RE.match(tok): return int(tok.replace("_", "")), pos
+    raise ValueError(f"Unsupported TOML value {tok!r}")
 
 
 def parse_toml_fallback(text: str) -> dict[str, Any]:
-    """Parse a clean TOML subset (tables, strings, ints, bools, arrays, comments)."""
-    root: dict[str, Any] = {}
-    current: dict[str, Any] = root
-    n = len(text)
-    pos = 0
-
-    while True:
-        pos = _skip_ws_and_comments(text, pos, allow_newlines=True)
-        if pos >= n:
-            break
+    root: dict[str, Any] = {}; cur = root; n, pos = len(text), 0
+    while (pos := _skip_ws(text, pos, nl=True)) < n:
         if text[pos] == "[":
-            pos += 1
-            path_parts, pos = _parse_dotted_key(text, pos)
-            pos = _skip_ws_and_comments(text, pos, allow_newlines=False)
-            if pos >= n or text[pos] != "]":
-                raise ValueError(f"Expected ']' closing table header at offset {pos}")
-            pos += 1
-            pos = _skip_ws_and_comments(text, pos, allow_newlines=False)
-            if pos < n and text[pos] != "\n":
-                raise ValueError(f"Unexpected trailing characters after table header at offset {pos}")
-            target = root
-            for part in path_parts:
-                nxt = target.get(part)
-                if nxt is None:
-                    nxt = {}
-                    target[part] = nxt
-                elif not isinstance(nxt, dict):
-                    raise ValueError(f"Table path conflict at {part!r}")
-                target = nxt
-            current = target
-            continue
-
-        key_parts, pos = _parse_dotted_key(text, pos)
-        pos = _skip_ws_and_comments(text, pos, allow_newlines=False)
-        if pos >= n or text[pos] != "=":
-            raise ValueError(f"Expected '=' after key at offset {pos}")
-        pos += 1
-        pos = _skip_ws_and_comments(text, pos, allow_newlines=False)
-        val, pos = _parse_toml_value(text, pos)
-        pos = _skip_ws_and_comments(text, pos, allow_newlines=False)
-        if pos < n and text[pos] != "\n":
-            raise ValueError(f"Unexpected trailing characters after value at offset {pos}")
-
-        target = current
-        for part in key_parts[:-1]:
-            nxt = target.setdefault(part, {})
-            if not isinstance(nxt, dict):
-                raise ValueError(f"Key path conflict at {part!r}")
-            target = nxt
-        leaf = key_parts[-1]
-        if leaf in target:
-            raise ValueError(f"Duplicate TOML key {leaf!r}")
-        target[leaf] = val
-
+            parts, pos = _parse_dkey(text, pos + 1); pos = _skip_ws(text, pos, nl=False)
+            if pos >= n or text[pos] != "]": raise ValueError(f"Expected ']' at {pos}")
+            pos = _skip_ws(text, pos + 1, nl=False)
+            if pos < n and text[pos] != "\n": raise ValueError(f"Trailing chars at {pos}")
+            tgt = root
+            for p in parts:
+                nxt = tgt.setdefault(p, {})
+                if not isinstance(nxt, dict): raise ValueError(f"Table conflict at {p!r}")
+                tgt = nxt
+            cur = tgt; continue
+        kp, pos = _parse_dkey(text, pos); pos = _skip_ws(text, pos, nl=False)
+        if pos >= n or text[pos] != "=": raise ValueError(f"Expected '=' at {pos}")
+        val, pos = _parse_val(text, _skip_ws(text, pos + 1, nl=False)); pos = _skip_ws(text, pos, nl=False)
+        if pos < n and text[pos] != "\n": raise ValueError(f"Trailing chars at {pos}")
+        tgt = cur
+        for p in kp[:-1]:
+            nxt = tgt.setdefault(p, {})
+            if not isinstance(nxt, dict): raise ValueError(f"Key conflict at {p!r}")
+            tgt = nxt
+        if kp[-1] in tgt: raise ValueError(f"Duplicate key {kp[-1]!r}")
+        tgt[kp[-1]] = val
     return root
 
 
 def load_toml(path: Path) -> dict[str, Any]:
     raw = path.read_text(encoding="utf-8")
-    if tomllib is not None:
-        return tomllib.loads(raw)
-    return parse_toml_fallback(raw)
+    return tomllib.loads(raw) if tomllib is not None else parse_toml_fallback(raw)
 
 
-def _version_tuple(raw: str) -> tuple[int, ...]:
-    parts: list[int] = []
-    for piece in raw.strip().split("."):
-        m = re.match(r"^(\d+)", piece)
-        parts.append(int(m.group(1)) if m else 0)
-    return tuple(parts)
+_ver = lambda raw: tuple(int(m.group(1)) if (m := re.match(r"^(\d+)", p)) else 0 for p in raw.strip().split("."))
 
 
-# ---------------------------------------------------------------------------
-# Shared Helpers (Git, Globs, Markdown Links, Fingerprints)
-# ---------------------------------------------------------------------------
-
-def _git_output(root: Path, args: list[str]) -> str | None:
+def _git(root: Path, args: list[str]) -> str | None:
     try:
-        proc = subprocess.run(
-            ["git", "-c", "core.quotepath=false", *args],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if proc.returncode != 0:
-        return None
-    return proc.stdout
+        p = subprocess.run(["git", "-c", "core.quotepath=false", *args], cwd=root, capture_output=True, text=True, timeout=15, check=False)
+        return p.stdout if p.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError): return None
 
 
 def _repo_sha(root: Path) -> str | None:
-    out = _git_output(root, ["rev-parse", "--short", "HEAD"])
-    return out.strip() if out and out.strip() else None
+    return out.strip() if (out := _git(root, ["rev-parse", "--short", "HEAD"])) and out.strip() else None
 
 
-def _glob_to_regex(pattern: str) -> re.Pattern[str]:
-    pat = pattern.strip().lstrip("./")
-    i = 0
-    out = ["^"]
-    n = len(pat)
+def _glob_re(pattern: str) -> re.Pattern[str]:
+    pat, i, out = pattern.strip().lstrip("./"), 0, ["^"]; n = len(pat)
     while i < n:
-        if pat.startswith("**/", i):
-            out.append("(?:.*/)?")
-            i += 3
-        elif pat.startswith("/**", i) and i + 3 == n:
-            out.append("(?:/.*)?")
-            i += 3
-        elif pat.startswith("**", i):
-            out.append(".*")
-            i += 2
-        elif pat[i] == "*":
-            out.append("[^/]*")
-            i += 1
-        elif pat[i] == "?":
-            out.append("[^/]")
-            i += 1
-        else:
-            out.append(re.escape(pat[i]))
-            i += 1
-    out.append("$")
-    return re.compile("".join(out))
+        if pat.startswith("**/", i): out.append("(?:.*/)?"); i += 3
+        elif pat.startswith("/**", i) and i + 3 == n: out.append("(?:/.*)?"); i += 3
+        elif pat.startswith("**", i): out.append(".*"); i += 2
+        elif pat[i] == "*": out.append("[^/]*"); i += 1
+        elif pat[i] == "?": out.append("[^/]"); i += 1
+        else: out.append(re.escape(pat[i])); i += 1
+    return re.compile("".join(out) + "$")
 
 
-def _walk_repo_files(root: Path, *, suffix: str | None = None) -> list[Path]:
+def _walk_md(root: Path) -> list[Path]:
     found: list[Path] = []
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in DEFAULT_SKIP_DIRS)
-        for name in sorted(filenames):
-            if suffix and not name.lower().endswith(suffix):
-                continue
-            found.append(Path(dirpath) / name)
+    for dp, dns, fns in os.walk(root):
+        dns[:] = sorted(d for d in dns if d not in DEFAULT_SKIP_DIRS)
+        found.extend(Path(dp) / fn for fn in sorted(fns) if fn.lower().endswith(".md"))
     return found
 
 
-def _resolve_scope_files(root: Path, include_globs: list[str], exclude_globs: list[str]) -> list[Path]:
-    inc_res = [_glob_to_regex(g) for g in include_globs]
-    exc_res = [_glob_to_regex(g) for g in exclude_globs]
-    matched: list[Path] = []
-    for path in _walk_repo_files(root, suffix=".md"):
-        rel = path.relative_to(root).as_posix()
-        if not any(r.match(rel) for r in inc_res):
-            continue
-        if any(r.match(rel) for r in exc_res):
-            continue
-        matched.append(path)
-    return sorted(matched)
-
-
-def _strip_code_fences(text: str) -> str:
-    return FENCED_BLOCK_RE.sub("", text)
-
-
-def _parse_md_target(raw_href: str) -> str:
-    href = raw_href.strip()
-    if href.startswith("<") and ">" in href:
-        href = href[1 : href.index(">")].strip()
-    else:
-        href = re.sub(r"""\s+["'][^"']*["']\s*$""", "", href).strip()
-    return href
-
-
-def _extract_md_links(text: str) -> list[str]:
-    """Extract Markdown link targets while ignoring fenced code blocks and inline code spans."""
-    body = _strip_code_fences(text)
+def _extract_links(text: str) -> list[str]:
     hrefs: list[str] = []
-    for line in body.splitlines():
+    for line in FENCED_BLOCK_RE.sub("", text).splitlines():
         for m in MD_LINK_RE.finditer(line):
-            prefix = line[: m.start()]
-            # Skip matches embedded inside inline `code` spans on the same line
-            if prefix.count("`") % 2 == 1:
-                continue
-            hrefs.append(_parse_md_target(m.group(2)))
+            if line[: m.start()].count("`") % 2 == 1: continue
+            h = m.group(2).strip()
+            hrefs.append(h[1 : h.index(">")].strip() if h.startswith("<") and ">" in h else re.sub(r"""\s+["'][^"']*["']\s*$""", "", h).strip())
     return hrefs
 
 
-def _is_broken_target(md_path: Path, target_part: str) -> Path | None:
-    """Return resolved Path even if missing, or None when invalid/external."""
-    try:
-        cand = (md_path.parent / target_part).resolve()
-        if cand.exists():
-            return cand
-        decoded = unquote(target_part)
-        if decoded != target_part:
-            cand_dec = (md_path.parent / decoded).resolve()
-            if cand_dec.exists():
-                return cand_dec
-        return cand
-    except (OSError, ValueError):
-        return None
+def _resolve_target(md: Path, tp: str) -> Path | None:
+    for cp in (tp, unquote(tp)):
+        try:
+            if (cand := (md.parent / cp).resolve()).exists(): return cand
+        except (OSError, ValueError): pass
+    return None
 
 
-def _make_issue(
-    code: str,
-    path: str,
-    message: str,
-    base_key: str,
-    seen_counts: dict[str, int],
-) -> dict[str, str]:
-    base_fp = f"{code}|{base_key}"
-    occ = seen_counts.get(base_fp, 0) + 1
-    seen_counts[base_fp] = occ
-    fp = base_fp if occ == 1 else f"{base_fp}@{occ}"
-    return {
-        "code": code,
-        "path": path,
-        "message": message,
-        "fingerprint": fp,
-    }
+def _issue(code: str, path: str, msg: str, key: str, seen: dict[str, int]) -> dict[str, str]:
+    base = f"{code}|{key}"; occ = seen.get(base, 0) + 1; seen[base] = occ
+    return {"code": code, "path": path, "message": msg, "fingerprint": base if occ == 1 else f"{base}@{occ}"}
 
 
-def _classify_markdown_bucket(rel_posix: str) -> str:
-    parts = [p.lower() for p in Path(rel_posix).parts[:-1]]
-    if any(seg in ARCHIVE_SEGMENTS for seg in parts):
-        return "archive"
-    if any(seg in VENDOR_SEGMENTS for seg in parts):
-        return "vendor_or_skills"
-    if any(seg in CONTENT_SEGMENTS for seg in parts):
-        return "content"
-    return "engineering"
+def _bucket(rel: str) -> str:
+    parts = {p.lower() for p in Path(rel).parts[:-1]}
+    if parts & ARCHIVE_SEGMENTS: return "archive"
+    if parts & VENDOR_SEGMENTS: return "vendor_or_skills"
+    return "content" if (parts & CONTENT_SEGMENTS) else "engineering"
 
 
-def _inspect_codegraph_db(
-    db_path: Path,
-    forbid_prefixes: list[str],
-) -> tuple[dict[str, Any], list[tuple[str, str, int]], str | None]:
-    """Read-only inspection of .codegraph/codegraph.db if present."""
-    stats: dict[str, Any] = {
-        "present": False,
-        "total_files": 0,
-        "total_nodes": 0,
-        "forbidden_hits": {},
-    }
+def _inspect_codegraph(db_path: Path, prefixes: list[str]) -> tuple[dict[str, Any], list[tuple[str, str, int]], str | None]:
+    stats: dict[str, Any] = {"present": False, "total_files": 0, "total_nodes": 0, "forbidden_hits": {}}
     hits: list[tuple[str, str, int]] = []
-    if not db_path.is_file():
-        return stats, hits, None
-
+    if not db_path.is_file(): return stats, hits, None
     stats["present"] = True
     try:
         con = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
         try:
-            for table, default_col in (("files", "path"), ("nodes", "file_path")):
-                cols = {r[1] for r in con.execute(f"PRAGMA table_info({table})").fetchall()}
-                if not cols:
-                    continue
-                col = default_col if default_col in cols else ("path" if "path" in cols else "")
-                if not col:
-                    continue
-                total = con.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
-                stats[f"total_{table}"] = int(total)
-                for prefix in forbid_prefixes:
-                    norm = prefix.strip().rstrip("/") + "/"
-                    cnt = int(
-                        con.execute(
-                            f"SELECT count(*) FROM {table} WHERE {col} LIKE ? OR {col} LIKE ?",
-                            (f"{norm}%", f"%/{norm}%"),
-                        ).fetchone()[0]
-                    )
-                    if cnt > 0:
-                        hits.append((table, norm, cnt))
-                        stats["forbidden_hits"][f"{table}:{norm}"] = cnt
-        finally:
-            con.close()
-    except sqlite3.Error as exc:
-        return stats, hits, f"Could not inspect {db_path.name}: {exc}"
+            for tbl, dcol in (("files", "path"), ("nodes", "file_path")):
+                cols = {r[1] for r in con.execute(f"PRAGMA table_info({tbl})").fetchall()}
+                col = dcol if dcol in cols else ("path" if "path" in cols else "")
+                if not col: continue
+                stats[f"total_{tbl}"] = int(con.execute(f"SELECT count(*) FROM {tbl}").fetchone()[0])
+                for pref in prefixes:
+                    norm = pref.strip().rstrip("/") + "/"
+                    if (cnt := int(con.execute(f"SELECT count(*) FROM {tbl} WHERE {col} LIKE ? OR {col} LIKE ?", (f"{norm}%", f"%/{norm}%")).fetchone()[0])) > 0:
+                        hits.append((tbl, norm, cnt)); stats["forbidden_hits"][f"{tbl}:{norm}"] = cnt
+        finally: con.close()
+    except sqlite3.Error as exc: return stats, hits, f"Could not inspect {db_path.name}: {exc}"
     return stats, hits, None
 
 
-# ---------------------------------------------------------------------------
-# Subcommand: audit
-# ---------------------------------------------------------------------------
-
 def run_audit(root: Path, *, today: _dt.date | None = None) -> dict[str, Any]:
-    root = root.resolve()
-    today = today or _dt.date.today()
+    root, today = root.resolve(), (today or _dt.date.today())
     now_ts = int(_dt.datetime.combine(today, _dt.time(23, 59, 59)).timestamp())
-
-    buckets: dict[str, dict[str, int]] = {
-        b: {"files": 0, "lines": 0, "bytes": 0}
-        for b in ("engineering", "vendor_or_skills", "content", "archive")
-    }
-    eng_paths: list[Path] = []
-
-    for path in _walk_repo_files(root, suffix=".md"):
-        rel = path.relative_to(root).as_posix()
-        bucket = _classify_markdown_bucket(rel)
-        raw_bytes = path.read_bytes()
-        text = raw_bytes.decode("utf-8", errors="replace")
-        buckets[bucket]["files"] += 1
-        buckets[bucket]["lines"] += len(text.splitlines())
-        buckets[bucket]["bytes"] += len(raw_bytes)
-        if bucket == "engineering":
-            eng_paths.append(path)
-
-    # Entrypoint sizing
-    entry_candidates = [root / "AGENTS.md", root / "CLAUDE.md"]
-    entry_path = next((p for p in entry_candidates if p.is_file()), None)
-    if entry_path is not None:
-        raw = entry_path.read_bytes()
-        entry_info: dict[str, Any] = {
-            "path": entry_path.relative_to(root).as_posix(),
-            "exists": True,
-            "lines": len(raw.decode("utf-8", errors="replace").splitlines()),
-            "bytes": len(raw),
-        }
-    else:
-        entry_info = {"path": "AGENTS.md", "exists": False, "lines": 0, "bytes": 0}
-
-    # Broken relative links in engineering bucket only
-    broken_links: list[dict[str, str]] = []
-    for md_path in eng_paths:
-        rel_src = md_path.relative_to(root).as_posix()
-        text = md_path.read_text(encoding="utf-8", errors="replace")
-        for href in _extract_md_links(text):
-            if not href or href.startswith("#") or href.startswith(EXTERNAL_SCHEMES):
-                continue
-            target_part, _, _ = href.partition("#")
-            if not target_part:
-                continue
-            cand = _is_broken_target(md_path, target_part)
-            decoded = _is_broken_target(md_path, unquote(target_part))
-            if (cand is None or not cand.exists()) and (decoded is None or not decoded.exists()):
-                broken_links.append({"source": rel_src, "href": href})
-
-    # Staleness in engineering bucket via single git log pass (fallback mtime)
-    git_mtimes: dict[str, int] = {}
-    git_log_dates = _git_output(root, ["log", "--name-only", "--format=DATE:%ct", "--", "*.md"])
-    if git_log_dates is not None:
-        cur_ts = 0
-        for line in git_log_dates.splitlines():
-            if line.startswith("DATE:"):
-                try:
-                    cur_ts = int(line[5:])
-                except ValueError:
-                    cur_ts = 0
-            elif line.strip() and cur_ts > 0:
-                git_mtimes.setdefault(line.strip(), cur_ts)
-
-    stale_30 = 0
-    stale_60 = 0
-    stale_samples: list[dict[str, Any]] = []
-    for md_path in eng_paths:
-        rel = md_path.relative_to(root).as_posix()
-        ts = git_mtimes.get(rel) or int(md_path.stat().st_mtime)
-        age_days = max(0, (now_ts - ts) // 86400)
-        if age_days > 30:
-            stale_30 += 1
-        if age_days > 60:
-            stale_60 += 1
-        stale_samples.append({"path": rel, "age_days": age_days})
-    stale_samples.sort(key=lambda item: (-item["age_days"], item["path"]))
-
-    # Last 50 commits churn
-    churn_out = _git_output(root, ["log", "-n", "50", "--numstat", "--format=COMMIT:%H"])
-    churn_metrics: dict[str, Any] | None = None
-    if churn_out is not None:
-        commits_sampled = 0
-        code_commits = 0
-        doc_only_commits = 0
-        md_edits_in_code_commits = 0
-        cur_md = 0
-        cur_other = 0
-        in_commit = False
-
-        def _flush_commit() -> None:
-            nonlocal commits_sampled, code_commits, doc_only_commits, md_edits_in_code_commits
-            if not in_commit:
-                return
-            commits_sampled += 1
-            if cur_other > 0:
-                code_commits += 1
-                md_edits_in_code_commits += cur_md
-            elif cur_md > 0:
-                doc_only_commits += 1
-
-        for line in churn_out.splitlines():
-            if line.startswith("COMMIT:"):
-                _flush_commit()
-                in_commit = True
-                cur_md = 0
-                cur_other = 0
-            elif "\t" in line:
-                parts = line.split("\t", 2)
-                if len(parts) == 3:
-                    fpath = parts[2].strip()
-                    if fpath.lower().endswith(".md"):
-                        cur_md += 1
-                    elif fpath:
-                        cur_other += 1
-        _flush_commit()
-        churn_metrics = {
-            "commits_sampled": commits_sampled,
-            "code_commits": code_commits,
-            "doc_only_commits": doc_only_commits,
-            "doc_only_ratio": round(doc_only_commits / commits_sampled, 3) if commits_sampled else 0.0,
-            "avg_md_per_code_commit": round(md_edits_in_code_commits / code_commits, 2) if code_commits else 0.0,
-        }
-
-    # HEAD tree archive share
-    tree_out = _git_output(root, ["ls-tree", "-r", "-l", "HEAD"])
-    head_tree_metrics: dict[str, Any] | None = None
-    if tree_out is not None:
-        total_bytes = 0
-        archive_bytes = 0
-        for line in tree_out.splitlines():
-            # Format: "<mode> <type> <sha> <size>\t<path>"
-            if "\t" not in line:
-                continue
-            meta, path_part = line.split("\t", 1)
-            fields = meta.split()
-            if len(fields) >= 4 and fields[3].isdigit():
-                size = int(fields[3])
-                total_bytes += size
-                if _classify_markdown_bucket(path_part) == "archive" or any(
-                    seg in ARCHIVE_SEGMENTS for seg in (p.lower() for p in Path(path_part).parts[:-1])
-                ):
-                    archive_bytes += size
-        head_tree_metrics = {
-            "total_bytes": total_bytes,
-            "archive_bytes": archive_bytes,
-            "archive_share": round(archive_bytes / total_bytes, 4) if total_bytes else 0.0,
-        }
-
-    cg_stats, _hits, _cg_warn = _inspect_codegraph_db(root / ".codegraph" / "codegraph.db", ["archive/"])
-
-    return {
-        "schema_version": SCHEMA_VERSION,
-        "tool_version": TOOL_VERSION,
-        "command": "audit",
-        "repo_root": str(root),
-        "repo_sha": _repo_sha(root),
-        "passed": True,
-        "exit_code": 0,
-        "metrics": {
-            "markdown_buckets": buckets,
-            "entrypoint": entry_info,
-            "broken_engineering_links_count": len(broken_links),
-            "broken_engineering_links_sample": broken_links[:50],
-            "engineering_staleness": {
-                "over_30d": stale_30,
-                "over_60d": stale_60,
-                "oldest_sample": stale_samples[:10],
-            },
-            "git_churn_last_50": churn_metrics,
-            "head_tree": head_tree_metrics,
-            "codegraph": cg_stats,
-        },
-        "errors": [],
-        "warnings": [],
-    }
+    buckets = {b: {"files": 0, "lines": 0, "bytes": 0} for b in ("engineering", "vendor_or_skills", "content", "archive")}
+    eng: list[Path] = []
+    for p in _walk_md(root):
+        b, raw = _bucket(p.relative_to(root).as_posix()), p.read_bytes()
+        buckets[b]["files"] += 1; buckets[b]["lines"] += len(raw.decode("utf-8", "replace").splitlines()); buckets[b]["bytes"] += len(raw)
+        if b == "engineering": eng.append(p)
+    ep = next((p for p in (root / "AGENTS.md", root / "CLAUDE.md") if p.is_file()), None)
+    entry_info = {"path": ep.relative_to(root).as_posix(), "exists": True, "lines": len(ep.read_bytes().decode("utf-8", "replace").splitlines()), "bytes": ep.stat().st_size} if ep else {"path": "AGENTS.md", "exists": False, "lines": 0, "bytes": 0}
+    broken = [{"source": p.relative_to(root).as_posix(), "href": h} for p in eng for h in _extract_links(p.read_text(encoding="utf-8", errors="replace")) if h and not h.startswith("#") and not h.startswith(EXTERNAL_SCHEMES) and (tp := h.partition("#")[0]) and _resolve_target(p, tp) is None]
+    gm: dict[str, int] = {}
+    if glog := _git(root, ["log", "--name-only", "--format=DATE:%ct", "--", "*.md"]):
+        cur = 0
+        for ln in glog.splitlines():
+            if ln.startswith("DATE:"): cur = int(ln[5:]) if ln[5:].isdigit() else 0
+            elif ln.strip() and cur > 0: gm.setdefault(ln.strip(), cur)
+    stale = sorted([{"path": (r := p.relative_to(root).as_posix()), "age_days": max(0, (now_ts - (gm.get(r) or int(p.stat().st_mtime))) // 86400)} for p in eng], key=lambda x: (-x["age_days"], x["path"]))
+    churn = None
+    if cout := _git(root, ["log", "-n", "50", "--numstat", "--format=COMMIT:%H"]):
+        cs = cc = dc = mic = cmd = co = 0; inc = False
+        for ln in [*cout.splitlines(), "COMMIT:END"]:
+            if ln.startswith("COMMIT:"):
+                if inc:
+                    cs += 1
+                    if co > 0: cc += 1; mic += cmd
+                    elif cmd > 0: dc += 1
+                inc, cmd, co = (ln != "COMMIT:END"), 0, 0
+            elif "\t" in ln:
+                fp = ln.split("\t", 2)[-1].strip()
+                if fp.lower().endswith(".md"): cmd += 1
+                elif fp: co += 1
+        churn = {"commits_sampled": cs, "code_commits": cc, "doc_only_commits": dc, "doc_only_ratio": round(dc / cs, 3) if cs else 0.0, "avg_md_per_code_commit": round(mic / cc, 2) if cc else 0.0}
+    ht = None
+    if tout := _git(root, ["ls-tree", "-r", "-l", "HEAD"]):
+        tb = ab = 0
+        for ln in tout.splitlines():
+            if "\t" not in ln: continue
+            meta, pp = ln.split("\t", 1); flds = meta.split()
+            if len(flds) >= 4 and flds[3].isdigit():
+                sz = int(flds[3]); tb += sz
+                if _bucket(pp) == "archive": ab += sz
+        ht = {"total_bytes": tb, "archive_bytes": ab, "archive_share": round(ab / tb, 4) if tb else 0.0}
+    cg, _, _ = _inspect_codegraph(root / ".codegraph" / "codegraph.db", ["archive/"])
+    return {"schema_version": SCHEMA_VERSION, "tool_version": TOOL_VERSION, "command": "audit", "repo_root": str(root), "repo_sha": _repo_sha(root), "passed": True, "exit_code": 0, "metrics": {"markdown_buckets": buckets, "entrypoint": entry_info, "broken_engineering_links_count": len(broken), "broken_engineering_links_sample": broken[:50], "engineering_staleness": {"over_30d": sum(1 for x in stale if x["age_days"] > 30), "over_60d": sum(1 for x in stale if x["age_days"] > 60), "oldest_sample": stale[:10]}, "git_churn_last_50": churn, "head_tree": ht, "codegraph": cg}, "errors": [], "warnings": []}
 
 
-# ---------------------------------------------------------------------------
-# Subcommand: check
-# ---------------------------------------------------------------------------
-
-def _check_adr_single(
-    root: Path,
-    adr_cfg: dict[str, Any],
-    errors: list[dict[str, str]],
-    seen_counts: dict[str, int],
-) -> tuple[Path | None, set[str], re.Pattern[str] | None]:
-    adr_rel = str(adr_cfg.get("path", "docs/adr.md"))
-    adr_path = root / adr_rel
-    anchor_pat = adr_cfg.get("anchor_pattern", '<a\\s+id="(adr-\\d+)"\\s*>\\s*</a>')
-    link_pat = adr_cfg.get("index_link_pattern", "#(adr-\\d+)")
-    sup_pat = adr_cfg.get("superseded_pattern", "\\[STATUS:\\s*SUPERSEDED\\b")
-    idx_heading = adr_cfg.get("active_index_heading", "## Active ADR Index")
-
-    anchor_re = re.compile(anchor_pat)
-    link_re = re.compile(link_pat)
-    sup_re = re.compile(sup_pat)
-
-    if not adr_path.is_file():
-        errors.append(
-            _make_issue("adr_missing", adr_rel, f"Missing {adr_rel}", adr_rel, seen_counts)
-        )
-        return adr_path, set(), link_re
-
-    text = adr_path.read_text(encoding="utf-8", errors="replace")
-    all_anchors: set[str] = {
-        m.group(1) if m.lastindex else m.group(0)
-        for m in anchor_re.finditer(text)
-    }
-
-    pos = text.find(idx_heading)
-    if pos == -1:
-        errors.append(
-            _make_issue(
-                "adr_index_missing",
-                adr_rel,
-                f"{adr_rel} missing section header {idx_heading!r}",
-                adr_rel,
-                seen_counts,
-            )
-        )
-        return adr_path, all_anchors, link_re
-
-    rest = text[pos + len(idx_heading) :]
-    next_h2 = re.search(r"\n##\s+", rest)
-    idx_block = rest[: next_h2.start()] if next_h2 else rest
-    indexed_ids = [
-        m.group(1) if m.lastindex else m.group(0)
-        for m in link_re.finditer(idx_block)
-    ]
-    if not indexed_ids:
-        errors.append(
-            _make_issue(
-                "adr_index_empty",
-                adr_rel,
-                f"{adr_rel} Active Index contains no indexed ADR entries",
-                adr_rel,
-                seen_counts,
-            )
-        )
-        return adr_path, all_anchors, link_re
-
-    headings_by_id: dict[str, str] = {}
-    for line in text.splitlines():
-        if not re.match(r"^#{2,3}\s+", line):
-            continue
-        m = anchor_re.search(line)
-        if m:
-            aid = m.group(1) if m.lastindex else m.group(0)
-            headings_by_id[aid] = line
-
-    for aid in indexed_ids:
-        if aid not in headings_by_id:
-            errors.append(
-                _make_issue(
-                    "adr_index_broken_anchor",
-                    adr_rel,
-                    f"{adr_rel} Active Index references missing anchor #{aid}",
-                    f"{adr_rel}#{aid}",
-                    seen_counts,
-                )
-            )
-        elif sup_re.search(headings_by_id[aid]):
-            errors.append(
-                _make_issue(
-                    "adr_superseded_in_index",
-                    adr_rel,
-                    f"Superseded ADR #{aid} must not remain in Active Index",
-                    f"{adr_rel}#{aid}",
-                    seen_counts,
-                )
-            )
-
-    indexed_set = set(indexed_ids)
-    for aid, heading in headings_by_id.items():
-        if not sup_re.search(heading) and aid not in indexed_set:
-            errors.append(
-                _make_issue(
-                    "adr_missing_from_index",
-                    adr_rel,
-                    f"Active/partial ADR #{aid} missing from {idx_heading!r}",
-                    f"{adr_rel}#{aid}",
-                    seen_counts,
-                )
-            )
-
-    return adr_path, all_anchors, link_re
+def _check_adr_single(root: Path, cfg: dict[str, Any], errors: list[dict[str, str]], seen: dict[str, int]):
+    rel, path = str(cfg.get("path", "docs/adr.md")), root / str(cfg.get("path", "docs/adr.md"))
+    are = re.compile(cfg.get("anchor_pattern", r'<a\s+id="(adr-\d+)"\s*>\s*</a>'))
+    lre = re.compile(cfg.get("index_link_pattern", r"#(adr-\d+)"))
+    sre = re.compile(cfg.get("superseded_pattern", r"\[STATUS:\s*SUPERSEDED\b"))
+    ih = cfg.get("active_index_heading", "## Active ADR Index")
+    if not path.is_file():
+        if not cfg.get("optional"): errors.append(_issue("adr_missing", rel, f"Missing {rel}", rel, seen))
+        return path, set(), lre
+    text = path.read_text(encoding="utf-8", errors="replace")
+    all_a = {m.group(1) if m.lastindex else m.group(0) for m in are.finditer(text)}
+    if (pos := text.find(ih)) == -1:
+        errors.append(_issue("adr_index_missing", rel, f"{rel} missing section header {ih!r}", rel, seen)); return path, all_a, lre
+    rest = text[pos + len(ih) :]; nxt = re.search(r"\n##\s+", rest)
+    idx_ids = [m.group(1) if m.lastindex else m.group(0) for m in lre.finditer(rest[: nxt.start()] if nxt else rest)]
+    if not idx_ids:
+        errors.append(_issue("adr_index_empty", rel, f"{rel} Active Index contains no indexed ADR entries", rel, seen)); return path, all_a, lre
+    headings = {(m.group(1) if m.lastindex else m.group(0)): ln for ln in text.splitlines() if re.match(r"^#{2,3}\s+", ln) and (m := are.search(ln))}
+    for aid in idx_ids:
+        if aid not in headings: errors.append(_issue("adr_index_broken_anchor", rel, f"{rel} Active Index references missing anchor #{aid}", f"{rel}#{aid}", seen))
+        elif sre.search(headings[aid]): errors.append(_issue("adr_superseded_in_index", rel, f"Superseded ADR #{aid} must not remain in Active Index", f"{rel}#{aid}", seen))
+    idx_set = set(idx_ids)
+    errors.extend(_issue("adr_missing_from_index", rel, f"Active/partial ADR #{aid} missing from {ih!r}", f"{rel}#{aid}", seen) for aid, h in headings.items() if not sre.search(h) and aid not in idx_set)
+    return path, all_a, lre
 
 
-def _check_adr_directory(
-    root: Path,
-    adr_cfg: dict[str, Any],
-    errors: list[dict[str, str]],
-    seen_counts: dict[str, int],
-) -> None:
-    dir_rel = str(adr_cfg.get("dir", "docs/adr"))
-    adr_dir = root / dir_rel
-    if not adr_dir.is_dir():
-        errors.append(_make_issue("adr_dir_missing", dir_rel, f"Missing {dir_rel}", dir_rel, seen_counts))
+def _check_adr_dir(root: Path, cfg: dict[str, Any], errors: list[dict[str, str]], seen: dict[str, int]) -> None:
+    drel, adir = str(cfg.get("dir", "docs/adr")), root / str(cfg.get("dir", "docs/adr"))
+    if not adir.is_dir():
+        if not cfg.get("optional"): errors.append(_issue("adr_dir_missing", drel, f"Missing {drel}", drel, seen))
         return
-    sup_pat = adr_cfg.get("superseded_pattern", "\\[STATUS:\\s*SUPERSEDED\\b")
-    sup_re = re.compile(sup_pat)
-    index_rel = adr_cfg.get("index_file")
-    index_text = ""
-    if index_rel:
-        idx_path = root / str(index_rel)
-        if not idx_path.is_file():
-            errors.append(_make_issue("adr_index_missing", str(index_rel), f"Missing {index_rel}", str(index_rel), seen_counts))
-            return
-        index_text = idx_path.read_text(encoding="utf-8", errors="replace")
-
-    for p in sorted(adr_dir.iterdir()):
-        if not p.is_file() or p.name.startswith(".") or not p.name.lower().endswith(".md"):
+    sre, idx_rel, idx_txt = re.compile(cfg.get("superseded_pattern", r"\[STATUS:\s*SUPERSEDED\b")), cfg.get("index_file"), ""
+    if idx_rel:
+        if not (ip := root / str(idx_rel)).is_file():
+            errors.append(_issue("adr_index_missing", str(idx_rel), f"Missing {idx_rel}", str(idx_rel), seen)); return
+        idx_txt = ip.read_text(encoding="utf-8", errors="replace")
+    for p in sorted(adir.iterdir()):
+        if not p.is_file() or p.name.startswith(".") or not p.name.lower().endswith(".md") or (idx_rel and (root / str(idx_rel)).resolve() == p.resolve()):
             continue
-        if index_rel and (root / str(index_rel)).resolve() == p.resolve():
-            continue
-        text = p.read_text(encoding="utf-8", errors="replace")
-        head = "\n".join(text.splitlines()[:15])
-        is_sup = bool(sup_re.search(head))
-        if index_rel:
-            in_index = p.name in index_text
-            if not is_sup and not in_index:
-                rel = p.relative_to(root).as_posix()
-                errors.append(_make_issue("adr_missing_from_index", rel, f"Active ADR {rel} missing from {index_rel}", rel, seen_counts))
-            elif is_sup and in_index:
-                rel = p.relative_to(root).as_posix()
-                errors.append(_make_issue("adr_superseded_in_index", rel, f"Superseded ADR {rel} must not remain in {index_rel}", rel, seen_counts))
+        is_sup = bool(sre.search("\n".join(p.read_text(encoding="utf-8", errors="replace").splitlines()[:15])))
+        if idx_rel:
+            rel = p.relative_to(root).as_posix()
+            if not is_sup and p.name not in idx_txt: errors.append(_issue("adr_missing_from_index", rel, f"Active ADR {rel} missing from {idx_rel}", rel, seen))
+            elif is_sup and p.name in idx_txt: errors.append(_issue("adr_superseded_in_index", rel, f"Superseded ADR {rel} must not remain in {idx_rel}", rel, seen))
 
 
-def _check_backlog_section(
-    root: Path,
-    cfg: dict[str, Any],
-    today: _dt.date,
-    errors: list[dict[str, str]],
-    warnings: list[dict[str, str]],
-    seen_counts: dict[str, int],
-) -> list[dict[str, Any]]:
-    stale_items: list[dict[str, Any]] = []
-    mode = str(cfg.get("mode", "external"))
-    if mode == "external":
-        return stale_items
-
-    rel_path = str(cfg.get("path", "docs/backlog.md"))
-    backlog_path = root / rel_path
-    if not backlog_path.is_file():
-        errors.append(_make_issue("backlog_missing", rel_path, f"Missing {rel_path}", rel_path, seen_counts))
-        return stale_items
-
-    raw_bytes = backlog_path.read_bytes()
-    max_bytes = cfg.get("max_bytes")
-    if isinstance(max_bytes, int) and len(raw_bytes) > max_bytes:
-        errors.append(
-            _make_issue(
-                "backlog_max_bytes",
-                rel_path,
-                f"{rel_path} exceeds {max_bytes} bytes ({len(raw_bytes)})",
-                rel_path,
-                seen_counts,
-            )
-        )
-
-    text = raw_bytes.decode("utf-8", errors="replace")
-    stale_days = int(cfg.get("stale_days", 30))
-
+def _check_backlog(root: Path, cfg: dict[str, Any], today: _dt.date, errors: list[dict[str, str]], warnings: list[dict[str, str]], seen: dict[str, int]) -> list[dict[str, Any]]:
+    stale: list[dict[str, Any]] = []; mode = str(cfg.get("mode", "external"))
+    if mode == "external": return stale
+    rel, bp = str(cfg.get("path", "docs/backlog.md")), root / str(cfg.get("path", "docs/backlog.md"))
+    if not bp.is_file():
+        if not cfg.get("optional"): errors.append(_issue("backlog_missing", rel, f"Missing {rel}", rel, seen))
+        return stale
+    raw = bp.read_bytes()
+    if isinstance(cfg.get("max_bytes"), int) and len(raw) > cfg["max_bytes"]:
+        errors.append(_issue("backlog_max_bytes", rel, f"{rel} exceeds {cfg['max_bytes']} bytes ({len(raw)})", rel, seen))
+    text, stale_days = raw.decode("utf-8", "replace"), int(cfg.get("stale_days", 30))
     if mode == "checklist":
-        forbid_checked = bool(cfg.get("forbid_checked", True))
-        if forbid_checked:
-            for lineno, line in enumerate(text.splitlines(), 1):
-                if re.match(r"^\s*[-*]\s+\[[xX]\]\s+(.+)$", line):
-                    errors.append(
-                        _make_issue(
-                            "backlog_checked_item",
-                            rel_path,
-                            f"{rel_path}:{lineno} completed checklist item must be deleted from active backlog",
-                            f"{rel_path}|{line.strip()}",
-                            seen_counts,
-                        )
-                    )
-        return stale_items
-
+        if cfg.get("forbid_checked", True):
+            errors.extend(_issue("backlog_checked_item", rel, f"{rel}:{i} completed checklist item must be deleted from active backlog", f"{rel}|{ln.strip()}", seen) for i, ln in enumerate(text.splitlines(), 1) if re.match(r"^\s*[-*]\s+\[[xX]\]\s+(.+)$", ln))
+        return stale
     if mode != "table":
-        errors.append(_make_issue("backlog_invalid_mode", rel_path, f"Unsupported backlog mode {mode!r}", rel_path, seen_counts))
-        return stale_items
-
+        errors.append(_issue("backlog_invalid_mode", rel, f"Unsupported backlog mode {mode!r}", rel, seen)); return stale
     id_re = re.compile(str(cfg.get("id_pattern", r"^[A-Z]+-\d+$")))
-    pri_pat = cfg.get("priority_pattern")
-    pri_re = re.compile(str(pri_pat)) if pri_pat else None
-    allowed_statuses = set(cfg.get("allowed_statuses", ["OPEN", "BLOCKED", "VERIFYING"]))
-    check_entrypoints = bool(cfg.get("check_entrypoints", True))
-
-    seen_ids: set[str] = set()
-    for lineno, line in enumerate(text.splitlines(), 1):
-        stripped = line.strip()
-        if not stripped.startswith("|"):
-            continue
-        cells = [c.strip() for c in stripped.strip("|").split("|")]
-        if len(cells) != 6:
-            continue
-        if cells[0] == "ID" or set("".join(cells)).issubset({"-", ":", " "}):
-            continue
-        bid, pri, status, _item, entrypoints, reviewed = cells
-
-        if not id_re.match(bid):
-            errors.append(_make_issue("backlog_invalid_id", rel_path, f"{rel_path}:{lineno} invalid ID {bid!r}", f"{rel_path}|{bid}", seen_counts))
-        elif bid in seen_ids:
-            errors.append(_make_issue("backlog_duplicate_id", rel_path, f"{rel_path}:{lineno} duplicate ID {bid!r}", f"{rel_path}|{bid}", seen_counts))
+    pri_re = re.compile(str(cfg["priority_pattern"])) if cfg.get("priority_pattern") else None
+    allowed, chk_ep, seen_ids = set(cfg.get("allowed_statuses", ["OPEN", "BLOCKED", "VERIFYING"])), bool(cfg.get("check_entrypoints", True)), set()
+    for i, ln in enumerate(text.splitlines(), 1):
+        s = ln.strip()
+        if not s.startswith("|"): continue
+        cells = [c.strip() for c in s.strip("|").split("|")]
+        if len(cells) != 6 or cells[0] == "ID" or set("".join(cells)).issubset({"-", ":", " "}): continue
+        bid, pri, st, _, eps, rev = cells
+        if not id_re.match(bid): errors.append(_issue("backlog_invalid_id", rel, f"{rel}:{i} invalid ID {bid!r}", f"{rel}|{bid}", seen))
+        elif bid in seen_ids: errors.append(_issue("backlog_duplicate_id", rel, f"{rel}:{i} duplicate ID {bid!r}", f"{rel}|{bid}", seen))
         seen_ids.add(bid)
-
-        if pri_re and not pri_re.match(pri):
-            errors.append(_make_issue("backlog_invalid_priority", rel_path, f"{rel_path}:{lineno} invalid priority {pri!r}", f"{rel_path}|{bid}|{pri}", seen_counts))
-
-        if status not in allowed_statuses:
-            errors.append(
-                _make_issue(
-                    "backlog_invalid_status",
-                    rel_path,
-                    f"{rel_path}:{lineno} invalid status {status!r} (must be one of {sorted(allowed_statuses)}; delete closed rows)",
-                    f"{rel_path}|{bid}|{status}",
-                    seen_counts,
-                )
-            )
-
+        if pri_re and not pri_re.match(pri): errors.append(_issue("backlog_invalid_priority", rel, f"{rel}:{i} invalid priority {pri!r}", f"{rel}|{bid}|{pri}", seen))
+        if st not in allowed: errors.append(_issue("backlog_invalid_status", rel, f"{rel}:{i} invalid status {st!r} (must be one of {sorted(allowed)}; delete closed rows)", f"{rel}|{bid}|{st}", seen))
         try:
-            reviewed_date = _dt.date.fromisoformat(reviewed)
-            age_days = (today - reviewed_date).days
-            if age_days > stale_days:
-                msg = f"Doc-GC notice: {bid} in {rel_path} not reviewed for {age_days} days ({reviewed})"
-                warnings.append(_make_issue("backlog_stale", rel_path, msg, f"{rel_path}|{bid}", seen_counts))
-                stale_items.append({"id": bid, "path": rel_path, "reviewed": reviewed, "age_days": age_days})
-        except ValueError:
-            errors.append(_make_issue("backlog_invalid_date", rel_path, f"{rel_path}:{lineno} invalid Last-Reviewed date {reviewed!r}", f"{rel_path}|{bid}|date", seen_counts))
-
-        if check_entrypoints:
-            ep_items = [x.strip().strip("`") for x in entrypoints.split(",") if x.strip()]
-            if not ep_items:
-                errors.append(_make_issue("backlog_empty_entrypoint", rel_path, f"{rel_path}:{lineno} empty Entrypoint", f"{rel_path}|{bid}|ep", seen_counts))
-            for ep in ep_items:
-                if not (root / ep).exists():
-                    errors.append(_make_issue("backlog_missing_entrypoint", rel_path, f"{rel_path}:{lineno} missing entrypoint {ep!r}", f"{rel_path}|{bid}|{ep}", seen_counts))
-
-    return stale_items
+            if (age := (today - _dt.date.fromisoformat(rev)).days) > stale_days:
+                warnings.append(_issue("backlog_stale", rel, f"Doc-GC notice: {bid} in {rel} not reviewed for {age} days ({rev})", f"{rel}|{bid}", seen))
+                stale.append({"id": bid, "path": rel, "reviewed": rev, "age_days": age})
+        except ValueError: errors.append(_issue("backlog_invalid_date", rel, f"{rel}:{i} invalid Last-Reviewed date {rev!r}", f"{rel}|{bid}|date", seen))
+        if chk_ep:
+            ep_items = [x.strip().strip("`") for x in eps.split(",") if x.strip()]
+            if not ep_items: errors.append(_issue("backlog_empty_entrypoint", rel, f"{rel}:{i} empty Entrypoint", f"{rel}|{bid}|ep", seen))
+            errors.extend(_issue("backlog_missing_entrypoint", rel, f"{rel}:{i} missing entrypoint {ep!r}", f"{rel}|{bid}|{ep}", seen) for ep in ep_items if not (root / ep).exists())
+    return stale
 
 
-def _check_plans_section(
-    root: Path,
-    cfg: dict[str, Any],
-    errors: list[dict[str, str]],
-    seen_counts: dict[str, int],
-) -> list[dict[str, str]]:
-    bad_plans: list[dict[str, str]] = []
-    dir_rel = str(cfg.get("dir", "docs/plans"))
-    plans_dir = root / dir_rel
-    if not plans_dir.is_dir():
-        return bad_plans
-
-    name_re = re.compile(str(cfg.get("filename_pattern", r"^\d{4}-\d{2}-\d{2}-[a-z0-9-]+\.md$")))
-    status_re = re.compile(str(cfg.get("status_pattern", r"\bStatus:\s*(ACTIVE|PARTIAL)\b")))
-    header_lines = int(cfg.get("header_lines", 10))
-
-    for p in sorted(plans_dir.iterdir()):
-        if not p.is_file() or p.name.startswith("."):
-            continue
+def _check_plans(root: Path, cfg: dict[str, Any], errors: list[dict[str, str]], seen: dict[str, int]) -> list[dict[str, str]]:
+    bad: list[dict[str, str]] = []; drel = str(cfg.get("dir", "docs/plans")); pdir = root / drel
+    if not pdir.is_dir(): return bad
+    nre = re.compile(str(cfg.get("filename_pattern", r"^\d{4}-\d{2}-\d{2}-[a-z0-9-]+\.md$")))
+    sre = re.compile(str(cfg.get("status_pattern", r"\bStatus:\s*(ACTIVE|PARTIAL)\b")))
+    hl = int(cfg.get("header_lines", 10))
+    for p in sorted(pdir.iterdir()):
+        if not p.is_file() or p.name.startswith("."): continue
         rel = p.relative_to(root).as_posix()
-        if not name_re.match(p.name):
-            errors.append(
-                _make_issue(
-                    "plan_invalid_filename",
-                    rel,
-                    f"Invalid plan filename in {dir_rel}/: {p.name}",
-                    rel,
-                    seen_counts,
-                )
-            )
-            bad_plans.append({"path": rel, "reason": "invalid_filename"})
-        head = "\n".join(p.read_text(encoding="utf-8", errors="replace").splitlines()[:header_lines])
-        if not status_re.search(head):
-            errors.append(
-                _make_issue(
-                    "plan_missing_active_status",
-                    rel,
-                    f"{rel} must declare 'Status: ACTIVE' or 'Status: PARTIAL' in its top {header_lines} lines",
-                    rel,
-                    seen_counts,
-                )
-            )
-            bad_plans.append({"path": rel, "reason": "non_active_status"})
-    return bad_plans
+        if not nre.match(p.name):
+            errors.append(_issue("plan_invalid_filename", rel, f"Invalid plan filename in {drel}/: {p.name}", rel, seen)); bad.append({"path": rel, "reason": "invalid_filename"})
+        if not sre.search("\n".join(p.read_text(encoding="utf-8", errors="replace").splitlines()[:hl])):
+            errors.append(_issue("plan_missing_active_status", rel, f"{rel} must declare 'Status: ACTIVE' or 'Status: PARTIAL' in its top {hl} lines", rel, seen)); bad.append({"path": rel, "reason": "non_active_status"})
+    return bad
 
 
-def run_check(
-    root: Path,
-    *,
-    config_path: Path | None = None,
-    ratchet: bool = False,
-    update_baseline: bool = False,
-    baseline_path_override: Path | None = None,
-    today: _dt.date | None = None,
-) -> dict[str, Any]:
-    root = root.resolve()
-    today = today or _dt.date.today()
-    cfg_path = (config_path or (root / "zero-drift.toml")).resolve()
+def run_check(root: Path, *, config_path: Path | None = None, ratchet: bool = False, update_baseline: bool = False, baseline_path_override: Path | None = None, today: _dt.date | None = None) -> dict[str, Any]:
+    root, today, cfg_path = root.resolve(), (today or _dt.date.today()), (config_path or (root.resolve() / "zero-drift.toml")).resolve()
+    _cfg_err = lambda msg: {"schema_version": SCHEMA_VERSION, "tool_version": TOOL_VERSION, "command": "check", "repo_root": str(root), "repo_sha": _repo_sha(root), "passed": False, "exit_code": 2, "metrics": {}, "errors": [{"code": "config_error", "path": str(cfg_path), "message": msg, "fingerprint": f"config_error|{cfg_path.name}"}], "warnings": []}
+    if not cfg_path.is_file(): return _cfg_err(f"Config file not found: {cfg_path}")
+    try: cfg = load_toml(cfg_path)
+    except Exception as exc: return _cfg_err(f"Invalid TOML config {cfg_path}: {exc}")
+    if isinstance(mv := cfg.get("meta", {}).get("min_tool_version"), str) and _ver(TOOL_VERSION) < _ver(mv):
+        return _cfg_err(f"zero_drift {TOOL_VERSION} is older than required min_tool_version {mv}")
 
-    def _config_error(msg: str) -> dict[str, Any]:
-        return {
-            "schema_version": SCHEMA_VERSION,
-            "tool_version": TOOL_VERSION,
-            "command": "check",
-            "repo_root": str(root),
-            "repo_sha": _repo_sha(root),
-            "passed": False,
-            "exit_code": 2,
-            "metrics": {},
-            "errors": [{"code": "config_error", "path": str(cfg_path), "message": msg, "fingerprint": f"config_error|{cfg_path.name}"}],
-            "warnings": [],
-        }
+    raw_errors: list[dict[str, str]] = []; warnings: list[dict[str, str]] = []; seen: dict[str, int] = {}
+    scope = cfg.get("scope", {})
+    for rel in scope.get("forbid_paths", []):
+        if (root / (r := str(rel).strip())).exists():
+            raw_errors.append(_issue("forbid_path", r, f"Forbidden path must not exist in HEAD: {r}", r, seen))
 
-    if not cfg_path.is_file():
-        return _config_error(f"Config file not found: {cfg_path}")
-    try:
-        cfg = load_toml(cfg_path)
-    except (OSError, ValueError, Exception) as exc:
-        return _config_error(f"Invalid TOML config {cfg_path}: {exc}")
-
-    meta = cfg.get("meta", {})
-    min_ver = meta.get("min_tool_version")
-    if isinstance(min_ver, str) and _version_tuple(TOOL_VERSION) < _version_tuple(min_ver):
-        return _config_error(f"zero_drift {TOOL_VERSION} is older than required min_tool_version {min_ver}")
-
-    raw_errors: list[dict[str, str]] = []
-    warnings: list[dict[str, str]] = []
-    seen_counts: dict[str, int] = {}
-
-    # 1. Scope: forbidden paths
-    scope_cfg = cfg.get("scope", {})
-    for rel in scope_cfg.get("forbid_paths", []):
-        rel_str = str(rel).strip()
-        if (root / rel_str).exists():
-            raw_errors.append(
-                _make_issue(
-                    "forbid_path",
-                    rel_str,
-                    f"Forbidden path must not exist in HEAD: {rel_str}",
-                    rel_str,
-                    seen_counts,
-                )
-            )
-
-    # 2. Entrypoint checks (lines + UTF-8 bytes)
-    entry_cfg = cfg.get("entrypoint")
     entry_metrics: dict[str, Any] = {}
-    if isinstance(entry_cfg, dict) and entry_cfg:
-        ep_rel = str(entry_cfg.get("path", "AGENTS.md"))
-        ep_path = root / ep_rel
-        if not ep_path.is_file():
-            raw_errors.append(_make_issue("entrypoint_missing", ep_rel, f"Missing {ep_rel}", ep_rel, seen_counts))
-            entry_metrics = {"path": ep_rel, "exists": False, "lines": 0, "bytes": 0}
+    if isinstance(ecfg := cfg.get("entrypoint"), dict) and ecfg:
+        erel, ep = str(ecfg.get("path", "AGENTS.md")), root / str(ecfg.get("path", "AGENTS.md"))
+        if not ep.is_file():
+            raw_errors.append(_issue("entrypoint_missing", erel, f"Missing {erel}", erel, seen)); entry_metrics = {"path": erel, "exists": False, "lines": 0, "bytes": 0}
         else:
-            raw_bytes = ep_path.read_bytes()
-            line_count = len(raw_bytes.decode("utf-8", errors="replace").splitlines())
-            byte_count = len(raw_bytes)
-            entry_metrics = {"path": ep_rel, "exists": True, "lines": line_count, "bytes": byte_count}
-            max_lines = entry_cfg.get("max_lines")
-            max_bytes = entry_cfg.get("max_bytes")
-            if isinstance(max_lines, int) and line_count > max_lines:
-                raw_errors.append(
-                    _make_issue(
-                        "entrypoint_max_lines",
-                        ep_rel,
-                        f"{ep_rel} exceeds {max_lines} lines ({line_count})",
-                        ep_rel,
-                        seen_counts,
-                    )
-                )
-            if isinstance(max_bytes, int) and byte_count > max_bytes:
-                raw_errors.append(
-                    _make_issue(
-                        "entrypoint_max_bytes",
-                        ep_rel,
-                        f"{ep_rel} exceeds {max_bytes} bytes ({byte_count})",
-                        ep_rel,
-                        seen_counts,
-                    )
-                )
+            raw = ep.read_bytes(); lc, bc = len(raw.decode("utf-8", "replace").splitlines()), len(raw)
+            entry_metrics = {"path": erel, "exists": True, "lines": lc, "bytes": bc}
+            if isinstance(ecfg.get("max_lines"), int) and lc > ecfg["max_lines"]: raw_errors.append(_issue("entrypoint_max_lines", erel, f"{erel} exceeds {ecfg['max_lines']} lines ({lc})", erel, seen))
+            if isinstance(ecfg.get("max_bytes"), int) and bc > ecfg["max_bytes"]: raw_errors.append(_issue("entrypoint_max_bytes", erel, f"{erel} exceeds {ecfg['max_bytes']} bytes ({bc})", erel, seen))
 
-    # 3. Compat contracts (required files + anchors)
-    compat_cfg = cfg.get("compat", {})
-    for req_file in compat_cfg.get("required_files", []):
-        rel_f = str(req_file)
-        if not (root / rel_f).is_file():
-            raw_errors.append(
-                _make_issue("compat_file_missing", rel_f, f"Missing compat file {rel_f}", rel_f, seen_counts)
-            )
-    for req_anchor in compat_cfg.get("required_anchors", []):
-        spec = str(req_anchor)
-        file_part, _, anchor_id = spec.partition("#")
-        fpath = root / file_part
+    compat = cfg.get("compat", {}); copt = bool(compat.get("optional", False))
+    for rf in compat.get("required_files", []):
+        if not (root / str(rf)).is_file() and not copt: raw_errors.append(_issue("compat_file_missing", str(rf), f"Missing compat file {rf}", str(rf), seen))
+    for ra in compat.get("required_anchors", []):
+        spec = str(ra); fp, _, aid = spec.partition("#"); fpath = root / fp
         if not fpath.is_file():
-            raw_errors.append(
-                _make_issue("compat_anchor_file_missing", file_part, f"Missing compat anchor file {file_part}", spec, seen_counts)
-            )
+            if not copt: raw_errors.append(_issue("compat_anchor_file_missing", fp, f"Missing compat anchor file {fp}", spec, seen))
             continue
-        ftext = fpath.read_text(encoding="utf-8", errors="replace")
-        if f'id="{anchor_id}"' not in ftext and f"id='{anchor_id}'" not in ftext:
-            raw_errors.append(
-                _make_issue(
-                    "compat_anchor_missing",
-                    file_part,
-                    f"{file_part} missing compat anchor id={anchor_id!r}",
-                    spec,
-                    seen_counts,
-                )
-            )
+        ft = fpath.read_text(encoding="utf-8", errors="replace")
+        if f'id="{aid}"' not in ft and f"id='{aid}'" not in ft: raw_errors.append(_issue("compat_anchor_missing", fp, f"{fp} missing compat anchor id={aid!r}", spec, seen))
 
-    # 4. ADR check + anchor collection
-    adr_cfg = cfg.get("adr", {})
-    adr_mode = str(adr_cfg.get("mode", "none"))
-    adr_file: Path | None = None
-    adr_anchors: set[str] = set()
-    adr_link_re: re.Pattern[str] | None = None
-    if adr_mode == "single-file":
-        adr_file, adr_anchors, adr_link_re = _check_adr_single(root, adr_cfg, raw_errors, seen_counts)
-    elif adr_mode == "directory":
-        _check_adr_directory(root, adr_cfg, raw_errors, seen_counts)
+    adr_cfg = cfg.get("adr", {}); adr_file, adr_anchors, adr_lre = None, set(), None
+    if str(adr_cfg.get("mode", "none")) == "single-file": adr_file, adr_anchors, adr_lre = _check_adr_single(root, adr_cfg, raw_errors, seen)
+    elif str(adr_cfg.get("mode", "none")) == "directory": _check_adr_dir(root, adr_cfg, raw_errors, seen)
 
-    # 5. Relative Markdown links in scoped files
-    include_globs = [str(g) for g in scope_cfg.get("include_globs", ["AGENTS.md", "README.md", "docs/**/*.md"])]
-    exclude_globs = [str(g) for g in scope_cfg.get("exclude_globs", [])]
-    scoped_md = _resolve_scope_files(root, include_globs, exclude_globs)
-
-    for md_path in scoped_md:
-        rel_src = md_path.relative_to(root).as_posix()
-        text = md_path.read_text(encoding="utf-8", errors="replace")
-        for href in _extract_md_links(text):
-            if not href or href.startswith(EXTERNAL_SCHEMES):
+    inc_res = [_glob_re(str(g)) for g in scope.get("include_globs", ["AGENTS.md", "README.md", "docs/**/*.md"])]
+    exc_res = [_glob_re(str(g)) for g in scope.get("exclude_globs", [])]
+    scoped_md = sorted(p for p in _walk_md(root) if any(r.match(p.relative_to(root).as_posix()) for r in inc_res) and not any(r.match(p.relative_to(root).as_posix()) for r in exc_res))
+    for md in scoped_md:
+        rsrc = md.relative_to(root).as_posix()
+        for h in _extract_links(md.read_text(encoding="utf-8", errors="replace")):
+            if not h or h.startswith(EXTERNAL_SCHEMES): continue
+            if h.startswith("#"):
+                if adr_file and md.resolve() == adr_file.resolve() and adr_lre and (m := adr_lre.fullmatch(h)) and (m.group(1) if m.lastindex else m.group(0)) not in adr_anchors:
+                    raw_errors.append(_issue("broken_adr_anchor", rsrc, f"Broken ADR anchor in {rsrc}: {h}", f"{rsrc}|{h}", seen))
                 continue
-            if href.startswith("#"):
-                if (
-                    adr_file is not None
-                    and md_path.resolve() == adr_file.resolve()
-                    and adr_link_re is not None
-                ):
-                    m = adr_link_re.fullmatch(href)
-                    if m:
-                        aid = m.group(1) if m.lastindex else m.group(0)
-                        if aid not in adr_anchors:
-                            raw_errors.append(
-                                _make_issue(
-                                    "broken_adr_anchor",
-                                    rel_src,
-                                    f"Broken ADR anchor in {rel_src}: {href}",
-                                    f"{rel_src}|{href}",
-                                    seen_counts,
-                                )
-                            )
-                continue
+            tp, _, frag = h.partition("#")
+            if not tp: continue
+            if (res_p := _resolve_target(md, tp)) is None:
+                (warnings if copt else raw_errors).append(_issue("broken_relative_link", rsrc, f"Broken relative link in {rsrc}: {h}", f"{rsrc}|{h}", seen)); continue
+            if frag and adr_file and res_p == adr_file.resolve() and adr_lre and (m := adr_lre.fullmatch("#" + frag)) and (m.group(1) if m.lastindex else m.group(0)) not in adr_anchors:
+                raw_errors.append(_issue("broken_adr_fragment", rsrc, f"Broken ADR fragment in {rsrc}: {h}", f"{rsrc}|{h}", seen))
 
-            target_part, _, fragment = href.partition("#")
-            if not target_part:
-                continue
-            cand = _is_broken_target(md_path, target_part)
-            decoded = _is_broken_target(md_path, unquote(target_part))
-            resolved: Path | None = None
-            if cand is not None and cand.exists():
-                resolved = cand
-            elif decoded is not None and decoded.exists():
-                resolved = decoded
+    if isinstance(cfg.get("backlog"), dict) and cfg["backlog"]: _check_backlog(root, cfg["backlog"], today, raw_errors, warnings, seen)
+    if isinstance(cfg.get("plans"), dict) and cfg["plans"]: _check_plans(root, cfg["plans"], raw_errors, seen)
 
-            if resolved is None:
-                raw_errors.append(
-                    _make_issue(
-                        "broken_relative_link",
-                        rel_src,
-                        f"Broken relative link in {rel_src}: {href}",
-                        f"{rel_src}|{href}",
-                        seen_counts,
-                    )
-                )
-                continue
-
-            if fragment and adr_file is not None and resolved == adr_file.resolve() and adr_link_re is not None:
-                m = adr_link_re.fullmatch("#" + fragment)
-                if m:
-                    aid = m.group(1) if m.lastindex else m.group(0)
-                    if aid not in adr_anchors:
-                        raw_errors.append(
-                            _make_issue(
-                                "broken_adr_fragment",
-                                rel_src,
-                                f"Broken ADR fragment in {rel_src}: {href}",
-                                f"{rel_src}|{href}",
-                                seen_counts,
-                            )
-                        )
-
-    # 6. Backlog & Plans state machines
-    backlog_cfg = cfg.get("backlog")
-    if isinstance(backlog_cfg, dict) and backlog_cfg:
-        _check_backlog_section(root, backlog_cfg, today, raw_errors, warnings, seen_counts)
-
-    plans_cfg = cfg.get("plans")
-    if isinstance(plans_cfg, dict) and plans_cfg:
-        _check_plans_section(root, plans_cfg, raw_errors, seen_counts)
-
-    # 7. CodeGraph hygiene
-    cg_cfg = cfg.get("codegraph", {})
-    cg_enabled = cg_cfg.get("enabled", "auto")
-    cg_db_rel = str(cg_cfg.get("db_path", ".codegraph/codegraph.db"))
-    cg_prefixes = [str(p) for p in cg_cfg.get("forbid_prefixes", ["archive/"])]
-    cg_stats: dict[str, Any] = {"present": False}
-    if cg_enabled is not False and str(cg_enabled).lower() != "false":
-        db_path = root / cg_db_rel
-        if not db_path.is_file():
-            if cg_enabled is True or str(cg_enabled).lower() == "true":
-                raw_errors.append(
-                    _make_issue(
-                        "codegraph_missing",
-                        cg_db_rel,
-                        f"Missing CodeGraph database {cg_db_rel}",
-                        cg_db_rel,
-                        seen_counts,
-                    )
-                )
+    cg_cfg = cfg.get("codegraph", {}); cg_en, cg_rel, cg_stats = cg_cfg.get("enabled", "auto"), str(cg_cfg.get("db_path", ".codegraph/codegraph.db")), {"present": False}
+    if cg_en is not False and str(cg_en).lower() != "false":
+        if not (dbp := root / cg_rel).is_file():
+            if cg_en is True or str(cg_en).lower() == "true": raw_errors.append(_issue("codegraph_missing", cg_rel, f"Missing CodeGraph database {cg_rel}", cg_rel, seen))
         else:
-            cg_stats, cg_hits, cg_warn = _inspect_codegraph_db(db_path, cg_prefixes)
-            if cg_warn:
-                warnings.append(_make_issue("codegraph_inspect_warn", cg_db_rel, cg_warn, cg_db_rel, seen_counts))
-            for table, norm, cnt in cg_hits:
-                raw_errors.append(
-                    _make_issue(
-                        "codegraph_polluted",
-                        cg_db_rel,
-                        f"{cg_db_rel} table {table} contains {cnt} stale {norm} rows; run 'codegraph index'",
-                        f"{table}|{norm}",
-                        seen_counts,
-                    )
-                )
+            cg_stats, cg_hits, cg_w = _inspect_codegraph(dbp, [str(p) for p in cg_cfg.get("forbid_prefixes", ["archive/"])])
+            if cg_w: warnings.append(_issue("codegraph_inspect_warn", cg_rel, cg_w, cg_rel, seen))
+            raw_errors.extend(_issue("codegraph_polluted", cg_rel, f"{cg_rel} table {t} contains {cnt} stale {nm} rows; run 'codegraph index'", f"{t}|{nm}", seen) for t, nm, cnt in cg_hits)
 
-    # 8. Ratchet / baseline handling
-    ratchet_cfg = cfg.get("ratchet", {})
-    baseline_rel = str(baseline_path_override or ratchet_cfg.get("baseline_file", ".zero-drift-baseline.json"))
-    baseline_path = Path(baseline_rel) if Path(baseline_rel).is_absolute() else (root / baseline_rel)
-    use_ratchet = ratchet or bool(ratchet_cfg.get("enabled", False))
-
+    rcfg = cfg.get("ratchet", {}); bl_rel = str(baseline_path_override or rcfg.get("baseline_file", ".zero-drift-baseline.json"))
+    bl_p = Path(bl_rel) if Path(bl_rel).is_absolute() else (root / bl_rel); use_r = ratchet or bool(rcfg.get("enabled", False))
     if update_baseline:
         fps = sorted({e["fingerprint"] for e in raw_errors})
-        payload = {
-            "schema_version": SCHEMA_VERSION,
-            "tool_version": TOOL_VERSION,
-            "updated_at": _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "fingerprints": fps,
-        }
-        baseline_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        return {
-            "schema_version": SCHEMA_VERSION,
-            "tool_version": TOOL_VERSION,
-            "command": "check",
-            "mode": "update-baseline",
-            "repo_root": str(root),
-            "repo_sha": _repo_sha(root),
-            "passed": True,
-            "exit_code": 0,
-            "metrics": {
-                "scoped_markdown_files": len(scoped_md),
-                "entrypoint": entry_metrics,
-                "baseline_file": str(baseline_path),
-                "baseline_recorded": len(fps),
-            },
-            "errors": [],
-            "warnings": warnings,
-        }
-
-    suppressed: list[dict[str, str]] = []
-    resolved_from_baseline: list[str] = []
-    active_errors = raw_errors
-    mode_label = "strict"
-
-    if use_ratchet:
-        mode_label = "ratchet"
-        if not baseline_path.is_file():
-            return _config_error(f"Ratchet enabled but baseline file missing: {baseline_path}")
-        try:
-            bl_data = json.loads(baseline_path.read_text(encoding="utf-8"))
-            baseline_fps = set(bl_data.get("fingerprints", []))
-        except (OSError, ValueError, TypeError) as exc:
-            return _config_error(f"Invalid baseline file {baseline_path}: {exc}")
-
-        seen_fps = {e["fingerprint"] for e in raw_errors}
-        suppressed = [e for e in raw_errors if e["fingerprint"] in baseline_fps]
-        active_errors = [e for e in raw_errors if e["fingerprint"] not in baseline_fps]
-        resolved_from_baseline = sorted(baseline_fps - seen_fps)
-
-    passed = len(active_errors) == 0
-    result: dict[str, Any] = {
-        "schema_version": SCHEMA_VERSION,
-        "tool_version": TOOL_VERSION,
-        "command": "check",
-        "mode": mode_label,
-        "repo_root": str(root),
-        "repo_sha": _repo_sha(root),
-        "passed": passed,
-        "exit_code": 0 if passed else 1,
-        "metrics": {
-            "scoped_markdown_files": len(scoped_md),
-            "entrypoint": entry_metrics,
-            "error_count": len(active_errors),
-            "warning_count": len(warnings),
-            "suppressed_count": len(suppressed),
-            "resolved_from_baseline_count": len(resolved_from_baseline),
-            "codegraph": cg_stats,
-        },
-        "errors": active_errors,
-        "warnings": warnings,
-    }
-    if use_ratchet:
-        result["suppressed_by_baseline"] = suppressed
-        result["resolved_from_baseline"] = resolved_from_baseline
-    return result
+        bl_p.write_text(json.dumps({"schema_version": SCHEMA_VERSION, "tool_version": TOOL_VERSION, "updated_at": _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "fingerprints": fps}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        return {"schema_version": SCHEMA_VERSION, "tool_version": TOOL_VERSION, "command": "check", "mode": "update-baseline", "repo_root": str(root), "repo_sha": _repo_sha(root), "passed": True, "exit_code": 0, "metrics": {"scoped_markdown_files": len(scoped_md), "entrypoint": entry_metrics, "baseline_file": str(bl_p), "baseline_recorded": len(fps)}, "errors": [], "warnings": warnings}
+    sup, res_bl, active, mlbl = [], [], raw_errors, "strict"
+    if use_r:
+        mlbl = "ratchet"
+        if not bl_p.is_file(): return _cfg_err(f"Ratchet enabled but baseline file missing: {bl_p}")
+        try: bl_fps = set(json.loads(bl_p.read_text(encoding="utf-8")).get("fingerprints", []))
+        except (OSError, ValueError, TypeError) as exc: return _cfg_err(f"Invalid baseline file {bl_p}: {exc}")
+        sup, active, res_bl = [e for e in raw_errors if e["fingerprint"] in bl_fps], [e for e in raw_errors if e["fingerprint"] not in bl_fps], sorted(bl_fps - {e["fingerprint"] for e in raw_errors})
+    passed = not active
+    res: dict[str, Any] = {"schema_version": SCHEMA_VERSION, "tool_version": TOOL_VERSION, "command": "check", "mode": mlbl, "repo_root": str(root), "repo_sha": _repo_sha(root), "passed": passed, "exit_code": 0 if passed else 1, "metrics": {"scoped_markdown_files": len(scoped_md), "entrypoint": entry_metrics, "error_count": len(active), "warning_count": len(warnings), "suppressed_count": len(sup), "resolved_from_baseline_count": len(res_bl), "codegraph": cg_stats}, "errors": active, "warnings": warnings}
+    if use_r: res["suppressed_by_baseline"], res["resolved_from_baseline"] = sup, res_bl
+    return res
 
 
-# ---------------------------------------------------------------------------
-# Subcommand: gc
-# ---------------------------------------------------------------------------
-
-def run_gc(
-    root: Path,
-    *,
-    config_path: Path | None = None,
-    today: _dt.date | None = None,
-) -> dict[str, Any]:
-    root = root.resolve()
-    today = today or _dt.date.today()
-    cfg_path = (config_path or (root / "zero-drift.toml")).resolve()
-    cfg: dict[str, Any] = {}
+def run_gc(root: Path, *, config_path: Path | None = None, today: _dt.date | None = None) -> dict[str, Any]:
+    root, today, cfg_path, cfg = root.resolve(), (today or _dt.date.today()), (config_path or (root.resolve() / "zero-drift.toml")).resolve(), {}
     if cfg_path.is_file():
-        try:
-            cfg = load_toml(cfg_path)
-        except (OSError, ValueError, Exception) as exc:
-            return {
-                "schema_version": SCHEMA_VERSION,
-                "tool_version": TOOL_VERSION,
-                "command": "gc",
-                "repo_root": str(root),
-                "repo_sha": _repo_sha(root),
-                "passed": False,
-                "exit_code": 2,
-                "metrics": {},
-                "errors": [{"code": "config_error", "path": str(cfg_path), "message": str(exc), "fingerprint": f"config_error|{cfg_path.name}"}],
-                "warnings": [],
-            }
-
-    stale_days = int(cfg.get("backlog", {}).get("stale_days", 30))
-    dummy_errors: list[dict[str, str]] = []
-    dummy_warnings: list[dict[str, str]] = []
-    seen_counts: dict[str, int] = {}
-
-    stale_backlog: list[dict[str, Any]] = []
-    backlog_cfg = cfg.get("backlog")
-    if isinstance(backlog_cfg, dict) and backlog_cfg:
-        stale_backlog = _check_backlog_section(root, backlog_cfg, today, dummy_errors, dummy_warnings, seen_counts)
-
-    stale_plans: list[dict[str, str]] = []
-    plans_cfg = cfg.get("plans")
-    if isinstance(plans_cfg, dict) and plans_cfg:
-        stale_plans = _check_plans_section(root, plans_cfg, dummy_errors, seen_counts)
-
-    audit_res = run_audit(root, today=today)
-    oldest = audit_res["metrics"]["engineering_staleness"]["oldest_sample"]
-    stale_docs = [item for item in oldest if item["age_days"] > stale_days]
-
-    return {
-        "schema_version": SCHEMA_VERSION,
-        "tool_version": TOOL_VERSION,
-        "command": "gc",
-        "repo_root": str(root),
-        "repo_sha": _repo_sha(root),
-        "passed": True,
-        "exit_code": 0,
-        "metrics": {
-            "stale_threshold_days": stale_days,
-            "stale_backlog_count": len(stale_backlog),
-            "non_active_plans_count": len(stale_plans),
-            "stale_engineering_docs_count": len(stale_docs),
-        },
-        "candidates": {
-            "backlog": stale_backlog,
-            "plans": stale_plans,
-            "engineering_docs": stale_docs,
-        },
-        "errors": [],
-        "warnings": dummy_warnings,
-    }
+        try: cfg = load_toml(cfg_path)
+        except Exception as exc: return {"schema_version": SCHEMA_VERSION, "tool_version": TOOL_VERSION, "command": "gc", "repo_root": str(root), "repo_sha": _repo_sha(root), "passed": False, "exit_code": 2, "metrics": {}, "errors": [{"code": "config_error", "path": str(cfg_path), "message": str(exc), "fingerprint": f"config_error|{cfg_path.name}"}], "warnings": []}
+    sd, errs, warns, seen = int(cfg.get("backlog", {}).get("stale_days", 30)), [], [], {}
+    sbl = _check_backlog(root, cfg["backlog"], today, errs, warns, seen) if isinstance(cfg.get("backlog"), dict) and cfg["backlog"] else []
+    spl = _check_plans(root, cfg["plans"], errs, seen) if isinstance(cfg.get("plans"), dict) and cfg["plans"] else []
+    sdocs = [x for x in run_audit(root, today=today)["metrics"]["engineering_staleness"]["oldest_sample"] if x["age_days"] > sd]
+    return {"schema_version": SCHEMA_VERSION, "tool_version": TOOL_VERSION, "command": "gc", "repo_root": str(root), "repo_sha": _repo_sha(root), "passed": True, "exit_code": 0, "metrics": {"stale_threshold_days": sd, "stale_backlog_count": len(sbl), "non_active_plans_count": len(spl), "stale_engineering_docs_count": len(sdocs)}, "candidates": {"backlog": sbl, "plans": spl, "engineering_docs": sdocs}, "errors": [], "warnings": warns}
 
 
-# ---------------------------------------------------------------------------
-# Human / JSON CLI Entrypoint
-# ---------------------------------------------------------------------------
-
-def _print_human_audit(res: dict[str, Any]) -> None:
-    m = res["metrics"]
-    print(f"AUDIT zero-drift v{TOOL_VERSION} root={res['repo_root']} sha={res['repo_sha']}")
-    for name, b in m["markdown_buckets"].items():
-        print(f"  bucket[{name}]: files={b['files']} lines={b['lines']} bytes={b['bytes']}")
-    ep = m["entrypoint"]
-    print(f"  entrypoint[{ep['path']}]: exists={ep['exists']} lines={ep['lines']} bytes={ep['bytes']}")
-    print(f"  broken_engineering_links: {m['broken_engineering_links_count']}")
-    for sample in m["broken_engineering_links_sample"][:10]:
-        print(f"    - {sample['source']}: {sample['href']}")
-    st = m["engineering_staleness"]
-    print(f"  staleness: >30d={st['over_30d']} >60d={st['over_60d']}")
-    if m["git_churn_last_50"]:
-        ch = m["git_churn_last_50"]
-        print(
-            f"  churn(last {ch['commits_sampled']}): code={ch['code_commits']} "
-            f"doc_only={ch['doc_only_commits']} ({ch['doc_only_ratio']*100:.1f}%) "
-            f"avg_md_per_code={ch['avg_md_per_code_commit']}"
-        )
-    if m["head_tree"]:
-        ht = m["head_tree"]
-        print(f"  head_tree: total={ht['total_bytes']}B archive={ht['archive_bytes']}B ({ht['archive_share']*100:.1f}%)")
-    cg = m["codegraph"]
-    if cg.get("present"):
-        print(f"  codegraph: files={cg['total_files']} nodes={cg['total_nodes']} hits={cg['forbidden_hits']}")
-
-
-def _print_human_check(res: dict[str, Any], *, gc_report: bool) -> None:
-    if gc_report:
-        for w in res["warnings"]:
-            print(f"WARN: {w['message']}", file=sys.stderr)
-    if res["exit_code"] != 0:
-        for e in res["errors"]:
-            print(f"FAIL: {e['message']}", file=sys.stderr)
-        return
-    m = res["metrics"]
-    if res.get("mode") == "update-baseline":
-        print(f"OK: baseline updated ({m.get('baseline_recorded', 0)} fingerprints -> {m.get('baseline_file')}).")
-        return
-    extra = ""
-    if res.get("mode") == "ratchet":
-        extra = f", ratchet suppressed={m['suppressed_count']}, resolved={m['resolved_from_baseline_count']}"
-    print(f"OK: zero-drift check passed ({m['scoped_markdown_files']} scoped docs{extra}).")
-
-
-def _print_human_gc(res: dict[str, Any]) -> None:
-    m = res["metrics"]
-    c = res["candidates"]
-    print(f"GC candidates (threshold >{m['stale_threshold_days']}d):")
-    print(f"  backlog_stale: {m['stale_backlog_count']}")
-    for item in c["backlog"]:
-        print(f"    - {item['id']} ({item['reviewed']}, {item['age_days']}d)")
-    print(f"  non_active_plans: {m['non_active_plans_count']}")
-    for item in c["plans"]:
-        print(f"    - {item['path']} ({item['reason']})")
-    print(f"  stale_engineering_docs: {m['stale_engineering_docs_count']}")
-    for item in c["engineering_docs"]:
-        print(f"    - {item['path']} ({item['age_days']}d)")
+def _print_human(res: dict[str, Any], *, gc_report: bool = False) -> None:
+    cmd = res["command"]
+    if cmd == "audit":
+        m = res["metrics"]
+        print(f"AUDIT zero-drift v{TOOL_VERSION} root={res['repo_root']} sha={res['repo_sha']}")
+        for n, b in m["markdown_buckets"].items(): print(f"  bucket[{n}]: files={b['files']} lines={b['lines']} bytes={b['bytes']}")
+        ep = m["entrypoint"]; print(f"  entrypoint[{ep['path']}]: exists={ep['exists']} lines={ep['lines']} bytes={ep['bytes']}")
+        print(f"  broken_engineering_links: {m['broken_engineering_links_count']}")
+        for s in m["broken_engineering_links_sample"][:10]: print(f"    - {s['source']}: {s['href']}")
+        st = m["engineering_staleness"]; print(f"  staleness: >30d={st['over_30d']} >60d={st['over_60d']}")
+        if ch := m["git_churn_last_50"]: print(f"  churn(last {ch['commits_sampled']}): code={ch['code_commits']} doc_only={ch['doc_only_commits']} ({ch['doc_only_ratio']*100:.1f}%) avg_md_per_code={ch['avg_md_per_code_commit']}")
+        if ht := m["head_tree"]: print(f"  head_tree: total={ht['total_bytes']}B archive={ht['archive_bytes']}B ({ht['archive_share']*100:.1f}%)")
+        if (cg := m["codegraph"]).get("present"): print(f"  codegraph: files={cg['total_files']} nodes={cg['total_nodes']} hits={cg['forbidden_hits']}")
+    elif cmd == "check":
+        if gc_report:
+            for w in res["warnings"]: print(f"WARN: {w['message']}", file=sys.stderr)
+        if res["exit_code"] != 0:
+            for e in res["errors"]: print(f"FAIL: {e['message']}", file=sys.stderr)
+            return
+        m = res["metrics"]
+        if res.get("mode") == "update-baseline": print(f"OK: baseline updated ({m.get('baseline_recorded', 0)} fingerprints -> {m.get('baseline_file')})."); return
+        extra = f", ratchet suppressed={m['suppressed_count']}, resolved={m['resolved_from_baseline_count']}" if res.get("mode") == "ratchet" else ""
+        print(f"OK: zero-drift check passed ({m['scoped_markdown_files']} scoped docs{extra}).")
+    elif cmd == "gc":
+        if res["exit_code"] != 0:
+            for e in res["errors"]: print(f"FAIL: {e['message']}", file=sys.stderr)
+            return
+        m, c = res["metrics"], res["candidates"]
+        print(f"GC candidates (threshold >{m['stale_threshold_days']}d):\n  backlog_stale: {m['stale_backlog_count']}")
+        for x in c["backlog"]: print(f"    - {x['id']} ({x['reviewed']}, {x['age_days']}d)")
+        print(f"  non_active_plans: {m['non_active_plans_count']}")
+        for x in c["plans"]: print(f"    - {x['path']} ({x['reason']})")
+        print(f"  stale_engineering_docs: {m['stale_engineering_docs_count']}")
+        for x in c["engineering_docs"]: print(f"    - {x['path']} ({x['age_days']}d)")
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        prog="zero_drift",
-        description="Config-driven documentation & AI context hygiene harness.",
-    )
+    parser = argparse.ArgumentParser(prog="zero_drift", description="Config-driven documentation & AI context hygiene harness.")
     parser.add_argument("--version", action="version", version=f"%(prog)s {TOOL_VERSION}")
     sub = parser.add_subparsers(dest="command", required=True)
-
-    p_audit = sub.add_parser("audit", help="Zero-config read-only repository baseline audit")
-    p_audit.add_argument("--root", type=Path, default=Path.cwd(), help="Repository root (default: cwd)")
-    p_audit.add_argument("--json", action="store_true", help="Emit deterministic JSON receipt")
-
-    p_check = sub.add_parser("check", help="Validate repository against zero-drift.toml")
-    p_check.add_argument("--root", type=Path, default=Path.cwd(), help="Repository root (default: cwd)")
-    p_check.add_argument("--config", type=Path, default=None, help="Config path (default: <root>/zero-drift.toml)")
-    p_check.add_argument("--ratchet", action="store_true", help="Allow baseline errors, fail only on new drift")
-    p_check.add_argument("--update-baseline", action="store_true", help="Write current failures into ratchet baseline")
-    p_check.add_argument("--baseline-file", type=Path, default=None, help="Override ratchet baseline file path")
-    p_check.add_argument("--gc-report", action="store_true", help="Print non-fatal Doc-GC notices to stderr")
-    p_check.add_argument("--json", action="store_true", help="Emit deterministic JSON receipt")
-
-    p_gc = sub.add_parser("gc", help="List stale docs, stale backlog rows, and closed plans")
-    p_gc.add_argument("--root", type=Path, default=Path.cwd(), help="Repository root (default: cwd)")
-    p_gc.add_argument("--config", type=Path, default=None, help="Config path (default: <root>/zero-drift.toml)")
-    p_gc.add_argument("--json", action="store_true", help="Emit deterministic JSON receipt")
-
+    for name in ("audit", "check", "gc"):
+        p = sub.add_parser(name); p.add_argument("--root", type=Path, default=Path.cwd()); p.add_argument("--json", action="store_true")
+        if name in ("check", "gc"): p.add_argument("--config", type=Path, default=None)
+        if name == "check":
+            for flg in ("--ratchet", "--update-baseline", "--gc-report"): p.add_argument(flg, action="store_true")
+            p.add_argument("--baseline-file", type=Path, default=None)
     args = parser.parse_args(argv)
-
-    if args.command == "audit":
-        res = run_audit(args.root)
-        if args.json:
-            print(json.dumps(res, indent=2, ensure_ascii=False))
-        else:
-            _print_human_audit(res)
-        return res["exit_code"]
-
-    if args.command == "check":
-        res = run_check(
-            args.root,
-            config_path=args.config,
-            ratchet=args.ratchet,
-            update_baseline=args.update_baseline,
-            baseline_path_override=args.baseline_file,
-        )
-        if args.json:
-            print(json.dumps(res, indent=2, ensure_ascii=False))
-        else:
-            _print_human_check(res, gc_report=args.gc_report)
-        return res["exit_code"]
-
-    if args.command == "gc":
-        res = run_gc(args.root, config_path=args.config)
-        if args.json:
-            print(json.dumps(res, indent=2, ensure_ascii=False))
-        else:
-            if res["exit_code"] != 0:
-                for e in res["errors"]:
-                    print(f"FAIL: {e['message']}", file=sys.stderr)
-            else:
-                _print_human_gc(res)
-        return res["exit_code"]
-
-    return 2
+    res = run_audit(args.root) if args.command == "audit" else (run_check(args.root, config_path=args.config, ratchet=args.ratchet, update_baseline=args.update_baseline, baseline_path_override=args.baseline_file) if args.command == "check" else run_gc(args.root, config_path=args.config))
+    print(json.dumps(res, indent=2, ensure_ascii=False)) if args.json else _print_human(res, gc_report=getattr(args, "gc_report", False))
+    return res["exit_code"]
 
 
 if __name__ == "__main__":

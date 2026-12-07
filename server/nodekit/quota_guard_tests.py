@@ -263,22 +263,19 @@ def test_persistent_service_guard_and_restart():
     for file in (root / "deploy/systemd/sing-box.service", root / "server/addnode.sh"):
         check("新装 systemd 服务遵守保护停机标记", "ConditionPathExists=!/var/lib/ownline/quota-paused" in file.read_text())
     with tempfile.TemporaryDirectory() as tmp:
-        bindir = Path(tmp) / "bin"
-        bindir.mkdir()
         state_dir = Path(tmp) / "ownline"
         state_dir.mkdir()
         marker = state_dir / "quota-paused"
-        (bindir / "flock").write_text("#!/bin/sh\nshift 4\nexec \"$@\"\n")
-        (bindir / "systemctl").write_text(
-            "#!/bin/sh\ncase \"$1\" in\n"
-            "start) exit \"$START_EXIT\";;\n"
-            "stop) exit \"$STOP_EXIT\";;\n"
+        bash_env = Path(tmp) / "bash_env.sh"
+        bash_env.write_text(
+            "flock() { shift 4; \"$@\"; }\n"
+            "systemctl() {\ncase \"$1\" in\n"
+            "start) return \"$START_EXIT\";;\n"
+            "stop) return \"$STOP_EXIT\";;\n"
             "is-active) [ \"$ACTIVE\" = 1 ];;\n"
             "show) printf '%s\\n' \"$SHOW_STATE\";;\n"
-            "esac\n")
-        for p in bindir.iterdir():
-            p.chmod(0o755)
-        env = dict(os.environ, PATH=str(bindir) + os.pathsep + os.environ.get("PATH", ""),
+            "esac\n}\n")
+        env = dict(os.environ, BASH_ENV=str(bash_env),
                    START_EXIT="0", STOP_EXIT="0", ACTIVE="0", SHOW_STATE="inactive")
         cfg = Path(tmp) / "config.json"
         prov = Path(tmp) / ".evergreen-provenance.json"
@@ -289,7 +286,7 @@ def test_persistent_service_guard_and_restart():
             command = command.replace(provenance.config_path(node), str(cfg)).replace(provenance.get_provenance_path(node), str(prov))
             isolated = command.replace("/run/ownline-service.lock", str(Path(tmp) / "lock"))
             isolated = isolated.replace("/var/lib/ownline", str(state_dir))
-            return subprocess.run(["sh", "-c", isolated], env=env, capture_output=True)
+            return subprocess.run(["bash", "-c", isolated], env=env, capture_output=True)
         with patch.object(quota_guard, "repair", SimpleNamespace(execute_remote=execute)):
             env["SHOW_STATE"] = "active"
             check("停止命令返回成功但服务仍运行时不声称成功", quota_guard.stop_node_proxy(node, master_secret=SECRET).returncode != 0 and marker.exists())
@@ -310,17 +307,13 @@ def test_addnode_existing_service_preflight():
     block = script.split("REMOTE=$(cat <<'EOS'\n", 1)[1].split("mkdir /opt/sing-box", 1)[0]
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
-        bindir = directory / "bin"
-        bindir.mkdir()
-        systemctl = bindir / "systemctl"
-        systemctl.write_text("#!/bin/sh\ncase \"$1\" in list-units) exit \"$LIST_EXIT\";; is-active) exit \"$ACTIVE_EXIT\";; esac\n")
-        systemctl.chmod(0o755)
-        env = dict(os.environ, PATH=str(bindir) + os.pathsep + os.environ.get("PATH", ""),
-                   LIST_EXIT="0", ACTIVE_EXIT="1")
+        bash_env = directory / "bash_env.sh"
+        bash_env.write_text("systemctl() {\ncase \"$1\" in list-units) return \"$LIST_EXIT\";; is-active) return \"$ACTIVE_EXIT\";; esac\n}\n")
+        env = dict(os.environ, BASH_ENV=str(bash_env), LIST_EXIT="0", ACTIVE_EXIT="1")
         for path in ("/opt/sing-box", "/etc/systemd/system", "/lib/systemd/system", "/usr/lib/systemd/system"):
             block = block.replace(path, str(directory) + path)
         def inspect():
-            return subprocess.run(["sh", "-c", block], env=env, capture_output=True)
+            return subprocess.run(["bash", "-c", block], env=env, capture_output=True)
         check("空白目标通过二次只读检查", inspect().returncode == 0)
         env["LIST_EXIT"] = "1"
         check("无法检查系统服务时安全失败", inspect().returncode != 0)

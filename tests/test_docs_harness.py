@@ -47,7 +47,45 @@ def _make_minimal_repo(tmp: Path) -> Path:
         encoding="utf-8",
     )
     (tmp / "zero-drift.toml").write_text(
-        (ROOT / "zero-drift.toml").read_text(encoding="utf-8"),
+        '[meta]\n'
+        'schema_version = 1\n'
+        'min_tool_version = "0.1.0"\n\n'
+        '[scope]\n'
+        'forbid_paths = ["archive", "research", "prompt"]\n'
+        'include_globs = ["AGENTS.md", "README.md", "GLOSSARY.md", "docs/**/*.md"]\n'
+        'exclude_globs = []\n\n'
+        '[entrypoint]\n'
+        'path = "AGENTS.md"\n'
+        'max_lines = 80\n'
+        'max_bytes = 8192\n\n'
+        '[compat]\n'
+        'required_files = ["README.md", "docs/server-buying-guide.md"]\n'
+        'required_anchors = ["README.md#ai-assisted-setup"]\n\n'
+        '[backlog]\n'
+        'mode = "table"\n'
+        'path = "docs/backlog.md"\n'
+        'max_bytes = 16384\n'
+        'id_pattern = \'^BL-\\d+$\'\n'
+        'priority_pattern = \'^P[012]$\'\n'
+        'allowed_statuses = ["OPEN", "BLOCKED", "VERIFYING"]\n'
+        'stale_days = 30\n'
+        'check_entrypoints = true\n\n'
+        '[plans]\n'
+        'dir = "docs/plans"\n'
+        'filename_pattern = \'^\\d{4}-\\d{2}-\\d{2}-[a-z0-9-]+\\.md$\'\n'
+        'status_pattern = \'\\bStatus:\\s*(ACTIVE|PARTIAL)\\b\'\n'
+        'header_lines = 10\n\n'
+        '[adr]\n'
+        'mode = "single-file"\n'
+        'path = "docs/adr.md"\n'
+        'active_index_heading = "## 当前生效 ADR 索引"\n'
+        'anchor_pattern = \'<a\\s+id="(adr-\\d+)"\\s*>\\s*</a>\'\n'
+        'index_link_pattern = \'#(adr-\\d+)\'\n'
+        'superseded_pattern = \'\\[STATUS:\\s*SUPERSEDED\\b\'\n\n'
+        '[codegraph]\n'
+        'enabled = "auto"\n'
+        'db_path = ".codegraph/codegraph.db"\n'
+        'forbid_prefixes = ["archive/"]\n',
         encoding="utf-8",
     )
     return tmp
@@ -181,7 +219,7 @@ class DocsHarnessTests(unittest.TestCase):
         raw = (ROOT / "zero-drift.toml").read_text(encoding="utf-8")
         parsed = zd.parse_toml_fallback(raw)
         self.assertEqual(parsed["meta"]["min_tool_version"], "0.1.0")
-        self.assertEqual(parsed["entrypoint"]["max_bytes"], 8192)
+        self.assertEqual(parsed["entrypoint"]["max_bytes"], 2048)
         if tomllib is not None:
             self.assertEqual(parsed, tomllib.loads(raw))
 
@@ -192,6 +230,24 @@ class DocsHarnessTests(unittest.TestCase):
             self.assertNotIn(word, lower)
         for word in ("BL-", "核心文档", "当前生效 ADR 索引"):
             self.assertNotIn(word, src)
+
+    def test_optional_sections_allow_minimal_doc_layout(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            (repo / "AGENTS.md").write_text("# Rules\n", encoding="utf-8")
+            (repo / "README.md").write_text("See [ADR](docs/adr.md#adr-001).\n", encoding="utf-8")
+            (repo / "zero-drift.toml").write_text(
+                '[meta]\nschema_version = 1\nmin_tool_version = "0.1.0"\n\n'
+                '[scope]\ninclude_globs = ["AGENTS.md", "README.md", "docs/**/*.md"]\n\n'
+                '[entrypoint]\npath = "AGENTS.md"\nmax_lines = 80\nmax_bytes = 8192\n\n'
+                '[compat]\noptional = true\nrequired_files = ["docs/missing.md"]\n\n'
+                '[backlog]\noptional = true\nmode = "table"\npath = "docs/backlog.md"\n\n'
+                '[adr]\noptional = true\nmode = "single-file"\npath = "docs/adr.md"\n',
+                encoding="utf-8",
+            )
+            res = zd.run_check(repo)
+            self.assertEqual(res["exit_code"], 0, res["errors"])
+            self.assertTrue(res["passed"])
 
 
 if __name__ == "__main__":

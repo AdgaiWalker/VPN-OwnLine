@@ -1,508 +1,268 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>OwnLine · 本机安全凭据输入</title><style>:root {
   color-scheme: light dark;
-  --paper: #f5f7fa;
-  --canvas-bg: radial-gradient(ellipse 80% 50% at 15% -12%, rgba(16, 185, 129, 0.08) 0%, transparent 58%), radial-gradient(ellipse 75% 48% at 88% -10%, rgba(56, 189, 248, 0.08) 0%, transparent 56%), linear-gradient(180deg, #f7f9fc 0%, #eff3f8 100%);
+  interpolate-size: allow-keywords;
+  --paper: #fbfbfa;
+  --canvas-bg: linear-gradient(180deg, #fbfbfa 0%, #fbfbfa 100%);
   --surface: #ffffff;
-  --soft: #edf2f7;
-  --ink: #0f172a;
-  --muted: #4e5d73;
-  --line: #dde4ed;
-  --line-strong: #8494a7;
-  --accent: #163a5f;
-  --accent-hover: #0f2b48;
-  --accent-fill: #163a5f;
-  --accent-fill-hover: #0f2b48;
+  --soft: #f3f3ef;
+  --ink: #111315;
+  --muted: #525866;
+  --subtle: #596273;
+  --line: #e4e4df;
+  --line-strong: #8b93a1;
+  --accent: #111827;
+  --accent-hover: #000000;
+  --accent-fill: #111827;
+  --accent-fill-hover: #000000;
   --accent-fg: #ffffff;
-  --accent-soft: rgba(22, 58, 95, 0.09);
-  --danger: #b43c24;
-  --danger-bg: #fdf1ec;
-  --danger-border: #c96c55;
-  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.03), 0 8px 24px -12px rgba(15, 23, 42, 0.07);
+  --accent-soft: rgba(17, 24, 39, 0.06);
+  --ok: #166534;
+  --danger: #b91c1c;
+  --danger-bg: #fdf2f2;
+  --danger-border: #dc2626;
+  --shadow-card: none;
+  --ease-standard: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-swift: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: linear(0, .2459, .6526, .9468, 1.0764, 1.0915, 1.0585, 1.0219, .9993, .9914, .9921, .9957, .9988, 1.0004, 1);
+  --dur-fast: 60ms; --dur-snap: 120ms; --dur-micro: 140ms; --dur-base: 200ms; --dur-panel: 220ms; --dur-slow: 450ms;
+  --ring-hairline: 1px;
   accent-color: var(--accent);
+  scrollbar-gutter: stable;
   font: 15.5px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   color: var(--ink);
   background: var(--paper);
 }
 
+@media (min-resolution: 2dppx), (-webkit-min-device-pixel-ratio: 2) { :root { --ring-hairline: 0.5px; } }
+@media (min-resolution: 3dppx), (-webkit-min-device-pixel-ratio: 3) { :root { --ring-hairline: calc(1px / 3); } }
+@media (prefers-reduced-motion: reduce) {
+  :root { --dur-fast: 40ms; --dur-snap: 80ms; --dur-micro: 80ms; --dur-base: 100ms; --dur-panel: 100ms; --dur-slow: 120ms; --ease-spring: var(--ease-swift); }
+  button, .primary-link, button.secondary, button.text-button { transition: background-color var(--dur-micro) var(--ease-standard), border-color var(--dur-micro) var(--ease-standard), color var(--dur-micro) var(--ease-standard); }
+  button:active:not(:disabled), .primary-link:active, button.secondary:active:not(:disabled) { transform: none; transition: none; }
+}
 @media (prefers-color-scheme: dark) {
   :root {
-    --paper: #0b0f14;
-    --canvas-bg: radial-gradient(ellipse 80% 48% at 14% -12%, rgba(16, 185, 129, 0.11) 0%, transparent 58%), radial-gradient(ellipse 72% 45% at 88% -10%, rgba(56, 189, 248, 0.09) 0%, transparent 56%), linear-gradient(180deg, #0b0f14 0%, #0e141d 100%);
-    --surface: #121821;
-    --soft: #1f2937;
-    --ink: #edf2f7;
-    --muted: #96a6bc;
-    --line: #232e3e;
-    --line-strong: #566882;
-    --accent: #60a5fa;
-    --accent-hover: #84bbff;
-    --accent-fill: #2563eb;
-    --accent-fill-hover: #1d4ed8;
-    --accent-fg: #ffffff;
-    --accent-soft: rgba(96, 165, 250, 0.16);
-    --danger: #f87171;
-    --danger-bg: rgba(248, 113, 113, 0.12);
-    --danger-border: rgba(248, 113, 113, 0.45);
-    --shadow-card: 0 2px 16px rgba(0, 0, 0, 0.32);
+    --paper: #0b0d10; --canvas-bg: linear-gradient(180deg, #0b0d10 0%, #0b0d10 100%);
+    --surface: #12161d; --soft: #181e28; --ink: #f1f3f5; --muted: #98a2b3; --subtle: #8b9bb4;
+    --line: #202734; --line-strong: #4f627d; --accent: #60a5fa; --accent-hover: #84bbff;
+    --accent-fill: #2563eb; --accent-fill-hover: #1d4ed8; --accent-fg: #ffffff; --accent-soft: rgba(96, 165, 250, 0.14);
+    --ok: #4ade80; --danger: #f87171; --danger-bg: rgba(248, 113, 113, 0.12); --danger-border: rgba(248, 113, 113, 0.45);
   }
+  .brand-mark { background: #1c2433; }
 }
-
 @media (forced-colors: active) {
-  :root {
-    --shadow-card: none;
-  }
-  body {
-    background-image: none;
-  }
+  :root { --shadow-card: none; }
+  body { background-image: none; }
 }
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
+.svg-sprite { position: absolute; width: 0; height: 0; overflow: hidden; pointer-events: none; }
 body {
-  margin: 0;
-  overflow-x: clip;
-  background-color: var(--paper);
-  background-image: var(--canvas-bg);
-  background-repeat: no-repeat;
-  color: var(--ink);
-  min-height: 100vh;
-  min-block-size: 100dvh;
+  margin: 0; overflow-x: clip; background-color: var(--paper); background-image: var(--canvas-bg);
+  background-repeat: no-repeat; background-size: 100% 720px; color: var(--ink);
+  min-height: 100vh; min-block-size: 100svh; -webkit-font-smoothing: antialiased;
 }
 main {
-  max-inline-size: 620px;
-  margin-inline: auto;
-  padding: clamp(32px, 5vw, 56px) clamp(18px, 3vw, 28px) 56px;
+  max-inline-size: 560px; min-block-size: 100svh; margin-inline: auto;
+  padding: clamp(22px, 3.5vw, 38px) clamp(18px, 4vw, 32px) 36px;
+  display: flex; flex-direction: column;
 }
 
-.ico {
-  width: 15px;
-  height: 15px;
-  stroke: currentColor;
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  fill: none;
-  flex: none;
-  vertical-align: -2px;
-}
-h1 .ico {
-  width: 21px;
-  height: 21px;
-  color: var(--accent);
-  vertical-align: -3px;
-  margin-inline-end: 8px;
-}
-@keyframes ownline-spin {
-  to { transform: rotate(360deg); }
-}
-@media (prefers-reduced-motion: no-preference) {
-  .spin-ico { animation: ownline-spin 1.2s linear infinite; }
-}
+.ico { width: 15px; height: 15px; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; fill: none; flex: none; vertical-align: -2px; }
+h1 .ico { width: 21px; height: 21px; color: var(--accent); vertical-align: -3px; margin-inline-end: 8px; }
+@keyframes ownline-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: no-preference) { .spin-ico { animation: ownline-spin 1.2s linear infinite; } }
 
-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px 16px;
-  padding-bottom: 18px;
-  margin-bottom: 24px;
-  border-bottom: 1px solid var(--line);
-}
-.brand-lockup {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-inline-size: 0;
-}
-.brand-lockup svg {
-  flex: none;
-}
+header { display: flex; justify-content: space-between; align-items: center; gap: 8px 16px; padding-bottom: 12px; margin-bottom: 12px; }
+.brand-lockup { display: inline-flex; align-items: center; gap: 9px; min-inline-size: 0; }
+.brand-mark { width: 24px; height: 24px; border-radius: 6px; background: #111827; display: inline-flex; align-items: center; justify-content: center; flex: none; }
 header span, small { color: var(--muted); font-size: 13px; }
-header strong {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
-  white-space: nowrap;
-  font-size: 15px;
-  letter-spacing: -0.01em;
-}
-header strong small {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--accent);
-  background: var(--accent-soft);
-  padding: 2px 7px;
-  border-radius: 4px;
-}
+header strong { display: inline-flex; align-items: baseline; gap: 6px; white-space: nowrap; font-size: 16px; font-weight: 600; letter-spacing: -0.02em; }
+header strong small { display: none; }
 
-.stage-card {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 18px;
-  padding: 34px 32px;
-  box-shadow: var(--shadow-card);
+/* Borderless Pure Stage */
+.stage-card { flex: 1; display: flex; flex-direction: column; justify-content: center; background: transparent; border: 0; padding: 16px 0 24px; box-shadow: none; }
+.stage-card:has(#connection:not([hidden]), #tencent:not([hidden]), #confirmation:not([hidden]), #progress:not([hidden]), #delivery:not([hidden])) {
+  justify-content: flex-start; padding-top: 24px;
 }
+.experience-preview { display: flex; flex-direction: column; align-items: center; text-align: center; padding: clamp(24px, 7svh, 64px) 0; }
+.experience-preview h1 { font-size: clamp(32px, 5vw, 42px); letter-spacing: -0.035em; line-height: 1.15; margin: 0 0 12px; text-wrap: balance; }
+#start-setup { min-block-size: 52px; padding: 10px 36px; border-radius: 999px; font-size: 16px; font-weight: 600; }
+.preview-quiet-links { margin-top: 20px; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px 18px; }
 
-h1 {
-  font-size: clamp(24px, 4.5vw, 30px);
-  line-height: 1.2;
-  letter-spacing: -0.025em;
-  margin: 0 0 8px;
-  color: var(--ink);
-}
+h1 { font-size: clamp(24px, 4.2vw, 30px); line-height: 1.2; letter-spacing: -0.03em; margin: 0 0 8px; color: var(--ink); }
 h2 { font-size: 18px; margin: 0 0 12px; color: var(--ink); }
 p { margin: 0 0 14px; color: var(--muted); }
-.intro-sub { margin-bottom: 18px; font-size: 14px; }
-a { color: var(--accent); text-underline-offset: 3px; }
+.setup-top-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
+.setup-context-note { font-size: 13.5px; color: var(--muted); margin: 0 0 18px; }
+a { color: var(--ink); text-underline-offset: 3px; }
 a:hover { text-decoration-thickness: 2px; }
 fieldset { border: 0; margin: 0; min-inline-size: 0; padding: 0; }
-label { display: block; font-size: 13.5px; font-weight: 600; color: var(--ink); }
+label { display: block; font-size: 13.5px; font-weight: 500; color: var(--muted); }
 input {
-  display: block;
-  inline-size: 100%;
-  min-block-size: 48px;
-  border: 1px solid var(--line-strong);
-  border-radius: 10px;
-  padding: 12px 14px;
-  margin-top: 8px;
-  background: var(--surface);
-  color: var(--ink);
-  font: inherit;
-  font-size: 15px;
-  font-weight: 400;
-  transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+  display: block; inline-size: 100%; min-block-size: 46px; border: 1px solid var(--line-strong); border-radius: 8px;
+  padding: 11px 13px; margin-top: 7px; background: transparent; color: var(--ink); font: inherit; font-size: 15px;
+  transition: border-color var(--dur-micro) var(--ease-standard), background-color var(--dur-micro) var(--ease-standard);
 }
-input::placeholder { color: var(--muted); opacity: 0.78; }
-input:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
-}
-.secret-field {
-  position: relative;
-  margin-top: 8px;
-}
-.secret-field input {
-  margin-top: 0;
-  padding-inline-end: 48px;
-}
+input::placeholder { color: var(--subtle); }
+input:focus { border-color: var(--ink); background: var(--surface); outline: none; }
+.secret-field { position: relative; margin-top: 7px; }
+.secret-field input { margin-top: 0; padding-inline-end: 46px; }
 .pw-toggle {
-  position: absolute;
-  inset-block: 4px;
-  inset-inline-end: 4px;
-  inline-size: 40px;
-  min-block-size: 40px;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--muted);
-  box-shadow: none;
+  position: absolute; inset-block: 3px; inset-inline-end: 3px; inline-size: 40px; min-block-size: 40px;
+  padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted); box-shadow: none;
 }
-.pw-toggle:hover:not(:disabled) {
-  background: var(--soft);
-  color: var(--ink);
-  box-shadow: none;
-}
-
-:where(button, a, input, summary):focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 3px;
-}
+.pw-toggle:hover:not(:disabled) { background: var(--soft); color: var(--ink); box-shadow: none; }
+:where(button, a, input, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 
 button, .primary-link {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  min-block-size: 44px;
-  padding: 10px 16px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  background: var(--accent-fill);
-  color: var(--accent-fg);
-  cursor: pointer;
-  font: inherit;
-  font-size: 14px;
-  font-weight: 600;
-  transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 100ms ease;
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-block-size: 44px;
+  padding: 10px 18px; border: 1px solid transparent; border-radius: 999px; background: var(--accent-fill);
+  color: var(--accent-fg); cursor: pointer; font: inherit; font-size: 14.5px; font-weight: 600;
+  transition: background-color var(--dur-micro) var(--ease-standard), border-color var(--dur-micro) var(--ease-standard), color var(--dur-micro) var(--ease-standard), transform var(--dur-slow) var(--ease-spring);
 }
-.primary-link { display: inline-flex; align-items: center; text-decoration: none; }
-:is(input:user-invalid, input.user-invalid-fallback) {
-  border-color: var(--danger-border);
-  background-color: var(--danger-bg);
+.primary-link { text-decoration: none; }
+:is(#experience-preview, #connection-intro, #fingerprint, #confirmation, #progress, #delivery, #vault-card, #vault-done, #ssh-passphrase-wrap, #vault-ssh-passphrase-wrap):not([hidden]) {
+  opacity: 1; transition: opacity var(--dur-panel) var(--ease-standard), transform var(--dur-panel) var(--ease-standard);
 }
-input:user-valid {
-  border-color: var(--accent);
-}
-button:hover:not(:disabled), .primary-link:hover {
-  background: var(--accent-fill-hover);
-  box-shadow: 0 2px 8px var(--accent-soft);
+@starting-style {
+  :is(#experience-preview, #fingerprint, #confirmation, #progress, #delivery, #vault-card, #vault-done, #ssh-passphrase-wrap, #vault-ssh-passphrase-wrap):not([hidden]) { opacity: 0; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  button:active:not(:disabled), .primary-link:active { transform: scale(0.98); }
+  :is(#experience-preview, #fingerprint, #confirmation, #progress, #delivery, #vault-card, #vault-done, #ssh-passphrase-wrap, #vault-ssh-passphrase-wrap):not([hidden]) { transform: translateY(0); }
+  @starting-style {
+    :is(#experience-preview, #fingerprint, #confirmation, #progress, #delivery, #vault-card, #vault-done, #ssh-passphrase-wrap, #vault-ssh-passphrase-wrap):not([hidden]) { transform: translateY(4px); }
+  }
 }
+
+:is(input:user-invalid, input[aria-invalid="true"]) { border-color: var(--danger-border); background-color: var(--danger-bg); }
+input:user-valid { border-color: var(--ink); }
+button:hover:not(:disabled), .primary-link:hover { background: var(--accent-fill-hover); }
+button:active:not(:disabled), .primary-link:active { transform: scale(0.975); transition: transform var(--dur-fast) ease-out; }
+#connection-methods button:active:not(:disabled), .pw-toggle:active:not(:disabled) { transform: none; }
 button:disabled { cursor: default; opacity: .55; box-shadow: none; }
-button.secondary { background: var(--soft); color: var(--ink); border-color: var(--line); }
-button.secondary:hover:not(:disabled) { background: var(--line); }
+button.secondary {
+  background: transparent; color: var(--ink); border-color: var(--line-strong); border-radius: 8px;
+  min-block-size: 38px; padding: 7px 14px; font-size: 13.5px; font-weight: 500;
+}
+button.secondary:hover:not(:disabled) { background: var(--soft); border-color: var(--ink); }
 button.text-button {
-  justify-content: flex-start;
-  min-block-size: 36px;
-  background: transparent;
-  color: var(--accent);
-  padding: 6px 8px;
-  margin-inline: -8px;
-  text-align: left;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-  box-shadow: none;
+  justify-content: flex-start; min-block-size: 36px; background: transparent; border-radius: 6px;
+  color: var(--muted); padding: 6px 8px; margin-inline: -4px; text-align: left;
+  font-size: 13.5px; font-weight: 500; text-decoration: none; box-shadow: none;
 }
-button.text-button:hover:not(:disabled) {
-  background: var(--soft);
-  color: var(--accent-hover);
-  box-shadow: none;
-}
-summary { cursor: pointer; color: var(--accent); }
-details { font-size: 14px; }
+button.text-button:hover:not(:disabled) { background: transparent; color: var(--ink); box-shadow: none; }
+
+summary { cursor: pointer; color: var(--muted); font-size: 13.5px; }
+summary:hover { color: var(--ink); }
+details { font-size: 13.5px; }
 details > p { margin: 10px 0; }
+details::details-content { overflow: clip; contain: layout; }
+details:not([open])::details-content { block-size: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  details::details-content { transition-property: block-size, content-visibility, display; transition-duration: var(--dur-panel); transition-timing-function: var(--ease-standard); transition-behavior: allow-discrete; }
+}
+.passphrase-wrap { margin-top: 12px; }
+.prompt-copy-actions { margin: 8px 0; align-items: center; }
+.vault-field-spaced { margin-top: 14px; }
+@media (pointer: coarse) { .pw-toggle, button.text-button { min-inline-size: 44px; min-block-size: 44px; } }
 .row, .actions, .help-links { display: flex; gap: 10px; flex-wrap: wrap; }
 .row label { flex: 1 1 140px; min-inline-size: 0; }
-.actions { margin-top: 24px; gap: 12px; }
+.actions { margin-top: 22px; gap: 12px; }
 .help-links { align-items: center; column-gap: 16px; }
-.field-note { font-size: 13.5px; }
+.field-note { font-size: 13px; color: var(--muted); }
 .notice { background: var(--soft); padding: 12px 14px; border-radius: 8px; color: var(--ink); }
+.vault-context { font-size: 13.5px; color: var(--muted); margin: -2px 0 12px; }
+.vault-badge { display: inline-flex; align-items: center; gap: 7px; padding: 4px 0; margin-bottom: 16px; color: var(--muted); font-size: 12.5px; font-weight: 500; }
 
-.vault-context {
-  font-size: 13.5px;
-  color: var(--muted);
-  margin: -2px 0 12px;
-}
-.vault-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 6px 11px;
-  margin-bottom: 22px;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 12.5px;
-  font-weight: 600;
-}
+/* Inline Step Rail & Method Switcher */
+.step-rail { display: flex; align-items: center; gap: 16px; list-style: none; margin: 0 0 20px; padding: 0; font-size: 12.5px; color: var(--subtle); }
+.step-rail li { display: inline-flex; align-items: center; gap: 6px; padding: 0; white-space: nowrap; }
+.step-rail li[data-state="active"] { color: var(--ink); font-weight: 600; }
+.step-rail li[data-state="done"] { color: var(--ok); font-weight: 500; }
 
-.step-rail {
-  display: flex;
-  align-items: center;
-  gap: 0;
-  list-style: none;
-  margin: 0 0 24px;
-  padding: 0;
-  font-size: 12.5px;
-  color: var(--muted);
+#connection-methods { display: flex; inline-size: 100%; gap: 20px; margin: 0 0 22px; padding: 0; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent; }
+#connection-methods button {
+  flex: none; min-block-size: 38px; padding: 6px 2px 10px; border: 0; border-bottom: 2px solid transparent;
+  margin-bottom: -1px; border-radius: 0; background: transparent; color: var(--muted); font-size: 13.5px; font-weight: 500; box-shadow: none;
 }
-.step-rail li {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 11px;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  background: var(--surface);
-  white-space: nowrap;
-}
-.step-rail li + li {
-  margin-inline-start: 22px;
-  position: relative;
-}
-.step-rail li + li::before {
-  content: "";
-  position: absolute;
-  inset-inline-start: -22px;
-  top: 50%;
-  inline-size: 22px;
-  block-size: 1px;
-  background: var(--line);
-}
-.step-rail li[data-state="active"] {
-  color: var(--accent);
-  background: var(--accent-soft);
-  border-color: var(--accent);
-  font-weight: 600;
-}
-.step-rail li[data-state="done"] {
-  color: var(--accent-fg);
-  background: var(--accent-fill);
-  border-color: var(--accent-fill);
-  font-weight: 600;
-}
-.step-rail li[data-state="done"] + li::before {
-  background: var(--accent);
-}
+#connection-methods button[aria-pressed="true"] { border-bottom-color: var(--ink); color: var(--ink); font-weight: 600; }
+#connection-methods button:hover:not(:disabled) { color: var(--ink); background: transparent; }
 
+#connection-fields > label + label, #connection-fields > .secret-label,
+#connection-fields .target-card + label, #connection-fields .target-card + .secret-label { margin-top: 16px; }
+.key-status-row { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
+.key-status-row:has(#ssh-key-status:empty) #ssh-key-status { display: none; }
+#ssh-key-status:not(:empty) { color: var(--ink); font-size: 13px; font-weight: 500; }
+#check, #tencent-read { display: flex; margin-top: 22px; inline-size: 100%; min-block-size: 48px; border-radius: 999px; }
+
+.ai-helper-strip { margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--line); }
+.missing-guidance { margin-top: 14px; padding: 12px 14px; border-inline-start: 2px solid var(--ink); background: var(--soft); font-size: 13px; color: var(--ink); line-height: 1.55; }
+.missing-guidance strong { display: block; margin-bottom: 3px; }
+.missing-guidance .actions { margin-top: 8px; }
+
+#tencent-results { margin-bottom: 8px; }
+#tencent-instances, #progress-stages, #setup-events { padding-inline-start: 20px; color: var(--muted); }
+#tencent-instances { list-style: none; padding: 0; margin: 0; max-block-size: 22rem; overflow: auto; }
+#tencent-instances li + li { margin-top: 8px; }
+#tencent-instances button, .target-card { overflow-wrap: anywhere; background: transparent; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); padding: 12px 14px; }
+#tencent-instances button { display: block; inline-size: 100%; text-align: left; font-weight: 500; font-variant-numeric: tabular-nums; }
+#tencent-instances button:hover:not(:disabled) { background: var(--soft); }
+.target-card { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.target-card div { min-inline-size: 0; }
+.target-card .text-button { border: 0; }
+#selected-address { display: block; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+#change-instance, #quit { flex: none; }
+#progress-stage { font-weight: 600; color: var(--ink); }
+#progress-time, #target { font-variant-numeric: tabular-nums; }
+#progress-time:empty, #progress-stage:empty { margin: 0; }
+#progress-stages li, #setup-events li { padding-block: 4px; font-variant-numeric: tabular-nums; }
+#progress-stages [data-state="running"] { color: var(--ink); font-weight: 600; }
+#progress-stages [data-state="attention"] { color: var(--danger); font-weight: 600; }
+#progress-details, #setup-diagnostics { margin-top: 12px; }
+#status, #vault-status { white-space: pre-wrap; margin: 14px 0 0; font-size: 13.5px; }
+#status:empty, #vault-status:empty { display: none; margin: 0; }
+#status[data-kind="error"], #vault-status[data-kind="error"] { border-inline-start: 2px solid var(--danger); padding: 10px 12px; color: var(--danger); background: var(--danger-bg); }
+#vault-card fieldset > label + label { margin-top: 14px; }
+#vault-ssh-options { margin-top: 10px; }
+#vault-ssh-options summary { padding: 8px 0; font-size: 13.5px; color: var(--muted); }
+#vault-ssh-options > label, #vault-ssh-options .row { margin-top: 12px; }
+#vault-ssh-key-status:not(:empty) { display: block; margin-top: 6px; color: var(--ink); font-size: 13px; }
+#vault-handle-out { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+#ssh-help { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 12px; font-size: 13.5px; }
 #ssh-help-details { margin-top: 6px; }
-#ssh-help-details summary { padding: 6px 0; font-weight: 600; }
-.guide-disclosure { margin-top: 10px; }
-.guide-disclosure summary { padding: 6px 0; font-weight: 600; }
-.guide-body {
-  background: var(--soft);
-  border-radius: 8px;
-  padding: 12px 14px;
-  margin-top: 6px;
-  color: var(--muted);
-}
+#ssh-help-details summary, .guide-disclosure summary { padding: 6px 0; font-weight: 500; }
+.guide-disclosure { margin-top: 4px; }
+.guide-body { background: var(--soft); border-radius: 8px; padding: 12px 14px; margin-top: 6px; color: var(--muted); }
 .guide-body p { margin: 8px 0; overflow-wrap: anywhere; }
 .guide-body p:first-child { margin-top: 0; }
 .guide-body p:last-child { margin-bottom: 0; }
 .guide-list { margin: 0 0 10px; padding-inline-start: 18px; }
 .guide-list li { padding-block: 3px; overflow-wrap: anywhere; }
-.guide-body code {
-  display: inline-block;
-  margin: 2px 4px 2px 0;
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  color: var(--ink);
-  font-size: 12.5px;
-}
-
-#connection-methods {
-  display: flex;
-  inline-size: 100%;
-  gap: 4px;
-  margin: 0 0 24px;
-  padding: 5px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--soft);
-}
-#connection-methods button {
-  flex: 1 1 0;
-  min-block-size: 40px;
-  padding: 8px 12px;
-  background: transparent;
-  color: var(--muted);
-  box-shadow: none;
-}
-#connection-methods button[aria-pressed="true"] {
-  background: var(--surface);
-  border-color: var(--line);
-  color: var(--accent);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
-}
-#connection-methods button:hover:not(:disabled) { color: var(--ink); }
-#connection-fields > label + label,
-#connection-fields > .secret-label { margin-top: 18px; }
-#connection-fields .target-card + label,
-#connection-fields .target-card + .secret-label { margin-top: 18px; }
-#ssh-options { margin-top: 12px; }
-#ssh-options summary { padding: 8px 0; font-size: 13.5px; color: var(--muted); }
-#ssh-options > label, #ssh-options .row { margin-top: 12px; }
-.key-status-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: 6px;
-}
-.key-status-row:has(#ssh-key-status:empty) #ssh-key-status { display: none; }
-#ssh-key-status:not(:empty) { color: var(--accent); font-size: 13.5px; font-weight: 500; }
-#check, #tencent-read { display: flex; margin-top: 24px; inline-size: 100%; min-block-size: 48px; border-radius: 10px; }
-#tencent-results { margin-bottom: 8px; }
-#tencent-instances, #progress-stages, #setup-events { padding-inline-start: 20px; color: var(--muted); }
-#tencent-instances {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-  max-block-size: 22rem;
-  overflow: auto;
-}
-#tencent-instances li + li { margin-top: 8px; }
-#tencent-instances button, .target-card {
-  overflow-wrap: anywhere;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  color: var(--ink);
-  padding: 12px 14px;
-}
-#tencent-instances button { display: block; inline-size: 100%; text-align: left; }
-#tencent-instances button:hover:not(:disabled) { background: var(--soft); }
-.target-card { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.target-card div { min-inline-size: 0; }
-#selected-address { display: block; color: var(--muted); font-size: 13.5px; }
-#change-instance { flex: none; }
-#progress-stage { font-weight: 600; color: var(--accent); }
-#progress-time { font-variant-numeric: tabular-nums; }
-#progress-time:empty, #progress-stage:empty { margin: 0; }
-#progress-stages li, #setup-events li { padding-block: 4px; }
-#progress-stages [data-state="running"] { color: var(--accent); font-weight: 600; }
-#progress-stages [data-state="attention"] { color: var(--danger); font-weight: 600; }
-#progress-details, #setup-diagnostics { margin-top: 12px; }
-#status, #vault-status { white-space: pre-wrap; margin: 14px 0 0; }
-#status:empty, #vault-status:empty { display: none; margin: 0; }
-#status[data-kind="error"], #vault-status[data-kind="error"] {
-  border-inline-start: 3px solid var(--danger);
-  padding: 10px 12px;
-  border-radius: 6px;
-  color: var(--danger);
-  background: var(--danger-bg);
-}
-#vault-card fieldset > label + label { margin-top: 14px; }
-#vault-ssh-options { margin-top: 10px; }
-#vault-ssh-options summary { padding: 8px 0; font-size: 13.5px; color: var(--muted); }
-#vault-ssh-options > label, #vault-ssh-options .row { margin-top: 12px; }
-#vault-ssh-key-status:not(:empty) { display: block; margin-top: 6px; color: var(--accent); font-size: 13.5px; }
-#vault-handle-out { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.guide-body code { display: inline-block; margin: 2px 4px 2px 0; padding: 2px 6px; border-radius: 4px; background: var(--surface); border: 1px solid var(--line); color: var(--ink); font-size: 12px; }
+#ssh-copy-status:empty, #user-ai-copy-status:empty, #tc-ai-copy-status:empty { display: none; }
+#ssh-prompt { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 12px; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--ink); }
 .footer-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-inline-size: 0; }
-#check-update { color: var(--muted); font-weight: 500; text-decoration: none; font-size: 13px; }
-#check-update:hover:not(:disabled) { color: var(--ink); text-decoration: underline; }
-#update-status:not(:empty) { color: var(--muted); font-size: 13px; }
+#check-update, #quit { color: var(--muted); font-weight: 400; font-size: 12.5px; }
+#check-update:hover:not(:disabled), #quit:hover:not(:disabled) { color: var(--ink); }
+#update-status:not(:empty) { color: var(--muted); font-size: 12.5px; }
 .delivery-credentials { border-block: 1px solid var(--line); margin: 18px 0; padding: 14px 0 8px; }
 .delivery-credentials input { max-inline-size: 25rem; }
-#ssh-help {
-  margin-top: 24px;
-  padding-inline: 2px;
-  font-size: 13.5px;
-}
-#copy-ssh-prompt { border-color: var(--line); }
-#ssh-copy-status:empty { display: none; }
-#ssh-prompt {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  background: var(--soft);
-  border-radius: 8px;
-  padding: 12px;
-  font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
-  color: var(--ink);
-}
-.update-note { margin: 8px 0 0; }
-footer {
-  margin-top: 24px;
-  padding: 10px 2px 0;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px 12px;
-  flex-wrap: wrap;
-}
+footer { margin-top: auto; padding: 16px 0 0; display: flex; justify-content: space-between; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
 footer:has(#quit[hidden]) { display: none; }
-#quit { color: var(--muted); text-decoration: none; font-weight: 500; font-size: 13px; flex: none; }
-#quit:hover:not(:disabled) { color: var(--ink); text-decoration: underline; }
 
 @media (max-width: 480px) {
-  main { padding: 22px 14px 32px; }
-  .stage-card { padding: 24px 18px; border-radius: 14px; }
+  main { padding: 18px 16px 28px; }
   .row label { flex-basis: 100%; }
-  .step-rail { font-size: 12px; }
-  .step-rail li { padding: 4px 9px; }
-  .step-rail li + li { margin-inline-start: 14px; }
-  .step-rail li + li::before { inset-inline-start: -14px; inline-size: 14px; }
   .actions { flex-direction: column; }
   .actions button, .actions .primary-link { inline-size: 100%; }
 }
 </style></head>
 <body>
-<svg width="0" height="0" style="position:absolute" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<svg class="svg-sprite" width="0" height="0" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
   <symbol id="i-shield" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.5 3.8 17 5 19 5a1 1 0 0 1 1 1z"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
   <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></symbol>
@@ -511,139 +271,162 @@ footer:has(#quit[hidden]) { display: none; }
 <main>
 <header>
   <div class="brand-lockup">
-    <svg width="22" height="22" viewBox="0 0 32 32" fill="none" aria-hidden="true">
-      <defs>
-        <linearGradient id="eg-loop-v" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stop-color="#34d399"/>
-          <stop offset="55%" stop-color="#10b981"/>
-          <stop offset="100%" stop-color="#0284c7"/>
-        </linearGradient>
-      </defs>
-      <rect width="32" height="32" rx="8" fill="#132620"/>
-      <path d="M9.5 12C7.3 12 5.8 13.7 5.8 16C5.8 18.3 7.3 20 9.5 20C12.8 20 15.6 16 16 16C16.4 16 19.2 20 22.5 20C24.7 20 26.2 18.3 26.2 16C26.2 13.7 24.7 12 22.5 12C19.2 12 16.4 16 16 16C15.6 16 12.8 12 9.5 12Z" stroke="url(#eg-loop-v)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
-      <circle cx="16" cy="16" r="1.9" fill="#ffffff"/>
-    </svg>
-    <strong>Evergreen <small>OwnLine</small></strong>
+    <span class="brand-mark" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 32 32" fill="none"><path d="M9.5 12C7.3 12 5.8 13.7 5.8 16C5.8 18.3 7.3 20 9.5 20C12.8 20 15.6 16 16 16C16.4 16 19.2 20 22.5 20C24.7 20 26.2 18.3 26.2 16C26.2 13.7 24.7 12 22.5 12C19.2 12 16.4 16 16 16C15.6 16 12.8 12 9.5 12Z" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+    <strong>OwnLine <small>Evergreen</small></strong>
   </div>
   <span>本机安全输入</span>
 </header>
 <div class="stage-card">
 <p id="vault-fallback" class="notice" role="status">页面尚未就绪。请确认浏览器未禁用 JavaScript，然后从本地助手续接重新打开此页面。</p>
 <section id="vault-card" hidden aria-labelledby="vault-title">
-<h1 id="vault-title" tabindex="-1">输入本机凭据</h1>
-<p id="vault-context" class="vault-context" hidden></p>
-<div class="vault-badge"><svg class="ico" aria-hidden="true"><use href="#i-shield"/></svg><span>仅存本机内存 · 不落盘 · 不发给 AI</span></div>
-<form id="vault-form" method="post">
-<fieldset id="slot-ssh" hidden disabled aria-label="SSH 服务器凭据">
-<label>服务器地址<input id="vault-ssh-host" name="host" required placeholder="公网 IPv4 或域名" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
-<label for="vault-ssh-credential" class="secret-label" style="margin-top:14px">服务器密码或 SSH 私钥</label>
-<div class="secret-field">
-  <input id="vault-ssh-credential" name="password" type="password" required placeholder="输入密码或粘贴完整私钥" autocomplete="off" spellcheck="false" aria-describedby="vault-ssh-key-status">
-  <button type="button" class="pw-toggle" data-toggle-secret="vault-ssh-credential" aria-label="显示密码" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-eye"/></svg></button>
-</div>
-<span id="vault-ssh-key-status" role="status"></span>
-<details id="vault-ssh-guide" class="guide-disclosure"><summary>去哪里找服务器 IP 与密码/私钥？</summary><div class="guide-body"><p class="field-note">在云控制台实例列表复制公网 IPv4 地址，并准备登录密码或 PEM 私钥。Oracle Cloud 或腾讯云轻量 Ubuntu 镜像若未开启 root，请展开下方「连接设置」把用户名改为 ubuntu（自动提权）。</p></div></details>
-<details id="vault-ssh-options"><summary>连接设置</summary>
-<p class="field-note">默认尝试 root；Oracle / 腾讯云轻量 Ubuntu 镜像可填 ubuntu。</p>
-<div class="row"><label>用户名<input id="vault-ssh-user" name="username" value="root" required autocomplete="off" autocapitalize="off" spellcheck="false"></label><label>SSH 端口<input id="vault-ssh-port" name="ssh_port" type="number" inputmode="numeric" min="1" max="65535" value="22" required></label></div>
-<label>私钥密码（可选）<input id="vault-ssh-passphrase" name="passphrase" type="password" autocomplete="off"></label>
-</details>
-</fieldset>
-<fieldset id="slot-tencent_api" hidden disabled aria-label="腾讯云只读 API 密钥">
-<div class="row">
-<label>SecretId<input id="vault-tencent-id" name="secret_id" type="password" required maxlength="256" autocomplete="off" spellcheck="false"></label>
-<label>SecretKey<input id="vault-tencent-key" name="secret_key" type="password" required maxlength="256" autocomplete="off" spellcheck="false"></label>
-</div>
-</fieldset>
-<fieldset id="slot-webshare_isp" hidden disabled aria-label="Webshare 静态住宅代理">
-<label for="vault-isp-proxy" class="secret-label">静态住宅代理串</label>
-<div class="secret-field">
-  <input id="vault-isp-proxy" name="proxy_url" type="password" required placeholder="粘贴 ip:port:user:pass 或代理串" autocomplete="off" spellcheck="false">
-  <button type="button" class="pw-toggle" data-toggle-secret="vault-isp-proxy" aria-label="显示密码" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-eye"/></svg></button>
-</div>
-<details id="vault-webshare-guide" class="guide-disclosure"><summary>如何获取 Webshare 静态住宅代理？</summary><div class="guide-body"><p><a href="https://www.webshare.io/" target="_blank" rel="noopener noreferrer">打开 Webshare 官网</a>（约 $12/年区间（以官方为准））：购买后在后台左侧进入「Static Residential」（静态住宅）页签，选择对应节点即可查看连接信息；注意静态住宅不支持 UDP 游戏加速转发。</p><p><strong>可直接粘贴的格式：</strong><code>ip:port:user:pass</code> <code>socks5://user:pass@ip:port</code> <code>curl --proxy http://ip:port --proxy-user user:pass ...</code></p><p class="field-note">核实日期：2026-11-23 · 以下价格为历史参考区间，实际以各官网实时页面为准；均不含推广返佣链接。</p></div></details>
-</fieldset>
-<fieldset id="slot-panel_auth" hidden disabled aria-label="管理后台密码">
-<label>管理面板地址（可选）<input id="vault-panel-url" name="dashboard_url" type="url" placeholder="https://..." autocomplete="off" autocapitalize="off" spellcheck="false"></label>
-<div class="row" style="margin-top:14px">
-<label>管理员账号<input id="vault-panel-user" name="username" value="admin" required autocomplete="off" autocapitalize="off" spellcheck="false"></label>
-<label>面板密码
-  <div class="secret-field">
-    <input id="vault-panel-password" name="password" type="password" required autocomplete="off">
-    <button type="button" class="pw-toggle" data-toggle-secret="vault-panel-password" aria-label="显示密码" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-eye"/></svg></button>
-  </div>
-</label>
-</div>
-</fieldset>
-<div class="actions">
-<button id="vault-submit" type="submit"><svg class="ico" aria-hidden="true"><use href="#i-shield"/></svg><span>安全存入本机内存</span></button>
-<button id="vault-cancel" class="secondary" type="button">取消</button>
-</div>
-</form>
+  <h1 id="vault-title" tabindex="-1">输入本机凭据</h1>
+  <p id="vault-context" class="vault-context" hidden></p>
+  <div class="vault-badge"><svg class="ico" aria-hidden="true"><use href="#i-shield"/></svg><span>仅存本机内存 · 不落盘 · 不发给 AI</span></div>
+  <form id="vault-form" method="post">
+    <fieldset id="slot-ssh" hidden disabled aria-label="SSH 服务器凭据">
+      <label>服务器地址<input id="vault-ssh-host" name="host" required placeholder="公网 IPv4 或域名" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      <label for="vault-ssh-credential" class="secret-label vault-field-spaced">服务器密码或 SSH 私钥</label>
+      <div class="secret-field"><input id="vault-ssh-credential" name="password" type="password" required placeholder="输入密码或粘贴完整私钥" autocomplete="off" spellcheck="false" aria-describedby="vault-ssh-key-status"><button type="button" class="pw-toggle" data-toggle-secret="vault-ssh-credential" aria-label="显示密码" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-eye"/></svg></button></div>
+      <span id="vault-ssh-key-status" role="status"></span>
+      <div id="vault-ssh-passphrase-wrap" class="passphrase-wrap" hidden><label for="vault-ssh-passphrase">私钥密码<input id="vault-ssh-passphrase" name="passphrase" type="password" autocomplete="off"></label></div>
+    </fieldset>
+    <fieldset id="slot-tencent_api" hidden disabled aria-label="腾讯云只读 API 密钥">
+      <div class="row">
+        <label>SecretId<input id="vault-tencent-id" name="secret_id" type="password" required maxlength="256" autocomplete="off" spellcheck="false"></label>
+        <label>SecretKey<input id="vault-tencent-key" name="secret_key" type="password" required maxlength="256" autocomplete="off" spellcheck="false"></label>
+      </div>
+    </fieldset>
+    <fieldset id="slot-webshare_isp" hidden disabled aria-label="Webshare 静态住宅代理">
+      <label for="vault-isp-proxy" class="secret-label">静态住宅代理串</label>
+      <div class="secret-field"><input id="vault-isp-proxy" name="proxy_url" type="password" required placeholder="粘贴 ip:port:user:pass 或代理串" autocomplete="off" spellcheck="false"><button type="button" class="pw-toggle" data-toggle-secret="vault-isp-proxy" aria-label="显示密码" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-eye"/></svg></button></div>
+      <details id="vault-webshare-guide" class="guide-disclosure"><summary>如何获取 Webshare 静态住宅代理？</summary><div class="guide-body"><p><a href="https://www.webshare.io/" target="_blank" rel="noopener noreferrer">打开 Webshare 官网</a>（约 $12/年区间（以官方为准））：购买后在后台左侧进入「Static Residential」（静态住宅）页签，选择对应节点即可查看连接信息；注意静态住宅不支持 UDP 游戏加速转发。</p><p><strong>可直接粘贴的格式：</strong><code>ip:port:user:pass</code> <code>socks5://user:pass@ip:port</code> <code>curl --proxy http://ip:port --proxy-user user:pass ...</code></p><p class="field-note">核实日期：2026-11-23 · 以下价格为历史参考区间，实际以各官网实时页面为准；均不含推广返佣链接。</p></div></details>
+    </fieldset>
+    <fieldset id="slot-panel_auth" hidden disabled aria-label="管理后台密码">
+      <label>管理面板地址（可选）<input id="vault-panel-url" name="dashboard_url" type="url" placeholder="https://..." autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      <div class="row vault-field-spaced">
+        <label>管理员账号<input id="vault-panel-user" name="username" value="admin" required autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+        <label>面板密码<div class="secret-field"><input id="vault-panel-password" name="password" type="password" required autocomplete="off"><button type="button" class="pw-toggle" data-toggle-secret="vault-panel-password" aria-label="显示密码" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-eye"/></svg></button></div></label>
+      </div>
+    </fieldset>
+    <div class="actions"><button id="vault-submit" type="submit"><svg class="ico" aria-hidden="true"><use href="#i-shield"/></svg><span>安全存入本机内存</span></button><button id="vault-cancel" class="secondary" type="button">取消</button></div>
+  </form>
 </section>
 <section id="vault-done" hidden aria-labelledby="vault-done-title">
-<h1 id="vault-done-title" tabindex="-1"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg>已存入本机内存</h1>
-<p>明文凭据未写入磁盘，也未发送给 AI。现在可以关闭此页面，回到刚才的界面继续。</p>
-<div class="target-card">
-<div><strong id="vault-handle-out"></strong><span id="vault-summary-out"></span></div>
-</div>
+  <h1 id="vault-done-title" tabindex="-1"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg>已存入本机内存</h1>
+  <p>凭据仅驻留本机内存，现在可关闭此页面。</p>
+  <div class="target-card"><div><strong id="vault-handle-out"></strong><span id="vault-summary-out"></span></div></div>
 </section>
 <p id="vault-status" role="status" aria-live="polite"></p>
 </div>
-</main><script>function hasSSHPrivateKeyHeader(text) {
+</main><script>function _perfNow() {
+  return (typeof performance !== "undefined" && performance && typeof performance.now === "function") ? performance.now() : Date.now();
+}
+
+function _detectPlatform() {
+  const ua = (typeof navigator !== "undefined" && navigator && navigator.userAgent) ? String(navigator.userAgent) : "";
+  const touch = (typeof navigator !== "undefined" && navigator && navigator.maxTouchPoints) ? navigator.maxTouchPoints : 0;
+  if (/MicroMessenger|QQ\//i.test(ua)) return "webview";
+  if (/iPhone|iPod|iPad/i.test(ua) || (/Macintosh/i.test(ua) && touch > 1)) return "ios";
+  if (/Android/i.test(ua)) return "android";
+  if (/Macintosh|Mac OS X/i.test(ua)) return "macos";
+  if (/Windows/i.test(ua)) return "windows";
+  return /Linux/i.test(ua) ? "linux" : "unknown";
+}
+
+function hasSSHPrivateKeyHeader(text) {
   return /-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----/.test(text);
 }
 
+function isSSHPrivateKeyEncrypted(text) {
+  if (!text || !hasSSHPrivateKeyHeader(text)) return false;
+  if (/ENCRYPTED/i.test(text)) return true;
+  if (/-----BEGIN OPENSSH PRIVATE KEY-----/.test(text)) {
+    const body = String(text).replace(/-----BEGIN OPENSSH PRIVATE KEY-----/, "").replace(/-----END OPENSSH PRIVATE KEY-----[\s\S]*$/, "").replace(/\s+/g, "");
+    return body.length > 0 && body.indexOf("b3BlbnNzaC1rZXktdjEAAAAABG5vbmU") !== 0;
+  }
+  return false;
+}
+
+function parseSSHAddressSpec(raw) {
+  let s = String(raw || "").trim();
+  if (!s) return { host: "", username: "root", port: 22, explicitUser: false, explicitPort: false, validPort: true, normalized: "" };
+  s = s.replace(/^ssh\s+/i, "");
+  let explicitPort = false, portNum = 22, validPort = true, explicitUser = false, username = "root", isBracketedIpv6 = false;
+  const dashPort = s.match(/(?:^|\s)-p\s*(\d+)\b/i);
+  if (dashPort) {
+    explicitPort = true;
+    portNum = Number(dashPort[1]);
+    s = s.replace(/(?:^|\s)-p\s*\d+\b/ig, " ").trim();
+  }
+  s = s.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, "").replace(/[/?#][\s\S]*$/, "").trim().replace(/：/g, ":").replace(/\s+/g, "");
+
+  const atIdx = s.lastIndexOf("@");
+  if (atIdx > 0) {
+    const cand = s.slice(0, atIdx);
+    if (/^[A-Za-z0-9_.-]{1,32}$/.test(cand)) { username = cand; explicitUser = true; s = s.slice(atIdx + 1); }
+  }
+
+  const bracket = s.match(/^\[([^\[\]]+)\](?::([^:]*))?$/);
+  if (bracket) {
+    s = bracket[1];
+    isBracketedIpv6 = s.includes(":");
+    if (bracket[2]) {
+      explicitPort = true;
+      if (/^\d+$/.test(bracket[2])) portNum = Number(bracket[2]);
+      else validPort = false;
+    }
+  } else if ((s.match(/:/g) || []).length === 1) {
+    const pm = s.match(/^([^:]+):(\d+)$/);
+    if (pm) { s = pm[1]; explicitPort = true; portNum = Number(pm[2]); }
+    else if (/:$/.test(s)) { s = s.slice(0, -1); }
+    else { s = s.split(":")[0]; explicitPort = true; validPort = false; }
+  }
+  if (explicitPort && (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535)) validPort = false;
+
+  const validHost = Boolean(s) && s.length <= 253 && !/[\s\x00-\x1f\x7f\\/@]/.test(s) && (/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/.test(s) || /^[0-9a-fA-F:]+$/.test(s));
+  const host = validHost ? s : "";
+  const normHost = (host && (isBracketedIpv6 || (host.includes(":") && explicitPort && portNum !== 22))) ? ("[" + host + "]") : host;
+  const normalized = host ? ((explicitUser && username !== "root" ? username + "@" : "") + normHost + (explicitPort && validPort && portNum !== 22 ? ":" + portNum : "")) : "";
+  return { host, username, port: portNum, explicitUser, explicitPort, validPort, normalized };
+}
+
 function bindSSHKeyPaste(input, onKeyChange) {
-  input.addEventListener("paste", function (event) {
+  input.addEventListener("paste", (event) => {
     const text = event.clipboardData && event.clipboardData.getData("text/plain");
     if (!text || !hasSSHPrivateKeyHeader(text)) return;
     event.preventDefault();
     input.value = "";
     onKeyChange(text);
   });
-  input.addEventListener("input", function () { onKeyChange(""); });
+  input.addEventListener("input", () => onKeyChange(""));
 }
 
 async function copySetupText(text) {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch (_) {
+  try { await navigator.clipboard.writeText(text); return true; } catch (_) {
     const input = document.createElement("textarea");
     input.value = text;
     input.style.position = "fixed";
     input.style.opacity = "0";
     document.body.appendChild(input);
-    try {
-      input.select();
-      return document.execCommand("copy");
-    } catch (_) {
-      return false;
-    } finally {
-      input.remove();
-    }
+    try { input.select(); return document.execCommand("copy"); } catch (_) { return false; } finally { input.remove(); }
   }
 }
 
 function _setSecretToggleState(btn, visible) {
-  var zh = typeof isZh === "function" ? isZh() : true;
+  const zh = typeof isZh === "function" ? isZh() : true;
   btn.setAttribute("aria-pressed", String(visible));
   btn.setAttribute("aria-label", zh ? (visible ? "隐藏密码" : "显示密码") : (visible ? "Hide password" : "Show password"));
   const useEl = typeof btn.querySelector === "function" ? btn.querySelector("use") : null;
-  if (useEl && typeof useEl.setAttribute === "function") {
-    useEl.setAttribute("href", visible ? "#i-eye-off" : "#i-eye");
-  }
+  if (useEl && typeof useEl.setAttribute === "function") useEl.setAttribute("href", visible ? "#i-eye-off" : "#i-eye");
 }
 
 function initSecretToggles(root) {
   if (!root || typeof root.querySelectorAll !== "function") return;
   const doc = typeof document !== "undefined" ? document : root;
-  const buttons = root.querySelectorAll("[data-toggle-secret]");
-  buttons.forEach(function (btn) {
-    btn.addEventListener("click", function () {
-      const targetId = btn.getAttribute("data-toggle-secret");
-      const input = targetId && typeof doc.getElementById === "function" ? doc.getElementById(targetId) : null;
+  root.querySelectorAll("[data-toggle-secret]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.getAttribute("data-toggle-secret");
+      const input = id && typeof doc.getElementById === "function" ? doc.getElementById(id) : null;
       if (!input) return;
       const show = input.type === "password";
       input.type = show ? "text" : "password";
@@ -655,9 +438,9 @@ function initSecretToggles(root) {
 function resetSecretToggles(root) {
   if (!root || typeof root.querySelectorAll !== "function") return;
   const doc = typeof document !== "undefined" ? document : root;
-  root.querySelectorAll("[data-toggle-secret]").forEach(function (btn) {
-    const targetId = btn.getAttribute("data-toggle-secret");
-    const input = targetId && typeof doc.getElementById === "function" ? doc.getElementById(targetId) : null;
+  root.querySelectorAll("[data-toggle-secret]").forEach((btn) => {
+    const id = btn.getAttribute("data-toggle-secret");
+    const input = id && typeof doc.getElementById === "function" ? doc.getElementById(id) : null;
     if (input && input.type === "text") input.type = "password";
     _setSecretToggleState(btn, false);
   });
@@ -666,241 +449,438 @@ function resetSecretToggles(root) {
 function initAccessibleValidation(root) {
   if (!root || typeof root.querySelectorAll !== "function" || typeof root.addEventListener !== "function") return;
   const flagged = typeof WeakSet !== "undefined" ? new WeakSet() : null;
-  const syncAria = function (el) {
+  const syncAria = (el) => {
     if (!el || typeof el.matches !== "function" || !el.matches("input, select, textarea")) return;
     let invalid = false;
-    try {
-      invalid = el.matches(":user-invalid");
-    } catch (_) {
-      return;
-    }
-    if (invalid) {
-      el.setAttribute("aria-invalid", "true");
-      if (flagged) flagged.add(el);
-    } else if ((flagged && flagged.has(el)) || el.getAttribute("aria-invalid") !== "true") {
-      el.setAttribute("aria-invalid", "false");
-      if (flagged) flagged.delete(el);
-    }
+    try { invalid = el.matches(":user-invalid"); } catch (_) { return; }
+    if (invalid) { el.setAttribute("aria-invalid", "true"); if (flagged) flagged.add(el); }
+    else if ((flagged && flagged.has(el)) || el.getAttribute("aria-invalid") !== "true") { el.setAttribute("aria-invalid", "false"); if (flagged) flagged.delete(el); }
   };
-  root.querySelectorAll("input, select, textarea").forEach(function (el) { syncAria(el); });
-  root.addEventListener("blur", function (e) { syncAria(e.target); }, true);
-  root.addEventListener("input", function (e) {
-    if (e.target && typeof e.target.hasAttribute === "function" && e.target.hasAttribute("aria-invalid")) {
-      syncAria(e.target);
-    }
-  });
-  root.addEventListener("change", function (e) { syncAria(e.target); }, true);
-  root.addEventListener("invalid", function (e) { syncAria(e.target); }, true);
-  root.addEventListener("reset", function (e) {
-    const form = e.target;
-    if (!form || !form.elements) return;
-    setTimeout(function () {
-      Array.prototype.forEach.call(form.elements, function (el) { syncAria(el); });
-    }, 0);
+  root.querySelectorAll("input, select, textarea").forEach(syncAria);
+  ["blur", "change", "invalid"].forEach((ev) => root.addEventListener(ev, (e) => syncAria(e.target), true));
+  root.addEventListener("input", (e) => { if (e.target && typeof e.target.hasAttribute === "function" && e.target.hasAttribute("aria-invalid")) syncAria(e.target); });
+  root.addEventListener("reset", (e) => {
+    if (e.target && e.target.elements) setTimeout(() => Array.prototype.forEach.call(e.target.elements, syncAria), 0);
   }, true);
+}
+
+var OwnlineUxTracker = (() => {
+  let _pageBootMs = _perfNow(), _firstActionMs = 0, _clsCumulative = 0, _opsOpenCount = 0, _primaryTouched = false, _active = null, _ring = [];
+  const _boundRoots = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+  const _detectSurface = () => {
+    if (typeof document !== "undefined" && document && typeof document.getElementById === "function") {
+      if (document.getElementById("vault-form")) return "local_vault";
+      if (document.getElementById("experience-preview")) return "local_setup";
+    }
+    return "dashboard";
+  };
+  const _pushUnique = (arr, val, max = 8) => { if (val && !arr.includes(val) && arr.length < max) arr.push(val); };
+  const _hasSignal = (ep) => Boolean(ep && (ep.triggers.length || ep.frictions.length || ep.infra_code !== "none" || ep.redline !== "none" || ep.default_attempt !== "none"));
+  const _send = (record) => {
+    _ring.push(record);
+    if (_ring.length > 20) _ring.shift();
+    if (typeof window !== "undefined" && window) {
+      window.__ownlineUxEpisodes = _ring.slice();
+      if (typeof window.__ownlineTelemetryTransport === "function") { try { window.__ownlineTelemetryTransport(record); } catch (_) {} return; }
+    }
+    if (typeof window === "undefined" || !window.location || !/^https?:$/.test(String(window.location.protocol || "")) || typeof navigator === "undefined" || !navigator || typeof navigator.sendBeacon !== "function") return;
+    try {
+      const json = JSON.stringify(record);
+      navigator.sendBeacon("/api/ux/episode", typeof Blob === "function" ? new Blob([json], { type: "application/json" }) : json);
+    } catch (_) {}
+  };
+
+  function startEpisode(episode, opts = {}) {
+    if (!_firstActionMs) _firstActionMs = Math.max(1, Math.round(_perfNow() - _pageBootMs));
+    if (episode === "connect_device") _primaryTouched = true;
+    if (_active && _active.episode === episode) {
+      if (opts.default_attempt && _active.default_attempt === "none") _active.default_attempt = opts.default_attempt;
+      if (opts.redline) _active.redline = opts.redline;
+      return _active;
+    }
+    if (_active && _hasSignal(_active)) finishEpisode("abandoned");
+    const hes = (!_ring.length && _firstActionMs > 0) ? _firstActionMs : 0;
+    _active = {
+      episode, surface: opts.surface || _detectSurface(), platform: opts.platform || _detectPlatform(),
+      default_attempt: opts.default_attempt || "none", triggers: [],
+      frictions: hes > 3000 && hes <= 30000 ? ["hesitation_3s"] : [],
+      infra_code: "none", redline: opts.redline || "none", startedAt: _perfNow(),
+      hesitationMs: hes <= 30000 ? hes : 0, clsStart: _clsCumulative, netMs: 0, netStart: 0, modeSwitches: 0,
+    };
+    return _active;
+  }
+
+  const ensureEpisode = (def, opts) => _active || startEpisode(def || "ops_workspace", opts);
+  const recordTrigger = (trig, fb) => _pushUnique(ensureEpisode(fb || "setup_server").triggers, trig);
+  const recordFriction = (fric, fb) => _pushUnique(ensureEpisode(fb || "ops_workspace").frictions, fric);
+  const noteModeSwitch = () => { const ep = ensureEpisode("setup_server"); if ((ep.modeSwitches = (ep.modeSwitches || 0) + 1) >= 3) _pushUnique(ep.frictions, "mode_thrash"); };
+  const setInfra = (code) => { if (_active && code) _active.infra_code = code; };
+  const setRedline = (rl) => { ensureEpisode("redline_confirm", { redline: rl }).redline = rl || "none"; };
+  const beginNetWait = () => { if (_active && !_active.netStart) _active.netStart = _perfNow(); };
+  const endNetWait = (infraCode) => {
+    if (!_active) return;
+    if (_active.netStart) { _active.netMs += Math.max(0, _perfNow() - _active.netStart); _active.netStart = 0; }
+    if (infraCode) _active.infra_code = infraCode;
+  };
+  const markOpsOpened = () => {
+    const sinceBoot = _perfNow() - _pageBootMs;
+    _opsOpenCount += 1;
+    const ep = startEpisode("ops_workspace");
+    if (!_primaryTouched && sinceBoot >= 0 && sinceBoot <= 3000) _pushUnique(ep.frictions, "fast_pierce_ops");
+    if (_opsOpenCount >= 2) _pushUnique(ep.frictions, "repeat_manual_toggle");
+  };
+
+  function finishEpisode(outcome, opts = {}) {
+    if (!_active) { if (!opts.episode) return null; startEpisode(opts.episode, opts); }
+    const ep = _active;
+    _active = null;
+    if (ep.netStart) { ep.netMs += Math.max(0, _perfNow() - ep.netStart); ep.netStart = 0; }
+    let finalOutcome = outcome || "completed";
+    if (finalOutcome === "direct_hit" && ep.triggers.length > 0) finalOutcome = "recovered";
+    const totalMs = Math.max(0, _perfNow() - ep.startedAt);
+    const clean = {
+      episode: ep.episode, surface: ep.surface, platform: ep.platform, default_attempt: ep.default_attempt,
+      triggers: ep.triggers.slice(0, 8), frictions: ep.frictions.slice(0, 8),
+      infra_code: opts.infra_code || ep.infra_code || "none", redline: opts.redline || ep.redline || "none",
+      outcome: finalOutcome, ui_ms: Math.min(3600000, Math.max(0, Math.round(totalMs - ep.netMs))),
+      net_ms: Math.min(600000, Math.max(0, Math.round(ep.netMs))),
+      hesitation_ms: Math.min(600000, Math.max(0, Math.round(ep.hesitationMs || 0))),
+      cls_milli: Math.min(10000, Math.round(Math.max(0, _clsCumulative - (ep.clsStart || 0)) * 1000)),
+    };
+    _send(clean);
+    return clean;
+  }
+
+  function initWatchers(root) {
+    const doc = root || (typeof document !== "undefined" ? document : null);
+    if (!doc || typeof doc.addEventListener !== "function" || (_boundRoots && _boundRoots.has(doc))) return;
+    if (_boundRoots) _boundRoots.add(doc);
+    if (typeof PerformanceObserver === "function") {
+      try {
+        new PerformanceObserver((list) => {
+          (list.getEntries ? list.getEntries() : []).forEach((ent) => { if (!ent.hadRecentInput && typeof ent.value === "number") _clsCumulative += ent.value; });
+        }).observe({ type: "layout-shift", buffered: true });
+      } catch (_) {}
+    }
+    const clickMap = typeof WeakMap !== "undefined" ? new WeakMap() : null;
+    const peekMap = typeof WeakMap !== "undefined" ? new WeakMap() : null;
+    const toggleMap = typeof WeakMap !== "undefined" ? new WeakMap() : null;
+
+    doc.addEventListener("click", (e) => {
+      const t = e && e.target;
+      if (!t || typeof t.closest !== "function") return;
+      if (!_firstActionMs) _firstActionMs = Math.max(1, Math.round(_perfNow() - _pageBootMs));
+      const container = t.closest("details, dialog, #ops-workspace");
+      if (container && peekMap && peekMap.has(container) && !t.closest("summary, .apple-sheet-close, #btn-close-ops")) {
+        const st = peekMap.get(container); if (st) st.acted = true;
+      }
+      const interactive = t.closest("button, a[href], input, select, textarea, summary, label, [role='button'], [tabindex]");
+      if ((interactive && (interactive.disabled || (typeof interactive.getAttribute === "function" && interactive.getAttribute("aria-disabled") === "true"))) || (!interactive && t.closest(".tag, .badge, .target-card"))) {
+        recordFriction("dead_click");
+        return;
+      }
+      const btn = t.closest("button, [role='button']");
+      if (!btn || !clickMap) return;
+      const now = _perfNow();
+      const times = (clickMap.get(btn) || []).filter((ts) => now - ts <= 1200);
+      times.push(now);
+      clickMap.set(btn, times.length >= 3 ? (recordFriction("rage_click"), []) : times);
+    }, true);
+
+    doc.addEventListener("toggle", (e) => {
+      const det = e && e.target;
+      if (!det || !peekMap || det.tagName !== "DETAILS") return;
+      if (det.open) {
+        peekMap.set(det, { openedAt: _perfNow(), acted: false });
+        if (toggleMap) { const cnt = (toggleMap.get(det) || 0) + 1; toggleMap.set(det, cnt); if (cnt >= 2) recordFriction("repeat_manual_toggle"); }
+      } else if (peekMap.has(det)) {
+        const info = peekMap.get(det); peekMap.delete(det);
+        if (info && !info.acted && (_perfNow() - info.openedAt) <= 2000) recordFriction("peek_and_bail");
+      }
+    }, true);
+
+    if (typeof window !== "undefined" && window && typeof window.addEventListener === "function") {
+      window.addEventListener("pagehide", () => { if (_active && _hasSignal(_active)) finishEpisode("abandoned"); });
+    }
+    doc.addEventListener("visibilitychange", () => {
+      if (doc.visibilityState === "hidden" && _active && _active.episode !== "connect_device" && _hasSignal(_active)) finishEpisode("abandoned");
+    });
+  }
+
+  function _resetForTests() {
+    _pageBootMs = _perfNow(); _firstActionMs = 0; _clsCumulative = 0; _opsOpenCount = 0; _primaryTouched = false; _active = null; _ring = [];
+    if (typeof window !== "undefined" && window) window.__ownlineUxEpisodes = [];
+  }
+
+  const api = { startEpisode, recordTrigger, recordFriction, noteModeSwitch, setInfra, setRedline, beginNetWait, endNetWait, markOpsOpened, finishEpisode, initWatchers, getSnapshot: () => _ring.slice(-20), _resetForTests };
+  if (typeof window !== "undefined" && window) { window.OwnlineUxTracker = api; window.__ownlineUxEpisodes = _ring; }
+  return api;
+})();
+
+var OwnlineInputPin = (() => {
+  const _boundRoots = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+  const _hasAttr = (el) => Boolean(el && typeof el.getAttribute === "function" && typeof el.setAttribute === "function" && typeof el.removeAttribute === "function");
+  const markDirty = (el) => { if (!el) return; if (_hasAttr(el)) el.setAttribute("data-user-dirty", "true"); else el.__ownlineUserDirty = true; };
+  const clearDirty = (el) => { if (!el) return; if (_hasAttr(el)) el.removeAttribute("data-user-dirty"); else el.__ownlineUserDirty = false; };
+  const isDirty = (el) => !el ? false : (_hasAttr(el) ? el.getAttribute("data-user-dirty") === "true" : Boolean(el.__ownlineUserDirty));
+  const canSystemWrite = (el, doc) => { const d = doc || (typeof document !== "undefined" ? document : null); return Boolean(el) && !(d && d.activeElement === el) && !isDirty(el); };
+  const writeIfClean = (el, value, doc) => canSystemWrite(el, doc) ? ((el.value = value), true) : false;
+  function init(root) {
+    const doc = root || (typeof document !== "undefined" ? document : null);
+    if (!doc || typeof doc.addEventListener !== "function" || (_boundRoots && _boundRoots.has(doc))) return;
+    if (_boundRoots) _boundRoots.add(doc);
+    const onEdit = (e) => { const t = e && e.target; if (t && t.tagName && /^(INPUT|TEXTAREA|SELECT)$/i.test(String(t.tagName))) markDirty(t); };
+    doc.addEventListener("input", onEdit, true);
+    doc.addEventListener("change", onEdit, true);
+    doc.addEventListener("reset", (e) => { if (e.target && e.target.elements) Array.prototype.forEach.call(e.target.elements, clearDirty); }, true);
+  }
+  const api = { init, markDirty, clearDirty, isDirty, canSystemWrite, writeIfClean };
+  if (typeof window !== "undefined" && window) window.OwnlineInputPin = api;
+  return api;
+})();
+
+var OwnlineImeGuard = (() => {
+  const WINDOW_MS = 500;
+  const _boundRoots = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+  let _endTs = typeof WeakMap !== "undefined" ? new WeakMap() : null, _lastTarget = null, _lastTs = -1;
+  const _isEditable = (el) => Boolean(el && el.tagName && (/^(INPUT|TEXTAREA)$/i.test(String(el.tagName)) || el.isContentEditable));
+  const _isEnter = (e) => Boolean(e && (e.key === "Enter" || e.code === "Enter" || e.code === "NumpadEnter" || e.keyCode === 13 || e.which === 13));
+  const _setTs = (target, ts) => {
+    if (target && typeof target === "object" && _endTs) { if (ts < 0) _endTs.delete(target); else _endTs.set(target, ts); }
+    if (ts < 0) { if (!target || target === _lastTarget) _lastTs = -1; } else { _lastTarget = target || null; _lastTs = ts; }
+  };
+  const _getTs = (target) => (target && typeof target === "object" && _endTs && _endTs.has(target)) ? _endTs.get(target) : ((!target || target === _lastTarget) ? _lastTs : -1);
+  const markCompositionEnd = (target) => { const ts = _perfNow(); _setTs(target, ts); return ts; };
+  function shouldBlockKeydown(e) {
+    if (!e) return false;
+    const target = e.target || null;
+    if (target && target.tagName && !_isEditable(target)) return false;
+    const isEnter = _isEnter(e);
+    if (e.isComposing || e.keyCode === 229) {
+      if (isEnter || (!e.key && !e.code && e.keyCode === 229)) { _setTs(target, -1); return true; }
+      return false;
+    }
+    if (!isEnter) return false;
+    const last = _getTs(target);
+    if (last >= 0) { const elapsed = _perfNow() - last; _setTs(target, -1); if (elapsed >= 0 && elapsed < WINDOW_MS) return true; }
+    return false;
+  }
+  function init(root) {
+    const doc = root || (typeof document !== "undefined" ? document : null);
+    if (!doc || typeof doc.addEventListener !== "function" || (_boundRoots && _boundRoots.has(doc))) return;
+    if (_boundRoots) _boundRoots.add(doc);
+    doc.addEventListener("compositionstart", (e) => { const t = e && e.target; if (!t || !t.tagName || _isEditable(t)) _setTs(t || null, -1); }, true);
+    doc.addEventListener("compositionend", (e) => { const t = e && e.target; if (!t || !t.tagName || _isEditable(t)) markCompositionEnd(t || null); }, true);
+    doc.addEventListener("keydown", (e) => {
+      if (!shouldBlockKeydown(e)) return;
+      if (typeof e.preventDefault === "function") e.preventDefault();
+      if (typeof e.stopPropagation === "function") e.stopPropagation();
+      if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
+    }, true);
+  }
+  const api = { WINDOW_MS, init, markCompositionEnd, getLastCompositionEnd: _getTs, shouldBlockKeydown, _resetForTests: () => { _lastTarget = null; _lastTs = -1; if (typeof WeakMap !== "undefined") _endTs = new WeakMap(); } };
+  if (typeof window !== "undefined" && window) window.OwnlineImeGuard = api;
+  return api;
+})();
+
+var OwnlineScrollPin = (() => {
+  const EDGE_TOLERANCE_PX = 40, COOLDOWN_MS = 150;
+  let _attached = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+  let _lastScrollAt = typeof WeakMap !== "undefined" ? new WeakMap() : null;
+  let _lastFallbackEl = null, _lastFallbackAt = -1, _suppress = null;
+  const _getTs = (el) => (el && typeof el === "object" && _lastScrollAt && _lastScrollAt.has(el)) ? _lastScrollAt.get(el) : (el === _lastFallbackEl ? _lastFallbackAt : -1);
+  const _setTs = (el, ts) => {
+    if (el && typeof el === "object" && _lastScrollAt) { if (ts < 0) _lastScrollAt.delete(el); else _lastScrollAt.set(el, ts); }
+    if (ts < 0) { if (!el || el === _lastFallbackEl) _lastFallbackAt = -1; } else { _lastFallbackEl = el || null; _lastFallbackAt = ts; }
+  };
+  function markUserScroll(el) {
+    if (!el) return -1;
+    if (_suppress && _suppress.el === el && Math.abs((Number(el.scrollTop) || 0) - _suppress.top) < 1 && (_perfNow() - _suppress.at) < 32) return _getTs(el);
+    const ts = _perfNow(); _setTs(el, ts); return ts;
+  }
+  const isInCooldown = (el) => { const ts = _getTs(el); if (ts < 0) return false; const d = _perfNow() - ts; return d >= 0 && d < COOLDOWN_MS; };
+  const isNearBottom = (el) => {
+    if (!el) return true;
+    const sh = Number(el.scrollHeight) || 0, st = Number(el.scrollTop) || 0, ch = Number(el.clientHeight) || 0;
+    return sh <= 0 || ch <= 0 || (sh - st - ch) <= EDGE_TOLERANCE_PX;
+  };
+  const shouldPreserve = (el) => Boolean(el && (isInCooldown(el) || (Number(el.scrollTop) || 0) > 0));
+  const _applyTop = (el, nextTop) => { if (!el) return; _suppress = { el, top: nextTop, at: _perfNow() }; el.scrollTop = nextTop; };
+  function attach(el) {
+    if (!el || typeof el.addEventListener !== "function" || (_attached && _attached.has(el))) return;
+    if (_attached) _attached.add(el);
+    const onScroll = () => markUserScroll(el);
+    ["scroll", "wheel", "touchmove"].forEach((ev) => el.addEventListener(ev, onScroll, { passive: true }));
+  }
+  function preserve(el, renderFn, opts) {
+    if (!el) { if (typeof renderFn === "function") renderFn(); return; }
+    attach(el);
+    const prevTop = Number(el.scrollTop) || 0, locked = isInCooldown(el), nearBottom = isNearBottom(el);
+    if (typeof renderFn === "function") renderFn();
+    if (opts && opts.followBottom && !locked && nearBottom && typeof el.scrollHeight === "number") { _applyTop(el, el.scrollHeight); return; }
+    if (locked || prevTop > 0) {
+      const sh = Number(el.scrollHeight) || 0, ch = Number(el.clientHeight) || 0;
+      _applyTop(el, (sh > 0 && ch > 0) ? Math.min(prevTop, Math.max(0, sh - ch)) : prevTop);
+    }
+  }
+  const api = { EDGE_TOLERANCE_PX, COOLDOWN_MS, attach, markUserScroll, isInCooldown, isNearBottom, shouldPreserve, preserve, _resetForTests: () => { _lastFallbackEl = null; _lastFallbackAt = -1; _suppress = null; if (typeof WeakMap !== "undefined") _lastScrollAt = new WeakMap(); if (typeof WeakSet !== "undefined") _attached = new WeakSet(); } };
+  if (typeof window !== "undefined" && window) window.OwnlineScrollPin = api;
+  return api;
+})();
+
+function sanitizeAiPromptText(rawText, extraSecrets, opts) {
+  let text = String(rawText || "");
+  if (!text) return "";
+  let candidates = Array.isArray(extraSecrets) ? extraSecrets.filter(Boolean).map(String) : [];
+  if (typeof document !== "undefined" && document) {
+    ["ssh-credential", "ssh-passphrase", "tencent-secret-id", "tencent-secret-key", "other-ip", "other-credential", "other-passphrase", "tc-sid", "tc-skey", "initial-password"].forEach((id) => {
+      const el = typeof document.getElementById === "function" ? document.getElementById(id) : null;
+      if (el && el.value) candidates.push(String(el.value));
+    });
+    const hostEl = typeof document.querySelector === "function" ? document.querySelector('input[name="host"]') : null;
+    if (hostEl && hostEl.value) candidates.push(String(hostEl.value));
+  }
+  candidates = candidates.map((s) => s.trim()).filter((s) => s.length >= 4 && s !== "127.0.0.1" && s !== "203.0.113.10").sort((a, b) => b.length - a.length);
+  for (const c of candidates) if (text.includes(c)) text = text.split(c).join("[REDACTED_INPUT]");
+
+  text = text
+    .replace(/-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z0-9]+ )?PRIVATE KEY-----/g, "[REDACTED_KEY]")
+    .replace(/-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----[\s\S]*/g, "[REDACTED_KEY]")
+    .replace(/\bAKID[A-Za-z0-9]{12,}\b/g, "[REDACTED_AKID]")
+    .replace(/[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s/@'"]+:[^\s/@'"]+@[^\s'"]*/g, "[REDACTED_URL_CRED]")
+    .replace(/\/s\/[A-Za-z0-9_-]{8,}/g, "/s/[REDACTED_TOKEN]")
+    .replace(/(^|[^A-Za-z0-9_])(password|passwd|secret_key|private_key|token|密码|口令)(\s*[:=]\s*)([A-Za-z0-9_!@#$%^&*+=./-]{4,})/gi, "$1$2$3[REDACTED]")
+    .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, (ip) => (ip === "127.0.0.1" || ip === "203.0.113.10") ? ip : "[REDACTED_IP]");
+  if (opts && opts.ensureGuard && !/(?:请勿|严禁|切勿|禁止|不要|never|do not)[\s\S]{0,60}(?:密码|私钥|密钥|明文|凭据|secret|password|private key)/i.test(text)) {
+    text += "\n安全红线：严禁在对话窗口索要、发送或回显任何密码、私钥、SecretKey 或明文凭据。";
+  }
+  return text;
+}
+
+function compileOwnlineAiBrief(kind, opts = {}) {
+  const platform = opts.platform || _detectPlatform();
+  const surface = opts.surface || (typeof document !== "undefined" && document && typeof document.getElementById === "function" && document.getElementById("experience-preview") ? "local_setup" : "dashboard");
+  const stageLabels = {
+    missing_host: "缺少服务器公网 IPv4", missing_ip: "缺少服务器公网 IPv4", missing_pwd: "缺少服务器登录凭据",
+    firewall: "SSH 连通超时或云防火墙拦截", auth: "SSH 密码或私钥验证未通过",
+    tc_subaccount: "缺少或未授权腾讯云只读子账号", cloud_general: "准备云控制台权限与入站端口",
+  };
+  const portNum = Number(opts.sshPort) || 0;
+  const header = `[现场状态：客户端=${platform} · 入口=${surface === "local_setup" ? "本机引导 (8765)" : "管理控制台"} · 卡点=${stageLabels[kind] || stageLabels.cloud_general}${portNum > 0 && portNum !== 22 ? ` · SSH目标端口=${portNum}` : ""}]`;
+  const defaultBodies = {
+    missing_host: "我准备搭建 OwnLine（Ubuntu 22.04+ 或 Debian 12+，带公网 IPv4）。请先确认我是否已有服务器，并一步步带我在云控制台找到公网 IPv4 地址。",
+    missing_ip: "我准备搭建 OwnLine（Ubuntu 22.04+ 或 Debian 12+，带公网 IPv4）。请一步步带我在云控制台找到公网 IPv4 地址，或给出高性价比选购建议。",
+    missing_pwd: "我有一台云服务器需要接入 OwnLine，目前缺少 SSH 登录密码或私钥。请一步步带我在云控制台找到「重置实例密码」并生效，由我本人填回本地页面。",
+    firewall: "我的云服务器接入 OwnLine 时连通超时。请一步步带我在云控制台「防火墙 / 安全组」添加入站放行规则：SSH 端口（默认 22）、80/TCP、8443/TCP、443/TCP 与 443/UDP。",
+    auth: "我的云服务器 SSH 验证未通过。请核对 Ubuntu 默认用户名是否为 ubuntu（或 root），并一步步带我在云控制台重置实例密码。",
+    tc_subaccount: "我需要在腾讯云后台创建或授权只读子账号以自动读取服务器实例：请带我在「访问管理 CAM -> 用户 -> 自定义创建」勾选编程访问，仅授予 QcloudLHReadOnlyAccess 与 QcloudCVMReadOnlyAccess，拿到 SecretId 和 SecretKey 后由我本人填回本地页面。",
+    cloud_general: "我正在配置 OwnLine 云服务器接入。请根据上述现场卡点，带我完成腾讯云只读子账号（QcloudLHReadOnlyAccess / QcloudCVMReadOnlyAccess）、入站端口（22、80/TCP、8443/TCP、443/TCP、443/UDP）或公网 IP 核查。",
+  };
+  const body = String(opts.basePrompt || "").trim() || defaultBodies[kind] || defaultBodies.cloud_general;
+  const guard = "安全与操控红线：所有密钥与密码仅由我本人在本地页面输入，严禁在对话窗口要求我发送密码、私钥或 SecretKey 明文；若操作受阻请指引我返回本地页面改填或切回手动方式。";
+  return sanitizeAiPromptText(`${header}\n${body}\n${guard}`, opts.extraSecrets);
+}
+
+if (typeof window !== "undefined" && window) {
+  window.sanitizeAiPromptText = sanitizeAiPromptText;
+  window.compileOwnlineAiBrief = compileOwnlineAiBrief;
 }
 
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);
   const SLOTS = ['ssh', 'tencent_api', 'webshare_isp', 'panel_auth'];
-  const TITLES = {
-    ssh: '输入服务器 SSH 凭据',
-    tencent_api: '输入腾讯云只读 API 密钥',
-    webshare_isp: '输入静态住宅代理凭据',
-    panel_auth: '输入管理面板登录凭据',
-  };
+  const TITLES = { ssh: '输入服务器 SSH 凭据', tencent_api: '输入腾讯云只读 API 密钥', webshare_isp: '输入静态住宅代理凭据', panel_auth: '输入管理面板登录凭据' };
   const sshCred = $('vault-ssh-credential');
-  let reqId = '';
-  let activeSlot = '';
-  let sshPrivateKey = '';
-  let busy = false;
-
-  const setStatus = (text, kind = '') => {
-    const el = $('vault-status');
-    el.textContent = text;
-    el.dataset.kind = kind;
-  };
+  let reqId = '', activeSlot = '', sshPrivateKey = '', busy = false;
+  const setStatus = (text, kind = '') => { const el = $('vault-status'); el.textContent = text; el.dataset.kind = kind; };
+  const setBusy = v => { busy = v; $('vault-submit').disabled = $('vault-cancel').disabled = v; };
 
   function setSSHKey(key) {
     if (sshPrivateKey && key !== sshPrivateKey) $('vault-ssh-passphrase').value = '';
     sshPrivateKey = key;
     sshCred.required = !key;
     $('vault-ssh-key-status').textContent = key ? '已粘贴 SSH 私钥' : '';
+    const wrap = $('vault-ssh-passphrase-wrap');
+    if (!wrap) return;
+    const needPass = Boolean(key && typeof isSSHPrivateKeyEncrypted === 'function' && isSSHPrivateKeyEncrypted(key));
+    wrap.hidden = !needPass;
+    if (!needPass) $('vault-ssh-passphrase').value = '';
   }
 
   function clearAllSecrets() {
-    for (const id of [
-      'vault-ssh-credential',
-      'vault-ssh-passphrase',
-      'vault-tencent-id',
-      'vault-tencent-key',
-      'vault-isp-proxy',
-      'vault-panel-password',
-    ]) {
-      const el = $(id);
-      if (el) el.value = '';
-    }
+    ['vault-ssh-credential', 'vault-ssh-passphrase', 'vault-tencent-id', 'vault-tencent-key', 'vault-isp-proxy', 'vault-panel-password'].forEach(id => { if ($(id)) $(id).value = ''; });
     if (typeof resetSecretToggles === 'function') resetSecretToggles(document);
     setSSHKey('');
   }
-
-  function formatSummary(slot, summary) {
-    if (!summary) return '';
-    if (slot === 'ssh') return `${summary.username || 'root'}@${summary.host || ''}:${summary.ssh_port || 22}`;
-    if (slot === 'tencent_api') return `SecretId ${summary.secret_id_masked || '****'}`;
-    if (slot === 'webshare_isp') return `${summary.protocol || 'socks'}://${summary.host || ''}:${summary.port || ''}`;
-    if (slot === 'panel_auth') return `${summary.username || 'admin'}${summary.dashboard_url ? ' · ' + summary.dashboard_url : ''}`;
-    return '';
-  }
-
+  const formatSummary = (slot, s) => !s ? '' : ({ ssh: `${s.username || 'root'}@${s.host || ''}:${s.ssh_port || 22}`, tencent_api: `SecretId ${s.secret_id_masked || '****'}`, webshare_isp: `${s.protocol || 'socks'}://${s.host || ''}:${s.port || ''}`, panel_auth: `${s.username || 'admin'}${s.dashboard_url ? ' · ' + s.dashboard_url : ''}` }[slot] || '');
   function showDone(slot, handle, summary) {
-    clearAllSecrets();
-    $('vault-card').hidden = true;
-    $('vault-handle-out').textContent = handle || '';
-    $('vault-summary-out').textContent = formatSummary(slot, summary);
-    $('vault-done').hidden = false;
-    $('vault-done-title').focus();
-    setStatus('');
-  }
-
-  function showSlot(slot) {
-    for (const name of SLOTS) {
-      const fs = $(`slot-${name}`);
-      const active = name === slot;
-      fs.hidden = !active;
-      fs.disabled = !active;
-    }
+    clearAllSecrets(); $('vault-card').hidden = true;
+    $('vault-handle-out').textContent = handle || ''; $('vault-summary-out').textContent = formatSummary(slot, summary);
+    $('vault-done').hidden = false; $('vault-done-title').focus(); setStatus('');
   }
 
   async function api(path, body) {
-    const options = body
-      ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
-      : { cache: 'no-store' };
-    const resp = await fetch(path, options);
+    const resp = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : { cache: 'no-store' });
     const data = await resp.json();
-    if (!resp.ok) {
-      const err = new Error(data.message || '操作未完成。');
-      err.data = data;
-      throw err;
-    }
+    if (!resp.ok) { const err = new Error(data.message || '操作未完成。'); err.data = data; throw err; }
     return data;
   }
 
-  bindSSHKeyPaste(sshCred, key => setSSHKey(key));
-  $('vault-ssh-options').addEventListener('invalid', () => { $('vault-ssh-options').open = true; }, true);
-
+  bindSSHKeyPaste(sshCred, setSSHKey);
   $('vault-form').onsubmit = async event => {
     event.preventDefault();
     if (busy || !reqId || !activeSlot) return;
     let payload = {};
     if (activeSlot === 'ssh') {
-      if (!sshPrivateKey && hasSSHPrivateKeyHeader(sshCred.value)) {
-        setStatus('请在凭据栏粘贴完整的 SSH 私钥。', 'error');
-        sshCred.focus();
-        return;
-      }
-      payload = {
-        host: $('vault-ssh-host').value.trim(),
-        username: $('vault-ssh-user').value.trim() || 'root',
-        ssh_port: Number($('vault-ssh-port').value || 22),
-      };
-      if (sshPrivateKey) {
-        payload.private_key = sshPrivateKey;
-        if ($('vault-ssh-passphrase').value) payload.passphrase = $('vault-ssh-passphrase').value;
-      } else {
-        payload.password = sshCred.value;
-      }
-    } else if (activeSlot === 'tencent_api') {
-      payload = {
-        secret_id: $('vault-tencent-id').value.trim(),
-        secret_key: $('vault-tencent-key').value.trim(),
-      };
-    } else if (activeSlot === 'webshare_isp') {
-      payload = { proxy_url: $('vault-isp-proxy').value.trim() };
-    } else if (activeSlot === 'panel_auth') {
-      payload = {
-        dashboard_url: $('vault-panel-url').value.trim(),
-        username: $('vault-panel-user').value.trim() || 'admin',
-        password: $('vault-panel-password').value,
-      };
-    }
-
-    busy = true;
-    $('vault-submit').disabled = $('vault-cancel').disabled = true;
-    clearAllSecrets();
-    setStatus('正在存入本机内存…');
-    try {
-      const data = await api('/api/vault/submit', { request_id: reqId, payload });
-      showDone(activeSlot, data.handle, data.summary);
-    } catch (err) {
+      if (!sshPrivateKey && hasSSHPrivateKeyHeader(sshCred.value)) { setStatus('请在凭据栏粘贴完整的 SSH 私钥。', 'error'); sshCred.focus(); return; }
+      const rawHost = $('vault-ssh-host').value.trim();
+      const spec = typeof parseSSHAddressSpec === 'function' ? parseSSHAddressSpec(rawHost) : { host: rawHost, username: 'root', port: 22, validPort: true, normalized: rawHost };
+      if (!rawHost || !spec.validPort || !spec.host) { setStatus(!spec.validPort ? 'SSH 端口须为 1–65535 的整数。' : '请输入有效的服务器地址。', 'error'); $('vault-ssh-host').focus(); return; }
+      $('vault-ssh-host').value = spec.normalized || spec.host;
+      payload = { host: spec.host, username: spec.username, ssh_port: spec.port };
+      if (sshPrivateKey) { payload.private_key = sshPrivateKey; if ($('vault-ssh-passphrase').value) payload.passphrase = $('vault-ssh-passphrase').value; }
+      else payload.password = sshCred.value;
+    } else if (activeSlot === 'tencent_api') payload = { secret_id: $('vault-tencent-id').value.trim(), secret_key: $('vault-tencent-key').value.trim() };
+    else if (activeSlot === 'webshare_isp') payload = { proxy_url: $('vault-isp-proxy').value.trim() };
+    else if (activeSlot === 'panel_auth') payload = { dashboard_url: $('vault-panel-url').value.trim(), username: $('vault-panel-user').value.trim() || 'admin', password: $('vault-panel-password').value };
+    setBusy(true); setStatus('正在存入本机内存…');
+    try { const data = await api('/api/vault/submit', { request_id: reqId, payload }); showDone(activeSlot, data.handle, data.summary); }
+    catch (err) {
+      if (err?.data?.code === 'INVALID_KEY' && sshPrivateKey && $('vault-ssh-passphrase-wrap')) { $('vault-ssh-passphrase-wrap').hidden = false; $('vault-ssh-passphrase').focus(); }
       setStatus(err.message || '提交未成功，请核对输入。', 'error');
-    } finally {
-      payload = {};
-      clearAllSecrets();
-      busy = false;
-      $('vault-submit').disabled = $('vault-cancel').disabled = false;
-    }
+    } finally { payload = {}; setBusy(false); }
   };
 
   $('vault-cancel').onclick = async () => {
     if (busy || !reqId) return;
-    busy = true;
-    $('vault-submit').disabled = $('vault-cancel').disabled = true;
-    clearAllSecrets();
-    try {
-      await api('/api/vault/cancel', { request_id: reqId });
-      $('vault-card').hidden = true;
-      setStatus('已取消输入，可关闭此页面。');
-    } catch (err) {
-      setStatus(err.message || '取消失败。', 'error');
-    } finally {
-      busy = false;
-      $('vault-submit').disabled = $('vault-cancel').disabled = false;
-    }
+    setBusy(true); clearAllSecrets();
+    try { await api('/api/vault/cancel', { request_id: reqId }); $('vault-card').hidden = true; setStatus('已取消输入，可关闭此页面。'); }
+    catch (err) { setStatus(err.message || '取消失败。', 'error'); }
+    finally { setBusy(false); }
   };
 
-  async function init() {
+  (async function init() {
     $('vault-fallback').hidden = true;
-    const params = new URLSearchParams(typeof location !== 'undefined' ? location.search : '');
-    reqId = params.get('req') || '';
-    if (!reqId) {
-      setStatus('缺少凭据请求编号，请回到刚才的界面重新发起授权页。', 'error');
-      return;
-    }
+    reqId = new URLSearchParams(typeof location !== 'undefined' ? location.search : '').get('req') || '';
+    if (!reqId) return setStatus('缺少凭据请求编号，请回到刚才的界面重新发起授权页。', 'error');
     try {
       const info = await api(`/api/vault/status?id=${encodeURIComponent(reqId)}`);
-      if (info.state === 'submitted') {
-        showDone(info.slot, info.handle, info.summary);
-        return;
-      }
-      if (info.state !== 'pending') {
-        setStatus(info.state === 'expired' ? '凭据输入请求已超时，请回到刚才的界面重新发起。' : '该凭据输入请求已取消。', 'error');
-        return;
-      }
+      if (info.state === 'submitted') return showDone(info.slot, info.handle, info.summary);
+      if (info.state !== 'pending') return setStatus(info.state === 'expired' ? '凭据输入请求已超时，请回到刚才的界面重新发起。' : '该凭据输入请求已取消。', 'error');
       activeSlot = info.slot;
       $('vault-title').textContent = TITLES[activeSlot] || '输入本机凭据';
-      const ctxParts = [info.label, info.target_hint].filter(Boolean);
-      if (ctxParts.length) {
-        $('vault-context').textContent = ctxParts.join(' · ');
-        $('vault-context').hidden = false;
-      }
-      if (activeSlot === 'ssh' && info.target_hint && !$('vault-ssh-host').value) {
-        $('vault-ssh-host').value = info.target_hint;
-      }
-      showSlot(activeSlot);
+      const ctx = [info.label, info.target_hint].filter(Boolean).join(' · ');
+      if (ctx) { $('vault-context').textContent = ctx; $('vault-context').hidden = false; }
+      if (activeSlot === 'ssh' && info.target_hint && !$('vault-ssh-host').value) $('vault-ssh-host').value = info.target_hint;
+      SLOTS.forEach(name => { const fs = $(`slot-${name}`); fs.hidden = fs.disabled = name !== activeSlot; });
       $('vault-card').hidden = false;
-      const firstFocus = activeSlot === 'ssh'
-        ? ($('vault-ssh-host').value ? sshCred : $('vault-ssh-host'))
-        : $(`slot-${activeSlot}`).querySelector('input');
-      if (firstFocus) firstFocus.focus();
-    } catch (err) {
-      setStatus(err.message || '无法读取凭据请求状态。', 'error');
-    }
-  }
+      (activeSlot === 'ssh' ? ($('vault-ssh-host').value ? sshCred : $('vault-ssh-host')) : $(`slot-${activeSlot}`).querySelector('input'))?.focus();
+    } catch (err) { setStatus(err.message || '无法读取凭据请求状态。', 'error'); }
+  })();
 
   if (typeof initSecretToggles === 'function') initSecretToggles(document);
   if (typeof initAccessibleValidation === 'function') initAccessibleValidation(document);
-  init();
+  if (typeof OwnlineImeGuard !== 'undefined') OwnlineImeGuard?.init?.(document);
 })();
 </script></body></html>

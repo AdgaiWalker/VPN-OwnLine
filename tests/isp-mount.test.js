@@ -86,13 +86,12 @@ test('mountIsp dialog contains Webshare recommendation link', () => {
   assert.match(html, /选择「Static Residential」/);
 });
 
-test('mountIsp dialog contains Webshare smart input and structured parameter fields', () => {
+test('mountIsp dialog uses single smart paste input without manual protocol/field clutter', () => {
   assert.match(html, /id="isp-smart-input"/);
-  assert.match(html, /id="isp-manual-host"/);
-  assert.match(html, /id="isp-manual-port"/);
-  assert.match(html, /id="isp-manual-user"/);
-  assert.match(html, /id="isp-manual-pass"/);
-  assert.match(html, /name="isp-proto"/);
+  assert.match(html, /id="isp-parse-chip"/);
+  assert.doesNotMatch(html, /id="isp-manual-host"/);
+  assert.doesNotMatch(html, /id="isp-manual-port"/);
+  assert.doesNotMatch(html, /name="isp-proto"/);
   assert.match(html, /已深度适配 Webshare/);
 });
 
@@ -174,7 +173,7 @@ test('parseWebshareProxy parses curl command, 4-colon list, and credentials corr
   assert.equal(parseWebshareProxy('hello world'), null);
 });
 
-test('renderNodes displays muted WARP standby instead of active ok WARP badge when ISP is mounted', () => {
+test('renderNodes suppresses active WARP badge when ISP is mounted and exposes zero manual WARP toggles', () => {
   const { c, box } = context();
   const nodes = [
     {
@@ -187,11 +186,13 @@ test('renderNodes displays muted WARP standby instead of active ok WARP badge wh
     }
   ];
   c.renderNodes(nodes, {});
-  assert.match(box.innerHTML, /WARP 待命/);
+  assert.doesNotMatch(box.innerHTML, /ownlineToggleWarp/);
   assert.doesNotMatch(box.innerHTML, /<span class="tag ok"[^>]*>WARP<\/span>/);
 });
 
-test('mountIsp modal provides rule-mode zero-DNS-leak guidance', () => {
+test('mountIsp modal provides accurate Clash rule-mode and Shadowrocket config guidance', () => {
   assert.match(html, /防泄漏与分流建议/);
+  assert.match(html, /Clash\/Mihomo 订阅已内置防 DNS 泄漏与分流规则/);
   assert.match(html, /保持<b>「规则模式」<\/b>/);
+  assert.match(html, /Shadowrocket 请额外导入托管防泄漏规则配置并启用「配置」路由/);
 });

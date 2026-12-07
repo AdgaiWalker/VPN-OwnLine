@@ -3,6 +3,8 @@ import base64
 import hashlib
 import json
 import os
+import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -34,13 +36,14 @@ class ManualRelayAndHy2HTTPTests(unittest.TestCase):
         self.exit_sb_dir = self.root / "exit-sb"
         self.exit_sb_dir.mkdir()
 
+        py_exe = shlex.quote(sys.executable)
         # 构造真实可执行 sing-box 校验桩与 systemctl 桩
         for d in (self.relay_sb_dir, self.exit_sb_dir):
             sb = d / "sing-box"
             sb.write_text(
                 "#!/bin/sh\n"
                 "if [ \"$1\" = \"check\" ] && [ \"$2\" = \"-c\" ]; then\n"
-                "  python3 -c 'import json,sys; json.load(open(sys.argv[1]))' \"$3\"\n"
+                f"  {py_exe} -c 'import json,sys; json.load(open(sys.argv[1]))' \"$3\"\n"
                 "  exit $?\n"
                 "fi\n"
                 "exit 0\n",
@@ -48,13 +51,14 @@ class ManualRelayAndHy2HTTPTests(unittest.TestCase):
             )
             sb.chmod(0o755)
 
-        flock = self.bindir / "flock"
-        flock.write_text("#!/usr/bin/env python3\nimport fcntl, subprocess, sys\nwith open(sys.argv[4], 'a') as f:\n fcntl.flock(f, fcntl.LOCK_EX)\n sys.exit(subprocess.run(sys.argv[5:]).returncode)\n")
-        flock.chmod(0o755)
-        systemctl = self.bindir / "systemctl"
-        systemctl.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-        systemctl.chmod(0o755)
-        self.env = dict(os.environ, PATH=str(self.bindir) + os.pathsep + os.environ.get("PATH", ""))
+        bash_env = self.root / "bash_env.sh"
+        bash_env.write_text(
+            f"python3() {{ {py_exe} \"$@\"; }}\n"
+            "flock() { shift 4; \"$@\"; }\n"
+            "systemctl() { return 0; }\n",
+            encoding="utf-8",
+        )
+        self.env = dict(os.environ, PATH=str(self.bindir) + os.pathsep + os.environ.get("PATH", ""), BASH_ENV=str(bash_env))
 
         self.relay_cfg_path = self.relay_sb_dir / "config.json"
         self.exit_cfg_path = self.exit_sb_dir / "config.json"
@@ -144,6 +148,7 @@ class ManualRelayAndHy2HTTPTests(unittest.TestCase):
             script = script.replace("/run/ownline-service.lock", str(target_dir / "service.lock"))
             script = script.replace("/var/lib/ownline", str(target_dir / "ownline"))
             script = script.replace("/opt/sing-box", str(target_dir))
+            script = re.sub(r"(?<!/bin/sh )(\S*sing-box'?)(?=\s+check\b)", r"/bin/sh \1", script)
             return subprocess.run(["bash", "-c", script], env=self.env, capture_output=True, text=True, timeout=15)
 
         def fake_verifier(node):
@@ -162,6 +167,7 @@ class ManualRelayAndHy2HTTPTests(unittest.TestCase):
             patch.object(admin.logger, "LOG_FILE", str(self.data_dir / "events.log")),
             patch.object(admin, "open_firewall", lambda ip, port, proto="TCP": ("already", "已放行")),
             patch.object(RC, "DEFAULT_RUNNER", fake_runner),
+            patch.object(RC, "_DEFAULT_SLEEP", lambda _s: None),
             patch.object(RC.verify_mod, "run", side_effect=fake_verifier),
             patch.object(RC.verify_mod, "tcp_ok", return_value=True),
             patch.object(RC.verify_mod, "tls_ok", return_value=True),
@@ -173,7 +179,7 @@ class ManualRelayAndHy2HTTPTests(unittest.TestCase):
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), admin.H)
         self.base = f"http://127.0.0.1:{self.server.server_port}"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
 

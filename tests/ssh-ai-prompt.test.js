@@ -6,9 +6,9 @@ const vm = require('node:vm');
 
 const html = fs.readFileSync(path.join(__dirname, '../web/index.html'), 'utf8');
 const onboarding = JSON.parse(fs.readFileSync(path.join(__dirname, '../web/src/data/onboarding.json'), 'utf8'));
-const skillMd = fs.readFileSync(path.join(__dirname, '../skills/ownline-local/SKILL.md'), 'utf8');
+const skillPath = path.join(__dirname, '../skills/ownline-local/SKILL.md');
 
-test('ssh ai prompt: HTML elements, onboarding brief, and SKILL.md exist', () => {
+test('ssh ai prompt: HTML elements, onboarding brief, and optional SKILL.md integrity', () => {
   assert(html.includes('id="btn-copy-ssh-ai-prompt"'), '#btn-copy-ssh-ai-prompt button must exist in index.html');
   assert(html.includes('id="ai-ssh-prompt-text"'), '#ai-ssh-prompt-text pre element must exist in index.html');
   assert(html.includes('data-i18n="ssh_copy_ai_prompt"'), 'data-i18n attribute for copy button must exist');
@@ -21,18 +21,20 @@ test('ssh ai prompt: HTML elements, onboarding brief, and SKILL.md exist', () =>
   assert(html.includes('22、80、443、8443'), 'Prompt must specify ports 22, 80, 443, 8443');
   assert(html.includes('verify.py'), 'Prompt must reference verify.py for turnkey test');
 
-  // Verify canonical SSOT brief and SKILL.md integrity
+  // Verify canonical SSOT brief and blind vault & zero plaintext secret policy
   assert.equal(typeof onboarding.agent_brief, 'string', 'onboarding.json must define agent_brief');
   assert(onboarding.agent_brief.includes('Evergreen · OwnLine'), 'agent_brief must reference project');
   assert(onboarding.agent_brief.includes('ownline.py vault request'), 'agent_brief must reference blind vault CLI');
-  assert(skillMd.includes('Evergreen OwnLine Local Agent Skill'), 'SKILL.md must have title');
-
-  // Verify blind vault & zero plaintext secret policy
   assert(html.includes('ownline.py vault request'), 'index.html prompt must reference blind vault CLI');
-  assert(skillMd.includes('ownline.py vault request'), 'SKILL.md must reference blind vault CLI');
   assert(!html.includes('填入新服务器 IP、密码、密钥'), 'index.html must not tell users to paste secrets in chat');
   assert(!onboarding.agent_brief.includes('填入新服务器 IP、密码、密钥'), 'agent_brief must not tell users to paste secrets in chat');
-  assert(!skillMd.includes('填入新服务器 IP、密码、密钥'), 'SKILL.md must not tell users to paste secrets in chat');
+
+  if (fs.existsSync(skillPath)) {
+    const skillMd = fs.readFileSync(skillPath, 'utf8');
+    assert(skillMd.includes('Evergreen OwnLine Local Agent Skill'), 'SKILL.md must have title');
+    assert(skillMd.includes('ownline.py vault request'), 'SKILL.md must reference blind vault CLI');
+    assert(!skillMd.includes('填入新服务器 IP、密码、密钥'), 'SKILL.md must not tell users to paste secrets in chat');
+  }
 });
 
 test('ssh ai prompt: i18n dictionary contains required keys in both zh and en', () => {

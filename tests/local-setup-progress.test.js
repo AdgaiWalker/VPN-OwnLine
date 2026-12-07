@@ -22,8 +22,7 @@ async function harness(job = running, responses = {}, copy = async () => {}) {
   elements['ssh-credential'].required=true;
   elements['ssh-prompt'].textContent=html.match(/<pre id="ssh-prompt"[^>]*>([\s\S]*?)<\/pre>/)[1];
   elements.connection.elements={
-    host:{...element(),value:'198.51.100.2'},username:{...element(),value:'root'},
-    ssh_port:{...element(),value:'22'},password:elements['ssh-credential'],passphrase:element(),
+    host:{...element(),value:'198.51.100.2'},password:elements['ssh-credential'],passphrase:elements['ssh-passphrase'],
   };
   elements['tencent-credentials'].elements={
     secret_id:elements['tencent-secret-id'],secret_key:elements['tencent-secret-key']
@@ -61,9 +60,7 @@ const submit = {preventDefault(){}};
 
 test('a checked server gets one explicit installation action and one POST',async()=>{
   const h=await harness({state:'idle'},{'/api/check':()=>checked});
-  assert.equal(h.elements['ssh-options'].open,false);
-  h.elements['ssh-options'].events.invalid();
-  assert.equal(h.elements['ssh-options'].open,true);
+  assert.equal(h.elements['ssh-passphrase-wrap'].hidden,true);
   const checking=h.elements.connection.onsubmit(submit);
   assert.equal(h.elements['connection-fields'].disabled,true);
   assert.equal(h.elements['method-cvm'].disabled,true);
@@ -84,13 +81,13 @@ test('a checked server gets one explicit installation action and one POST',async
   assert.equal(h.elements['progress-title'].textContent,'正在创建节点');
 });
 
-test('returning to edit removes the old confirmation and preserves the address',async()=>{
+test('returning to edit removes the old confirmation and preserves the address while keeping guides hidden at rest',async()=>{
   const h=await harness({state:'idle'},{'/api/check':()=>checked});
   await h.elements.connection.onsubmit(submit);
   h.elements['edit-connection'].onclick();
   assert.equal(h.elements.connection.hidden,false);
   assert.equal(h.elements['connection-methods'].hidden,false);
-  assert.equal(h.elements['ssh-help'].hidden,false);
+  assert.equal(h.elements['ssh-help'].hidden,true);
   assert.equal(h.elements.confirmation.hidden,true);
   assert.equal(h.elements.connection.elements.host.value,'198.51.100.2');
   assert.equal(h.elements.connection.elements.host.focused,true);
@@ -161,39 +158,43 @@ test('typing a password replaces a pasted key and drops its passphrase',async()=
   credential.value='fixture-password';
   await h.elements.connection.onsubmit(submit);
   assert.deepEqual(JSON.parse(h.calls.find(c=>c.path==='/api/check').options.body),{
-    host:'198.51.100.2',username:'root',ssh_port:22,password:'fixture-password',
+    host:'198.51.100.2',username:'root',ssh_port:22,auto_user:true,password:'fixture-password',
   });
 });
 
-test('the visible cross-platform task brief copies only static text and stays available for manual copy on failure',async()=>{
+test('the cross-platform task brief stays hidden at rest and reveals on demand or copy fallback',async()=>{
   let copied='', blockCopy=false;
   const h=await harness({state:'idle'},{},async text=>{
     if (blockCopy) throw new Error('clipboard disabled');
     copied=text;
   });
-  assert.equal(h.elements['ssh-help'].hidden,false);
+  assert.equal(h.elements['experience-preview'].hidden,false);
+  h.elements['start-setup'].onclick();
+  assert.equal(h.elements['experience-preview'].hidden,true);
+  assert.equal(h.elements['ssh-help'].hidden,true);
   assert.equal(h.elements['ssh-prompt'].hidden,false);
   await h.elements['copy-ssh-prompt'].onclick();
   assert.match(copied,/ownline\.py/);
   assert.match(copied,/本人在本地页面输入/);
   assert.doesNotMatch(copied,/local-fixture/);
-  assert.equal(h.elements['ssh-prompt'].hidden,false);
   assert.equal(h.elements['ssh-copy-status'].textContent,'已复制');
   blockCopy=true;
   await h.elements['copy-ssh-prompt'].onclick();
+  assert.equal(h.elements['ssh-help'].hidden,false);
   assert.equal(h.elements['ssh-prompt'].hidden,false);
   assert.match(h.elements['ssh-copy-status'].textContent,/手动/);
 });
 
-test('connection help stays open for both connection methods',async()=>{
+test('connection help stays hidden at rest across both connection methods until triggered by an action',async()=>{
   const html = fs.readFileSync('web/local-setup.html','utf8');
   assert.match(html,/<section id="ssh-help"/);
   const h=await harness({state:'idle'});
+  h.elements['start-setup'].onclick();
+  assert.equal(h.elements['ssh-help'].hidden,true);
   h.elements['method-cvm'].onclick();
-  assert.equal(h.elements['ssh-help'].hidden,false);
-  assert.equal(h.elements['ssh-prompt'].hidden,false);
+  assert.equal(h.elements['ssh-help'].hidden,true);
   h.elements['method-ssh'].onclick();
-  assert.equal(h.elements['ssh-help'].hidden,false);
+  assert.equal(h.elements['ssh-help'].hidden,true);
 });
 
 test('partial CVM results require a selection and retain the CVM context and result list',async()=>{
@@ -202,6 +203,8 @@ test('partial CVM results require a selection and retain the CVM context and res
       incomplete_regions:['云服务器 CVM · ap-singapore']}),
     '/api/check':()=>checked,
   });
+  assert.equal(h.elements['experience-preview'].hidden,false);
+  h.elements['start-setup'].onclick();
   assert.equal(h.elements['connection-methods'].hidden,false);
   assert.equal(h.elements.connection.hidden,false);
   h.elements['method-cvm'].onclick();
@@ -239,7 +242,7 @@ test('partial CVM results require a selection and retain the CVM context and res
   h.elements.connection.elements.password.value='new-ssh-password';
   await h.elements.connection.onsubmit(submit);
   const body=JSON.parse(h.calls.find(c=>c.path==='/api/check').options.body);
-  assert.deepEqual(body,{host:'8.8.8.8',username:'root',ssh_port:22,password:'new-ssh-password'});
+  assert.deepEqual(body,{host:'8.8.8.8',username:'root',ssh_port:22,auto_user:true,password:'new-ssh-password'});
   h.elements['edit-connection'].onclick();
   assert.equal(h.elements['selected-instance'].hidden,false);
   h.elements['change-instance'].onclick();
@@ -254,6 +257,8 @@ test('partial CVM results require a selection and retain the CVM context and res
 test('empty Tencent results leave a working manual SSH path',async()=>{
   const h=await harness({state:'idle'},{'/api/tencent/instances':()=>({instances:[],incomplete_regions:[]})});
   h.elements['method-cvm'].onclick();
+  h.elements['tencent-secret-id'].value='fixture-id';
+  h.elements['tencent-secret-key'].value='fixture-key';
   await h.elements['tencent-credentials'].onsubmit(submit);
   assert.match(h.elements.status.textContent,/未找到带公网 IPv4/);
   h.elements['method-ssh'].onclick();
@@ -267,6 +272,8 @@ test('a complete single CVM result opens the credential form without checking or
     instances:[{name:'fixture',ip:'8.8.8.8',region:'东京'}],incomplete_regions:[]
   })});
   h.elements['method-cvm'].onclick();
+  h.elements['tencent-secret-id'].value='fixture-id';
+  h.elements['tencent-secret-key'].value='fixture-key';
   await h.elements['tencent-credentials'].onsubmit(submit);
   assert.equal(h.elements['selected-name'].textContent,'fixture');
   assert.equal(h.elements['server-address'].hidden,true);
@@ -279,6 +286,8 @@ test('switching to SSH during a cloud lookup aborts the browser request and igno
   let finish;
   const h=await harness({state:'idle'},{'/api/tencent/instances':()=>new Promise(resolve=>{finish=resolve;})});
   h.elements['method-cvm'].onclick();
+  h.elements['tencent-secret-id'].value='fixture-id';
+  h.elements['tencent-secret-key'].value='fixture-key';
   const lookup=h.elements['tencent-credentials'].onsubmit(submit);
   await h.settle();
   h.elements['method-ssh'].onclick();
@@ -317,14 +326,16 @@ test('reload resumes the same actual stage and elapsed time using GET only',asyn
   }
 });
 
-test('idle keeps requirements collapsed and shows no install history while still polling',async()=>{
+test('idle starts on experience-first preview and shows no install history while still polling',async()=>{
   const h=await harness({state:'idle'});
-  assert.equal(h.elements['connection-intro'].hidden,false);
+  assert.equal(h.elements['experience-preview'].hidden,false);
+  assert.equal(h.elements['connection-intro'].hidden,true);
   assert.equal(h.elements.progress.hidden,true);
   assert.equal(h.elements['progress-details'].hidden,true);
   assert.equal(h.elements.status.textContent,'');
   h.setJob(running);
   await h.tick(3000);
+  assert.equal(h.elements['experience-preview'].hidden,true);
   assert.equal(h.elements['connection-intro'].hidden,true);
   assert.equal(h.elements['connection-methods'].hidden,true);
   assert.equal(h.elements['progress-details'].hidden,false);
@@ -400,6 +411,8 @@ test('explicit check-update click queries /api/update without polling side effec
 
 test('step rail reflects active stage cleanly and ssh-help-details expands on copy failure',async()=>{
   const h=await harness({state:'idle'},{'/api/check':()=>checked},async()=>{throw new Error('clipboard blocked');});
+  assert.equal(h.elements['step-rail'].hidden,true);
+  h.elements['start-setup'].onclick();
   assert.equal(h.elements['step-rail'].hidden,false);
   assert.equal(h.elements['step-1'].dataset.state,'active');
   assert.equal(h.elements['step-2'].dataset.state,'pending');
@@ -419,4 +432,25 @@ test('step rail reflects active stage cleanly and ssh-help-details expands on co
   assert.equal(h.elements['step-3'].dataset.state,'done');
   await h.elements.quit.onclick();
   assert.equal(h.elements['step-rail'].hidden,true);
+});
+
+test('action-triggered guidance: home actions open setup, empty host triggers server guide, and empty Tencent submit triggers sub-account AI prompt',async()=>{
+  let copied='';
+  const h=await harness({state:'idle'},{},async text=>{copied=text;});
+  h.elements['user-ai-prompt'].textContent=fs.readFileSync('web/local-setup.html','utf8').match(/<pre id="user-ai-prompt"[^>]*>([\s\S]*?)<\/pre>/)[1];
+  assert.equal(h.elements['missing-guidance'].hidden,true);
+  assert.equal(h.elements['user-ai-strip'].hidden,true);
+  h.elements['preview-copy-link'].onclick();
+  assert.equal(h.elements['experience-preview'].hidden,true);
+  assert.equal(h.elements.connection.hidden,false);
+  assert.match(h.elements['setup-context-note'].textContent,/尚未生成连接链接/);
+  h.elements.connection.elements.host.value='';
+  await h.elements.connection.onsubmit(submit);
+  assert.equal(h.elements['missing-guidance'].hidden,false);
+  h.elements['method-cvm'].onclick();
+  await h.elements['tencent-credentials'].onsubmit(submit);
+  assert.equal(h.elements['missing-guidance'].hidden,false);
+  const copyBtn = h.elements['missing-guidance'].children[2].children[0];
+  await copyBtn.onclick();
+  assert.match(copied,/QcloudLHReadOnlyAccess/);
 });

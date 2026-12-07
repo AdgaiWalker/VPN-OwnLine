@@ -1,114 +1,48 @@
   <section class="panel-card" id="card-serving">
-    <div id="install-task" class="check-result-box" style="display:none;margin:0 0 18px" role="status">
+    <div id="install-task" class="check-result-box install-task-banner" hidden role="status">
       <strong id="install-task-title">安装任务</strong>
-      <p class="small muted" id="install-task-message" style="margin:4px 0 8px"></p>
-      <button class="btn tiny" id="install-task-refresh" type="button">刷新进度</button>
-      <button class="btn tiny" id="install-task-dismiss" type="button" disabled>关闭</button>
+      <p class="small muted install-task-msg" id="install-task-message"></p>
+      <div class="install-task-actions">
+        <button class="btn tiny" id="install-task-refresh" type="button">刷新进度</button>
+        <button class="btn tiny" id="install-task-dismiss" type="button" disabled>关闭</button>
+      </div>
     </div>
-
     <!-- State A: Main Dashboard -->
     <div id="view-dashboard">
-      <div class="hero-stage-card">
+      <div class="hero-stage-card" id="hero-focus-stage">
         <div class="hero-stage-top">
           <div class="sub-header">
-            <h1 class="main-title" id="serving-node-title" data-i18n="main_title">连接配置</h1>
-            <span class="sub-status" id="serving-node-ip" style="display:none"></span>
+            <span class="stage-eyebrow" id="stage-eyebrow" hidden></span>
+            <h1 class="main-title" id="serving-node-title" data-i18n="main_title">连接本机</h1>
+            <span class="sub-status" id="serving-node-ip" hidden></span>
           </div>
-
-          <!-- Unready State Box -->
-          <div id="client-unready-box" style="padding:14px 16px;background:var(--surface-soft);border:1px dashed var(--line);border-radius:10px;text-align:center">
-            <div id="unready-title" style="font-size:13.5px;color:var(--accent);font-weight:500;margin-bottom:2px" data-i18n="connecting_svc">正在连接服务...</div>
-            <div class="small muted" id="unready-note"></div>
-            <button id="btn-retry-state" class="btn tiny" type="button" hidden style="margin-top:8px" onclick="window.ownlineRetryState && window.ownlineRetryState()">重试连接</button>
-          </div>
-
-          <!-- Primary Client Actions (Hero CTA) -->
-          <div id="client-ready-box" style="display:none">
-            <div class="apple-hero-bar" style="margin-top:0">
-              <button id="btn-hero-connect" class="btn primary apple-hero-connect" type="button" onclick="window.ownlineOpenClientHub()">
-                <svg class="ico apple-hero-icon" width="15" height="15" aria-hidden="true"><use href="#i-zap"/></svg>
-                <span class="apple-hero-title" data-i18n="connect_device">连接本机</span>
-                <span id="client-device-badge" class="apple-device-pill">检测中...</span>
-              </button>
-              <button class="btn apple-hero-copy" type="button" id="btn-copy-sub" title="复制链接" aria-label="复制链接">
-                <svg class="ico" width="16" height="16"><use href="#i-copy"/></svg>
-              </button>
-              <button class="btn apple-hero-qr" type="button" id="btn-hero-qr" onclick="window.ownlineOpenQrModal()" title="扫码连接" aria-label="扫码连接">
-                <svg class="ico" width="16" height="16"><use href="#i-qr"/></svg>
-              </button>
-            </div>
-            <div id="copy-note" class="small" role="status" style="display:none;margin-top:6px;color:var(--ok)"></div>
-            <p id="import-note" class="small muted" role="status" style="margin:6px 0 0"></p>
-          </div>
-        </div>
-
-        <!-- Quota Hero Summary Strip (1-line calm view; details collapsed until clicked) -->
-        <div id="quota-hero-banner" class="quota-hero-card" style="display:none">
-          <button type="button" class="quota-strip-trigger" id="quota-strip-toggle" aria-expanded="false" aria-controls="quota-details-panel" popovertarget="quota-details-panel" onclick="if(!(typeof HTMLElement!=='undefined'&&Object.hasOwn(HTMLElement.prototype,'popover'))){window.ownlineToggleQuotaDetails(this);}">
-            <span class="quota-strip-left">
-              <span class="quota-strip-label" data-i18n="quota_hero_title">本月出海总流量</span>
-              <span id="quota-hero-status" class="tag ok" style="font-size:11px;padding:1px 7px" data-i18n="quota_status_ok">充足</span>
-            </span>
-            <span class="bar quota-strip-bar" aria-hidden="true">
-              <i id="quota-hero-fill" style="--pct:0"></i>
-              <span id="quota-time-tick" class="quota-bar-tick quota-tick-time" hidden title="周期时间进度"></span>
-              <span id="quota-breaker-tick" class="quota-bar-tick quota-tick-breaker" hidden title="保护熔断线"></span>
-            </span>
-            <span class="quota-strip-usage">
-              <b id="quota-hero-used">0</b> / <span id="quota-hero-total" class="muted">0 GB</span>
-              <span id="quota-hero-percent" class="muted">(0%)</span>
-            </span>
-            <svg class="ico quota-strip-chevron" width="14" height="14" aria-hidden="true"><use href="#i-chevron-down"/></svg>
-          </button>
-          <div id="quota-hero-nodes-safe" class="quota-strip-alert" style="display:none" data-i18n="quota_safe_lbl"></div>
-
-          <div id="quota-details-panel" class="quota-details-panel" popover="auto">
-            <div class="quota-runway-bar">
-              <div class="quota-runway-head">
-                <button type="button" class="quiet-inline-link" data-i18n="quota_rules_link" onclick="window.ownlineToggleQuota()">熔断阈值与账单核对</button>
-              </div>
-              <div class="quota-runway-metrics">
-                <div class="quota-runway-item">
-                  <span class="quota-runway-lbl" data-i18n="quota_safe_rem_lbl">安全可用</span>
-                  <b id="quota-hero-rem" class="quota-runway-val">-- GB</b>
-                  <span id="quota-runway-sub" class="quota-runway-sub"></span>
-                </div>
-                <div class="quota-runway-item">
-                  <span class="quota-runway-lbl" data-i18n="quota_avg7_lbl">近 7 日日均</span>
-                  <b id="quota-avg-7d" class="quota-runway-val">--</b>
-                </div>
-                <div class="quota-runway-item">
-                  <span class="quota-runway-lbl" id="quota-cycle-lbl">周期重置</span>
-                  <b id="quota-cycle-rem" class="quota-runway-val">--</b>
-                  <span id="quota-cycle-pct" class="quota-runway-sub"></span>
-                </div>
+          <div id="client-unready-box" class="unready-pill-box">
+            <div class="apple-hero-bar">
+              <button id="btn-onboarding-setup" class="btn primary apple-hero-connect" type="button" hidden onclick="if(window.ownlineTriggerActionSetup)window.ownlineTriggerActionSetup('connect');else if(window.switchScene)window.switchScene('setup')"><svg class="ico apple-hero-icon" width="15" height="15" aria-hidden="true"><use href="#i-zap"/></svg><span class="apple-hero-title" data-i18n="connect_device">连接本机</span></button>
+              <div class="hero-quiet-actions" id="unready-quiet-actions" hidden>
+                <button class="btn apple-hero-copy" type="button" id="btn-onboarding-copy" onclick="if(window.ownlineTriggerActionSetup)window.ownlineTriggerActionSetup('copy')"><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-copy"/></svg><span data-i18n="copy_link">复制链接</span></button>
+                <button class="btn apple-hero-qr" type="button" id="btn-onboarding-qr" onclick="if(window.ownlineTriggerActionSetup)window.ownlineTriggerActionSetup('qr')"><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-qr"/></svg><span data-i18n="scan_qr">扫码连接</span></button>
               </div>
             </div>
-
-            <!-- 14-day Daily Burn Trend + Daily Budget Reference Line -->
-            <div id="traffic-breakdown-row" class="quota-chart-card">
-              <div class="quota-chart-head">
-                <span class="quota-chart-title" data-i18n="quota_trend_14d">近 14 日消耗趋势</span>
-                <span class="quota-chart-meta">
-                  <span id="quota-chart-budget" class="quota-chart-budget" hidden></span>
-                  <span id="quota-chart-readout" class="quota-chart-readout">--</span>
-                </span>
-              </div>
-              <div id="quota-chart-wrap" class="quota-chart-wrap">
-                <svg id="quota-chart-svg" class="quota-chart-svg" viewBox="0 0 560 72" preserveAspectRatio="xMidYMid meet" role="img" aria-label="14-day daily traffic trend"></svg>
-              </div>
-              <div id="quota-chart-cold" class="quota-chart-cold" hidden></div>
-              <div id="quota-chart-axis" class="quota-chart-axis">
-                <span id="quota-axis-start"></span>
-                <span id="quota-axis-mid"></span>
-                <span id="quota-axis-end"></span>
+            <div class="unready-copy" id="unready-copy-wrap">
+              <div id="unready-title" class="unready-title" data-i18n="connecting_svc">正在连接服务...</div>
+              <div class="small muted" id="unready-note"></div>
+            </div>
+            <button id="btn-retry-state" class="btn tiny" type="button" hidden onclick="window.ownlineRetryState && window.ownlineRetryState()">重试连接</button>
+          </div>
+          <div id="client-ready-box" hidden>
+            <div class="apple-hero-bar">
+              <button id="btn-hero-connect" class="btn primary apple-hero-connect" type="button" onclick="window.ownlineConnectPrimary ? window.ownlineConnectPrimary() : window.ownlineOpenClientHub()"><svg class="ico apple-hero-icon" width="15" height="15" aria-hidden="true"><use href="#i-zap"/></svg><span class="apple-hero-title" data-i18n="connect_device">连接本机</span><span id="client-device-badge" class="apple-device-pill">检测中...</span></button>
+              <div class="hero-quiet-actions">
+                <button class="btn apple-hero-copy" type="button" id="btn-copy-sub" aria-label="复制链接"><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-copy"/></svg><span data-i18n="copy_link">复制链接</span></button>
+                <button class="btn apple-hero-qr" type="button" id="btn-hero-qr" onclick="window.ownlineOpenQrModal()" aria-label="扫码连接"><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-qr"/></svg><span data-i18n="scan_qr">扫码连接</span></button>
               </div>
             </div>
-
-            <!-- Bottleneck & Topology Runway Bars (hidden for single node) -->
-            <div id="quota-topology-list" class="quota-topology-list" hidden></div>
+            <div id="copy-note" class="small copy-fallback-note" role="status" hidden></div>
+            <p id="import-note" class="small muted import-status-note" role="status"></p>
+          </div>
+          <div id="stage-attention-bar" class="stage-attention-bar" hidden>
+            <button type="button" id="btn-stage-attention" class="quiet-inline-link" onclick="window.ownlineOpenOpsWorkspace && window.ownlineOpenOpsWorkspace(true)"><span id="stage-attention-text">有一项状态需要处理 · 点此查看</span></button>
           </div>
         </div>
       </div>
-
-      <!-- Apple Client Hub Dialog (Action Sheet) -->

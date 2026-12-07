@@ -1,196 +1,126 @@
-  // 7. Tencent Cloud panel interaction
   function initTencentPanel() {
-    var btn = document.getElementById("btn-tc-read");
-    var sidInp = document.getElementById("tc-sid");
-    var skeyInp = document.getElementById("tc-skey");
-    var status = document.getElementById("tc-read-status");
-    var credentialFields = document.getElementById("tc-credential-fields");
-
-    try { if (sessionStorage.getItem("ownline-tencent-credentials-collapsed") === "1") credentialFields.open = false; } catch (_) {}
-
-    function keepCredentialsOpen() {
-      credentialFields.open = true;
-      try { sessionStorage.removeItem("ownline-tencent-credentials-collapsed"); } catch (_) {}
-    }
-
+    const $ = (id) => document.getElementById(id);
+    const btn = $("btn-tc-read"), sidInp = $("tc-sid"), skeyInp = $("tc-skey"), status = $("tc-read-status");
+    const credFields = $("tc-credential-fields"), tcGuide = $("tc-missing-guide");
+    const setInvalid = (inp, inv) => {
+      if (!inp || !inp.setAttribute) return;
+      inp.setAttribute("aria-invalid", inv ? "true" : "false");
+      if (inv) inp.setAttribute("aria-describedby", "tc-read-status tc-missing-guide");
+      else if (inp.removeAttribute) inp.removeAttribute("aria-describedby");
+    };
+    const showGuide = (on) => { if (tcGuide) tcGuide.hidden = !on; if (!on) { setInvalid(sidInp, false); setInvalid(skeyInp, false); } };
+    [sidInp, skeyInp].forEach((inp) => {
+      if (inp && inp.addEventListener) inp.addEventListener("input", () => { showGuide(false); if (status && status.className === "small text-bad") status.textContent = ""; });
+    });
+    try { if (sessionStorage.getItem("ownline-tencent-credentials-collapsed") === "1") credFields.open = false; } catch (_) {}
+    const keepOpen = () => { credFields.open = true; try { sessionStorage.removeItem("ownline-tencent-credentials-collapsed"); } catch (_) {} };
     if (!btn) return;
 
-    btn.onclick = function () {
-      var sid = (sidInp ? sidInp.value : "").trim();
-      var skey = (skeyInp ? skeyInp.value : "").trim();
-
-      if (!sid || !skey) {
-        if (!STATE.tencentConfigured) {
-          keepCredentialsOpen();
-          if (status) status.innerHTML = "<span style='color:var(--bad)'>请填写 SecretId 与 SecretKey</span>";
-          return;
-        }
+    btn.onclick = () => {
+      const sid = (sidInp ? sidInp.value : "").trim(), skey = (skeyInp ? skeyInp.value : "").trim();
+      const ux = typeof OwnlineUxTracker !== "undefined" ? OwnlineUxTracker : null;
+      showGuide(false);
+      if ((!sid || !skey) && !STATE.tencentConfigured) {
+        keepOpen(); showGuide(true);
+        if (ux) ux.recordTrigger("tc_subaccount_guide", "setup_server");
+        const missing = !sid ? sidInp : skeyInp;
+        setInvalid(missing, true);
+        if (status) { status.className = "small text-bad"; status.textContent = "请填写 SecretId 与 SecretKey"; }
+        if (missing && missing.focus) missing.focus();
+        return;
       }
-
-
       btn.disabled = true;
-      if (status) status.textContent = "正在读取轻量云实例列表...";
+      if (typeof STATE !== "undefined" && STATE) STATE.tcLookupBusy = true;
+      if (status) { status.className = "small muted"; status.textContent = "正在读取轻量云实例列表..."; }
       STATE.tcServers = []; STATE.tcPickedIndex = -1;
-      document.getElementById("tc-srv-section").style.display = "none";
-      document.getElementById("tc-active-panel").style.display = "none";
-      if (sidInp) { sidInp.value = ""; sidInp.classList.remove("has-val"); }
-      if (skeyInp) { skeyInp.value = ""; skeyInp.classList.remove("has-val"); }
+      ["tc-srv-section", "tc-active-panel"].forEach((id) => { const el = $(id); if (el) { el.hidden = true; el.style.display = "none"; } });
 
-      var tcUrl = typeof safeUrl === "function" ? safeUrl("/api/tencent/instances") : "/api/tencent/instances";
-      fetch(tcUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-CSRF-Token": STATE.csrfToken },
-        body: JSON.stringify({ secret_id: sid, secret_key: skey })
-      })
-      .then(function (r) { if (!r.ok) throw new Error("request failed"); return r.json(); })
-      .then(function (d) {
+      fetch(typeof safeUrl === "function" ? safeUrl("/api/tencent/instances") : "/api/tencent/instances", {
+        method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": STATE.csrfToken },
+        body: JSON.stringify({ secret_id: sid, secret_key: skey }),
+      }).then((r) => { if (!r.ok) throw new Error("request failed"); return r.json(); }).then((d) => {
+        if (typeof STATE !== "undefined" && STATE) STATE.tcLookupBusy = false;
         btn.disabled = false;
         if (d.error) {
-          keepCredentialsOpen();
-          if (status) status.innerHTML = "<span style='color:var(--bad)'>" + esc(d.error) + "</span>";
+          keepOpen(); showGuide(true);
+          if (ux) { ux.setInfra("tc_api_error"); ux.recordTrigger("tc_subaccount_guide", "setup_server"); }
+          if (status) { status.className = "small text-bad"; status.textContent = d.error; }
           return;
         }
-
-        var srvs = d.instances || d.servers || [];
-        if (d.incomplete_regions && d.incomplete_regions.length) {
-          keepCredentialsOpen();
-        } else {
-          credentialFields.open = false;
-          try { sessionStorage.setItem("ownline-tencent-credentials-collapsed", "1"); } catch (_) {}
-        }
+        [sidInp, skeyInp].forEach((inp) => {
+          if (!inp) return;
+          inp.value = ""; inp.classList.remove("has-val");
+          if (typeof OwnlineInputPin !== "undefined" && OwnlineInputPin) OwnlineInputPin.clearDirty(inp);
+        });
+        const srvs = d.instances || d.servers || [], hasInc = Boolean(d.incomplete_regions && d.incomplete_regions.length);
+        if (hasInc) keepOpen();
+        else { credFields.open = false; try { sessionStorage.setItem("ownline-tencent-credentials-collapsed", "1"); } catch (_) {} }
         STATE.tcServers = srvs;
         if (srvs.length) {
-          if (status) status.innerHTML = "<span style='color:var(--ok)'>已发现 " + srvs.length + " 台轻量云实例</span>";
           renderTcServerList();
-          if (status) status.textContent = "已发现 " + srvs.length + " 台轻量云实例，请选择目标主机。" + (d.incomplete_regions && d.incomplete_regions.length ? " 部分地域读取未完成。" : "");
-        } else {
-          if (status) status.textContent = d.incomplete_regions && d.incomplete_regions.length ? "部分地域读取未完成，未能确认实例列表。" : "未查询到可用的轻量云实例。";
+          if (srvs.length === 1 && !hasInc) {
+            pickTcServer(0);
+            if (status) status.textContent = "已定位唯一轻量云实例，请输入 SSH 密码或粘贴私钥测试连接。";
+          } else if (status) {
+            status.textContent = `已发现 ${srvs.length} 台轻量云实例，请选择目标主机。${hasInc ? " 部分地域读取未完成。" : ""}`;
+          }
+        } else if (status) {
+          status.textContent = hasInc ? "部分地域读取未完成，未能确认实例列表。" : "未查询到可用的轻量云实例。";
         }
-      })
-      .catch(function () {
-        keepCredentialsOpen();
-        btn.disabled = false;
-        STATE.tcServers = [];
-        var section = document.getElementById("tc-srv-section");
-        var selected = document.getElementById("tc-active-panel");
-        if (section) section.style.display = "none";
-        if (selected) selected.style.display = "none";
-        if (status) status.textContent = "读取实例失败，请检查网络连接与 API 凭据权限。";
+      }).catch(() => {
+        if (typeof STATE !== "undefined" && STATE) STATE.tcLookupBusy = false;
+        keepOpen(); btn.disabled = false; STATE.tcServers = [];
+        ["tc-srv-section", "tc-active-panel"].forEach((id) => { const el = $(id); if (el) { el.hidden = true; el.style.display = "none"; } });
+        if (status) { status.className = "small text-bad"; status.textContent = "读取实例失败，请检查网络连接与 API 凭据权限。"; }
       });
     };
 
-    var btnAutoCheck = document.getElementById("btn-tc-auto-check");
-    if (btnAutoCheck) {
-      btnAutoCheck.onclick = function () {
-        var guide = document.getElementById("tc-install-guide");
-        if (!guide) return;
-        guide.open = true;
-        guide.querySelector("summary").focus();
-      };
-    }
-    var btnConnect = document.getElementById("btn-tc-connect");
-    if (btnConnect) {
-      btnConnect.onclick = function () {
-        var server = STATE.tcServers[STATE.tcPickedIndex];
-        var report = document.getElementById("tc-report");
-        if (!server || !server.ip) {
-          report.style.display = "block";
-          report.textContent = "该实例没有可用的公网 IP，请检查实例网络详情。";
-          return;
-        }
-        clearOtherSecret();
-        ["other-credential", "other-passphrase"].forEach(function (id) { document.getElementById(id).value = ""; });
-        var fields = document.getElementById("ssh-connection-fields");
-        document.getElementById("tc-connection-slot").appendChild(fields);
-        var address = document.getElementById("other-ip");
-        address.value = server.ip;
-        address.dispatchEvent(new Event("input", {bubbles:true}));
-        report.style.display = "none";
-        var credential = document.getElementById("other-credential");
-        (credential.disabled ? address : credential).focus();
-      };
-    }
-
     if (STATE.tencentConfigured && (!STATE.tcServers || !STATE.tcServers.length)) {
-      setTimeout(function () {
-        if (btn && !btn.disabled && typeof btn.click === "function") {
-          btn.click();
-        }
-      }, 300);
+      setTimeout(() => { if (btn && !btn.disabled && btn.click) btn.click(); }, 300);
     }
   }
 
   function renderTcServerList() {
-    var box = document.getElementById("tc-srvlist");
-    var sec = document.getElementById("tc-srv-section");
+    const box = document.getElementById("tc-srvlist"), sec = document.getElementById("tc-srv-section");
     if (!box || !sec) return;
-
-    if (!STATE.tcServers.length) {
-      sec.style.display = "none";
-      return;
-    }
-
-    sec.style.display = "block";
-    box.innerHTML = STATE.tcServers.map(function (s, i) {
-      var isSel = (STATE.tcPickedIndex === i);
-      var badge = s.bundle ? (" · " + esc(s.bundle)) : "";
-      var isRunning = (s.state === "RUNNING" || s.status === "RUNNING");
-      var statusBadge = isRunning ? " · <span style='color:var(--ok)'>运行中</span>" : (" · <span style='color:var(--warn)'>" + esc(s.state || s.status || "未知") + "</span>");
-      var regName = s.region_name || s.region || "未知地域";
-      return "<button class='srvrow" + (isSel ? " sel" : "") + "' data-i='" + i + "' type='button'>" +
-        "<span><b>" + esc(s.name || s.ip || s.public_ip) + "</b>" +
-        "<small>" + esc(s.ip || s.public_ip || "无公网 IP") + " · " + esc(regName) + badge + statusBadge + "</small></span>" +
-        "<i class='chk'></i></button>";
+    if (!STATE.tcServers.length) { sec.hidden = true; sec.style.display = "none"; return; }
+    sec.hidden = false; sec.style.display = "block";
+    box.innerHTML = STATE.tcServers.map((s, i) => {
+      const run = s.state === "RUNNING" || s.status === "RUNNING";
+      const st = run ? " · <span class='text-ok'>运行中</span>" : ` · <span class='text-warn'>${esc(s.state || s.status || "未知")}</span>`;
+      return `<button class='srvrow${STATE.tcPickedIndex === i ? " sel" : ""}' data-i='${i}' type='button'><span><b>${esc(s.name || s.ip || s.public_ip)}</b><small>${esc(s.ip || s.public_ip || "无公网 IP")} · ${esc(s.region_name || s.region || "未知地域")}${s.bundle ? " · " + esc(s.bundle) : ""}${st}</small></span><i class='chk'></i></button>`;
     }).join("");
-
-    var rows = box.querySelectorAll(".srvrow");
-    rows.forEach(function (r) {
-      r.onclick = function () {
-        var idx = parseInt(r.getAttribute("data-i"), 10);
-        pickTcServer(idx);
-      };
-    });
+    box.querySelectorAll(".srvrow").forEach((r) => { r.onclick = () => pickTcServer(parseInt(r.getAttribute("data-i"), 10)); });
   }
 
   function pickTcServer(idx) {
-    var slot = document.getElementById("tc-connection-slot");
-    var fields = document.getElementById("ssh-connection-fields");
+    const $ = (id) => document.getElementById(id), slot = $("tc-connection-slot"), fields = $("ssh-connection-fields");
+    const clearCreds = () => ["other-credential", "other-passphrase"].forEach((id) => { if ($(id)) $(id).value = ""; });
     if (STATE.tcPickedIndex !== idx && fields && fields.parentElement === slot) {
-      clearOtherSecret();
-      ["other-credential", "other-passphrase"].forEach(function (id) { document.getElementById(id).value = ""; });
-      document.getElementById("other-check-result").style.display = "none";
-      var confirmBox = document.getElementById("node-install-confirm-box");
-      if (confirmBox) confirmBox.style.display = "none";
-      document.getElementById("other-connection-slot").appendChild(fields);
+      clearOtherSecret(); clearCreds();
+      ["other-check-result", "node-install-confirm-box"].forEach((id) => { if ($(id)) { $(id).hidden = true; $(id).style.display = "none"; } });
+      if ($("other-connection-slot")) $("other-connection-slot").appendChild(fields);
     }
     STATE.tcPickedIndex = idx;
-    var rows = document.querySelectorAll("#tc-srvlist .srvrow");
-    rows.forEach(function (r) {
-      r.classList.toggle("sel", parseInt(r.getAttribute("data-i"), 10) === idx);
-    });
-
-    var panel = document.getElementById("tc-active-panel");
-    var warnBox = document.getElementById("tc-warn");
-    if (panel) panel.style.display = "block";
-
-    var s = STATE.tcServers[idx];
+    document.querySelectorAll("#tc-srvlist .srvrow").forEach((r) => r.classList.toggle("sel", parseInt(r.getAttribute("data-i"), 10) === idx));
+    const panel = $("tc-active-panel"), warnBox = $("tc-warn"), report = $("tc-report"), s = STATE.tcServers[idx];
+    if (panel) { panel.hidden = false; panel.style.display = "block"; }
     if (s && warnBox) {
-      var isCn = (["北京", "广州", "上海", "南京", "成都", "深圳", "Beijing", "Guangzhou", "Shanghai", "Nanjing", "Chengdu", "Shenzhen"].some(function (c) {
-        return (s.region || "").indexOf(c) >= 0;
-      }));
-      if (isCn) {
-        warnBox.style.display = "block";
-        warnBox.textContent = "该实例位于中国大陆境内，仅适合作为国内中转入口，无法直接作为出海落地节点。";
-      } else {
-        warnBox.style.display = "none";
-        warnBox.innerHTML = "";
-      }
+      const isCn = ["北京", "广州", "上海", "南京", "成都", "深圳", "Beijing", "Guangzhou", "Shanghai", "Nanjing", "Chengdu", "Shenzhen"].some((c) => (s.region || "").includes(c));
+      warnBox.hidden = !isCn; warnBox.style.display = isCn ? "block" : "none";
+      if (isCn) warnBox.textContent = "该实例位于中国大陆境内，系统将自动识别为国内中转入口。";
+      else warnBox.innerHTML = "";
     }
-
-    var btnConnect = document.getElementById("btn-tc-connect");
-    if (btnConnect && s && (s.ip || s.public_ip)) {
-      if (typeof btnConnect.click === "function") btnConnect.click();
-      else if (typeof btnConnect.onclick === "function") btnConnect.onclick();
+    const targetIp = s && (s.ip || s.public_ip);
+    if (!targetIp) {
+      if (report) { report.hidden = false; report.style.display = "block"; report.textContent = "该实例没有可用的公网 IP，请检查实例网络详情。"; }
+      return;
     }
+    clearOtherSecret(); clearCreds();
+    if (slot && fields) slot.appendChild(fields);
+    const address = $("other-ip");
+    if (address) { address.value = targetIp; address.dispatchEvent(new Event("input", { bubbles: true })); }
+    if (report) { report.hidden = true; report.style.display = "none"; }
+    const cred = $("other-credential"), focusEl = (cred && !cred.disabled) ? cred : address;
+    if (focusEl && focusEl.focus) focusEl.focus();
   }
-

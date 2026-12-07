@@ -28,7 +28,23 @@ c = T.exit_config(**BASE)
 check("出口只有 1 个 inbound", len(c["inbounds"]) == 1)
 check("出口 inbound 是 vless", c["inbounds"][0]["type"] == "vless")
 check("出口出站只有 direct", [o["type"] for o in c["outbounds"]] == ["direct"])
-check("出口没有 route", "route" not in c)
+check(
+    "直连出口注入 DoH DNS 与 bootstrap-dns",
+    c["dns"]["servers"][0]["tag"] == "exit-dns"
+    and c["dns"]["servers"][0]["type"] == "https"
+    and c["dns"]["servers"][1] == {"tag": "bootstrap-dns", "type": "local"}
+    and c["dns"]["final"] == "exit-dns"
+    and c["dns"]["strategy"] == "ipv4_only",
+)
+check(
+    "直连出口注入防泄漏 route 规则",
+    c["route"]["default_domain_resolver"] == {"server": "bootstrap-dns", "strategy": "ipv4_only"}
+    and {"action": "sniff"} in c["route"]["rules"]
+    and {"protocol": "dns", "action": "hijack-dns"} in c["route"]["rules"]
+    and {"action": "resolve", "server": "exit-dns", "strategy": "ipv4_only"} in c["route"]["rules"]
+    and c["route"]["rules"][-1] == {"outbound": "direct"}
+    and c["route"]["final"] == "direct",
+)
 
 # --- 出口：带 HY2 ---
 c2 = T.exit_config(hy2=HY2, **BASE)
@@ -52,8 +68,21 @@ check("带 ISP 出口端口正确", c_isp["outbounds"][0]["server_port"] == 1080
 check("带 ISP 出口认证信息正确", c_isp["outbounds"][0]["username"] == "att_user" and c_isp["outbounds"][0]["password"] == "att_password")
 check("带 ISP 注入 sniff 与 hijack-dns 规则", {"action": "sniff"} in c_isp["route"]["rules"] and {"protocol": "dns", "action": "hijack-dns"} in c_isp["route"]["rules"])
 check("带 ISP 默认拒绝上游不支持的 UDP 防止 code=7 报错", {"network": "udp", "action": "reject"} in c_isp["route"]["rules"])
+isp_rules = c_isp["route"]["rules"]
+check(
+    "带 ISP 先拒绝非 DNS UDP 再执行 isp-dns resolve（且均在 hijack-dns 之后）",
+    isp_rules.index({"protocol": "dns", "action": "hijack-dns"})
+    < isp_rules.index({"network": "udp", "action": "reject"})
+    < isp_rules.index({"action": "resolve", "server": "isp-dns", "strategy": "ipv4_only"}),
+)
 check("带 ISP 路由规则指向 isp-out 且设置 final", {"outbound": "isp-out"} in c_isp["route"]["rules"] and c_isp["route"]["final"] == "isp-out")
 check("带 ISP 注入 sing-box 1.14 DoH DNS 并走 isp-out", c_isp["dns"]["servers"][0]["type"] == "https" and c_isp["dns"]["servers"][0]["detour"] == "isp-out" and c_isp["dns"]["strategy"] == "ipv4_only")
+check(
+    "带 ISP 注入 bootstrap-dns 与 default_domain_resolver 及 resolve 规则",
+    c_isp["dns"]["servers"][1] == {"tag": "bootstrap-dns", "type": "local"}
+    and c_isp["route"]["default_domain_resolver"] == {"server": "bootstrap-dns", "strategy": "ipv4_only"}
+    and {"action": "resolve", "server": "isp-dns", "strategy": "ipv4_only"} in c_isp["route"]["rules"],
+)
 check("validate 接受 ISP 静态住宅出口", T.validate(c_isp) == [])
 
 c_isp_http = T.exit_config(isp=dict(ISP, type="http", udp=True), **BASE)
@@ -67,8 +96,41 @@ WARP = dict(private_key="WARP_PRIV_KEY", local_address=["172.16.0.2/32"])
 c_warp = T.exit_config(warp=WARP, **BASE)
 check("带 WARP 包含 wireguard 端点", any(e.get("tag") == "warp-out" and e.get("type") == "wireguard" for e in c_warp.get("endpoints", [])))
 check("带 WARP 私钥传递正确", c_warp["endpoints"][0]["private_key"] == "WARP_PRIV_KEY")
-check("带 WARP 路由包含 AI 分流规则", any("openai" in r.get("domain_keyword", []) for r in c_warp["route"]["rules"]))
+check("带 WARP 路由包含 AI 分流规则", any("openai" in r.get("domain_keyword", []) and r.get("outbound") == "warp-out" for r in c_warp["route"]["rules"]))
+check(
+    "带 WARP 注入 warp-dns/exit-dns/bootstrap-dns 与 AI DNS 路由",
+    [s["tag"] for s in c_warp["dns"]["servers"]] == ["exit-dns", "warp-dns", "bootstrap-dns"]
+    and c_warp["dns"]["servers"][1]["detour"] == "warp-out"
+    and c_warp["dns"]["final"] == "exit-dns"
+    and c_warp["dns"]["strategy"] == "ipv4_only"
+    and any("openai" in r.get("domain_keyword", []) and r.get("server") == "warp-dns" for r in c_warp["dns"]["rules"])
+    and c_warp["route"]["default_domain_resolver"] == {"server": "bootstrap-dns", "strategy": "ipv4_only"}
+    and {"protocol": "dns", "action": "hijack-dns"} in c_warp["route"]["rules"]
+    and any(
+        r.get("type") == "logical"
+        and r.get("mode") == "or"
+        and r.get("action") == "resolve"
+        and r.get("server") == "warp-dns"
+        and r.get("strategy") == "ipv4_only"
+        and len(r.get("rules") or []) == 2
+        and "openai" in (r["rules"][0].get("domain_keyword") or [])
+        and "openai.com" in (r["rules"][1].get("domain_suffix") or [])
+        for r in c_warp["route"]["rules"]
+    )
+    and sum(1 for r in c_warp["route"]["rules"] if r.get("action") == "resolve" and r.get("server") == "warp-dns") == 1
+    and {"action": "resolve", "server": "exit-dns", "strategy": "ipv4_only"} in c_warp["route"]["rules"]
+    and c_warp["route"]["final"] == "direct",
+)
 check("validate 接受 WARP 清洁出网配置", T.validate(c_warp) == [])
+
+c_warp_socks = T.exit_config(warp=dict(type="socks", server="127.0.0.1", server_port=40000), **BASE)
+check(
+    "WARP SOCKS 模式同样具备完整防泄漏 DNS 与路由",
+    any(o.get("tag") == "warp-out" and o.get("type") == "socks" for o in c_warp_socks["outbounds"])
+    and [s["tag"] for s in c_warp_socks["dns"]["servers"]] == ["exit-dns", "warp-dns", "bootstrap-dns"]
+    and {"action": "resolve", "server": "exit-dns", "strategy": "ipv4_only"} in c_warp_socks["route"]["rules"]
+    and T.validate(c_warp_socks) == [],
+)
 
 # --- 中转：单落地 ---
 LAND = dict(host="1.2.3.4", port=443, uuid="22222222-2222-4222-8222-222222222222",

@@ -52,11 +52,31 @@ v_after = JT.verify_token(token2, now_ts=2100.0)
 check("核销后 Token 不再存在", v_after is None)
 
 # 6. 生成安装脚本
+import json
+import re
+from nodekit import templates as T
+
 script = JT.generate_install_script(token="abcd" * 16, server_url="https://vpn.example.com", role="exit")
 check("安装脚本非空且以 #!/usr/bin/env bash 开头", script.startswith("#!/usr/bin/env bash"))
 check("安装脚本包含指定 Token", "abcd" * 16 in script)
 check("安装脚本包含目标服务器地址", "https://vpn.example.com/join/register" in script)
 check("安装脚本包含 sing-box systemd 服务配置", "sing-box.service" in script)
+check("出口安装脚本不含任何 emoji 表情", not any(ord(ch) > 0x1F000 for ch in script))
+
+m = re.search(r"cat <<EOF > /opt/sing-box/config\.json\n(.*?)\nEOF", script, re.S)
+check("出口安装脚本包含 config.json heredoc", m is not None)
+rendered_cfg = (
+    m.group(1)
+    .replace("$UUID", "11111111-1111-4111-8111-111111111111")
+    .replace("$PRIV_KEY", "PRIV")
+    .replace("$SID", "abcd1234")
+    .replace("$HY2_PW", "pw")
+    .replace("$OBFS_PW", "obfs")
+)
+parsed_exit = json.loads(rendered_cfg)
+expected_exit = T.exit_config(443, "11111111-1111-4111-8111-111111111111", "www.apple.com", "PRIV", "abcd1234")
+check("出口安装脚本 heredoc 与直连模板 dns 一致", parsed_exit.get("dns") == expected_exit["dns"])
+check("出口安装脚本 heredoc 与直连模板 route 一致", parsed_exit.get("route") == expected_exit["route"])
 
 # 7. 中转节点自愈与配对落地
 landing_sample = {

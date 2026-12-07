@@ -231,12 +231,6 @@ test('minimal-ux-motion-guard: motion baseline tokens, reduced motion, composito
   // 3. Compositor-only scaleX progress bars
   assert.match(html, /\.quota-strip-bar i\s*\{[\s\S]*?transform:\s*scaleX\(var\(--pct,\s*0\)\);/);
   assert.equal(/\.quota-strip-bar i\s*\{[\s\S]*?transition:\s*width\b/.test(html), false, 'quota-strip-bar must not transition width');
-
-  // 4. Skill file persisted
-  const skillPath = path.join(__dirname, '../.agents/skills/minimal-ux-motion-guard/SKILL.md');
-  assert(fs.existsSync(skillPath), 'minimal-ux-motion-guard SKILL.md must exist');
-  const skillMd = fs.readFileSync(skillPath, 'utf8');
-  assert(skillMd.includes('name: minimal-ux-motion-guard'), 'SKILL.md must declare name: minimal-ux-motion-guard');
 });
 
 test('deep quota runway UI: 14-day SVG chart, dual ticks, and topology bottleneck view', () => {

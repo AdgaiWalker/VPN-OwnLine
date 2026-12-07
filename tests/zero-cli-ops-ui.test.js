@@ -40,60 +40,40 @@ function makeNode(tag = 'div') {
   return node;
 }
 
-test('C1: drift check & one-click align work cleanly in #section-logs without XSS', async () => {
-  assert(indexHtml.includes('id="btn-reconcile-check"'));
-  assert(indexHtml.includes('id="reconcile-box"'));
+test('C1: #section-logs renders redacted log stream directly without category/drift button clutter or XSS', async () => {
+  assert.equal(indexHtml.includes('id="btn-reconcile-check"'), false);
+  assert.equal(indexHtml.includes('id="reconcile-box"'), false);
+  assert.equal(indexHtml.includes('class="log-tabs"'), false);
 
-  const box = makeNode('div');
-  const btn = makeNode('button');
-  const calls = [];
-  let driftState = 'drifted';
-
+  const box = Object.assign(makeNode('div'), { innerHTML: '' });
   const context = {
     isZh: () => true,
     safeUrl: p => p,
+    location: { protocol: 'https:' },
+    STATE: { allLogs: [], logStatus: 'loading' },
+    esc: s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
     document: {
-      getElementById: id => (id === 'reconcile-box' ? box : (id === 'btn-reconcile-check' ? btn : null)),
-      createElement: tag => makeNode(tag),
+      getElementById: id => (id === 'log-list' ? box : null),
     },
-    window: {},
-    fetch: async (url, opts = {}) => {
-      calls.push({ url, opts });
-      if (url.includes('/api/reconcile/status')) {
-        return {
-          ok: true,
-          json: async () => ({
-            results: [
-              { name: '东京-<script>', host: '1.2.3.4', status: driftState, diff_count: 2 },
-              { name: '新加坡', host: '5.6.7.8', status: 'in_sync' },
-            ],
-          }),
-        };
-      }
-      if (url.includes('/api/reconcile/apply')) {
-        driftState = 'converged';
-        return { ok: true, json: async () => ({ ok: true }) };
-      }
-      throw new Error('unexpected url: ' + url);
-    },
+    fetch: async () => ({
+      ok: true,
+      json: async () => ({
+        logs: [
+          { ts: '2026-11-28T12:00:00Z', level: 'ERROR', src: 'SYS', msg: '<img onerror=alert(1)> password=supersecret' },
+        ],
+      }),
+    }),
   };
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../web/src/js/10-diagnostics.js'), 'utf8'), context);
 
-  await context.window.ownlineCheckReconcile(btn);
+  context.fetchLogs();
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
 
-  assert.equal(box.style.display, 'block');
-  assert.equal(box.children.length, 2);
-  assert.match(box.children[0].children[0].textContent, /存在 2 处偏差/);
-  const alignBtn = box.children[0].children[1].children[0];
-  assert.equal(alignBtn.textContent, '一键对齐');
-
-  await alignBtn.onclick();
-
-  const applyCall = calls.find(c => c.url.includes('/api/reconcile/apply'));
-  assert(applyCall, 'POST /api/reconcile/apply must be called');
-  assert.deepEqual(JSON.parse(applyCall.opts.body), { name: '东京-<script>', dry_run: false });
-  assert.match(box.children[0].children[0].textContent, /同步一致/);
+  assert.match(box.innerHTML, /&lt;img onerror=alert\(1\)&gt;/);
+  assert.doesNotMatch(box.innerHTML, /supersecret/);
+  assert.match(box.innerHTML, /\[已隐藏\]/);
 });
 
 test('C2: billing reconcile form inside #quota-section calls /api/quota/reconcile cleanly', async () => {
@@ -140,11 +120,11 @@ test('C2: billing reconcile form inside #quota-section calls /api/quota/reconcil
   assert.match(els['billing-reconcile-result'].textContent, /重置日一致/);
 });
 
-test('C4: custom domain binding form inside #settings-dialog calls /api/domain/change', async () => {
+test('C4: custom domain binding form inside #settings-dialog sanitizes URL and calls /api/domain/change without skip_dns_check', async () => {
   assert(indexHtml.includes('id="domain-settings-box"'));
+  assert.equal(indexHtml.includes('id="custom-domain-skip-dns"'), false);
   const els = {
-    'custom-domain-input': Object.assign(makeNode('input'), { value: 'vpn.example.org' }),
-    'custom-domain-skip-dns': Object.assign(makeNode('input'), { checked: false }),
+    'custom-domain-input': Object.assign(makeNode('input'), { value: 'https://VPN.Example.org:8443/login' }),
     'btn-save-domain': makeNode('button'),
     'custom-domain-status': makeNode('span'),
     'current-domain-tag': makeNode('span'),
@@ -172,7 +152,8 @@ test('C4: custom domain binding form inside #settings-dialog calls /api/domain/c
   await new Promise(r => setImmediate(r));
   await new Promise(r => setImmediate(r));
 
-  assert.deepEqual(reqBody, { domain: 'vpn.example.org', skip_dns_check: false });
+  assert.equal(els['custom-domain-input'].value, 'vpn.example.org');
+  assert.deepEqual(reqBody, { domain: 'vpn.example.org' });
   assert.equal(els['current-domain-tag'].textContent, 'vpn.example.org');
   assert.equal(els['custom-domain-status'].children[0].href, 'https://vpn.example.org:8443/');
 });
@@ -224,18 +205,17 @@ test('v0.9.1 regressions: auto locale detection, zero /api/setup 404, 80/TCP in 
   const preMatch = indexHtml.match(/<pre id="ai-ssh-prompt-text"[^>]*>([\s\S]*?)<\/pre>/);
   assert(preMatch && preMatch[1].includes('80'));
 
-  // P2-2: local-setup does not clear #ssh-credential on host syntax typo
+  // P2-2: local-setup silently normalizes https://ip:22 AND preserves #ssh-credential when check fails
   const els = {};
   for (const m of localSetupHtml.matchAll(/<[^>]+id="([^"]+)"/g)) els[m[1]] = makeNode();
   els.connection.elements = {
     host: Object.assign(makeNode(), { value: 'https://43.153.56.137:22' }),
-    username: Object.assign(makeNode(), { value: 'root' }),
-    ssh_port: Object.assign(makeNode(), { value: '22' }),
     password: els['ssh-credential'],
-    passphrase: makeNode(),
+    passphrase: els['ssh-passphrase'],
   };
   els['ssh-credential'].value = 'KeepMyPass123!';
   els['tencent-credentials'].elements = { secret_id: els['tencent-secret-id'], secret_key: els['tencent-secret-key'] };
+  let checkSent = null;
   const ctx = {
     AbortController,
     URL,
@@ -244,15 +224,23 @@ test('v0.9.1 regressions: auto locale detection, zero /api/setup 404, 80/TCP in 
     document: { getElementById: id => els[id] || makeNode(), body: makeNode(), createElement: () => makeNode() },
     setTimeout: () => 0,
     clearTimeout: () => {},
-    fetch: async () => ({ ok: true, json: async () => ({ state: 'idle' }) }),
+    fetch: async (path, opts) => {
+      if (path === '/api/check') {
+        checkSent = JSON.parse(opts.body);
+        return { ok: false, json: async () => ({ message: '密码验证未通过' }) };
+      }
+      return { ok: true, json: async () => ({ state: 'idle' }) };
+    },
   };
   vm.createContext(ctx);
   for (const f of ['00-setup-input.js', 'local-setup.js']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../web/src/js/' + f), 'utf8'), ctx);
   }
   await els.connection.onsubmit({ preventDefault() {} });
+  assert.equal(els.connection.elements.host.value, '43.153.56.137');
+  assert.deepEqual(checkSent, { host: '43.153.56.137', username: 'root', ssh_port: 22, auto_user: true, password: 'KeepMyPass123!' });
   assert.equal(els['ssh-credential'].value, 'KeepMyPass123!');
-  assert.match(els['status'].textContent, /纯公网 IPv4/);
+  assert.match(els['status'].textContent, /密码验证未通过/);
 });
 
 test('v0.9.2 regressions: refreshState awaits /api/status.json before renderNodes', () => {
@@ -401,7 +389,7 @@ test('dashboard, setup, and vault use Alpine Mist canvas theme, forced-colors fa
     assert.ok(docHtml.includes('@media (forced-colors: active)'), `${name} should define forced-colors fallback`);
   }
 
-  assert.match(indexHtml, /\.page\s*\{\s*max-inline-size:\s*960px;/);
+  assert.match(indexHtml, /\.page\s*\{\s*max-inline-size:\s*680px;/);
   assert.equal(indexHtml.includes('8-11 8-11-8z"'), false, 'broken eye SVG path should be fixed');
 });
 
@@ -412,7 +400,7 @@ test('progressive disclosure: quota details and backup drawer stay hidden by def
   assert.match(indexHtml, /quota-details-panel[\s\S]*transition-property:\s*opacity,\s*transform,\s*display,\s*overlay/);
   const nodesSectionMatch = indexHtml.match(/<section[^>]*id="nodes-section"[^>]*>([\s\S]*?)<\/section>/);
   assert.ok(nodesSectionMatch, 'missing #nodes-section');
-  assert.match(indexHtml, /<div[^>]*id="backup-drawer"[^>]*\shidden\b/);
+  assert.match(indexHtml, /<details[^>]*id="backup-section"(?![^>]*\sopen\b)/);
 
   const match = indexHtml.match(/^  function renderNodes\([^\n]*\)\s*\{[\s\S]*?^  \}/m);
   assert.ok(match, 'missing renderNodes in index.html');
@@ -449,5 +437,5 @@ test('progressive disclosure: quota details and backup drawer stay hidden by def
   assert.equal(mainHtml.includes('198.51.100.22:8080'), false, 'collapsed node row must hide raw ISP endpoint');
   assert.equal(mainHtml.includes('WARP 待命'), false, 'collapsed node row must hide inactive WARP standby badge');
   assert.ok(drawerHtml.includes('住宅 IP · 198.51.100.22:8080'), 'node-drawer should show full ISP endpoint on demand');
-  assert.ok(drawerHtml.includes('WARP 待命'), 'node-drawer should keep WARP standby control');
+  assert.equal(drawerHtml.includes('WARP 待命'), false, 'node-drawer omits manual WARP toggle per Three-Boundary razor');
 });

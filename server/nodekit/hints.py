@@ -1,12 +1,7 @@
-"""把安装日志翻译成「发生了什么 + 下一步做什么」。
-
-纯函数：吃日志行，吐一句中文。不读文件、不发请求，所以能离线单测。
-"""
+"""把安装日志翻译成「发生了什么 + 下一步做什么」（纯函数）。"""
 import re
 
 DEFAULT = "请核对服务器密码或私钥、用户名（root 或免密 ubuntu），并确认云安全组已放行 22、80、443 与 8443 端口且系统为 Ubuntu 22.04+ / Debian 12+。"
-
-# 顺序即优先级：越具体的越靠前
 RULES = [
     ("配置校验失败", "生成的配置未通过服务校验，服务器未改动。\n可在管理后台点「复制诊断」并提交反馈，多半是参数或密钥格式异常。"),
     ("安装失败：服务没有启动成功", "程序已传输，但服务器核心服务未能启动。\n请在管理后台展开「运行与诊断日志 -> 核心服务日志 -> sing-box」查看详细原因。"),
@@ -28,12 +23,9 @@ RULES = [
 
 
 def hint_from_log(lines):
-    txt = "\n".join(lines or []).lower()
-    # 预检的中文原因自己就够清楚，原样带出来
-    m = re.search(r"预检未通过：(.+)", "\n".join(lines or []))
+    joined = "\n".join(lines or [])
+    m = re.search(r"预检未通过：(.+)", joined)
     if m:
-        return "预检没通过：%s\n请更换符合条件的空白 Ubuntu 22.04+ / Debian 12+ 服务器后重试。" % m.group(1).strip()
-    for key, text in RULES:
-        if key in txt:
-            return text
-    return DEFAULT
+        return f"预检没通过：{m.group(1).strip()}\n请更换符合条件的空白 Ubuntu 22.04+ / Debian 12+ 服务器后重试。"
+    low = joined.lower()
+    return next((text for key, text in RULES if key in low), DEFAULT)

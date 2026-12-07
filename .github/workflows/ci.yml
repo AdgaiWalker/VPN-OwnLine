@@ -82,6 +82,7 @@ jobs:
           python ownline.py plan --list --json
           python scripts/build_installer.py --check-stage
           python scripts/zero_drift.py check --json
+          python scripts/lint_repo_invariants.py --json
 
       - name: Install PyInstaller (Pinned) & Build Standalone Installer
         run: |

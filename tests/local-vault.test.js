@@ -70,20 +70,20 @@ test('local-vault: shows error cleanly when req query param is missing', async (
   assert.equal(h.calls.length, 0);
 });
 
-test('local-vault: renders only requested ssh slot, supports PEM paste, and clears secrets on submit', async () => {
-  const pem = '-----BEGIN OPENSSH PRIVATE KEY-----\nfixture-key-body\n-----END OPENSSH PRIVATE KEY-----';
+test('local-vault: renders only requested ssh slot, parses user@ip:port, reveals passphrase on encrypted PEM, and clears secrets on submit', async () => {
+  const pem = '-----BEGIN ENCRYPTED PRIVATE KEY-----\nfixture-encrypted-key\n-----END ENCRYPTED PRIVATE KEY-----';
   const h = await runVaultHarness('?req=vr_ssh1', {
     '/api/vault/status?id=vr_ssh1': () => ({
       request_id: 'vr_ssh1',
       slot: 'ssh',
       label: '首次安装',
-      target_hint: '198.51.100.12',
+      target_hint: 'https://ubuntu@198.51.100.12:2222/',
       state: 'pending',
     }),
     '/api/vault/submit': () => ({
       handle: 'vh_opaque_ssh',
       slot: 'ssh',
-      summary: { host: '198.51.100.12', username: 'root', ssh_port: 22, auth_type: 'private_key' },
+      summary: { host: '198.51.100.12', username: 'ubuntu', ssh_port: 2222, auth_type: 'private_key' },
     }),
   });
 
@@ -92,9 +92,7 @@ test('local-vault: renders only requested ssh slot, supports PEM paste, and clea
   assert.equal(h.elements['slot-tencent_api'].hidden, true);
   assert.equal(h.elements['slot-tencent_api'].disabled, true);
   assert.equal(h.elements['slot-webshare_isp'].hidden, true);
-  assert.equal(h.elements['vault-ssh-host'].value, '198.51.100.12');
-  assert.equal(h.elements['vault-ssh-user'].value = 'root', 'root');
-  assert.equal(h.elements['vault-ssh-port'].value = '22', '22');
+  assert.equal(h.elements['vault-ssh-passphrase-wrap'].hidden, true);
 
   let prevented = false;
   h.elements['vault-ssh-credential'].events.paste({
@@ -103,6 +101,7 @@ test('local-vault: renders only requested ssh slot, supports PEM paste, and clea
   });
   assert.equal(prevented, true);
   assert.equal(h.elements['vault-ssh-key-status'].textContent, '已粘贴 SSH 私钥');
+  assert.equal(h.elements['vault-ssh-passphrase-wrap'].hidden, false);
   h.elements['vault-ssh-passphrase'].value = 'key-phrase-123';
 
   await h.elements['vault-form'].onsubmit({ preventDefault() {} });
@@ -110,6 +109,9 @@ test('local-vault: renders only requested ssh slot, supports PEM paste, and clea
   assert(subCall, 'must POST /api/vault/submit');
   const sent = JSON.parse(subCall.options.body);
   assert.equal(sent.request_id, 'vr_ssh1');
+  assert.equal(sent.payload.host, '198.51.100.12');
+  assert.equal(sent.payload.username, 'ubuntu');
+  assert.equal(sent.payload.ssh_port, 2222);
   assert.equal(sent.payload.private_key, pem);
   assert.equal(sent.payload.passphrase, 'key-phrase-123');
 

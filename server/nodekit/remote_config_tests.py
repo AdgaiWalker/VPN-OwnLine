@@ -3,6 +3,8 @@
 import base64
 import json
 import os
+import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -33,12 +35,13 @@ def _make_sandbox(tmp_dir, initial_cfg):
     cfg_path = sb_dir / "config.json"
     cfg_path.write_text(json.dumps(initial_cfg, indent=2), encoding="utf-8")
 
+    py_exe = shlex.quote(sys.executable)
     sb_bin = sb_dir / "sing-box"
     sb_bin.write_text(
         "#!/bin/sh\n"
         "if [ \"$1\" = \"check\" ] && [ \"$2\" = \"-c\" ]; then\n"
         "  [ \"${SB_CHECK_FAIL:-0}\" = \"1\" ] && exit 1\n"
-        "  python3 -c 'import json,sys; json.load(open(sys.argv[1]))' \"$3\"\n"
+        f"  {py_exe} -c 'import json,sys; json.load(open(sys.argv[1]))' \"$3\"\n"
         "  exit $?\n"
         "fi\n"
         "exit 0\n",
@@ -46,24 +49,22 @@ def _make_sandbox(tmp_dir, initial_cfg):
     )
     sb_bin.chmod(0o755)
 
-    flock = bindir / "flock"
-    flock.write_text("#!/usr/bin/env python3\nimport fcntl, subprocess, sys\nwith open(sys.argv[4], 'a') as f:\n fcntl.flock(f, fcntl.LOCK_EX)\n sys.exit(subprocess.run(sys.argv[5:]).returncode)\n")
-    flock.chmod(0o755)
-
-    systemctl = bindir / "systemctl"
-    systemctl.write_text(
-        "#!/bin/sh\n"
-        "echo \"$*\" >> \"" + str(root / "systemctl.log") + "\"\n"
-        "case \"$1\" in\n"
-        "  restart) [ \"${RESTART_FAIL:-0}\" = \"1\" ] && exit 1; exit 0;;\n"
-        "  is-active) [ \"${ACTIVE_FAIL:-0}\" = \"1\" ] && exit 1; exit 0;;\n"
-        "esac\n"
-        "exit 0\n",
+    bash_env = root / "bash_env.sh"
+    bash_env.write_text(
+        f"python3() {{ {py_exe} \"$@\"; }}\n"
+        "flock() { shift 4; \"$@\"; }\n"
+        "systemctl() (\n"
+        f"  echo \"$*\" >> {shlex.quote(str(root / 'systemctl.log'))}\n"
+        "  case \"$1\" in\n"
+        "    restart) [ \"${RESTART_FAIL:-0}\" = \"1\" ] && exit 1; exit 0;;\n"
+        "    is-active) [ \"${ACTIVE_FAIL:-0}\" = \"1\" ] && exit 1; exit 0;;\n"
+        "  esac\n"
+        "  exit 0\n"
+        ")\n",
         encoding="utf-8",
     )
-    systemctl.chmod(0o755)
 
-    env = dict(os.environ, PATH=str(bindir) + os.pathsep + os.environ.get("PATH", ""))
+    env = dict(os.environ, PATH=str(bindir) + os.pathsep + os.environ.get("PATH", ""), BASH_ENV=str(bash_env))
     ssh_calls = []
     seeded = False
     prov_path = sb_dir / ".evergreen-provenance.json"
@@ -89,6 +90,19 @@ def _make_sandbox(tmp_dir, initial_cfg):
             script = script.replace(provenance.PROVENANCE_PATH_LINUX, str(prov_path))
             script = script.replace("/run/ownline-service.lock", str(root / "ownline-service.lock"))
             script = script.replace("/var/lib/ownline", str(root / "ownline"))
+            if "base64.b64encode(Path(p).read_bytes())" in script and "flock" not in script:
+                try:
+                    parts = shlex.split(script)
+                    out = json.dumps({k: base64.b64encode(Path(p).read_bytes()).decode("ascii") for k, p in zip(("config", "provenance"), parts[-2:])})
+                    return subprocess.CompletedProcess(cmd, 0, out, "")
+                except OSError as exc:
+                    return subprocess.CompletedProcess(cmd, 1, "", str(exc))
+            def _wrap_sb(s):
+                return re.sub(r"(?<!/bin/sh )(\S*sing-box'?)(?=\s+check\b)", r"/bin/sh \1", s)
+            def _rewrite_b64(m):
+                inner = _wrap_sb(base64.b64decode(m.group(1)).decode("utf-8"))
+                return "echo " + base64.b64encode(inner.encode("utf-8")).decode("ascii") + " | base64 -d | bash"
+            script = re.sub(r"echo ([A-Za-z0-9+/=]+) \| base64 -d \| bash", _rewrite_b64, _wrap_sb(script))
             return subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=15)
         return subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=15)
 
@@ -393,6 +407,44 @@ def test_warp_toggle_and_rollback():
         check("移除 endpoints", "endpoints" not in c_off or len(c_off["endpoints"]) == 0)
 
 
+def test_extract_live_params_warp_socks_not_isp_and_roundtrip():
+    base = dict(port=443, uuid="11111111-1111-4111-8111-111111111111",
+                sni="www.apple.com", private_key="ORIG_PRIV_KEY", sid="abcd1234")
+    hy2_cfg = dict(port=443, password="pw", obfs_password="obfs", sni="www.bing.com")
+    warp_wg = dict(type="wireguard", private_key="WARP_PRIV", local_address=["172.16.0.2/32"],
+                   server="engage.cloudflareclient.com", server_port=2408,
+                   peer_public_key="bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=", mtu=1280)
+    warp_socks = dict(type="socks", server="127.0.0.1", server_port=40000)
+
+    warp_socks_cfg = templates.exit_config(warp=warp_socks, **base)
+    extracted_ws = RC.extract_live_params(warp_socks_cfg)
+    check("WARP SOCKS 回退模式不会被误判为 ISP 代理", extracted_ws["isp"] is None, extracted_ws)
+    check("WARP SOCKS 回退模式正确提取 warp 参数", extracted_ws["warp"] == warp_socks, extracted_ws)
+
+    cases = [
+        ("plain_exit", templates.exit_config(**base)),
+        ("hy2_exit", templates.exit_config(hy2=hy2_cfg, **base)),
+        ("warp_wg", templates.exit_config(warp=warp_wg, **base)),
+        ("warp_socks", warp_socks_cfg),
+        ("isp_tcp", templates.exit_config(isp=dict(type="socks", server="198.51.100.1", server_port=1080, username="u", password="p"), **base)),
+        ("isp_udp", templates.exit_config(isp=dict(type="socks", server="198.51.100.1", server_port=1080, udp=True), **base)),
+        ("isp_http", templates.exit_config(isp=dict(type="http", server="198.51.100.1", server_port=8080, udp=True), **base)),
+    ]
+    for label, live_cfg in cases:
+        params = RC.extract_live_params(live_cfg)
+        rebuilt = templates.exit_config(
+            port=params["port"],
+            uuid=params["uuid"],
+            sni=params["sni"],
+            private_key=params["private_key"],
+            sid=params["sid"],
+            hy2=params["hy2"],
+            isp=params["isp"],
+            warp=params["warp"],
+        )
+        check(f"{label} extract_live_params 往返模板零差异", rebuilt == live_cfg, (label, params))
+
+
 def test_boundary_rejections():
     check("拒绝外部节点", RC.check_controllable({"source": "external"})[0] is False)
     check("无条件拒绝免密反向自举节点（无凭据）", RC.check_controllable({"source": "reverse_join", "host": "203.0.113.9"})[0] is False)
@@ -402,9 +454,11 @@ def test_boundary_rejections():
 
 
 if __name__ == "__main__":
+    RC._DEFAULT_SLEEP = lambda _s: None
     test_relay_bind_switch_unbind_and_rollback()
     test_hy2_toggle_cert_verify_and_rollback()
     test_windows_node_frozen_fail_closed()
     test_warp_toggle_and_rollback()
+    test_extract_live_params_warp_socks_not_isp_and_roundtrip()
     test_boundary_rejections()
     print(f"通过 {ok} 项")

@@ -4,14 +4,14 @@
 > 💡 **核心成本**：搭建普通节点每年仅需 **0 ~ 99 元**（服务器可完全白嫖），在此基础上只需再加 **85 元/年**（12 美元）挂载美国家宽 IP，即可升级为彻底防封的家庭住宅节点。  
 > 资产 100% 自有，独享原生纯净 IP，非合租、非机场，不卖流量，2 分钟全自动装配，一个私有网页多端同步。
 
-[![Release: v0.9.3](https://img.shields.io/badge/Release-v0.9.3-blue.svg)](https://github.com/AdgaiWalker/VPN-OwnLine/releases/tag/v0.9.3)
+[![Release: v0.9.4](https://img.shields.io/badge/Release-v0.9.4-blue.svg)](https://github.com/AdgaiWalker/VPN-OwnLine/releases/tag/v0.9.4)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Core: sing--box](https://img.shields.io/badge/Core-sing--box%201.11+-orange.svg)](https://github.com/SagerNet/sing-box)
 [![Gateway: Caddy](https://img.shields.io/badge/Gateway-Caddy%202.10-cyan.svg)](https://github.com/caddyserver/caddy)
-[![Tests: 1046 Passed](https://img.shields.io/badge/Tests-1046%20Passed%20(100%25)-success.svg)]()
-[![Delivery: Guarded](https://img.shields.io/badge/Delivery-Guarded-blue.svg)](docs/adr.md#adr-018)
-[![Production: Verified](https://img.shields.io/badge/Production-Verified-success.svg)](docs/adr.md#adr-018)
-[![Local Engine: Cross-Platform](https://img.shields.io/badge/Local%20Engine-macOS%20%7C%20Win%20%7C%20Linux-success.svg)](docs/adr.md#adr-032)
+[![Tests: 1284 Passed](https://img.shields.io/badge/Tests-1284%20Passed%20(100%25)-success.svg)]()
+[![Delivery: Guarded](https://img.shields.io/badge/Delivery-Guarded-blue.svg)]()
+[![Production: Verified](https://img.shields.io/badge/Production-Verified-success.svg)]()
+[![Local Engine: Cross-Platform](https://img.shields.io/badge/Local%20Engine-macOS%20%7C%20Win%20%7C%20Linux-success.svg)]()
 
 ---
 
@@ -53,12 +53,12 @@ flowchart LR
 
 ### 方式 1：免 Python 独立安装包（零命令行 · 推荐小白）
 
-直接前往 [v0.9.3 发布页](https://github.com/AdgaiWalker/VPN-OwnLine/releases/tag/v0.9.3) 下载对应电脑的独立安装包（内置全部运行依赖，无需安装 Python）：
+直接前往 [v0.9.4 发布页](https://github.com/AdgaiWalker/VPN-OwnLine/releases/tag/v0.9.4) 下载对应电脑的独立安装包（内置全部运行依赖，无需安装 Python）：
 
-- **Apple Silicon Mac（M1 / M2 / M3 / M4 芯片）**：点左上角苹果图标「关于本机 -> 芯片」，显示 Apple M 系列芯片即下载 `OwnLine-Setup-v0.9.3-macOS-arm64.zip`，解压后双击 **`OwnLine-Setup.app`**
-- **Intel 芯片 Mac（旧款 Mac）**：若「关于本机」显示 Intel 处理器，下载 `OwnLine-Setup-v0.9.3-macOS-x64.zip`，解压后同样双击 **`OwnLine-Setup.app`**（免 Python 独立运行）
-- **Windows 10 / 11**：下载并解压 `OwnLine-Setup-v0.9.3-Windows-x64.zip`，双击 **`OwnLine-Setup.exe`**
-- **Linux / 源码备选**：下载源码包 `vpn-ownline-v0.9.3.zip`（需先安装 Python 3.10+）运行 `python3 ownline.py ui`，或展开下方改用「方式 3 一行命令」（`SHA256SUMS.txt` 仅供高阶校验，新手可忽略）
+- **Apple Silicon Mac（M1 / M2 / M3 / M4 芯片）**：点左上角苹果图标「关于本机 -> 芯片」，显示 Apple M 系列芯片即下载 `OwnLine-Setup-v0.9.4-macOS-arm64.zip`，解压后双击 **`OwnLine-Setup.app`**
+- **Intel 芯片 Mac（旧款 Mac）**：若「关于本机」显示 Intel 处理器，下载 `OwnLine-Setup-v0.9.4-macOS-x64.zip`，解压后同样双击 **`OwnLine-Setup.app`**（免 Python 独立运行）
+- **Windows 10 / 11**：下载并解压 `OwnLine-Setup-v0.9.4-Windows-x64.zip`，双击 **`OwnLine-Setup.exe`**
+- **Linux / 源码备选**：下载源码包 `vpn-ownline-v0.9.4.zip`（需先安装 Python 3.10+）运行 `python3 ownline.py ui`，或展开下方改用「方式 3 一行命令」（`SHA256SUMS.txt` 仅供高阶校验，新手可忽略）
 
 > 首次打开提示说明：因开源项目未采购商业签名证书，首次双击若被系统安全策略拦截属于正常现象：**macOS** 若提示“无法验证开发者”或建议“移至废纸篓”，先点取消，再打开「系统设置 -> 隐私与安全性」下拉点击「仍要打开」；**Windows** 在 Windows 安全警告弹窗（SmartScreen）点击「更多信息 -> 仍要运行」。
 
@@ -109,8 +109,8 @@ curl -fsSL https://raw.githubusercontent.com/AdgaiWalker/VPN-OwnLine/main/deploy
   专属订阅链接: https://服务器域名:8443/s/xxxxxxxxxxxxxxxx
   ```
   > **如何连通**：
-  > * **手机（小火箭）**：点网页上的【一键连接本机】或用小火箭内置相机扫码，轻按开关即通。
-  > * **电脑（FlClash / Clash Verge）**：点【复制订阅链接】或一键导入，自动刷出可用线路，点连接即通。
+  > * **手机（小火箭）**：点网页上的【一键连接本机】或用小火箭内置相机扫码，轻按开关即通；另提供 `/s/xxxxxxxxxxxxxxxx/shadowrocket` 托管防泄漏配置（内置 `dns-server` / `fallback-dns-server` 加密 DoH、`dns-direct-system = false`、`hijack-dns = :53`、`udp-policy-not-supported-behaviour = REJECT`、`use-local-host-item-for-proxy = false`、移除 `10.0.0.0/8` 的 `tun-excluded-routes`、STUN `REJECT-NO-DROP` 阻断、`ipv6 = false`、`GEOIP,CN,DIRECT,no-resolve` 与 `FINAL,PROXY,dns-failed`）。
+  > * **电脑（FlClash / Clash Verge）**：点【复制订阅链接】或一键导入，自动刷出可用线路并同步下发加密国内 DoH（`https://223.5.5.5/dns-query`）、`fake-ip-filter`（STUN 域名保持 Fake-IP 以配合 UDP 阻断规则）、`sniffer` 与 `tun` 劫持配置，点连接即通；注意配置内 `ipv6: false` 仅限制客户端内核本身，若在开启 IPv6 RDNSS 的宽带或 5G 网络使用，请同时开启 TUN（`strict-route: true`）或关闭系统 IPv6，避免操作系统绕过代理直连 IPv6 DNS。服务端 `sing-box` 出口同步启用 DoH、DNS 劫持与 ISP 非 UDP 前置拒绝。
 
 > **排障提示**：如果管理网页转圈打不开或首次验收提示证书/端口未就绪，通常是因为云厂商默认拦截了入站端口，前往云控制台防火墙 / 安全组放行 **80/TCP、8443/TCP、443/TCP 与 443/UDP** 后重试即可。
 
@@ -118,7 +118,7 @@ curl -fsSL https://raw.githubusercontent.com/AdgaiWalker/VPN-OwnLine/main/deploy
 
 ## 🧱 开源基石致敬
 
-安装、升级及节点控制的归属校验、失败恢复和兼容规则见 [可信交付方案与执行清单](docs/adr.md#adr-018)。旧节点的现有连接继续保留；无法确认服务归属时，在线修改会被拒绝，需要先核实归属。
+安装、升级及节点控制的归属校验、失败恢复和兼容规则由内置存证门禁自动执行；旧节点的现有连接继续保留；无法确认服务归属时，在线修改会被拒绝，需要先核实归属。
 
 本项目建立在以下卓越的开源技术之上：
 * [sing-box](https://github.com/SagerNet/sing-box) - 下一代通用代理核心引擎

@@ -74,14 +74,14 @@ test('reverse_join and frozen windows nodes show honest badges and hide remote-m
   assert.doesNotMatch(box.innerHTML, /ownlineMountIsp/);
   assert.doesNotMatch(box.innerHTML, /ownlineToggleWarp/);
 
-  // Managed Linux node retains remote mutation controls
+  // Managed Linux node retains paid ISP mount control while protocol toggles stay automated
   c.renderNodes([managedNode], {});
-  assert.match(box.innerHTML, /ownlineToggleHy2ByIndex/);
+  assert.doesNotMatch(box.innerHTML, /ownlineToggleHy2ByIndex/);
   assert.match(box.innerHTML, /ownlineMountIsp/);
-  assert.match(box.innerHTML, /ownlineToggleWarp/);
+  assert.doesNotMatch(box.innerHTML, /ownlineToggleWarp/);
 });
 
-test('nodeMenu hides remote-mutation items on reverse_join nodes and keeps them on managed nodes', () => {
+test('nodeMenu hides remote-mutation items on reverse_join nodes and keeps security/billing items on managed nodes', () => {
   const chosen = [];
   const rjNode = { name: '终端节点', host: '198.51.100.51', port: 443, role: 'exit', source: 'reverse_join' };
   const managedNode = { name: '受控硅谷', host: '198.51.100.53', port: 443, role: 'exit', source: 'builtin' };
@@ -100,8 +100,6 @@ test('nodeMenu hides remote-mutation items on reverse_join nodes and keeps them 
   c.nodeMenu(0);
   c.nodeMenu(1);
 
-  assert.deepEqual(Array.from(chosen[0]), ['edit', 'toggle', 'lifecycle', 'del']);
-  assert(chosen[1].includes('isp'));
-  assert(chosen[1].includes('warp'));
-  assert(chosen[1].includes('rotate'));
+  assert.deepEqual(Array.from(chosen[0]), ['lifecycle', 'del']);
+  assert.deepEqual(Array.from(chosen[1]), ['lifecycle', 'rotate', 'del']);
 });

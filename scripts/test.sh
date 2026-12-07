@@ -1,150 +1,90 @@
 #!/usr/bin/env bash
-# 跑全部本地测试门禁（全离网，零侵入，不碰生产）。
-#
-# 包含：
-#   1. server/nodekit/ 核心业务套件 (16 套离线单测)
-#   2. tests/test_*.py 综合回归与集成测试 (30 项 unittest)
-#   3. tests/*.test.js 前端 UI、交互与加密单元测试 (27 项 Node.js 测试)
-#   4. Shell 脚本语法与 Bash 3.2 空数组兼容性静态门禁
-#
-# 任何一项失败都退出非 0。
-
+# Offline full test gate (parallel across CPU cores, zero production impact).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+PYTHON_BIN="python3"; [ -x "$ROOT/.venv/bin/python" ] && PYTHON_BIN="$ROOT/.venv/bin/python"
 
-PYTHON_BIN="python3"
-if [ -x "$ROOT/.venv/bin/python" ]; then
-  PYTHON_BIN="$ROOT/.venv/bin/python"
-fi
+exec "$PYTHON_BIN" - "$ROOT" "$PYTHON_BIN" <<'PYEOF'
+import glob, os, re, shutil, subprocess, sys, time
+from concurrent.futures import ThreadPoolExecutor
 
-echo "========================================="
-echo " Evergreen · OwnLine 自动化全量门禁"
-echo " Python 解释器: $PYTHON_BIN"
-echo "========================================="
+root, py = sys.argv[1], sys.argv[2]
+os.chdir(root); t0 = time.perf_counter()
 
-total=0
-failed=0
+NODEKIT_TESTS = [
+    f"server/nodekit/{m}.py" for m in (
+        "remote_config_tests", "quota_guard_tests", "reconcile_tests", "quota_api_tests",
+        "tests", "verify_tests", "advise_tests", "hints_tests", "templates_tests",
+        "subscriptions_tests", "logger_tests", "repair_tests", "provenance_tests",
+        "lifecycle_tests", "relay_guard_tests", "host_traffic_tests", "ports_tests",
+        "http_utils_tests", "node_manager_tests", "system_updater_tests",
+        "join_token_tests", "warp_client_tests", "ai_feedback_tests", "traffic_stats_tests",
+    )
+]
+SLOW_FIRST = {
+    "tests/test_delivery_check.py": 0, "tests/test_upgrade_script_safety.py": 1,
+    "tests/test_onboarding_and_coldstart.py": 2, "tests/test_local_setup_http.py": 3,
+    "tests/test_node_backup.py": 4, "tests/test_historical_bugs_properties.py": 5,
+    "tests/test_formal_invariants.py": 6, "tests/test_service_ownership.py": 7,
+    "tests/test_safe_uninstall.py": 8, "tests/test_join_script_safety.py": 9,
+}
+PY_TESTS = sorted(glob.glob("tests/test_*.py"), key=lambda p: (SLOW_FIRST.get(p, 99), p))
+JS_TESTS = sorted(glob.glob("tests/*.test.js"))
+SH_FILES = sorted(f for pat in ("deploy/*.sh", "server/*.sh", "scripts/*.sh", "scripts/ops/*.sh") for f in glob.glob(pat) if os.path.isfile(f))
+FAST_UT = (
+    "import socketserver, sys, unittest; _sf = socketserver.BaseServer.serve_forever; "
+    "socketserver.BaseServer.serve_forever = lambda self, poll_interval=0.01: _sf(self, min(poll_interval, 0.01)); "
+    "unittest.main(module=None, argv=['unittest', *sys.argv[1:]])"
+)
 
-echo
-echo "--- [1/4] 运行 server/nodekit 独立单测套件 ---"
-for f in \
-  server/nodekit/tests.py \
-  server/nodekit/verify_tests.py \
-  server/nodekit/advise_tests.py \
-  server/nodekit/hints_tests.py \
-  server/nodekit/templates_tests.py \
-  server/nodekit/subscriptions_tests.py \
-  server/nodekit/logger_tests.py \
-  server/nodekit/repair_tests.py \
-  server/nodekit/provenance_tests.py \
-  server/nodekit/lifecycle_tests.py \
-  server/nodekit/relay_guard_tests.py \
-  server/nodekit/quota_guard_tests.py \
-  server/nodekit/quota_api_tests.py \
-  server/nodekit/remote_config_tests.py \
-  server/nodekit/reconcile_tests.py \
-  server/nodekit/host_traffic_tests.py \
-  server/nodekit/ports_tests.py \
-  server/nodekit/http_utils_tests.py \
-  server/nodekit/node_manager_tests.py \
-  server/nodekit/system_updater_tests.py \
-  server/nodekit/join_token_tests.py \
-  server/nodekit/warp_client_tests.py \
-  server/nodekit/ai_feedback_tests.py \
-  server/nodekit/traffic_stats_tests.py
-do
-  if out="$("$PYTHON_BIN" "$f" 2>&1)"; then
-    n="$(printf '%s\n' "$out" | sed -n -e 's/^通过 \([0-9][0-9]*\) 项$/\1/p' -e 's/^Ran \([0-9][0-9]*\) test.*/\1/p' | tail -1)"
-    n="${n:-0}"
-    total=$((total + n))
-    printf '  ✅ %-40s %s 项通过\n' "$f" "$n"
-  else
-    printf '  ❌ %-40s 失败\n' "$f"
-    printf '%s\n' "$out" | tail -5 | sed 's/^/     /'
-    failed=$((failed + 1))
-  fi
-done
+jobs = [(1, f, [py, f], "py") for f in NODEKIT_TESTS] + [(2, f, [py, "-c", FAST_UT, f], "py") for f in PY_TESTS]
+if os.path.isfile("scripts/build_web.py"): jobs.append((3, "web/src -> web/index.html", [py, "scripts/build_web.py", "--check"], "one"))
+if os.path.isfile("scripts/zero_drift.py") and os.path.isfile("zero-drift.toml"): jobs.append((3, "zero-drift -> links/state/adr", [py, "scripts/zero_drift.py", "check"], "one"))
+if os.path.isfile("scripts/lint_repo_invariants.py"): jobs.append((3, "lint-invariants -> code/security/seams", [py, "scripts/lint_repo_invariants.py"], "one"))
+if JS_TESTS and shutil.which("node"): jobs.append((3, "tests/*.test.js", ["node", "--test", *JS_TESTS], "js"))
+sh_cmd = "set -eu\n" + "\n".join(f'/bin/bash -n "{f}"' for f in SH_FILES) + '\nFORWARD_ARGS=(); /bin/bash -c \'set -eu; args=("${FORWARD_ARGS[@]+"${FORWARD_ARGS[@]}"}"); echo ${#args[@]}\' >/dev/null\n'
+jobs.append((4, f"shell syntax ({len(SH_FILES)} scripts) + Bash 3.2", ["/bin/bash", "-c", sh_cmd], "zero"))
 
-echo
-echo "--- [2/4] 运行 tests/ 自动化回归套件 (unittest) ---"
-if out="$("$PYTHON_BIN" -m unittest discover -s tests -p "test_*.py" 2>&1)"; then
-  n="$(printf '%s\n' "$out" | sed -n 's/^Ran \([0-9][0-9]*\) tests in.*/\1/p' | tail -1)"
-  n="${n:-0}"
-  total=$((total + n))
-  printf '  ✅ %-40s %s 项通过\n' "tests/test_*.py" "$n"
-else
-  printf '  ❌ %-40s 失败\n' "tests/test_*.py"
-  printf '%s\n' "$out" | tail -10 | sed 's/^/     /'
-  failed=$((failed + 1))
-fi
+def _prio(j):
+    st, lbl, _, _ = j
+    if lbl == "server/nodekit/remote_config_tests.py": return 0
+    if lbl in SLOW_FIRST: return 1 + SLOW_FIRST[lbl]
+    return 15 if lbl == "tests/*.test.js" else (20 if st == 2 else 30)
 
-echo
-echo "--- [3/4] 运行 tests/ 前端与加密单元测试 (Node.js) ---"
-if [ -f "scripts/build_web.py" ]; then
-  if "$PYTHON_BIN" scripts/build_web.py --check >/dev/null 2>&1; then
-    printf '  ✅ %-40s 同步一致\n' "web/src -> web/index.html"
-    total=$((total + 1))
-  else
-    printf '  ❌ %-40s 未同步，请运行 scripts/build_web.py 重建\n' "web/src -> web/index.html"
-    failed=$((failed + 1))
-  fi
-fi
-if [ -f "scripts/zero_drift.py" ] && [ -f "zero-drift.toml" ]; then
-  if "$PYTHON_BIN" scripts/zero_drift.py check >/dev/null 2>&1; then
-    printf '  ✅ %-40s 门禁一致\n' "zero-drift -> links/state/adr"
-    total=$((total + 1))
-  else
-    printf '  ❌ %-40s 失败，请运行 scripts/zero_drift.py check 排查\n' "zero-drift -> links/state/adr"
-    failed=$((failed + 1))
-  fi
-fi
-if command -v node >/dev/null 2>&1; then
-  if out="$(node --test tests/*.test.js 2>&1)"; then
-    n="$(printf '%s\n' "$out" | sed -n -E 's/^(ℹ|#) pass ([0-9]+)$/\2/p' | tail -1)"
-    n="${n:-0}"
-    total=$((total + n))
-    printf '  ✅ %-40s %s 项通过\n' "tests/*.test.js" "$n"
-  else
-    printf '  ❌ %-40s 失败\n' "tests/*.test.js"
-    printf '%s\n' "$out" | tail -10 | sed 's/^/     /'
-    failed=$((failed + 1))
-  fi
-else
-  echo "  ⚠️ 未检测到 node 命令，跳过 JS 单元测试。"
-fi
+def _run(j):
+    st, lbl, cmd, mode = j
+    p = subprocess.run(cmd, capture_output=True, text=True)
+    out = (p.stdout or "") + ("\n" + p.stderr if p.stderr else "")
+    n = 1 if (p.returncode == 0 and mode == "one") else 0
+    if p.returncode == 0 and mode == "py" and (ms := re.findall(r"(?:^通过 (\d+) 项$|^Ran (\d+) test)", out, re.M)):
+        n = int(ms[-1][0] or ms[-1][1])
+    elif p.returncode == 0 and mode == "js" and (ms := re.findall(r"^(?:ℹ|#) pass (\d+)$", out, re.M)):
+        n = int(ms[-1])
+    return (st, lbl, p.returncode, n, out)
 
-echo
-echo "--- [4/4] 运行 Shell 脚本语法与 Bash 3.2 兼容性校验 ---"
-sh_failed=0
-for sh in deploy/*.sh server/*.sh scripts/*.sh scripts/ops/*.sh; do
-  if [ -f "$sh" ]; then
-    if /bin/bash -n "$sh" 2>/dev/null; then
-      printf '  ✅ 语法正确: %s\n' "$sh"
-    else
-      printf '  ❌ 语法错误: %s\n' "$sh"
-      sh_failed=$((sh_failed + 1))
-    fi
-  fi
-done
+workers = min(len(jobs), max(4, os.cpu_count() or 4))
+results = [None] * len(jobs)
+with ThreadPoolExecutor(max_workers=workers) as ex:
+    for fut, idx in {ex.submit(_run, jobs[i]): i for i in sorted(range(len(jobs)), key=lambda i: _prio(jobs[i]))}.items():
+        results[idx] = fut.result()
 
-# macOS Bash 3.2 空数组 expand 崩溃特异性防回退测试
-if /bin/bash -c 'set -eu; FORWARD_ARGS=(); /bin/bash -c "set -eu; args=(\"\${FORWARD_ARGS[@]+\"\${FORWARD_ARGS[@]}\"}\"); echo \${#args[@]}"' >/dev/null 2>&1; then
-  printf '  ✅ Bash 3.2 空数组兼容性检验通过\n'
-else
-  printf '  ❌ Bash 3.2 空数组兼容性检验失败\n'
-  sh_failed=$((sh_failed + 1))
-fi
+print(f"=========================================\n Evergreen OwnLine Full Test Gate\n Python: {py} | Workers: {workers}\n=========================================")
+titles = {1: "--- [1/4] server/nodekit unit suites ---", 2: "--- [2/4] tests/test_*.py regression suites ---", 3: "--- [3/4] static gates & tests/*.test.js ---", 4: "--- [4/4] shell syntax & Bash 3.2 compatibility ---"}
+total = failed = 0
+for st in (1, 2, 3, 4):
+    print(f"\n{titles[st]}")
+    for rst, lbl, rc, n, out in results:
+        if rst != st: continue
+        if rc == 0:
+            total += n; print(f"  [PASS] {lbl:<42} {f'{n} passed' if n else 'OK'}")
+        else:
+            failed += 1; print(f"  [FAIL] {lbl:<42} rc={rc}")
+            for line in out.strip().splitlines()[-8:]: print(f"         {line}")
 
-if [ "$sh_failed" -ne 0 ]; then
-  failed=$((failed + sh_failed))
-fi
-
-echo
-echo "========================================="
-if [ "$failed" -ne 0 ]; then
-  echo " ❌ 测试门禁未通过：$failed 项失败，共通过 $total 项测试"
-  exit 1
-fi
-echo " ✅ 全部门禁通过！累计通过 $total 项单测/集成校验，脚本语法全绿"
-echo "========================================="
+dt = time.perf_counter() - t0
+print("\n=========================================")
+if failed:
+    print(f" [FAIL] {failed} failed, {total} passed in {dt:.2f}s"); sys.exit(1)
+print(f" [PASS] All gates green: {total} checks/tests passed in {dt:.2f}s\n=========================================")
+PYEOF

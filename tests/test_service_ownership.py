@@ -32,6 +32,11 @@ def command_script(cmd):
 class ServiceOwnershipTests(unittest.TestCase):
     secret = remote_config_tests.SECRET
 
+    def setUp(self):
+        p = patch.object(remote_config, "_DEFAULT_SLEEP", lambda _s: None)
+        p.start()
+        self.addCleanup(p.stop)
+
     def test_every_mutation_rejects_missing_forged_wrong_target_and_changed_config(self):
         for fault in ("missing", "forged", "target", "config"):
             with self.subTest(fault=fault), owned_target() as target:

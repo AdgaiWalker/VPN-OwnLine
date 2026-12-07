@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -56,24 +57,34 @@ class SafeUninstallTests(unittest.TestCase):
         self.journal = self.root / 'opt/.web-upgrade-journal.json'
         self.journal.write_text('{}')
         self.log = self.root / 'systemctl.log'
-        binary = self.root / 'bin'
-        (binary / 'flock').write_text(
-            '#!/usr/bin/env python3\nimport fcntl, subprocess, sys\n'
-            "with open(sys.argv[4], 'a') as f:\n fcntl.flock(f, fcntl.LOCK_EX)\n"
-            ' sys.exit(subprocess.run(sys.argv[5:]).returncode)\n')
-        (binary / 'systemctl').write_text(
-            '#!/bin/sh\nprintf "%s\\n" "$*" >> "$UNIT_LOG"\n'
-            '[ "$1" != stop ] || [ "$2" != "$FAIL_STOP" ] || exit 1\n'
-            'if [ "$1" = show ]; then\n'
-            ' if [ "$2" = "$STILL_ACTIVE" ]; then echo active; else echo inactive; fi\nfi\nexit 0\n')
-        for path in binary.iterdir():
-            path.chmod(0o755)
-        self.env = dict(os.environ, PATH=str(binary) + os.pathsep + os.environ['PATH'],
+        py_exe = shlex.quote(sys.executable)
+        bash_env = self.root / 'bash_env.sh'
+        bash_env.write_text(
+            f'python3() {{ {py_exe} "$@"; }}\n'
+            'flock() { shift 4; "$@"; }\n'
+            'systemctl() (\n'
+            '  printf "%s\\n" "$*" >> "$UNIT_LOG"\n'
+            '  [ "$1" != stop ] || [ "$2" != "$FAIL_STOP" ] || exit 1\n'
+            '  if [ "$1" = show ]; then\n'
+            '    if [ "$2" = "$STILL_ACTIVE" ]; then echo active; else echo inactive; fi\n'
+            '  fi\n'
+            '  exit 0\n'
+            ')\n'
+        )
+        self.env = dict(os.environ, BASH_ENV=str(bash_env),
                         UNIT_LOG=str(self.log), FAIL_STOP='', STILL_ACTIVE='')
         self.calls = []
 
     def runner(self, cmd, **kwargs):
         self.calls.append(cmd)
+        if len(cmd) == 3 and cmd[:2] == ["bash", "-c"] and "base64.b64encode(Path(p).read_bytes())" in cmd[2] and "flock" not in cmd[2]:
+            import base64
+            try:
+                parts = shlex.split(cmd[2])
+                out = json.dumps({k: base64.b64encode(Path(p).read_bytes()).decode("ascii") for k, p in zip(("config", "provenance"), parts[-2:])})
+                return subprocess.CompletedProcess(cmd, 0, out, "")
+            except OSError as exc:
+                return subprocess.CompletedProcess(cmd, 1, "", str(exc))
         return subprocess.run(cmd, env=self.env, **kwargs)
 
     def commands(self):

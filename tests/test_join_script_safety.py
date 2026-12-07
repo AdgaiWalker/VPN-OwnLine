@@ -21,14 +21,17 @@ class JoinScriptSafetyTests(unittest.TestCase):
         self.bin = self.root / "bin"
         self.bin.mkdir()
         (self.root / "systemd").mkdir()
+        self.bash_env = self.root / "bash_env.sh"
+        self._mocks = []
         self.mock("id", 'echo 0')
         self.mock("uname", 'echo x86_64')
-        self.mock("pgrep", 'exit 1')
-        self.mock("systemctl", 'case "$1" in cat) exit 1;; show) [ "${FAIL_SYSTEMD:-0}" != 1 ];; start) [ "${FAIL_START:-0}" != 1 ];; *) exit 0;; esac')
-        self.mock("getent", 'exit 1')
+        self.mock("pgrep", 'return 1')
+        self.mock("systemctl", 'case "$1" in cat) return 1;; show) [ "${FAIL_SYSTEMD:-0}" != 1 ];; start) [ "${FAIL_START:-0}" != 1 ] || exit 1;; *) return 0;; esac')
+        self.mock("getent", 'return 1')
         self.mock("groupadd", 'echo "groupadd $*" >> "$USER_LOG"')
         self.mock("useradd", 'echo "useradd $*" >> "$USER_LOG"')
         self.mock("chown", 'echo "chown $*" >> "$USER_LOG"')
+        self.mock("openssl", 'if [ "$1" = req ]; then key=""; out=""; while [ "$#" -gt 0 ]; do case "$1" in -keyout) shift; key="$1";; -out) shift; out="$1";; esac; shift; done; [ -n "$key" ] && printf "FAKEKEY\\n" > "$key"; [ -n "$out" ] && printf "FAKECERT\\n" > "$out"; return 0; fi; command openssl "$@"')
         self.archive = self.root / "sing-box.tar.gz"
         executable = b'#!/bin/sh\ncase "$1" in version) echo "sing-box version 1.14.4";; generate) printf "PrivateKey: private\\nPublicKey: public\\n";; check) exit "${FAIL_CHECK:-0}";; esac\n'
         with tarfile.open(self.archive, "w:gz") as bundle:
@@ -37,7 +40,7 @@ class JoinScriptSafetyTests(unittest.TestCase):
             bundle.addfile(member, io.BytesIO(executable))
         self.bad_archive = self.root / "bad.tar.gz"
         self.bad_archive.write_bytes(self.archive.read_bytes() + b"tampered")
-        self.mock("curl", 'case "$*" in *releases/download*) destination=""; while [ "$#" -gt 0 ]; do if [ "$1" = -o ]; then shift; destination="$1"; break; fi; shift; done; if [ "${MALICIOUS_MIRROR:-0}" = 1 ]; then case "$*" in *ghfast*|*ghproxy*) cp "$BAD_ARCHIVE" "$destination";; *) exit 7;; esac; else cp "$SBOX_ARCHIVE" "$destination"; fi;; *ipify*) echo 198.51.100.2;; *join/register*) echo "$*" > "$CALL_LOG"; [ "${FAIL_TLS:-0}" != 1 ] || exit 60; echo \'{"ok": true}\';; *join/*) [ "${FAIL_PREFLIGHT:-0}" != 1 ];; *) exit 1;; esac')
+        self.mock("curl", 'case "$*" in *releases/download*) destination=""; while [ "$#" -gt 0 ]; do if [ "$1" = -o ]; then shift; destination="$1"; break; fi; shift; done; if [ "${MALICIOUS_MIRROR:-0}" = 1 ]; then case "$*" in *ghfast*|*ghproxy*) cp "$BAD_ARCHIVE" "$destination";; *) return 7;; esac; else cp "$SBOX_ARCHIVE" "$destination"; fi;; *ipify*) echo 198.51.100.2;; *join/register*) echo "$*" > "$CALL_LOG"; [ "${FAIL_TLS:-0}" != 1 ] || return 60; echo \'{"ok": true}\';; *join/*) [ "${FAIL_PREFLIGHT:-0}" != 1 ];; *) return 1;; esac')
         (self.bin / "sing-box").write_bytes(executable)
         (self.bin / "sing-box").chmod(0o755)
         script = generate_install_script("a" * 64, "https://example.com", role="exit")
@@ -48,18 +51,21 @@ class JoinScriptSafetyTests(unittest.TestCase):
                          ("/usr/lib/systemd/system", self.root / "usr-systemd"),
                          ("/lib/systemd/system", self.root / "lib-systemd"),
                          ("/usr/local/bin/sing-box", self.bin / "sing-box"),
-                         ("/var/log", self.root / "log")):
+                         ("/var/log", self.root / "log"),
+                         ('"$SBOX_TMP/sing-box" version', '/bin/sh "$SBOX_TMP/sing-box" version'),
+                         ('"$BIN" generate', '/bin/sh "$BIN" generate'),
+                         ('"$BIN" check', '/bin/sh "$BIN" check')):
             script = script.replace(old, str(new))
         self.script = self.root / "join.sh"
         self.script.write_text(script)
 
     def mock(self, name, body):
-        path = self.bin / name
-        path.write_text("#!/bin/sh\n" + body + "\n")
-        path.chmod(0o755)
+        self._mocks.append(f"{name}() {{\n{body}\n}}\n")
+        self.bash_env.write_text("".join(self._mocks))
 
     def run_script(self, **env):
         variables = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ["PATH"],
+                         BASH_ENV=str(self.bash_env),
                          CALL_LOG=str(self.root / "registration"), USER_LOG=str(self.root / "user_ops"),
                          SBOX_ARCHIVE=str(self.archive), BAD_ARCHIVE=str(self.bad_archive), **env)
         return subprocess.run(["bash", str(self.script)], env=variables, capture_output=True, text=True, timeout=20)

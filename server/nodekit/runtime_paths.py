@@ -1,17 +1,14 @@
 """Cross-platform path resolution for source checkouts and frozen installers."""
-
-import os
+from contextlib import suppress
+import os, sys
 from pathlib import Path
-import sys
 
 
 def is_frozen() -> bool:
-    """Return True when executing inside a PyInstaller bundle."""
     return bool(getattr(sys, "frozen", False) and getattr(sys, "_MEIPASS", None))
 
 
 def bundle_root() -> Path:
-    """Return read-only asset root (repository root or frozen _MEIPASS)."""
     if is_frozen():
         meipass = Path(sys._MEIPASS).resolve()
         if sys.platform == "darwin" and meipass.name == "Frameworks":
@@ -24,25 +21,14 @@ def bundle_root() -> Path:
 
 
 def writable_state_dir(root=None) -> Path:
-    """Return writable directory for local state and redacted diagnostics."""
     if root is not None:
         return Path(root) / ".ops-private"
     override = os.environ.get("OWNLINE_STATE_DIR", "").strip()
-    if override:
-        path = Path(override)
-        _ensure_private_dir(path)
-        return path
-    if is_frozen():
-        path = Path.home() / ".ownline"
-        _ensure_private_dir(path)
+    if override or is_frozen():
+        path = Path(override) if override else Path.home() / ".ownline"
+        path.mkdir(parents=True, exist_ok=True)
+        if os.name == "posix":
+            with suppress(OSError):
+                os.chmod(path, 0o700)
         return path
     return bundle_root() / ".ops-private"
-
-
-def _ensure_private_dir(path: Path) -> None:
-    path.mkdir(parents=True, exist_ok=True)
-    if os.name == "posix":
-        try:
-            os.chmod(path, 0o700)
-        except OSError:
-            pass
