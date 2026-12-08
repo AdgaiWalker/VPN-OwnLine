@@ -1,5 +1,6 @@
 """AI 反馈智能收集与聚类分析引擎 (AI Feedback Engine)."""
-import html as html_mod, json
+from collections import OrderedDict
+import html as html_mod, json, marshal, threading
 from typing import Any, Dict, List, Optional
 from . import local_diag
 
@@ -7,8 +8,29 @@ INFRA_BLOCKING_CODES = frozenset({"ssh_timeout", "network_offline", "tc_api_erro
 GUIDANCE_TRIGGERS = ("zero_node_redirect", "missing_host_guide", "missing_pwd_guide", "firewall_guide", "auth_guide", "tc_subaccount_guide", "scheme_timeout_hub", "clipboard_manual_fallback")
 _REC_OUTCOMES, _AB_OUTCOMES = ("recovered", "fallback_used", "direct_hit", "completed"), ("abandoned", "cancelled")
 _FRICTION_KEYS = ("fast_pierce_ops", "peek_and_bail", "rage_click_ui", "rage_click_infra", "mode_thrash", "dead_click", "hesitation_3s", "repeat_manual_toggle", "cls_jank")
+_FB_CACHE_LOCK, _FB_CACHE, _FB_CACHE_MAX = threading.Lock(), OrderedDict(), 64
 _rx = lambda rule, target, cause, action: {"rule": rule, "target": target, "cause": cause, "action": action}
 _pct = lambda num, den: int(round((num / den) * 100)) if den else 0
+
+
+def _memo_key(tag, obj):
+    try: return (tag, marshal.dumps(obj))
+    except ValueError: return (tag, json.dumps(obj, sort_keys=True, default=str, separators=(",", ":")))
+
+
+def _memo_get(key):
+    with _FB_CACHE_LOCK:
+        hit = _FB_CACHE.get(key)
+        if hit is not None: _FB_CACHE.move_to_end(key)
+    return marshal.loads(hit) if hit is not None else None
+
+
+def _memo_put(key, val):
+    try: blob = marshal.dumps(val)
+    except ValueError: return
+    with _FB_CACHE_LOCK:
+        _FB_CACHE[key] = blob
+        if len(_FB_CACHE) > _FB_CACHE_MAX: _FB_CACHE.popitem(last=False)
 
 
 def _aggregate_defaults(episodes: List[Dict[str, Any]], rx: List[Dict[str, str]]) -> List[Dict[str, Any]]:
@@ -116,6 +138,8 @@ def _build_scorecard(episodes, defaults, funnels, f, ai_c, rx):
 
 
 def analyze_ux_episodes(raw_episodes: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    ck = _memo_key("ux", raw_episodes)
+    if (hit := _memo_get(ck)) is not None: return hit
     episodes: List[Dict[str, Any]] = []
     for item in raw_episodes or []:
         if not isinstance(item, dict): continue
@@ -123,13 +147,14 @@ def analyze_ux_episodes(raw_episodes: Optional[List[Dict[str, Any]]] = None) -> 
         try: episodes.append(local_diag.validate_ux_episode(cand))
         except ValueError: pass
     if not episodes:
-        return {"ok": True, "episode_count": 0, "default_decisions": [], "trigger_funnels": [], "friction_signals": {k: 0 for k in _FRICTION_KEYS}, "redline_gates": [], "ai_collaboration": {"copied": 0, "recovered": 0, "ui_abandoned": 0, "recovery_rate": 1.0}, "prescriptions": [], "experience_scorecard": {"headline": "当前暂无交互记录，用户操作后系统将自动评估体验顺滑度。", "dimensions": [{"key": k, "label": lb, "status": "ok", "summary": "待首次交互采样"} for k, lb in (("clarity", "首屏直觉"), ("directness", "一步直达"), ("resilience", "受阻自愈"), ("automation", "免重复度"))], "ai_mutation_prompt": "当前尚未收集到交互摩擦样本，暂无需改动界面。"}}
+        out = {"ok": True, "episode_count": 0, "default_decisions": [], "trigger_funnels": [], "friction_signals": {k: 0 for k in _FRICTION_KEYS}, "redline_gates": [], "ai_collaboration": {"copied": 0, "recovered": 0, "ui_abandoned": 0, "recovery_rate": 1.0}, "prescriptions": [], "experience_scorecard": {"headline": "当前暂无交互记录，用户操作后系统将自动评估体验顺滑度。", "dimensions": [{"key": k, "label": lb, "status": "ok", "summary": "待首次交互采样"} for k, lb in (("clarity", "首屏直觉"), ("directness", "一步直达"), ("resilience", "受阻自愈"), ("automation", "免重复度"))], "ai_mutation_prompt": "当前尚未收集到交互摩擦样本，暂无需改动界面。"}}
+        _memo_put(ck, out); return out
     rx: List[Dict[str, str]] = []
     defaults = _aggregate_defaults(episodes, rx)
     funnels, ai_c = _aggregate_triggers_and_ai(episodes, rx)
-    frictions = _aggregate_frictions(episodes, rx)
-    redlines = _aggregate_redlines(episodes, rx)
-    return {"ok": True, "episode_count": len(episodes), "default_decisions": defaults, "trigger_funnels": funnels, "friction_signals": frictions, "redline_gates": redlines, "ai_collaboration": ai_c, "prescriptions": rx, "experience_scorecard": _build_scorecard(episodes, defaults, funnels, frictions, ai_c, rx)}
+    frictions, redlines = _aggregate_frictions(episodes, rx), _aggregate_redlines(episodes, rx)
+    out = {"ok": True, "episode_count": len(episodes), "default_decisions": defaults, "trigger_funnels": funnels, "friction_signals": frictions, "redline_gates": redlines, "ai_collaboration": ai_c, "prescriptions": rx, "experience_scorecard": _build_scorecard(episodes, defaults, funnels, frictions, ai_c, rx)}
+    _memo_put(ck, out); return out
 
 
 _UX_CSS = (
@@ -182,6 +207,8 @@ def categorize_entry(entry: Dict[str, Any]) -> str:
 
 
 def analyze_feedback_entries(entries: List[Dict[str, Any]], active_nodes: Optional[List[Dict[str, Any]]] = None, ux_episodes: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    ck = _memo_key("fb", (entries, active_nodes, ux_episodes))
+    if (hit := _memo_get(ck)) is not None: return hit
     combined = list(ux_episodes or [])
     for entry in entries or []:
         if isinstance(eps := ((entry or {}).get("diagnostics") or {}).get("ux_episodes"), list): combined.extend(eps)
@@ -189,11 +216,11 @@ def analyze_feedback_entries(entries: List[Dict[str, Any]], active_nodes: Option
     if not entries:
         rx_a = [p["action"] for p in ux_rep.get("prescriptions", [])]
         summary = f"当前暂无人工文字反馈，已归并 {ux_rep['episode_count']} 条本地交互回合。" if ux_rep["episode_count"] else "当前暂无用户反馈上报，所有服务与节点状态稳定。"
-        return {"ok": True, "total_count": 0, "urgency": "medium" if rx_a else "clean", "summary": summary, "clusters": [], "action_items": rx_a, "ux_telemetry": ux_rep}
+        out = {"ok": True, "total_count": 0, "urgency": "medium" if rx_a else "clean", "summary": summary, "clusters": [], "action_items": rx_a, "ux_telemetry": ux_rep}
+        _memo_put(ck, out); return out
     grouped, affected = {k: [] for k in CATEGORIES}, {k: set() for k in CATEGORIES}
     for e in entries:
-        cat = categorize_entry(e)
-        grouped[cat].append(e)
+        cat = categorize_entry(e); grouped[cat].append(e)
         for n in ((e.get("diagnostics") or {}).get("nodes") or []):
             if n.get("name") and (str(n.get("health") or "") != "ok" or n.get("ok") is False): affected[cat].add(n["name"])
     clusters, actions = [], []
@@ -206,4 +233,5 @@ def analyze_feedback_entries(entries: List[Dict[str, Any]], active_nodes: Option
     top = max(clusters, key=lambda x: x["count"]) if clusters else None
     for rx in ux_rep.get("prescriptions", []):
         if rx["action"] not in actions: actions.append(rx["action"])
-    return {"ok": True, "total_count": len(entries), "urgency": "high" if grouped["port_or_firewall"] else ("medium" if clusters else "low"), "summary": f"共收集 {len(entries)} 条用户现场反馈。主要集中于「{top['name'] if top else '无明显异常'}」（共 {top['count'] if top else 0} 次上报）。", "clusters": clusters, "action_items": actions, "ux_telemetry": ux_rep}
+    out = {"ok": True, "total_count": len(entries), "urgency": "high" if grouped["port_or_firewall"] else ("medium" if clusters else "low"), "summary": f"共收集 {len(entries)} 条用户现场反馈。主要集中于「{top['name'] if top else '无明显异常'}」（共 {top['count'] if top else 0} 次上报）。", "clusters": clusters, "action_items": actions, "ux_telemetry": ux_rep}
+    _memo_put(ck, out); return out

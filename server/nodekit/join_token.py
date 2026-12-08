@@ -2,7 +2,7 @@
 from __future__ import annotations
 import json, re, secrets, threading, time
 from typing import Any, Dict, Optional
-from . import templates
+from . import net_tune, templates
 
 DEFAULT_TTL = 900
 TOKEN_RE = re.compile(r"^[0-9a-fA-F]{64}$")
@@ -11,23 +11,28 @@ _UNSAFE_SHELL_RE = re.compile(r"[\$`\"'\\;\|\&\n\r\x00-\x1f\x7f]")
 _LOCK, _TOKENS = threading.Lock(), {}
 
 
+def _valid_port(port: Optional[int], default: int) -> int:
+    if port is None: return default
+    if isinstance(port, bool): raise ValueError("invalid port")
+    try: p = int(port)
+    except Exception: raise ValueError("invalid port")
+    if not (1 <= p <= 65535): raise ValueError("invalid port")
+    return p
+
+
 def _clean_expired_locked(now: float) -> None:
-    for t in [k for k, v in _TOKENS.items() if v.get("expires_at", 0) <= now]:
-        _TOKENS.pop(t, None)
+    for t in [k for k, v in _TOKENS.items() if v.get("expires_at", 0) <= now]: _TOKENS.pop(t, None)
 
 
 def create_token(name: str = "", role: str = "exit", landing: Optional[Dict[str, Any]] = None, port: Optional[int] = None, expires_in: int = DEFAULT_TTL, now_ts: Optional[float] = None) -> Dict[str, Any]:
     now, token, role_norm = time.time() if now_ts is None else float(now_ts), secrets.token_hex(32), "relay" if str(role).lower() == "relay" else "exit"
-    rec = {"token": token, "name": (name or "").strip(), "role": role_norm, "port": int(port) if port else (8443 if role_norm == "relay" else 443), "landing": landing, "created_at": now, "expires_at": now + max(60, int(expires_in))}
-    with _LOCK:
-        _clean_expired_locked(now)
-        _TOKENS[token] = rec
+    rec = {"token": token, "name": (name or "").strip(), "role": role_norm, "port": _valid_port(port, 8443 if role_norm == "relay" else 443), "landing": landing, "created_at": now, "expires_at": now + max(60, int(expires_in))}
+    with _LOCK: _clean_expired_locked(now); _TOKENS[token] = rec
     return dict(rec)
 
 
 def _lookup_token(token: str, now_ts: Optional[float], *, consume: bool) -> Optional[Dict[str, Any]]:
-    if not token or not isinstance(token, str) or not TOKEN_RE.fullmatch(token):
-        return None
+    if not token or not isinstance(token, str) or not TOKEN_RE.fullmatch(token): return None
     now = time.time() if now_ts is None else float(now_ts)
     with _LOCK:
         _clean_expired_locked(now)
@@ -40,45 +45,34 @@ consume_token = lambda token, now_ts=None: _lookup_token(token, now_ts, consume=
 
 
 def clear_all_tokens_for_testing() -> None:
-    with _LOCK:
-        _TOKENS.clear()
+    with _LOCK: _TOKENS.clear()
 
 
 def _validate_script_inputs(token: str, server_url: str, role: str, landing: Optional[Dict[str, Any]]) -> tuple[str, str]:
-    if not isinstance(token, str) or not TOKEN_RE.fullmatch(token):
-        raise ValueError("invalid join token")
+    if not isinstance(token, str) or not TOKEN_RE.fullmatch(token): raise ValueError("invalid join token")
     url = (server_url or "").rstrip("/")
-    if not url or not _SAFE_URL_RE.fullmatch(url) or _UNSAFE_SHELL_RE.search(url):
-        raise ValueError("invalid server_url")
+    if not url or not _SAFE_URL_RE.fullmatch(url) or _UNSAFE_SHELL_RE.search(url): raise ValueError("invalid server_url")
     role_norm = str(role or "").lower()
-    if role_norm not in ("exit", "relay"):
-        raise ValueError("invalid role")
+    if role_norm not in ("exit", "relay"): raise ValueError("invalid role")
     if landing is not None:
-        if not isinstance(landing, dict):
-            raise ValueError("invalid landing")
+        if not isinstance(landing, dict): raise ValueError("invalid landing")
+        if landing.get("port") is not None: _valid_port(landing.get("port"), 443)
         for field in ("host", "uuid", "pbk", "sid", "sni", "flow"):
             val = landing.get(field)
-            if val is not None and (not isinstance(val, str) or _UNSAFE_SHELL_RE.search(val)):
-                raise ValueError(f"unsafe landing field: {field}")
+            if val is not None and (not isinstance(val, str) or _UNSAFE_SHELL_RE.search(val)): raise ValueError(f"unsafe landing field: {field}")
     return url, role_norm
 
 
 def _render_config_json(is_relay: bool, listen_port: int, landing: Optional[Dict[str, Any]]) -> str:
-    cfg: Dict[str, Any] = {"log": {"level": "warn", "output": "/var/log/sing-box.log", "timestamp": True}}
-    vless_in = {"type": "vless", "tag": "vless-reality", "listen": "::", "listen_port": listen_port, "users": [{"uuid": "$UUID", "flow": "xtls-rprx-vision"}], "tls": {"enabled": True, "server_name": "www.apple.com", "reality": {"enabled": True, "handshake": {"server": "www.apple.com", "server_port": 443}, "private_key": "$PRIV_KEY", "short_id": ["$SID"]}}}
     if is_relay:
-        cfg["inbounds"] = [vless_in]
         if landing and all(landing.get(k) for k in ("host", "uuid", "pbk", "sid")):
-            cfg["outbounds"] = [{"type": "vless", "tag": "landing", "server": landing["host"], "server_port": int(landing.get("port") or 443), "uuid": landing["uuid"], "flow": landing.get("flow") or "xtls-rprx-vision", "tls": {"enabled": True, "server_name": landing.get("sni") or "www.apple.com", "utls": {"enabled": True, "fingerprint": "chrome"}, "reality": {"enabled": True, "public_key": landing["pbk"], "short_id": landing["sid"]}}}, {"type": "direct", "tag": "direct"}]
-            cfg["route"] = {"rules": [{"outbound": "landing"}]}
+            norm_l = {**landing, "port": _valid_port(landing.get("port"), 443), "sni": landing.get("sni") or "www.apple.com"}
+            cfg = templates.relay_config(listen_port, "$UUID", "www.apple.com", "$PRIV_KEY", "$SID", norm_l)
         else:
-            cfg["outbounds"] = [{"type": "direct", "tag": "direct"}]
+            cfg = {"log": templates._log(), "inbounds": [templates._inbound(listen_port, "$UUID", "www.apple.com", "$PRIV_KEY", "$SID")], "outbounds": [templates._direct()]}
     else:
-        tpl = templates.exit_config(listen_port, "0", "www.apple.com", "0", "0")
-        cfg["dns"] = tpl["dns"]
-        cfg["inbounds"] = [vless_in, {"type": "hysteria2", "tag": "hy2", "listen": "::", "listen_port": listen_port, "users": [{"password": "$HY2_PW"}], "tls": {"enabled": True, "server_name": "www.apple.com", "alpn": ["h3"], "certificate_path": "/opt/sing-box/hy2.crt", "key_path": "/opt/sing-box/hy2.key"}, "obfs": {"type": "salamander", "password": "$OBFS_PW"}}]
-        cfg["outbounds"], cfg["route"] = tpl["outbounds"], tpl["route"]
-    return json.dumps(cfg)
+        cfg = templates.exit_config(listen_port, "$UUID", "www.apple.com", "$PRIV_KEY", "$SID", hy2={"port": listen_port, "password": "$HY2_PW", "obfs_password": "$OBFS_PW", "sni": "www.apple.com"})
+    return templates.render_config_json(cfg, compact=True)
 
 
 _PREFLIGHT = r"""[ "$(id -u)" = "0" ] || { echo "[ERROR] 本脚本需要 root 权限，请使用 sudo 或切换至 root 执行。" >&2; exit 1; }
@@ -134,7 +128,7 @@ _SYSTEMD_UNIT = "\n".join((
 def generate_install_script(token: str, server_url: str, role: str = "exit", landing: Optional[Dict[str, Any]] = None, port: Optional[int] = None) -> str:
     url, role_norm = _validate_script_inputs(token, server_url, role, landing)
     is_relay = role_norm == "relay"
-    listen_port = int(port) if port else (8443 if is_relay else 443)
+    listen_port = _valid_port(port, 8443 if is_relay else 443)
     cert_step = "" if is_relay else 'openssl req -x509 -nodes -newkey rsa:2048 -keyout /opt/sing-box/hy2.key -out /opt/sing-box/hy2.crt -days 365 -subj "/CN=www.apple.com" 2>/dev/null'
     hy2_payload = "" if is_relay else ', "hy2_password": "$HY2_PW", "obfs_password": "$OBFS_PW"'
     return f"""#!/usr/bin/env bash
@@ -158,6 +152,7 @@ cat <<EOF > /etc/systemd/system/sing-box.service
 {_SYSTEMD_UNIT}
 EOF
 chmod 644 /etc/systemd/system/sing-box.service
+{net_tune.render_tune_shell_snippet()}
 systemctl daemon-reload && systemctl enable sing-box >/dev/null 2>&1 && systemctl start sing-box && systemctl is-active --quiet sing-box
 PAYLOAD="$(cat <<EOF
 {{"token": "{token}", "host": "$PUBLIC_IP", "port": {listen_port}, "uuid": "$UUID", "pbk": "$PUB_KEY", "sid": "$SID", "sni": "www.apple.com", "role": "{role_norm}", "type": "vless"{hy2_payload}}}

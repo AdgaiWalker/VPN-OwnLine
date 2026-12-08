@@ -1,6 +1,6 @@
 """Cross-platform redacted local diagnostic JSONL log and code-driven event registry."""
 from datetime import datetime, timedelta, timezone
-import json, os, re, threading
+import json, marshal, os, re, threading
 from pathlib import Path
 from . import runtime_paths
 
@@ -51,12 +51,19 @@ _REDACT_RULES = (
     (re.compile(r"(/s/)[A-Za-z0-9_%-]{8,}"), r"\1[REDACTED]"),
     (re.compile(r'(?i)((?:\\?["\'])?\b(?:password|passwd|passphrase|secret_key|secret_id|secretkey|secretid|secret|private_key|temp_password|sub_token|token)\b(?:\\?["\'])?\s*[=:]\s*)(?:\\?["\'])?([^\s,;\'"}\]]{1,256})(?:\\?["\'])?'), r"\1[REDACTED]"),
 )
-_LOG_LOCK = threading.Lock()
+_LOG_LOCK, _JSONL_CACHE_LOCK, _JSONL_CACHE, _JSONL_CACHE_MAX = threading.Lock(), threading.Lock(), {}, 64
 _UX_ENUM_SPEC = (("episode", UX_EPISODE_TYPES, None), ("surface", UX_SURFACES, "dashboard"), ("platform", UX_PLATFORMS, "unknown"), ("default_attempt", UX_DEFAULTS, "none"), ("infra_code", UX_INFRA_CODES, "none"), ("redline", UX_REDLINES, "none"), ("outcome", UX_OUTCOMES, None))
 _UX_MS_SPEC = (("ui_ms", 3_600_000), ("net_ms", 600_000), ("hesitation_ms", 600_000), ("cls_milli", 10_000))
 _repo_root = lambda: runtime_paths.bundle_root()
 default_log_path = lambda root=None: Path(os.environ.get("OWNLINE_DIAG_LOG", "").strip()) if os.environ.get("OWNLINE_DIAG_LOG", "").strip() else runtime_paths.writable_state_dir(root) / "local_diag.jsonl"
 _is_secret_key = lambda key: bool(low := str(key).strip().lower()) and low not in _SAFE_META_KEYS and (low in _SECRET_EXACT_KEYS or any(p in _SECRET_EXACT_KEYS for p in re.split(r"[-_.\s]+", low) if p) or any(t in low for t in _SECRET_SUBSTRS))
+
+
+def _invalidate_jsonl_cache(path_str):
+    abs_p = os.path.abspath(str(path_str))
+    with _JSONL_CACHE_LOCK:
+        for k in [k for k in _JSONL_CACHE if k[0] == abs_p]:
+            _JSONL_CACHE.pop(k, None)
 
 
 def redact_text(text):
@@ -67,16 +74,11 @@ def redact_text(text):
 
 
 def redact_payload(obj, _depth=0):
-    if _depth > 8:
-        return "[REDACTED]"
-    if obj is None or isinstance(obj, (bool, int, float)):
-        return obj
-    if isinstance(obj, (str, bytes)):
-        return redact_text(obj if isinstance(obj, str) else obj.decode("utf-8", errors="replace"))
-    if isinstance(obj, dict):
-        return {str(k): ("[REDACTED]" if _is_secret_key(str(k)) else redact_payload(v, _depth + 1)) for k, v in obj.items()}
-    if isinstance(obj, (list, tuple, set)):
-        return [redact_payload(it, _depth + 1) for it in list(obj)[:100]]
+    if _depth > 8: return "[REDACTED]"
+    if obj is None or isinstance(obj, (bool, int, float)): return obj
+    if isinstance(obj, (str, bytes)): return redact_text(obj if isinstance(obj, str) else obj.decode("utf-8", errors="replace"))
+    if isinstance(obj, dict): return {str(k): ("[REDACTED]" if _is_secret_key(str(k)) else redact_payload(v, _depth + 1)) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple, set)): return [redact_payload(it, _depth + 1) for it in list(obj)[:100]]
     return redact_text(str(obj))
 
 
@@ -87,8 +89,7 @@ def _chmod_0600(path):
 
 
 def emit_event(event, detail=None, *, log_path=None, severity=None):
-    if event not in EVENT_REGISTRY:
-        raise ValueError(f"unregistered diagnostic event: {event}")
+    if event not in EVENT_REGISTRY: raise ValueError(f"unregistered diagnostic event: {event}")
     meta = EVENT_REGISTRY[event]
     sev = severity if severity in ("info", "warn", "error") else meta["severity"]
     safe = redact_payload(detail) if isinstance(detail, dict) else ({"message": redact_text(detail)} if detail is not None else {})
@@ -105,29 +106,64 @@ def emit_event(event, detail=None, *, log_path=None, severity=None):
         with os.fdopen(os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as fh:
             fh.write(line)
         _chmod_0600(target)
+    _invalidate_jsonl_cache(target)
     return record
 
 
+def _tail_lines_from_eof(path, max_lines):
+    need = max_lines + 1
+    with open(path, "rb") as fh:
+        fh.seek(0, os.SEEK_END)
+        pos, chunks, nl_count = fh.tell(), [], 0
+        while pos > 0 and nl_count < need:
+            step = min(8192, pos)
+            pos -= step
+            fh.seek(pos)
+            buf = fh.read(step)
+            chunks.append(buf)
+            nl_count += buf.count(b"\n")
+    raw = b"".join(reversed(chunks)).decode("utf-8", errors="replace").splitlines()
+    return raw[-max_lines:]
+
+
 def _read_jsonl_tail(path, limit, max_limit, *, use_lock=False, redact=False):
-    target = Path(path)
-    if not target.is_file():
-        return []
+    abs_p = os.path.abspath(os.fspath(path))
     bounded = min(max(int(limit), 1), max_limit)
     try:
+        st = os.stat(abs_p)
+        sig = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    except OSError:
+        _invalidate_jsonl_cache(abs_p)
+        return []
+    ck = (abs_p, bounded, bool(redact))
+    with _JSONL_CACHE_LOCK:
+        hit = _JSONL_CACHE.get(ck)
+        if hit is not None and hit[0] == sig:
+            return marshal.loads(hit[1])
+    try:
         if use_lock:
-            with _LOG_LOCK: raw_lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+            with _LOG_LOCK: raw_lines = _tail_lines_from_eof(abs_p, bounded * 2)
         else:
-            raw_lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+            raw_lines = _tail_lines_from_eof(abs_p, bounded * 2)
     except OSError:
         return []
     out = []
-    for ln in raw_lines[-bounded * 2:]:
+    for ln in raw_lines:
         if ln.strip():
             try:
                 item = json.loads(ln)
                 if isinstance(item, dict): out.append(redact_payload(item) if redact else item)
             except ValueError: pass
-    return out[-bounded:]
+    result = out[-bounded:]
+    try:
+        blob = marshal.dumps(result)
+        with _JSONL_CACHE_LOCK:
+            if len(_JSONL_CACHE) >= _JSONL_CACHE_MAX and ck not in _JSONL_CACHE:
+                _JSONL_CACHE.pop(next(iter(_JSONL_CACHE)), None)
+            _JSONL_CACHE[ck] = (sig, blob)
+    except ValueError:
+        pass
+    return result
 
 
 read_recent_events = lambda limit=50, *, log_path=None: _read_jsonl_tail(log_path if log_path is not None else default_log_path(), limit, 200, redact=True)
@@ -216,3 +252,4 @@ def append_bounded_jsonl(path, record, *, max_lines=500, max_bytes=1024 * 1024):
                     try: fcntl.flock(fh, fcntl.LOCK_UN)
                     except OSError: pass
         _chmod_0600(target)
+    _invalidate_jsonl_cache(target)

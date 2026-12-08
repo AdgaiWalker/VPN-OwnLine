@@ -389,7 +389,7 @@ test('dashboard, setup, and vault use Alpine Mist canvas theme, forced-colors fa
     assert.ok(docHtml.includes('@media (forced-colors: active)'), `${name} should define forced-colors fallback`);
   }
 
-  assert.match(indexHtml, /\.page\s*\{\s*max-inline-size:\s*680px;/);
+  assert.match(indexHtml, /\.page\s*\{\s*max-inline-size:\s*960px;/);
   assert.equal(indexHtml.includes('8-11 8-11-8z"'), false, 'broken eye SVG path should be fixed');
 });
 

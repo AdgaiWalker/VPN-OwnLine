@@ -6,13 +6,28 @@ SUPPORTED_SLOTS = ("ssh", "tencent_api", "webshare_isp", "panel_auth")
 _PEM_H = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----")
 _PEM_F = re.compile(r"-----END (?:[A-Z0-9]+ )?PRIVATE KEY-----")
 
+
 class VaultError(ValueError):
     def __init__(self, code, message, status=400):
-        super().__init__(message); self.code, self.message, self.status = code, message, status
+        super().__init__(message)
+        self.code, self.message, self.status = code, message, status
+
+
+def _has_ctrl(s):
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in s)
+
+
+def _clean_meta(val, code, msg, *, max_len=256):
+    s = str(val or "")
+    if len(s) > max_len or _has_ctrl(s):
+        raise VaultError(code, msg, 400)
+    return s
+
 
 def _mask_secret_id(v):
     t = str(v or "").strip()
     return f"{t[:4]}****{t[-4:]}" if len(t) >= 10 else "****"
+
 
 def _parse_port(val, code, msg):
     try: port = int(val)
@@ -20,10 +35,14 @@ def _parse_port(val, code, msg):
     if not 1 <= port <= 65535: raise VaultError(code, msg)
     return port
 
+
 def _validate_ssh(p):
     host = str(p.get("host") or "").strip()
-    if not host or len(host) > 253 or any(ch.isspace() or ord(ch) < 32 for ch in host): raise VaultError("VAULT_SSH_HOST_REQUIRED", "请填写有效的服务器公网 IP 或域名。")
-    user = str(p.get("username") or "root").strip() or "root"
+    if not host or len(host) > 253 or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in host):
+        raise VaultError("VAULT_SSH_HOST_REQUIRED", "请填写有效的服务器公网 IP 或域名。")
+    raw_u = str(p.get("username") or "root")
+    if _has_ctrl(raw_u): raise VaultError("VAULT_SSH_USER_INVALID", "SSH 用户名包含非法控制字符。")
+    user = raw_u.strip() or "root"
     if not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_-]{0,31}", user): raise VaultError("VAULT_SSH_USER_INVALID", "SSH 用户名格式无效。")
     port = _parse_port(p.get("ssh_port", 22), "VAULT_SSH_PORT_INVALID", "SSH 端口必须为 1-65535。")
     pw, key, pp = str(p.get("password") or ""), str(p.get("private_key") or "").strip(), str(p.get("passphrase") or "")
@@ -34,11 +53,13 @@ def _validate_ssh(p):
     sec = {"host": host, "username": user, "ssh_port": port, **({"private_key": key, **({"passphrase": pp} if pp else {})} if key else {"password": pw})}
     return sec, {"host": host, "username": user, "ssh_port": port, "auth_type": "private_key" if key else "password"}
 
+
 def _validate_tencent(p):
     sid, skey = str(p.get("secret_id") or "").strip(), str(p.get("secret_key") or "").strip()
     if not sid or not skey: raise VaultError("VAULT_TENCENT_REQUIRED", "请同时输入腾讯云 SecretId 与 SecretKey。")
     if len(sid) > 256 or len(skey) > 256: raise VaultError("VAULT_CREDENTIAL_TOO_LARGE", "腾讯云密钥长度超过限制。")
     return {"secret_id": sid, "secret_key": skey}, {"secret_id_masked": _mask_secret_id(sid)}
+
 
 def _validate_isp(p):
     raw_url = str(p.get("proxy_url") or "").strip()
@@ -47,21 +68,28 @@ def _validate_isp(p):
         except LinkError as exc: raise VaultError("VAULT_ISP_INVALID", str(exc)) from None
     else:
         host, proto = str(p.get("host") or "").strip(), str(p.get("protocol") or "socks").strip().lower()
-        if not host or any(ch.isspace() or ord(ch) < 32 for ch in host): raise VaultError("VAULT_ISP_INVALID", "请粘贴 Webshare 代理串或填写有效代理主机。")
+        if not host or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in host):
+            raise VaultError("VAULT_ISP_INVALID", "请粘贴 Webshare 代理串或填写有效代理主机。")
         port = _parse_port(p.get("port") or 0, "VAULT_ISP_INVALID", "住宅代理端口必须为 1-65535。")
         if proto not in ("socks", "socks5", "http", "https"): raise VaultError("VAULT_ISP_INVALID", "住宅代理协议仅支持 socks5 或 http。")
         parsed = {"type": "socks" if "socks" in proto else "http", "server": host, "server_port": port}
-        if str(p.get("username") or "").strip(): parsed["username"] = str(p.get("username")).strip()
+        raw_u = str(p.get("username") or "")
+        if _has_ctrl(raw_u): raise VaultError("VAULT_ISP_INVALID", "代理用户名包含非法控制字符。")
+        if raw_u.strip(): parsed["username"] = raw_u.strip()
         if str(p.get("password") or ""): parsed["password"] = str(p.get("password"))
+    if _has_ctrl(str(parsed.get("username") or "")): raise VaultError("VAULT_ISP_INVALID", "代理用户名包含非法控制字符。")
     scheme = "socks5" if parsed["type"] == "socks" else "http"
     uinfo = f"{urllib.parse.quote(parsed.get('username', ''), safe='')}:{urllib.parse.quote(parsed.get('password', ''), safe='')}@" if (parsed.get("username") or parsed.get("password")) else ""
     return dict(parsed, proxy_url=f"{scheme}://{uinfo}{parsed['server']}:{parsed['server_port']}"), {"host": parsed["server"], "port": parsed["server_port"], "protocol": parsed["type"], "has_auth": bool(uinfo)}
+
 
 def _validate_panel(p):
     pw = str(p.get("password") or "")
     if not pw: raise VaultError("VAULT_PANEL_PASSWORD_REQUIRED", "请输入管理面板密码。")
     if len(pw) > 4096: raise VaultError("VAULT_CREDENTIAL_TOO_LARGE", "密码长度超过限制。")
-    user, url = str(p.get("username") or "admin").strip() or "admin", str(p.get("dashboard_url") or "").strip()
+    raw_u = str(p.get("username") or "admin")
+    if _has_ctrl(raw_u): raise VaultError("VAULT_PANEL_USER_INVALID", "面板用户名包含非法控制字符。")
+    user, url = raw_u.strip() or "admin", str(p.get("dashboard_url") or "").strip()
     if url:
         pu = urllib.parse.urlparse(url); h = (pu.hostname or "").strip().lower()
         try: is_loop = h == "localhost" or (bool(h) and ipaddress.ip_address(h).is_loopback)
@@ -70,16 +98,20 @@ def _validate_panel(p):
             raise VaultError("VAULT_DASHBOARD_URL_INVALID", "管理后台地址必须为有效的 https:// URL。")
     return {"dashboard_url": url, "username": user, "password": pw}, {"dashboard_url": url, "username": user}
 
+
 _VALIDATORS = {"ssh": _validate_ssh, "tencent_api": _validate_tencent, "webshare_isp": _validate_isp, "panel_auth": _validate_panel}
+
 
 def _validate_and_summarize(slot, payload):
     if not isinstance(payload, dict): raise VaultError("VAULT_PAYLOAD_INVALID", "凭据输入格式无效。")
     if slot not in _VALIDATORS: raise VaultError("VAULT_SLOT_UNSUPPORTED", f"不支持的凭据类型: {slot}")
     return _VALIDATORS[slot](payload)
 
+
 class BlindVault:
-    def __init__(self, *, default_ttl=600, request_ttl=300, max_handles=32, clock=time.monotonic, on_event=None):
-        self.default_ttl, self.request_ttl, self.max_handles = max(1, int(default_ttl)), max(1, int(request_ttl)), max(1, int(max_handles))
+    def __init__(self, *, default_ttl=600, request_ttl=300, max_handles=32, max_requests=64, clock=time.monotonic, on_event=None):
+        self.default_ttl, self.request_ttl = max(1, int(default_ttl)), max(1, int(request_ttl))
+        self.max_handles, self.max_requests = max(1, int(max_handles)), max(1, int(max_requests))
         self._clock, self._on_event, self._lock, self._requests, self._handles = clock, on_event, threading.Lock(), {}, {}
 
     def _run(self, fn):
@@ -122,8 +154,12 @@ class BlindVault:
 
     def create_request(self, slot, *, label="", target_hint="", ttl=None):
         if slot not in SUPPORTED_SLOTS: raise VaultError("VAULT_SLOT_UNSUPPORTED", f"不支持的凭据类型: {slot}")
-        req_ttl, rid, lbl, hint = max(1, int(ttl)) if ttl is not None else self.request_ttl, "vr_" + secrets.token_urlsafe(16), str(label or ""), str(target_hint or "")
+        lbl = _clean_meta(label, "VAULT_LABEL_INVALID", "标签包含非法控制字符或长度超限。")
+        hint = _clean_meta(target_hint, "VAULT_HINT_INVALID", "目标提示包含非法控制字符或长度超限。")
+        req_ttl, rid = max(1, int(ttl)) if ttl is not None else self.request_ttl, "vr_" + secrets.token_urlsafe(16)
         def _op(ev):
+            if len(self._requests) >= self.max_requests:
+                raise VaultError("VAULT_REQUESTS_FULL", "凭据输入请求数量已达上限，请稍后再试。", 429)
             now = self._clock()
             self._requests[rid] = {"request_id": rid, "slot": slot, "label": lbl, "target_hint": hint, "state": "pending", "handle": None, "summary": None, "expires_at": now + req_ttl, "updated_at": now}
             ev.append(("vault_request_created", {"slot": slot, "request_id": rid}))
@@ -154,9 +190,10 @@ class BlindVault:
 
     def put_direct(self, slot, payload, *, label="", ttl=None):
         if slot not in SUPPORTED_SLOTS: raise VaultError("VAULT_SLOT_UNSUPPORTED", f"不支持的凭据类型: {slot}")
+        lbl = _clean_meta(label, "VAULT_LABEL_INVALID", "标签包含非法控制字符或长度超限。")
         secret, summary = _validate_and_summarize(slot, payload)
         def _op(ev):
-            handle, ttl_s = self._store_handle_locked(slot, secret, summary, ev, label=label, ttl=ttl)
+            handle, ttl_s = self._store_handle_locked(slot, secret, summary, ev, label=lbl, ttl=ttl)
             return {"handle": handle, "slot": slot, "summary": copy.deepcopy(summary), "expires_in_seconds": ttl_s}
         return self._run(_op)
 

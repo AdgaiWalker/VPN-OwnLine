@@ -1,52 +1,38 @@
 #!/usr/bin/env python3
-"""配置漂移与声明式状态收敛检查工具。
-
-用法：
-  python3 scripts/drift.py <ssh-host-1> [ssh-host-2 ...]
-  python3 scripts/drift.py --nodes /opt/web-data/nodes.json [--name <node>] [--reconcile] [--json]
-"""
+"""配置漂移与声明式状态收敛检查工具。用法：scripts/drift.py <hosts...> | --nodes <path> [--name N] [--reconcile] [--json]"""
 import argparse, json, os, subprocess, sys
 
 _ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-for _cand in (os.path.join(_ROOT, "server"), _ROOT):
-    if os.path.isdir(os.path.join(_cand, "nodekit")) and _cand not in sys.path:
-        sys.path.insert(0, _cand)
+for _c in (os.path.join(_ROOT, "server"), _ROOT):
+    if os.path.isdir(os.path.join(_c, "nodekit")) and _c not in sys.path: sys.path.insert(0, _c)
 from nodekit import reconcile, remote_config, templates  # noqa: E402
 from nodekit.node_manager import FileNodeStore, NodeManager  # noqa: E402
 
 
 def live_config(host):
     out = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", host, "sudo -n cat /opt/sing-box/config.json"], capture_output=True, text=True, timeout=30)
-    if out.returncode != 0:
-        raise SystemExit("读不到 %s 的配置：%s" % (host, (out.stderr or "")[:120]))
+    if out.returncode != 0: raise SystemExit(f"读不到 {host} 的配置：{(out.stderr or '')[:120]}")
     return json.loads(out.stdout)
 
 
 def diff(a, b, path="", acc=None):
     res = reconcile.diff_configs(a, b, path=path, redact=True)
-    if acc is not None:
-        acc.extend(res)
-        return acc
+    if acc is not None: acc.extend(res); return acc
     return res
 
 
 def _landing_dict(ob):
-    tls = ob.get("tls") or {}
-    rl = tls.get("reality") or {}
-    return dict(host=ob["server"], port=ob["server_port"], uuid=ob["uuid"],
-                sni=tls.get("server_name") or ob["server"], pbk=rl.get("public_key", ""), sid=rl.get("short_id", ""))
+    tls = ob.get("tls") or {}; rl = tls.get("reality") or {}
+    return dict(host=ob["server"], port=ob["server_port"], uuid=ob["uuid"], sni=tls.get("server_name") or ob["server"], pbk=rl.get("public_key", ""), sid=rl.get("short_id", ""))
 
 
 def render_from_live(cfg):
-    p = remote_config.extract_live_params(cfg)
-    obs = cfg.get("outbounds", [])
+    p, obs = remote_config.extract_live_params(cfg), cfg.get("outbounds", [])
     landing = next((o for o in obs if o.get("tag") == "landing"), None)
     if landing:
         fb = next((o for o in obs if o.get("tag") == "landing-fallback"), None)
-        return templates.relay_config(port=p["port"], uuid=p["uuid"], sni=p["sni"], private_key=p["private_key"], sid=p["sid"],
-                                      landing=_landing_dict(landing), fallback_landing=_landing_dict(fb) if fb else None)
-    return templates.exit_config(port=p["port"], uuid=p["uuid"], sni=p["sni"], private_key=p["private_key"], sid=p["sid"],
-                                 hy2=p.get("hy2"), isp=p.get("isp"), warp=p.get("warp"))
+        return templates.relay_config(port=p["port"], uuid=p["uuid"], sni=p["sni"], private_key=p["private_key"], sid=p["sid"], landing=_landing_dict(landing), fallback_landing=_landing_dict(fb) if fb else None)
+    return templates.exit_config(port=p["port"], uuid=p["uuid"], sni=p["sni"], private_key=p["private_key"], sid=p["sid"], hy2=p.get("hy2"), isp=p.get("isp"), warp=p.get("warp"))
 
 
 def _run_nodes_mode(args):
@@ -71,8 +57,7 @@ def _run_nodes_mode(args):
 
 def main():
     p = argparse.ArgumentParser(description="检查或收敛 sing-box 配置漂移")
-    p.add_argument("hosts", nargs="*"); p.add_argument("--nodes"); p.add_argument("--name")
-    p.add_argument("--reconcile", action="store_true"); p.add_argument("--json", action="store_true")
+    p.add_argument("hosts", nargs="*"); p.add_argument("--nodes"); p.add_argument("--name"); p.add_argument("--reconcile", action="store_true"); p.add_argument("--json", action="store_true")
     args = p.parse_args()
     if args.nodes: return _run_nodes_mode(args)
     hosts = args.hosts or [h for h in os.environ.get("LADDER_DRIFT_HOSTS", "").split() if h]

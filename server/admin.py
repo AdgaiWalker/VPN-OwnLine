@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-import base64, copy, datetime, fcntl, hmac, ipaddress as _ip, json, math, os, re, secrets
+import base64, datetime, fcntl, hmac, ipaddress as _ip, json, math, os, re, secrets
 import socket as _socket, subprocess, sys, threading, time, urllib.parse, uuid
 from collections import deque
 from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-WEB, DATA, MAX_BODY = "/opt/web", os.environ.get("LADDER_DATA", "/opt/web-data"), 1_000_000
+WEB, DATA, MAX_BODY, _MAX_JOBS = "/opt/web", os.environ.get("LADDER_DATA", "/opt/web-data"), 1_000_000, 128
 from nodekit import (  # noqa: E402
     advise as advise_mod, ai_feedback as ai_feedback_mod, hints as hints_mod, http_utils,
     installations as install_mod, join_token as join_token_mod, lifecycle as lifecycle_mod,
@@ -27,9 +27,13 @@ _INSTALL_LOCK, _PASSWORD_LOCK = threading.Lock(), threading.Lock()
 INITIAL_PASSWORD_MARKER = Path(DATA) / ".initial-password-required"
 _PASSWORD_ATTEMPTS = deque()
 _PUBLIC_RATE_LIMITER = http_utils.SlidingWindowRateLimiter(max_requests=60, window_seconds=60.0)
-_JSON_CACHE_LOCK, _JSON_CACHE, _CADDY_TOKEN_CACHE = threading.Lock(), {}, {"key": None, "token": ""}
+_CADDY_TOKEN_LOCK, _CADDY_TOKEN_CACHE = threading.Lock(), {"key": None, "token": ""}
+_RAW_JSON_LOCK, _RAW_JSON_CACHE = threading.Lock(), {}
+_JSON_CACHE_LOCK, _JSON_CACHE = _RAW_JSON_LOCK, _RAW_JSON_CACHE
 _SUB_HOST_RE = re.compile(r"^(?:[A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\])(?::([0-9]{1,5}))?$")
 _SUB_CTRL = ("\r", "\n", "\u2028", "\u2029", "\x00", ",")
+_SNAPSHOT_PATHS = frozenset({"/status.json", "/servers.json", "/usage.json", "/quota.json", "/traffic_stats.json"})
+
 
 class HardenedThreadingHTTPServer(ThreadingHTTPServer):
     allow_reuse_address, daemon_threads, request_queue_size, max_concurrent_requests = True, True, 64, 32
@@ -49,9 +53,11 @@ class HardenedThreadingHTTPServer(ThreadingHTTPServer):
         try: super().process_request(request, client_address)
         except BaseException: self._concurrency_sem.release(); raise
 
+
 def join_base_url(host):
     h = (host or "").strip()
     return ("https://" + h) if re.fullmatch(r"(?:[A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]{1,5})?", h) else None
+
 
 node_manager = NodeManager(
     store=FileNodeStore(lambda: NODES), remote_cfg_mod=remote_cfg_mod, links_mod=links_mod,
@@ -61,35 +67,38 @@ load_nodes, save_nodes, update_nodes, render = node_manager.list_nodes, node_man
 _err = lambda h, status, msg, **kw: h._json(status, {"ok": False, "error": msg, **kw})
 _ok = lambda h, **kw: h._json(200, {"ok": True, **kw})
 _q = lambda qs, key, default="": (urllib.parse.parse_qs(qs).get(key) or [default])[0]
+_load_json = lambda name, default: AtomicJsonStore.load(os.path.join(DATA, name), default=default)
 
-def _load_json(name, default):
-    path = os.path.join(DATA, name)
-    try: st = os.stat(path); key = (st.st_mtime_ns, st.st_size, st.st_ino)
-    except OSError: return default
-    with _JSON_CACHE_LOCK:
-        hit = _JSON_CACHE.get(path)
-        if hit and hit[0] == key: return copy.deepcopy(hit[1])
-    try:
-        with open(path, encoding="utf-8") as f: obj = json.load(f)
-    except Exception: return default
-    with _JSON_CACHE_LOCK: _JSON_CACHE[path] = (key, obj)
-    return copy.deepcopy(obj)
+
+def _invalidate_raw_cache(path):
+    with _RAW_JSON_LOCK: _RAW_JSON_CACHE.pop(os.path.abspath(str(path)), None)
+
 
 def _save_json(path, data):
     AtomicJsonStore.dump(path, data, indent=2)
-    with _JSON_CACHE_LOCK: _JSON_CACHE.pop(str(path), None)
+    _invalidate_raw_cache(path)
+
+
+def _prune_jobs():
+    if len(JOBS) <= _MAX_JOBS: return
+    for jid in [k for k, v in list(JOBS.items()) if v.get("state") not in ("queued", "running")]:
+        JOBS.pop(jid, None)
+        if len(JOBS) <= _MAX_JOBS: break
+
 
 def get_sub_token():
     s = _load_json("settings.json", {})
     if isinstance(s, dict) and s.get("sub_token"): return str(s["sub_token"])
     try:
         st = os.stat(CADDY); key = (CADDY, st.st_mtime_ns, st.st_size, st.st_ino)
-        if _CADDY_TOKEN_CACHE["key"] == key: return _CADDY_TOKEN_CACHE["token"]
+        with _CADDY_TOKEN_LOCK:
+            if _CADDY_TOKEN_CACHE["key"] == key: return _CADDY_TOKEN_CACHE["token"]
         m = re.search(r"/s/([0-9a-fA-F]{8,64})", Path(CADDY).read_text(encoding="utf-8"))
         tok = m.group(1) if m else ""
-        _CADDY_TOKEN_CACHE.update(key=key, token=tok)
+        with _CADDY_TOKEN_LOCK: _CADDY_TOKEN_CACHE.update(key=key, token=tok)
         return tok
     except Exception: return ""
+
 
 def _gen_node():
     binp = "/opt/sing-box/sing-box"
@@ -104,8 +113,10 @@ def _gen_node():
             "hy2_cert_b64": base64.b64encode(cert.encode()).decode(), "hy2_key_b64": base64.b64encode(cert_key.encode()).decode(),
             "initial_password": secrets.token_urlsafe(16)}
 
+
 def _write_job(jid, data, secret):
     return {**data, ("private_key" if data.get("auth_type") == "key" else "password"): secret}
+
 
 def _consume_install_output(proc, j, spec):
     records, candidate = [], None
@@ -123,6 +134,7 @@ def _consume_install_output(proc, j, spec):
             if spec.get(k): line = line.replace(spec[k], "[redacted]")
         j["log"] = (j["log"] + [line])[-60:]
     return records, candidate
+
 
 def run_job(jid, spec):
     j, proc, checked = JOBS[jid], None, spec.pop("checked_target", None)
@@ -147,8 +159,7 @@ def run_job(jid, spec):
         if proc.wait() != 0: raise install_mod.InstallError("目标安装未完成，请检查服务器状态后重新检测")
         if spec.get("dry_run"): return j.update(state="done", warn="dry_run")
         main = next((n for n in records if n.get("type") != "hysteria2"), None)
-        if not records or main is None:
-            raise install_mod.InstallError("安装没有返回主节点，未交付资产" if records else "安装没有返回节点记录，未交付资产")
+        if not records or main is None: raise install_mod.InstallError("安装没有返回主节点，未交付资产" if records else "安装没有返回节点记录，未交付资产")
         for rec in records:
             rec.update(control_secret=spec["control_secret"], provenance_id=ident[0])
             ver = verify_mod.run(rec)
@@ -173,22 +184,28 @@ def run_job(jid, spec):
             except subprocess.TimeoutExpired: proc.kill()
         if checked: checked["login"].clear()
         spec.clear()
+        with _INSTALL_LOCK: _prune_jobs()
+
 
 _has_bad_chars = lambda s, extra="": any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 or ch in extra for ch in s)
+
 
 def _clean_sub_netloc(raw_host):
     if not isinstance(raw_host, str) or any(ch in raw_host for ch in _SUB_CTRL): return None
     s = raw_host.strip(); m = _SUB_HOST_RE.fullmatch(s) if (s and not _has_bad_chars(s)) else None
     return s if (m and (m.group(1) is None or 1 <= int(m.group(1)) <= 65535)) else None
 
+
 def _split_netloc_port(netloc):
     m = _SUB_HOST_RE.fullmatch(netloc or "")
     return (netloc[:-(len(m.group(1)) + 1)], int(m.group(1))) if (m and m.group(1) is not None) else (netloc, None)
+
 
 def _valid_non_default_port(raw_port):
     if raw_port is None or isinstance(raw_port, bool): return None
     try: p = int(raw_port); return p if (1 <= p <= 65535 and p not in (80, 443)) else None
     except (TypeError, ValueError): return None
+
 
 def _derive_subscription_urls(settings, host_header, forwarded_proto, path, qs):
     settings = settings if isinstance(settings, dict) else {}
@@ -212,37 +229,40 @@ def _derive_subscription_urls(settings, host_header, forwarded_proto, path, qs):
     if not isinstance(path, str) or any(ch in path for ch in _SUB_CTRL): return None, None
     cpath = path.strip()
     if not cpath or _has_bad_chars(cpath): return None, None
-    pairs = [] if (not isinstance(qs, str) or any(ch in qs for ch in _SUB_CTRL[:5])) else [
-        (k, v) for k, v in urllib.parse.parse_qsl(qs, keep_blank_values=False) if not _has_bad_chars(k + v, ",")
-    ]
+    pairs = [] if (not isinstance(qs, str) or any(ch in qs for ch in _SUB_CTRL[:5])) else [(k, v) for k, v in urllib.parse.parse_qsl(qs, keep_blank_values=False) if not _has_bad_chars(k + v, ",")]
     cqs, bpath = urllib.parse.urlencode(pairs), next((cpath[:-len(s)] for s in ("/shadowrocket", "/sr.conf", "/sr", "/clash") if cpath.endswith(s)), cpath)
     sqs = urllib.parse.urlencode([(k, v) for k, v in pairs if k.lower() != "target"])
     return f"{scheme}://{netloc}{cpath}" + (f"?{cqs}" if cqs else ""), f"{scheme}://{netloc}{bpath}" + (f"?{sqs}" if sqs else "")
+
 
 def _build_sub_url(settings, host_header):
     tok, dom, port = settings.get("sub_token") or get_sub_token(), settings.get("domain") or (host_header or "").split(":")[0] or "localhost", settings.get("sub_port")
     pp = ("" if int(port) in (80, 443) else f":{port}") if port else (":8443" if (":8443" in (host_header or "") or (dom and dom != "localhost" and not (host_header or "").endswith(":443"))) else "")
     return dom, tok, f"https://{dom}{pp}/s/{tok}"
 
+
 def _valid_host(h):
     if not h or len(h) > 253: return False
     try: _ip.ip_address(h); return True
     except Exception: return re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+", h) is not None
 
+
 def open_firewall(ip, port, proto="TCP"):
     import providers; return providers.open_port(ip, port, proto=proto)[:2]
+
 
 def port_reachable(host, port, timeout=6):
     try:
         with _socket.create_connection((host, int(port)), timeout=timeout): return True
     except Exception: return False
 
+
 def _write_status_file(status):
     sp = os.path.join(DATA, "status.json")
     status["_ts"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    with open(sp + ".tmp", "w", encoding="utf-8") as f: json.dump(status, f, ensure_ascii=False)
-    os.replace(sp + ".tmp", sp)
-    with _JSON_CACHE_LOCK: _JSON_CACHE.pop(sp, None)
+    AtomicJsonStore.dump(sp, status, indent=None)
+    _invalidate_raw_cache(sp)
+
 
 def _sync_status_entry(name, ok, reason=""):
     if not name or not os.path.isdir(DATA): return
@@ -252,6 +272,7 @@ def _sync_status_entry(name, ok, reason=""):
         e["ok"] = bool(ok)
         e.pop("reason", None) if ok else (e.__setitem__("reason", reason) if reason else None)
         st[name] = e; _write_status_file(st)
+
 
 def verify_node(node):
     r = verify_mod.run(node)
@@ -265,12 +286,13 @@ def verify_node(node):
     update_nodes(_apply); _sync_status_entry(node.get("name"), r.get("health") == "ok", reason=r.get("health") or ""); render()
     return r
 
+
 def verify_async(name):
     def _run():
         with suppress(Exception):
-            node = next((n for n in load_nodes() if n.get("name") == name), None)
-            if node: verify_node(node)
+            if node := next((n for n in load_nodes() if n.get("name") == name), None): verify_node(node)
     threading.Thread(target=_run, daemon=True).start()
+
 
 def nodes_with_advice():
     status, usage, iph = _load_json("status.json", {}), _load_json("usage.json", {}), _load_json("iphealth.json", {})
@@ -281,12 +303,12 @@ def nodes_with_advice():
         ip_info = iph.get(n.get("exit_ip") or host) or iph.get(host)
         ip_info = ip_info if isinstance(ip_info, dict) else None
         if ip_info is not None: n["iphealth"] = ip_info
-        rday = quota_mod.parse_reset_day(n.get("reset_day") or u_data.get("reset_day") or u_data.get("end"))
-        if rday is not None: n["reset_day"] = rday
+        if (rday := quota_mod.parse_reset_day(n.get("reset_day") or u_data.get("reset_day") or u_data.get("end"))) is not None: n["reset_day"] = rday
         n.update(advice=advise_mod.advise(n, status.get(n.get("name")), u_data, iphealth=ip_info, nodes=all_nodes),
                  lifecycle=lifecycle_mod.get_lifecycle_state(n), capability=reconcile_mod.node_capability(n))
         out.append(n)
     return out
+
 
 def _send_bytes(h, code, data, ctype=None, headers=()):
     h.send_response(code)
@@ -295,13 +317,41 @@ def _send_bytes(h, code, data, ctype=None, headers=()):
     h.send_header("Content-Length", str(len(data))); h.end_headers()
     if data: h.wfile.write(data)
 
+
+def _serve_snapshot_json(h, filename):
+    path = os.path.abspath(os.path.join(DATA, filename))
+    try:
+        st = os.stat(path); sig = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    except FileNotFoundError:
+        _invalidate_raw_cache(path); return _err(h, 404, "状态快照尚未生成")
+    except OSError:
+        _invalidate_raw_cache(path); return _err(h, 503, "状态快照暂不可用")
+    with _RAW_JSON_LOCK:
+        hit = _RAW_JSON_CACHE.get(path)
+        raw = hit[1] if (hit is not None and hit[0] == sig) else None
+    if raw is None:
+        try:
+            raw = Path(path).read_bytes()
+            json.loads(raw.decode("utf-8"))
+        except FileNotFoundError:
+            _invalidate_raw_cache(path); return _err(h, 404, "状态快照尚未生成")
+        except (OSError, ValueError):
+            _invalidate_raw_cache(path); return _err(h, 503, "状态快照暂不可用")
+        with _RAW_JSON_LOCK:
+            if len(_RAW_JSON_CACHE) >= 32 and path not in _RAW_JSON_CACHE: _RAW_JSON_CACHE.pop(next(iter(_RAW_JSON_CACHE)), None)
+            _RAW_JSON_CACHE[path] = (sig, raw)
+    http_utils.send_raw_json(h, 200, raw)
+
+
 def _nm_call(h, fn, ok_fn=None):
     try: resp = fn(); return h._json(200, ok_fn(resp) if ok_fn else resp)
     except NodeManagerError as e: return _err(h, e.status_code, e.message, **(e.data or {}))
 
+
 def _qint(q, key, default):
     try: return int((q.get(key) or [str(default)])[0])
     except Exception: return default
+
 
 def _get_join_script(h, path):
     if not _PUBLIC_RATE_LIMITER.allow(http_utils.extract_client_ip(h) or "local"): return _err(h, 429, "请求过于频繁，请稍后再试")
@@ -312,7 +362,8 @@ def _get_join_script(h, path):
     script = join_token_mod.generate_install_script(token=tok, server_url=base, role=info.get("role", "exit"), landing=info.get("landing"), port=info.get("port"))
     _send_bytes(h, 200, script.encode("utf-8"), "text/plain; charset=utf-8", (("Cache-Control", "no-store"),))
 
-def _get_user(h):
+
+def _get_user(h, _qs=""):
     user, auth = "", h.headers.get("Authorization", "")
     if auth.startswith("Basic "):
         with suppress(Exception):
@@ -326,6 +377,7 @@ def _get_user(h):
                 m = re.search(r"basic_auth\s*\{[^}]*?([A-Za-z0-9_.-]{1,64})\s+\$2[aby]?\$", raw, re.DOTALL)
                 user = m.group(1) if m else ""
     return _ok(h, username=user or "admin")
+
 
 def _get_subscription(h, path, qs):
     cip = http_utils.extract_client_ip(h)
@@ -346,12 +398,14 @@ def _get_subscription(h, path, qs):
     for hk, hv in resp["headers"]: h.send_header(hk, hv)
     h.end_headers(); h.wfile.write(resp["body"])
 
-def _get_backup(h):
+
+def _get_backup(h, _qs=""):
     nodes = load_nodes()
     data = {"ok": True, "exported_at": datetime.datetime.now(datetime.timezone.utc).isoformat(), "node_count": len(nodes),
             "nodes": nodes, "sub_token": get_sub_token(), "links": [subs_mod.node_uri(n) for n in nodes if subs_mod.in_subscription(n)]}
     _send_bytes(h, 200, json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"), "application/json; charset=utf-8",
                 (("Content-Disposition", 'attachment; filename="ladder-nodes-backup.json"'), ("Cache-Control", "no-store")))
+
 
 def _get_qr(h, qs):
     raw_url = _q(qs, "url") or _build_sub_url(_load_json("settings.json", {}), h.headers.get("Host"))[2]
@@ -363,6 +417,7 @@ def _get_qr(h, qs):
         with suppress(Exception): return _send_bytes(h, 200, Path(static_qr).read_bytes(), "image/png", (("Cache-Control", "private, no-cache"),))
     return _err(h, 404, "QR code unavailable")
 
+
 def _get_ux_summary(h, qs):
     report = ai_feedback_mod.analyze_ux_episodes(local_diag_mod.read_bounded_jsonl(os.path.join(DATA, "ux_episodes.jsonl"), limit=200))
     fmt, acc = _q(qs, "format").strip().lower(), str(h.headers.get("Accept") or "").lower()
@@ -371,7 +426,8 @@ def _get_ux_summary(h, qs):
                            "text/html; charset=utf-8", (("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff")))
     return h._json(200, report)
 
-def _get_relay_status(h):
+
+def _get_relay_status(h, _qs=""):
     nodes, status = load_nodes(), _load_json("status.json", {})
     relay = next((n for n in nodes if n.get("role") == "relay"), None)
     exits = [n for n in nodes if n.get("type") != "hysteria2" and n.get("role") not in ("relay", "standalone") and (n.get("exit_country") or "").upper() != "CN"]
@@ -383,7 +439,8 @@ def _get_relay_status(h):
     return _ok(h, configured=relay is not None, node=(relay or {}).get("name"), landing_policy=lp, primary=view(pri),
                fallback=view(fb), active_target=lp.get("active_target") or landing.get("host") or (pri or {}).get("host"), auto_failover=bool(pri and fb))
 
-def _get_quota_guard(h):
+
+def _get_quota_guard(h, _qs=""):
     usage = _load_json("usage.json", {})
     fresh, ev, stopped, by_host = quota_mod.usage_is_fresh(usage), quota_mod.evaluate_all(usage), quota_mod.stopped_hosts(), {}
     for node in load_nodes():
@@ -394,17 +451,16 @@ def _get_quota_guard(h):
         used, total, pct = (u.get("used_gb") if u.get("used_gb") is not None else raw_u.get("used")), u.get("total_gb"), u.get("percent")
         if total is None and not isinstance(raw_u.get("total"), bool) and raw_u.get("total") is not None:
             with suppress(TypeError, ValueError):
-                pt = float(raw_u["total"])
-                if math.isfinite(pt) and pt > 0: total = pt
+                if math.isfinite(pt := float(raw_u["total"])) and pt > 0: total = pt
         if pct is None and used is not None and total:
             with suppress(TypeError, ValueError):
-                pu = float(used)
-                if math.isfinite(pu) and pu >= 0: pct = round((pu / float(total)) * 100.0, 1)
+                if math.isfinite(pu := float(used)) and pu >= 0: pct = round((pu / float(total)) * 100.0, 1)
         guards.append({"ip": ip, "name": node.get("name", ip), "used_gb": used, "total_gb": total, "percent": pct,
                        "status": u.get("status", "unknown"), "stale": not fresh, "source": raw_u.get("source", "cloud_api"),
                        "control_supported": all(quota_mod.supports_quota_control(n) for n in hnodes), "paused": ip in stopped,
                        "reset_day": u.get("reset_day") or quota_mod.parse_reset_day(node.get("reset_day") or raw_u.get("reset_day") or raw_u.get("end"))})
     return _ok(h, watermarks=ev.get("_summary", {}).get("watermarks", {"warning": 75, "tripped": 85}), usage_fresh=fresh, guards=guards)
+
 
 def _get_job(h, qs, sanitized=False):
     jid = _q(qs, "id")
@@ -418,6 +474,19 @@ def _get_job(h, qs, sanitized=False):
         return _ok(h, **res)
     return _ok(h, state=j["state"], step=j.get("step", 0), stepname=j.get("stepname", ""), log=j["log"][-14:],
                **{k: j[k] for k in ("node", "warn", "error", "hint", "verify", "delivery") if j.get(k)})
+
+
+def _get_settings(h, _qs=""):
+    s = _load_json("settings.json", {}); dom, tok, sub_url = _build_sub_url(s, h.headers.get("Host"))
+    return _ok(h, version=updater_mod.CURRENT_VERSION, domain=dom, sub_token=tok, sub_url=sub_url, probe_vantage=s.get("probe_vantage"),
+               quota_threshold=quota_mod.quota_threshold(), tencent_discovery=True, tencent_configured=os.path.exists(os.path.join(DATA, "tc.json")),
+               backup_restore_supported=True, node_check_supported=node_check_bridge.available())
+
+
+def _get_traffic_stats(h, _qs=""):
+    from nodekit import traffic_stats as ts_mod
+    return h._json(200, ts_mod.aggregate_all_traffic_stats(_load_json("usage.json", {}), _load_json("traffic_history.json", {}), active_nodes=load_nodes(), breaker_threshold_pct=quota_mod.quota_threshold()))
+
 
 def _post_password_change(h, body):
     old, new, confirm, req_user = body.get("current"), body.get("new"), body.get("confirm"), body.get("username")
@@ -449,6 +518,7 @@ def _post_password_change(h, body):
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError): return _err(h, 500, "暂时无法确认结果，请先尝试新密码；仍无法登录时在服务器终端检查")
     finally: _PASSWORD_LOCK.release()
 
+
 def _post_feedback(h, body):
     fb_type = local_diag_mod.redact_text((body.get("type") or "general").strip()[:32])
     msg, raw_diag = (body.get("message") or "").strip(), body.get("diagnostics")
@@ -463,6 +533,7 @@ def _post_feedback(h, body):
     except Exception as e: logger.log("ERROR", "FEEDBACK", f"保存反馈失败: {e}"); return _err(h, 500, "反馈写入失败，请稍后重试")
     logger.log("INFO", "FEEDBACK", f"收到新反馈 [{fb_type}]")
     return _ok(h, message="反馈已收到，感谢您的建议与支持！", id=entry["id"])
+
 
 def _post_quota_reconcile(h, body):
     from nodekit import traffic_stats as ts_mod
@@ -486,6 +557,7 @@ def _post_quota_reconcile(h, body):
     try: return _ok(h, **quota_mod.reconcile_billing(panel_gb, official_gb, panel_reset_day=panel_rday, official_reset_day=official_rday))
     except ValueError as e: return _err(h, 400, str(e))
 
+
 def _post_domain_change(h, body):
     dom = re.sub(r"^[a-z0-9+.-]+://", "", (body.get("domain") or "").strip().lower()).split("/", 1)[0].split("?", 1)[0].split("#", 1)[0].strip()
     dom = (dom.split(":", 1)[0].strip() if (":" in dom and not dom.startswith("[")) else dom).rstrip(".")
@@ -498,6 +570,7 @@ def _post_domain_change(h, body):
     except RuntimeError as e: return _err(h, 409, str(e))
     except OSError: return _err(h, 500, "域名切换未能完成，原配置保持不变")
 
+
 def _post_rotate(h, body):
     msg = "旧订阅地址已失效；已连接的设备不受影响（要踢人请用「更换密钥」）"
     if body.get("dry_run"): return _ok(h, dry_run=True, message=msg, would="作废旧订阅地址并生成新地址")
@@ -508,6 +581,7 @@ def _post_rotate(h, body):
         with suppress(Exception): subprocess.run(["qrencode", "-o", os.path.join(WEB, "qr-sub.png"), "-s", "12", "-m", "2", new_url], check=False, timeout=10)
         render(); logger.log("WARN", "ADMIN", "已轮换订阅凭据"); return _ok(h, url=new_url, message=msg)
     except Exception as e: return _err(h, 500, str(e))
+
 
 def _post_restore(h, body):
     inc = body.get("nodes")
@@ -526,6 +600,7 @@ def _post_restore(h, body):
     render(); logger.log("WARN", "ADMIN", f"恢复备份成功：还原了 {len(valid)} 个节点")
     return _ok(h, restored_count=len(valid), message=f"已恢复 {len(valid)} 个节点配置，请检查服务器实际状态")
 
+
 def _post_join_token(h, body):
     raw_role = (body.get("role") or "exit").strip().lower()
     role = raw_role if raw_role in ("exit", "relay", "auto") else "exit"
@@ -543,6 +618,7 @@ def _post_join_token(h, body):
     return _ok(h, token=rec["token"], role=rec["role"], name=rec["name"], port=rec.get("port"), landing=rec.get("landing"),
                expires_at=rec["expires_at"], expires_in=int(rec["expires_at"] - rec["created_at"]),
                command=f"curl -fsSL --proto '=https' --proto-redir '=https' {base}/join/{rec['token']} | bash")
+
 
 def _post_node_join(h, body):
     if not _PUBLIC_RATE_LIMITER.allow(http_utils.extract_client_ip(h) or "local"): return _err(h, 429, "请求过于频繁，请稍后再试")
@@ -566,6 +642,7 @@ def _post_node_join(h, body):
         except Exception as e: logger.log("WARN", "JOIN", f"伴生 HY2 节点纳管跳过: {e}")
     return _ok(h, message=f"节点 {name} 反向自举纳管成功", node=entry)
 
+
 def _post_probe_vantage(h, body):
     name, nodes = (body.get("name") or body.get("vantage") or "").strip(), load_nodes()
     tgt = next((n for n in nodes if (n.get("name") == name or n.get("host") == name) and (n.get("role") in ("relay", "standalone") or n.get("region_type") == "cn" or (n.get("country") or "").upper() == "CN")), None)
@@ -574,13 +651,13 @@ def _post_probe_vantage(h, body):
     _save_json(os.path.join(DATA, "settings.json"), settings); logger.log("INFO", "PROBE", "管理员切换国内探测基准锚点为 [%s]" % tgt["name"])
     with suppress(Exception):
         import probe as probe_mod
-        cn = probe_mod.cn_probe(nodes, preferred_vantage=tgt["name"])
-        if cn:
+        if cn := probe_mod.cn_probe(nodes, preferred_vantage=tgt["name"]):
             status = _load_json("status.json", {})
             for k, v in cn.items():
                 if k in status and isinstance(v, dict): status[k].update(v)
             _write_status_file(status)
     return _ok(h, vantage=tgt["name"])
+
 
 def _post_repair(h, body):
     name, all_bad, nodes = (body.get("name") or "").strip(), bool(body.get("all_bad")), load_nodes()
@@ -608,6 +685,7 @@ def _post_repair(h, body):
         logger.log("INFO" if r.get("ok") else "WARN", "REPAIR", "自愈节点 [%s]: %s -> %s (%s)" % (t.get("name"), r.get("before"), r.get("after"), r.get("detail")))
     if any(not x.get("requires_manual") for x in results): render()
     return _ok(h, all_ok=all(x.get("ok") for x in results), results=results)
+
 
 def _post_addnode(h, body):
     checked = None
@@ -638,6 +716,7 @@ def _post_addnode(h, body):
         with _INSTALL_LOCK:
             if any(a.get("state") in ("queued", "running") and a.get("_reservation") and (a["_reservation"][0] == name or a["_reservation"][1] == ip) for a in JOBS.values()): raise install_mod.InstallError("同名节点或目标服务器已有安装任务")
             if any(n.get("name") in (name, name + "-HY2") or n.get("host") == ip for n in load_nodes()): raise install_mod.InstallError("该节点名称或服务器已在管理列表中")
+            _prune_jobs()
             JOBS[jid] = {"state": "queued", "step": 0, "stepname": "", "log": [], "_reservation": (name, ip)}
             try: threading.Thread(target=run_job, args=(jid, spec), daemon=True).start()
             except Exception: JOBS.pop(jid, None); raise
@@ -649,6 +728,7 @@ def _post_addnode(h, body):
         if checked: checked["login"].clear()
         return _err(h, 500, "安装初始化失败，未执行远程安装")
 
+
 def _post_node_check(h, body):
     if h.headers.get_content_type() != "application/json": return h._json(415, {"ok": False, "code": "INVALID_TYPE", "message": "请使用安全的管理页面。"})
     r = node_check_bridge.check(body)
@@ -659,12 +739,14 @@ def _post_node_check(h, body):
         return h._json(200, r)
     return h._json(409 if r.get("code") == "HOST_KEY_CONFIRMATION" else 503 if r.get("code") == "UNAVAILABLE" else 400, r)
 
+
 def _post_verify(h, body):
     name = (body.get("name") or "").strip(); node = next((n for n in load_nodes() if n.get("name") == name), None)
     if not node: return _err(h, 404, "没找到这个节点")
     if node.get("source") == "external": return _err(h, 400, "外部节点无法验证（没有控制权）")
     r = verify_node(node); logger.log("INFO" if r.get("health") == "ok" else "WARN", "VERIFY", "节点 [%s] 手动验真: health=%s, 出口IP=%s" % (name, r.get("health"), r.get("exit_ip") or "-"))
     return _ok(h, result=r)
+
 
 def _post_tencent_instances(h, body):
     sid, skey = (body.get("secret_id") or "").strip(), (body.get("secret_key") or "").strip()
@@ -673,6 +755,110 @@ def _post_tencent_instances(h, body):
         if isinstance(c, dict): sid, skey = sid or (c.get("secret_id") or "").strip(), skey or (c.get("secret_key") or "").strip()
     try: return h._json(200, tencent_discovery_mod.discover(sid, skey))
     except tencent_discovery_mod.Problem as e: return _err(h, e.status, e.message)
+
+
+def _post_ux_episode(h, body):
+    try: ep = local_diag_mod.validate_ux_episode(body)
+    except ValueError: return _err(h, 400, "invalid ux episode schema")
+    try: local_diag_mod.append_bounded_jsonl(os.path.join(DATA, "ux_episodes.jsonl"), dict(ep, ts=datetime.datetime.now(datetime.timezone.utc).isoformat()), max_lines=500, max_bytes=512 * 1024)
+    except Exception: return _err(h, 500, "failed to persist ux episode")
+    return _ok(h)
+
+
+def _post_reconcile_apply(h, body):
+    try: r = node_manager.reconcile_node((body.get("name") or "").strip(), apply=body.get("dry_run") is False); return h._json(409 if r.get("status") == "unmanaged" else (200 if r.get("ok") else 502), r)
+    except NodeManagerError as e: return _err(h, e.status_code, e.message, **(e.data or {}))
+
+
+def _post_quota_settings(h, body):
+    try: quota_mod.save_quota_threshold(body.get("threshold")); return _ok(h, threshold=quota_mod.quota_threshold())
+    except ValueError as e: return _err(h, 400, str(e))
+    except OSError: return _err(h, 500, "保护阈值保存失败")
+
+
+def _post_ping(h, _body):
+    try: import probe as probe_mod; return _ok(h, status=probe_mod.run_probe_cycle(nodes_path=NODES, out_path=os.path.join(DATA, "status.json"), preferred_vantage=_load_json("settings.json", {}).get("probe_vantage")))
+    except Exception as e: return _err(h, 500, str(e))
+
+
+def _post_resetpw(h, body):
+    if not bool(body.get("dry_run")) and body.get("confirm") is not True:
+        return _err(h, 409, "重置服务器密码并重启属于高危不可逆操作，必须经用户显式确认 (confirm=true)", code="CONFIRMATION_REQUIRED")
+    import providers
+    st, msg, extra, who = providers.reset_password((body.get("ip") or "").strip(), dry_run=bool(body.get("dry_run")))
+    if st == "dry": return _ok(h, dry_run=True, would=msg, provider=who)
+    if st in ("skip", "fail"): return _err(h, 404 if st == "skip" else (403 if "权限" in msg else 500), msg)
+    return _ok(h, password=extra.get("password", ""), reboot=extra.get("reboot", False), provider=who)
+
+
+_GET_PUBLIC = {
+    "/ping": lambda h, _qs: _send_bytes(h, 204, b"", headers=(("Cache-Control", "no-store, no-cache, must-revalidate"), ("Access-Control-Allow-Origin", "*"))),
+    "/password-gate": lambda h, _qs: _send_bytes(h, 303, b"", headers=(("Location", "/change-password"), ("Cache-Control", "no-store"))) if INITIAL_PASSWORD_MARKER.exists() else _send_bytes(h, 204, b"", headers=(("Cache-Control", "no-store"),)),
+    "/password/state": lambda h, _qs: _ok(h, required=INITIAL_PASSWORD_MARKER.exists()),
+    "/user": _get_user,
+}
+
+_GET_ROUTES = {
+    "/backup": _get_backup,
+    "/qr": _get_qr,
+    "/nodes": lambda h, _qs: h._json(200, nodes_with_advice()),
+    "": lambda h, _qs: h._json(200, nodes_with_advice()),
+    "/logs": lambda h, qs: (lambda q: _ok(h, logs=logger.read_logs(limit=_qint(q, "limit", 100), level_filter=(q.get("level") or ["ALL"])[0], src_filter=(q.get("src") or ["ALL"])[0])))(urllib.parse.parse_qs(qs)),
+    "/syslogs": lambda h, qs: (lambda res: h._json(200 if res.get("ok") else 400, res))(logger.get_syslog((urllib.parse.parse_qs(qs).get("service") or ["sing-box"])[0], lines=_qint(urllib.parse.parse_qs(qs), "lines", 50))),
+    "/system/version": lambda h, _qs: h._json(200, updater_mod.get_version_info()),
+    "/system/upgrade-status": lambda h, qs: (lambda res: h._json(200 if res.get("ok") else 404, res))(updater_mod.upgrade_status(_q(qs, "id"))),
+    "/system/check_update": lambda h, qs: h._json(200, updater_mod.check_update(force=_q(qs, "force", "0").lower() in ("1", "true", "yes"))),
+    "/ux/summary": _get_ux_summary,
+    "/feedback/analysis": lambda h, _qs: h._json(200, ai_feedback_mod.analyze_feedback_entries(local_diag_mod.read_bounded_jsonl(os.path.join(DATA, "feedback.jsonl"), limit=200), active_nodes=_load_json("nodes.json", []), ux_episodes=local_diag_mod.read_bounded_jsonl(os.path.join(DATA, "ux_episodes.jsonl"), limit=200))),
+    "/feedback/summary": lambda h, _qs: h._json(200, ai_feedback_mod.analyze_feedback_entries(local_diag_mod.read_bounded_jsonl(os.path.join(DATA, "feedback.jsonl"), limit=200), active_nodes=_load_json("nodes.json", []), ux_episodes=local_diag_mod.read_bounded_jsonl(os.path.join(DATA, "ux_episodes.jsonl"), limit=200))),
+    "/feedback": lambda h, _qs: _ok(h, feedback=local_diag_mod.read_bounded_jsonl(os.path.join(DATA, "feedback.jsonl"), limit=50)[-50:][::-1]),
+    "/probe/vantage": lambda h, _qs: _ok(h, vantage=_load_json("settings.json", {}).get("probe_vantage")),
+    "/settings": _get_settings,
+    "/relay/status": _get_relay_status,
+    "/traffic/stats": _get_traffic_stats,
+    "/reconcile/status": lambda h, qs: h._json(200, reconcile_mod.inspect_cluster_drift(load_nodes(), target_name=_q(qs, "name").strip() or None)),
+    "/quota/guard": _get_quota_guard,
+    "/node/job": lambda h, qs: _get_job(h, qs, sanitized=True),
+    "/job": lambda h, qs: _get_job(h, qs, sanitized=False),
+}
+
+_POST_ROUTES = {
+    "/password/change": _post_password_change,
+    "/credentials/change": _post_password_change,
+    "/system/upgrade": lambda h, b: (lambda r: h._json(200 if r.get("ok") else (409 if "进行中" in r.get("error", "") else 500), r))(updater_mod.trigger_upgrade(target_version=(b.get("target_version") or "").strip() or None)),
+    "/ux/episode": _post_ux_episode,
+    "/feedback": _post_feedback,
+    "/node/check": _post_node_check,
+    "/tencent/instances": _post_tencent_instances,
+    "/reconcile/apply": _post_reconcile_apply,
+    "/quota/settings": _post_quota_settings,
+    "/quota/reconcile": _post_quota_reconcile,
+    "/domain/change": _post_domain_change,
+    "/rotate": _post_rotate,
+    "/restore": _post_restore,
+    "/node/join-token": _post_join_token,
+    "/node/join": _post_node_join,
+    "/join/register": _post_node_join,
+    "/removenode": lambda h, b: _nm_call(h, lambda: node_manager.remove_node((b.get("name") or "").strip(), cleanup_confirmed=b.get("cleanup_confirmed") is True)),
+    "/delnode": lambda h, b: _nm_call(h, lambda: node_manager.remove_node((b.get("name") or "").strip(), cleanup_confirmed=b.get("cleanup_confirmed") is True)),
+    "/editnode": lambda h, b: _nm_call(h, lambda: node_manager.edit_node((b.get("name") or "").strip(), b), lambda r: {"ok": True, "node": node_manager.get_node(r.get("target_name", (b.get("name") or "").strip()))}),
+    "/relay/switch": lambda h, b: _nm_call(h, lambda: node_manager.switch_relay((b.get("name") or "").strip(), (b.get("target") or "").strip())),
+    "/relay/bind": lambda h, b: _nm_call(h, lambda: node_manager.bind_relay((b.get("name") or "").strip(), (b.get("target") or "").strip(), (b.get("fallback") or "").strip() or None)),
+    "/relay/unbind": lambda h, b: _nm_call(h, lambda: node_manager.unbind_relay((b.get("name") or "").strip())),
+    "/relay/auto-pair": lambda h, _b: _nm_call(h, node_manager.auto_pair_relay),
+    "/api/relay/auto-pair": lambda h, _b: _nm_call(h, node_manager.auto_pair_relay),
+    "/hy2/toggle": lambda h, b: _nm_call(h, lambda: node_manager.toggle_hy2(name=(b.get("name") or "").strip(), host=(b.get("host") or "").strip(), enabled=bool(b.get("enabled")))),
+    "/warp/toggle": lambda h, b: _nm_call(h, lambda: node_manager.toggle_warp(name=(b.get("name") or "").strip(), enabled=bool(b.get("enabled")))),
+    "/node/warp/toggle": lambda h, b: _nm_call(h, lambda: node_manager.toggle_warp(name=(b.get("name") or "").strip(), enabled=bool(b.get("enabled")))),
+    "/ping": _post_ping,
+    "/probe/vantage": _post_probe_vantage,
+    "/resetpw": _post_resetpw,
+    "/render": lambda h, _b: (render(), _ok(h))[1],
+    "/verify": _post_verify,
+    "/repair": _post_repair,
+    "/addnode": _post_addnode,
+}
+
 
 class H(BaseHTTPRequestHandler):
     timeout = 30
@@ -683,48 +869,14 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         path, _, qs = self.path.partition("?")
         path, norm_path = path.rstrip("/"), http_utils.normalize_api_path(path.rstrip("/"))
-        if norm_path == "/ping": return _send_bytes(self, 204, b"", headers=(("Cache-Control", "no-store, no-cache, must-revalidate"), ("Access-Control-Allow-Origin", "*")))
+        if norm_path == "/ping": return _GET_PUBLIC["/ping"](self, qs)
+        if norm_path in ("/password-gate", "/password/state", "/user"): return _GET_PUBLIC[norm_path](self, qs)
         if path.startswith("/join/"): return _get_join_script(self, path)
-        if norm_path == "/password-gate":
-            return _send_bytes(self, 303, b"", headers=(("Location", "/change-password"), ("Cache-Control", "no-store"))) if INITIAL_PASSWORD_MARKER.exists() else _send_bytes(self, 204, b"", headers=(("Cache-Control", "no-store"),))
-        if norm_path == "/password/state": return _ok(self, required=INITIAL_PASSWORD_MARKER.exists())
-        if norm_path == "/user": return _get_user(self)
         if INITIAL_PASSWORD_MARKER.exists() and not path.startswith("/s/"): return _err(self, 403, "请先修改初始管理密码")
-        if norm_path in ("/status.json", "/servers.json", "/usage.json", "/quota.json", "/traffic_stats.json"):
-            try:
-                with open(os.path.join(DATA, norm_path[1:]), encoding="utf-8") as src: return self._json(200, json.load(src))
-            except FileNotFoundError: return _err(self, 404, "状态快照尚未生成")
-            except (OSError, ValueError): return _err(self, 503, "状态快照暂不可用")
+        if norm_path in ("/status.json", "/servers.json", "/usage.json", "/quota.json", "/traffic_stats.json"): return _serve_snapshot_json(self, norm_path[1:])
         if path.startswith("/s/") or path == "/sub": return _get_subscription(self, path, qs)
-        if norm_path == "/backup": return _get_backup(self)
-        if norm_path == "/qr": return _get_qr(self, qs)
-        if norm_path in ("/nodes", ""): return self._json(200, nodes_with_advice())
-        if norm_path == "/logs":
-            q = urllib.parse.parse_qs(qs)
-            return _ok(self, logs=logger.read_logs(limit=_qint(q, "limit", 100), level_filter=(q.get("level") or ["ALL"])[0], src_filter=(q.get("src") or ["ALL"])[0]))
-        if norm_path == "/syslogs":
-            q = urllib.parse.parse_qs(qs); res = logger.get_syslog((q.get("service") or ["sing-box"])[0], lines=_qint(q, "lines", 50))
-            return self._json(200 if res.get("ok") else 400, res)
-        if norm_path == "/system/version": return self._json(200, updater_mod.get_version_info())
-        if norm_path == "/system/upgrade-status":
-            res = updater_mod.upgrade_status(_q(qs, "id")); return self._json(200 if res.get("ok") else 404, res)
-        if norm_path == "/system/check_update": return self._json(200, updater_mod.check_update(force=_q(qs, "force", "0").lower() in ("1", "true", "yes")))
-        if norm_path == "/ux/summary": return _get_ux_summary(self, qs)
-        if norm_path in ("/feedback/analysis", "/feedback/summary"):
-            return self._json(200, ai_feedback_mod.analyze_feedback_entries(local_diag_mod.read_bounded_jsonl(os.path.join(DATA, "feedback.jsonl"), limit=200), active_nodes=_load_json("nodes.json", []), ux_episodes=local_diag_mod.read_bounded_jsonl(os.path.join(DATA, "ux_episodes.jsonl"), limit=200)))
-        if norm_path == "/feedback": return _ok(self, feedback=local_diag_mod.read_bounded_jsonl(os.path.join(DATA, "feedback.jsonl"), limit=50)[-50:][::-1])
-        if norm_path == "/probe/vantage": return _ok(self, vantage=_load_json("settings.json", {}).get("probe_vantage"))
-        if norm_path == "/settings":
-            s = _load_json("settings.json", {}); dom, tok, sub_url = _build_sub_url(s, self.headers.get("Host"))
-            return _ok(self, version=updater_mod.CURRENT_VERSION, domain=dom, sub_token=tok, sub_url=sub_url, probe_vantage=s.get("probe_vantage"), quota_threshold=quota_mod.quota_threshold(), tencent_discovery=True, tencent_configured=os.path.exists(os.path.join(DATA, "tc.json")), backup_restore_supported=True, node_check_supported=node_check_bridge.available())
-        if norm_path == "/relay/status": return _get_relay_status(self)
-        if norm_path == "/traffic/stats":
-            from nodekit import traffic_stats as ts_mod
-            return self._json(200, ts_mod.aggregate_all_traffic_stats(_load_json("usage.json", {}), _load_json("traffic_history.json", {}), active_nodes=load_nodes(), breaker_threshold_pct=quota_mod.quota_threshold()))
-        if norm_path == "/reconcile/status": return self._json(200, reconcile_mod.inspect_cluster_drift(load_nodes(), target_name=_q(qs, "name").strip() or None))
-        if norm_path == "/quota/guard": return _get_quota_guard(self)
-        if norm_path == "/node/job": return _get_job(self, qs, sanitized=True)
-        if norm_path == "/job": return _get_job(self, qs, sanitized=False)
+        if norm_path in ("/backup", "/qr", "/nodes", "/logs", "/syslogs", "/system/version", "/system/upgrade-status", "/system/check_update", "/ux/summary", "/feedback/analysis", "/feedback/summary", "/feedback", "/probe/vantage", "/settings", "/relay/status", "/traffic/stats", "/reconcile/status", "/quota/guard", "/node/job", "/job") or norm_path == "":
+            return _GET_ROUTES[norm_path](self, qs)
         _err(self, 404, "not found")
 
     def do_POST(self):
@@ -733,63 +885,17 @@ class H(BaseHTTPRequestHandler):
         if INITIAL_PASSWORD_MARKER.exists() and norm_path not in ("/password/change", "/credentials/change", "/node/join", "/join/register"):
             return _err(self, 403, "请先修改初始管理密码")
         res = http_utils.parse_json_body(self, MAX_BODY)
-        body = (res[1] if isinstance(res[0], int) else res[0]) if (isinstance(res, tuple) and len(res) == 2) else (res if isinstance(res, dict) else {})
+        body = (res[1] if isinstance(res[0], int) else res[0]) if (isinstance(res, tuple) and len(res) == 2) else res
         if body is None: return
-        if norm_path in ("/password/change", "/credentials/change"): return _post_password_change(self, body)
-        if norm_path == "/system/upgrade":
-            r = updater_mod.trigger_upgrade(target_version=(body.get("target_version") or "").strip() or None)
-            return self._json(200 if r.get("ok") else (409 if "进行中" in r.get("error", "") else 500), r)
-        if norm_path == "/ux/episode":
-            try: ep = local_diag_mod.validate_ux_episode(body)
-            except ValueError: return _err(self, 400, "invalid ux episode schema")
-            try: local_diag_mod.append_bounded_jsonl(os.path.join(DATA, "ux_episodes.jsonl"), dict(ep, ts=datetime.datetime.now(datetime.timezone.utc).isoformat()), max_lines=500, max_bytes=512 * 1024)
-            except Exception: return _err(self, 500, "failed to persist ux episode")
-            return _ok(self)
-        if norm_path == "/feedback": return _post_feedback(self, body)
-        if norm_path == "/node/check": return _post_node_check(self, body)
-        if norm_path == "/tencent/instances": return _post_tencent_instances(self, body)
-        if norm_path == "/reconcile/apply":
-            try: r = node_manager.reconcile_node((body.get("name") or "").strip(), apply=body.get("dry_run") is False); return self._json(409 if r.get("status") == "unmanaged" else (200 if r.get("ok") else 502), r)
-            except NodeManagerError as e: return _err(self, e.status_code, e.message, **(e.data or {}))
-        if norm_path == "/quota/settings":
-            try: quota_mod.save_quota_threshold(body.get("threshold")); return _ok(self, threshold=quota_mod.quota_threshold())
-            except ValueError as e: return _err(self, 400, str(e))
-            except OSError: return _err(self, 500, "保护阈值保存失败")
-        if norm_path == "/quota/reconcile": return _post_quota_reconcile(self, body)
-        if norm_path == "/domain/change": return _post_domain_change(self, body)
-        if norm_path == "/rotate": return _post_rotate(self, body)
-        if norm_path == "/restore": return _post_restore(self, body)
-        if norm_path == "/node/join-token": return _post_join_token(self, body)
-        if norm_path in ("/node/join", "/join/register"): return _post_node_join(self, body)
+        if not isinstance(body, dict): return _err(self, 400, "请求体必须是对象")
         if norm_path in ("/removenode", "/delnode"):
             cleanup_confirmed = body.get("cleanup_confirmed") is True
             return _nm_call(self, lambda: node_manager.remove_node((body.get("name") or "").strip(), cleanup_confirmed=cleanup_confirmed))
-        if norm_path == "/editnode":
-            name = (body.get("name") or "").strip()
-            return _nm_call(self, lambda: node_manager.edit_node(name, body), lambda r: {"ok": True, "node": node_manager.get_node(r.get("target_name", name))})
-        if norm_path == "/relay/switch": return _nm_call(self, lambda: node_manager.switch_relay((body.get("name") or "").strip(), (body.get("target") or "").strip()))
-        if norm_path == "/relay/bind": return _nm_call(self, lambda: node_manager.bind_relay((body.get("name") or "").strip(), (body.get("target") or "").strip(), (body.get("fallback") or "").strip() or None))
-        if norm_path == "/relay/unbind": return _nm_call(self, lambda: node_manager.unbind_relay((body.get("name") or "").strip()))
-        if norm_path in ("/relay/auto-pair", "/api/relay/auto-pair"): return _nm_call(self, node_manager.auto_pair_relay)
-        if norm_path == "/hy2/toggle": return _nm_call(self, lambda: node_manager.toggle_hy2(name=(body.get("name") or "").strip(), host=(body.get("host") or "").strip(), enabled=bool(body.get("enabled"))))
-        if norm_path in ("/warp/toggle", "/node/warp/toggle"): return _nm_call(self, lambda: node_manager.toggle_warp(name=(body.get("name") or "").strip(), enabled=bool(body.get("enabled"))))
-        if norm_path == "/ping":
-            try: import probe as probe_mod; return _ok(self, status=probe_mod.run_probe_cycle(nodes_path=NODES, out_path=os.path.join(DATA, "status.json"), preferred_vantage=_load_json("settings.json", {}).get("probe_vantage")))
-            except Exception as e: return _err(self, 500, str(e))
-        if norm_path == "/probe/vantage": return _post_probe_vantage(self, body)
-        if norm_path == "/resetpw":
-            if not bool(body.get("dry_run")) and body.get("confirm") is not True:
-                return _err(self, 409, "重置服务器密码并重启属于高危不可逆操作，必须经用户显式确认 (confirm=true)", code="CONFIRMATION_REQUIRED")
-            import providers
-            st, msg, extra, who = providers.reset_password((body.get("ip") or "").strip(), dry_run=bool(body.get("dry_run")))
-            if st == "dry": return _ok(self, dry_run=True, would=msg, provider=who)
-            if st in ("skip", "fail"): return _err(self, 404 if st == "skip" else (403 if "权限" in msg else 500), msg)
-            return _ok(self, password=extra.get("password", ""), reboot=extra.get("reboot", False), provider=who)
-        if norm_path == "/render": render(); return _ok(self)
-        if norm_path == "/verify": return _post_verify(self, body)
-        if norm_path == "/repair": return _post_repair(self, body)
-        if norm_path == "/addnode": return _post_addnode(self, body)
+        if norm_path == "/resetpw": return _post_resetpw(self, body)
+        if norm_path in ("/password/change", "/credentials/change", "/system/upgrade", "/ux/episode", "/feedback", "/node/check", "/tencent/instances", "/reconcile/apply", "/quota/settings", "/quota/reconcile", "/domain/change", "/rotate", "/restore", "/node/join-token", "/node/join", "/join/register", "/editnode", "/relay/switch", "/relay/bind", "/relay/unbind", "/relay/auto-pair", "/api/relay/auto-pair", "/hy2/toggle", "/warp/toggle", "/node/warp/toggle", "/ping", "/probe/vantage", "/render", "/verify", "/repair", "/addnode"):
+            return _POST_ROUTES[norm_path](self, body)
         _err(self, 404, "not found")
+
 
 if __name__ == "__main__":
     HardenedThreadingHTTPServer(("127.0.0.1", 8099), H).serve_forever()

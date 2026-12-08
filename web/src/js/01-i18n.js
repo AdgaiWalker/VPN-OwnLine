@@ -1,7 +1,7 @@
   var I18N = {
     en: {
       nav_ops: "Manage & Billing",
-      btn_back_connect: "← Back",
+      btn_back_connect: "Back",
       ops_workspace_title: "Manage & Billing",
       main_title: "Connect This Device",
       ai_delegate_title: "Have a server? Let your AI configure sub-accounts & firewall",
@@ -9,7 +9,7 @@
       btn_copy_user_ai_prompt: "Copy Prompt for My AI",
       btn_add_node: "+ Add Node",
       btn_add_node_short: "Add Node",
-      btn_back: "← Back",
+      btn_back: "Back",
       quota_hero_title: "Total Monthly Egress",
       quota_status_ok: "Normal",
       quota_safe_rem_lbl: "Safe Runway",
@@ -69,8 +69,8 @@
       tc_cloud_install: "Advanced: Install via Cloud Terminal",
       tc_run_as_root: "Run as root on Ubuntu 22.04 or Debian 12:",
       btn_copy_install_cmd: "Copy Install Command",
-      tab_reverse_join: "Terminal Join (Advanced)",
-      tab_ssh_direct: "Direct SSH (Recommended)",
+      tab_reverse_join: "Terminal Join",
+      tab_ssh_direct: "Direct SSH",
       btn_gen_join_cmd: "Generate Join Command",
       lbl_run_on_vps: "Run this command on target VPS (root required):",
       lbl_token_ttl: "Valid for 15 minutes",
@@ -149,7 +149,7 @@
     },
     zh: {
       nav_ops: "管理与账单",
-      btn_back_connect: "← 返回连接",
+      btn_back_connect: "返回连接",
       ops_workspace_title: "管理与账单",
       main_title: "连接本机",
       ai_delegate_title: "有了服务器，想让你的 AI 帮你配子账号或防火墙？",
@@ -157,7 +157,7 @@
       btn_copy_user_ai_prompt: "复制提示词发给我的 AI",
       btn_add_node: "+ 添加节点",
       btn_add_node_short: "添加节点",
-      btn_back: "← 返回",
+      btn_back: "返回",
       quota_hero_title: "本月出海总流量",
       quota_status_ok: "充足",
       quota_safe_rem_lbl: "安全可用",
@@ -217,8 +217,8 @@
       tc_cloud_install: "高级：通过云终端脚本安装",
       tc_run_as_root: "以 root 权限在 Ubuntu 22.04 或 Debian 12 运行：",
       btn_copy_install_cmd: "复制安装命令",
-      tab_reverse_join: "免密终端接入（高级）",
-      tab_ssh_direct: "填写服务器信息（推荐）",
+      tab_reverse_join: "终端接入",
+      tab_ssh_direct: "直接填写",
       btn_gen_join_cmd: "生成接入命令",
       lbl_run_on_vps: "目标 VPS 终端执行命令（需 root 权限）：",
       lbl_token_ttl: "15 分钟内有效",
@@ -298,62 +298,36 @@
   };
 
   var _langOverride = "";
-
   function getLanguage() {
-    if (_langOverride === 'zh' || _langOverride === 'en') return _langOverride;
-    var navLang = (typeof navigator !== 'undefined' && navigator.language) ? String(navigator.language) : '';
-    if (/^zh\b/i.test(navLang)) return 'zh';
-    return navLang ? 'en' : 'zh';
+    if (_langOverride === "zh" || _langOverride === "en") return _langOverride;
+    var navLang = (typeof navigator !== "undefined" && navigator.language) ? String(navigator.language) : "";
+    return /^zh\b/i.test(navLang) ? "zh" : (navLang ? "en" : "zh");
   }
-
-  function isZh() {
-    return getLanguage() === 'zh';
-  }
-
+  function isZh() { return getLanguage() === "zh"; }
   function t(key) {
-    const dict = I18N[getLanguage()] || I18N.en;
-    return (dict && dict[key] != null) ? dict[key] : ((I18N.en && I18N.en[key] != null) ? I18N.en[key] : key);
+    const d = I18N[getLanguage()] || I18N.en;
+    return d?.[key] ?? I18N.en?.[key] ?? key;
   }
-
   function applyLanguage() {
-    if (typeof document === 'undefined') return;
-    const zh = isZh(), $ = (id) => document.getElementById(id);
-    if (document.documentElement) document.documentElement.lang = zh ? 'zh-CN' : 'en';
-    document.querySelectorAll('[data-i18n]').forEach((el) => { const v = t(el.getAttribute('data-i18n')); if (v) el.textContent = v; });
-    [
-      ['btn-open-account', '账户与安全', 'Account & Security'], ['btn-footer-settings', '偏好设置', 'Preferences'],
-      ['btn-enter-setup', '添加节点', 'Add Node'], ['btn-copy-sub', '复制链接', 'Copy Link'],
-      ['btn-hero-qr', '扫码连接', 'Scan QR'], ['btn-ping-action', '测速', 'Speedtest'],
-      ['btn-cancel-setup', '返回', 'Back'], ['btn-footer-feedback', '快捷反馈', 'Feedback'],
-    ].forEach(([id, z, e]) => { const el = $(id); if (el) { const txt = zh ? z : e; el.title = txt; el.setAttribute('aria-label', txt); } });
-    const curr = STATE.currentUsername || '';
-    [
-      ['settings-username', curr ? `保持当前用户名 (${curr})` : '如不修改请留空', curr ? `Keep current (${curr})` : 'Leave empty to keep current'],
-      ['settings-new-pass', '如不修改请留空', 'Leave empty to keep current'],
-      ['settings-confirm-pass', '再次输入新密码', 'Re-enter new password'],
-      ['feedback-message', t('feedback_msg_ph'), t('feedback_msg_ph')],
-      ['feedback-contact', t('feedback_contact_ph'), t('feedback_contact_ph')],
-      ['billing-official-gb', '云后台已用 GB', 'Cloud Billed GB'],
-      ['billing-reset-day', '重置日(选填)', 'Reset Day (opt)'],
-    ].forEach(([id, z, e]) => { const el = $(id); if (el) el.placeholder = zh ? z : e; });
-    const otherCred = document.getElementById('other-credential');
-    if (otherCred) otherCred.placeholder = zh ? '密码或完整 SSH 私钥' : 'Password or SSH private key';
-    if (typeof document.querySelectorAll === 'function') {
-      document.querySelectorAll('[data-toggle-secret]').forEach((btn) => {
-        const vis = btn.getAttribute('aria-pressed') === 'true';
-        btn.setAttribute('aria-label', zh ? (vis ? '隐藏密码' : '显示密码') : (vis ? 'Hide password' : 'Show password'));
-      });
-    }
-    if (typeof detectClient === 'function') detectClient();
-    if (typeof updateHeaderLocalPingUI === 'function') updateHeaderLocalPingUI();
-    if (typeof paintStatus === 'function') paintStatus();
-    if (typeof window !== 'undefined' && typeof window.ownlineUpdateServerCountBadges === 'function') window.ownlineUpdateServerCountBadges();
-    if (typeof renderNodes === 'function' && Array.isArray(NODES)) renderNodes(NODES, STATUS, STATE.quota);
-    if (typeof window !== 'undefined' && typeof window.ownlineRenderQuotaList === 'function' && Array.isArray(NODES) && NODES.length) window.ownlineRenderQuotaList(NODES, STATE.quota);
-    if (typeof window !== 'undefined' && typeof window.ownlineRenderTrafficBreakdown === 'function' && STATE.trafficReport) window.ownlineRenderTrafficBreakdown(STATE.trafficReport);
-    if (typeof renderQuota === 'function' && STATE.quota) renderQuota(STATE.quota);
+    if (typeof document === "undefined") return;
+    const zh = isZh(), byId = (id) => document.getElementById(id), curr = STATE.currentUsername || "";
+    if (document.documentElement) document.documentElement.lang = zh ? "zh-CN" : "en";
+    document.querySelectorAll("[data-i18n]").forEach((el) => { const v = t(el.getAttribute("data-i18n")); if (v) el.textContent = v; });
+    [["btn-open-account", "账户与安全", "Account & Security"], ["btn-footer-settings", "偏好设置", "Preferences"], ["btn-enter-setup", "添加节点", "Add Node"], ["btn-copy-sub", "复制链接", "Copy Link"], ["btn-hero-qr", "扫码连接", "Scan QR"], ["btn-ping-action", "测速", "Speedtest"], ["btn-cancel-setup", "返回", "Back"], ["btn-footer-feedback", "快捷反馈", "Feedback"], ["btn-topbar-github", "GitHub 仓库", "GitHub Repository"]]
+      .forEach(([id, z, e]) => { const el = byId(id); if (el) { const txt = zh ? z : e; el.title = txt; el.setAttribute("aria-label", txt); } });
+    [["settings-username", curr ? `保持当前用户名 (${curr})` : "如不修改请留空", curr ? `Keep current (${curr})` : "Leave empty to keep current"], ["settings-new-pass", "如不修改请留空", "Leave empty to keep current"], ["settings-confirm-pass", "再次输入新密码", "Re-enter new password"], ["feedback-message", t("feedback_msg_ph"), t("feedback_msg_ph")], ["feedback-contact", t("feedback_contact_ph"), t("feedback_contact_ph")], ["billing-official-gb", "云后台已用 GB", "Cloud Billed GB"], ["billing-reset-day", "重置日(选填)", "Reset Day (opt)"]]
+      .forEach(([id, z, e]) => { const el = byId(id); if (el) el.placeholder = zh ? z : e; });
+    const otherCred = document.getElementById('other-credential'); if (otherCred) otherCred.placeholder = zh ? "密码或完整 SSH 私钥" : "Password or SSH private key";
+    if (typeof document.querySelectorAll === "function") document.querySelectorAll("[data-toggle-secret]").forEach((b) => { const v = b.getAttribute("aria-pressed") === "true"; b.setAttribute("aria-label", zh ? (v ? "隐藏密码" : "显示密码") : (v ? "Hide password" : "Show password")); });
+    if (typeof detectClient === "function") detectClient();
+    if (typeof updateHeaderLocalPingUI === "function") updateHeaderLocalPingUI();
+    if (typeof paintStatus === "function") paintStatus();
+    window?.ownlineUpdateServerCountBadges?.();
+    if (typeof renderNodes === "function" && Array.isArray(NODES)) renderNodes(NODES, STATUS, STATE.quota);
+    if (Array.isArray(NODES) && NODES.length) window?.ownlineRenderQuotaList?.(NODES, STATE.quota);
+    if (STATE.trafficReport) window?.ownlineRenderTrafficBreakdown?.(STATE.trafficReport);
+    if (typeof renderQuota === "function" && STATE.quota) renderQuota(STATE.quota);
   }
-
-  function setLanguage(lang) { _langOverride = (lang === 'zh' || lang === 'en') ? lang : ''; applyLanguage(); }
+  function setLanguage(lang) { _langOverride = (lang === "zh" || lang === "en") ? lang : ""; applyLanguage(); }
   window.setLanguage = setLanguage;
 

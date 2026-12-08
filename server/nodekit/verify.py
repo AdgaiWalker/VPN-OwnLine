@@ -2,8 +2,7 @@
 import ipaddress, json, os, random, re, socket, subprocess, tempfile, time, urllib.request
 
 CTL_KEY, KNOWN_HOSTS, BIN = "/root/.ssh/node_ctl", "/opt/sing-box/known_hosts", "/opt/sing-box/sing-box"
-PROBE_URLS = ("https://api.ipify.org", "https://ipv4.icanhazip.com")
-_CC_RE = re.compile(r"[A-Z]{2}")
+PROBE_URLS, _CC_RE = ("https://api.ipify.org", "https://ipv4.icanhazip.com"), re.compile(r"[A-Z]{2}")
 
 
 def ssh_cmd(user, host, timeout=10, port=22):
@@ -12,11 +11,13 @@ def ssh_cmd(user, host, timeout=10, port=22):
 
 
 def tcp_ok(host, port, timeout=6, retries=4, retry_interval=0.25):
+    try: p = int(port)
+    except Exception: return False
+    if not host or not (1 <= p <= 65535): return False
     t0, n = time.time(), max(1, retries)
     for i in range(n):
         try:
-            with socket.create_connection((str(host), int(port)), timeout=min(max(0.5, timeout - (time.time() - t0)), 2.0)):
-                return True
+            with socket.create_connection((str(host), p), timeout=min(max(0.5, timeout - (time.time() - t0)), 2.0)): return True
         except Exception:
             if i < n - 1: time.sleep(retry_interval)
     return False
@@ -24,10 +25,13 @@ def tcp_ok(host, port, timeout=6, retries=4, retry_interval=0.25):
 
 def tls_ok(host, port, sni, timeout=8):
     try:
-        out = subprocess.run(["openssl", "s_client", "-connect", "%s:%s" % (host, int(port)), "-servername", sni or host], input="", capture_output=True, text=True, timeout=timeout + 4).stdout or ""
+        p = int(port)
+        if not host or not (1 <= p <= 65535): return False
+        h = str(host).strip()
+        target = f"[{h}]:{p}" if (":" in h and not h.startswith("[")) else f"{h}:{p}"
+        out = subprocess.run(["openssl", "s_client", "-connect", target, "-servername", sni or h], input="", capture_output=True, text=True, timeout=timeout + 4).stdout or ""
         return ("Cipher is" in out) and ("Cipher is (NONE)" not in out)
-    except Exception:
-        return False
+    except Exception: return False
 
 
 def is_ip(s):
@@ -40,8 +44,7 @@ def remote_exit_ip(host, user="root", timeout=10, port=22):
     try:
         out = (subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 8).stdout or "").strip().splitlines()
         return out[-1].strip() if out and is_ip(out[-1].strip()) else ""
-    except Exception:
-        return ""
+    except Exception: return ""
 
 
 def country_of(ip):
@@ -49,17 +52,13 @@ def country_of(ip):
     hdrs = {"User-Agent": "curl/8.0"}
     for url, is_json in ((f"https://ipwho.is/{ip}", True), (f"https://ipinfo.io/{ip}/country", False)):
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers=hdrs), timeout=6) as r:
-                raw = r.read().decode("utf-8", errors="replace")
+            with urllib.request.urlopen(urllib.request.Request(url, headers=hdrs), timeout=6) as r: raw = r.read().decode("utf-8", errors="replace")
             if is_json:
                 d = json.loads(raw)
                 cc = str(d.get("country_code") or "").strip().upper()
                 if d.get("success") is not False and _CC_RE.fullmatch(cc): return cc
-            else:
-                cc = raw.strip().upper()
-                if _CC_RE.fullmatch(cc): return cc
-        except Exception:
-            pass
+            elif _CC_RE.fullmatch(cc := raw.strip().upper()): return cc
+        except Exception: pass
     return ""
 
 
@@ -73,9 +72,7 @@ def _client_cfg(node, socks_port):
 
 
 def proxy_probe(node, timeout=8):
-    port = random.randint(20000, 45000)
-    fd, path = tempfile.mkstemp(prefix="ownline-px-", suffix=".json")
-    p = None
+    port, (fd, path), p = random.randint(20000, 45000), tempfile.mkstemp(prefix="ownline-px-", suffix=".json"), None
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f: json.dump(_client_cfg(node, port), f)
         p = subprocess.Popen([BIN, "run", "-c", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -93,8 +90,7 @@ def proxy_probe(node, timeout=8):
                 except Exception: ms = 1
                 return {"ok": True, "exit_ip": ip, "ms": ms}
         return {"ok": False, "exit_ip": "", "ms": 0}
-    except Exception:
-        return {"ok": False, "exit_ip": "", "ms": 0}
+    except Exception: return {"ok": False, "exit_ip": "", "ms": 0}
     finally:
         if p is not None:
             try: p.terminate(); p.wait(timeout=5)
@@ -105,8 +101,7 @@ def proxy_probe(node, timeout=8):
         except Exception: pass
 
 
-def proxy_exit_ip(node, timeout=8):
-    return proxy_probe(node, timeout=timeout)["exit_ip"]
+proxy_exit_ip = lambda node, timeout=8: proxy_probe(node, timeout=timeout)["exit_ip"]
 
 
 def run(node):
@@ -120,14 +115,12 @@ def run(node):
             cc = country_of(ip)
             return {"health": "ok", "exit_ip": ip, "exit_country": cc, "detail": "中转：经落地出网，出口 %s (%s)" % (ip, cc or "?")}
         landing = node.get("landing") or {}
-        if landing.get("host") and tcp_ok(landing["host"], landing.get("port") or 443):
-            return {"health": "landing", "detail": "入口和落地都通，但代理连不出去"}
+        if landing.get("host") and tcp_ok(landing["host"], landing.get("port") or 443): return {"health": "landing", "detail": "入口和落地都通，但代理连不出去"}
         return {"health": "proxy", "detail": "入口通，但代理连不通"}
     if ip:
         cc = country_of(ip)
         if cc == "CN": return {"health": "role_mismatch", "exit_ip": ip, "exit_country": cc, "detail": "出口还在国内，这条帮不上你"}
-        if node.get("isp") and ip == str(host or "").strip():
-            return {"health": "isp_leak", "exit_ip": ip, "exit_country": cc, "detail": "已挂载住宅代理但出口仍为机房 IP %s，存在泄漏风险" % ip}
+        if node.get("isp") and ip == str(host or "").strip(): return {"health": "isp_leak", "exit_ip": ip, "exit_country": cc, "detail": "已挂载住宅代理但出口仍为机房 IP %s，存在泄漏风险" % ip}
         return {"health": "ok", "exit_ip": ip, "exit_country": cc, "detail": "出口 %s (%s)" % (ip, cc or "?")}
     if is_hy2 and tcp_ok(host, port): return {"health": "proxy", "detail": "机器活着，但 Hysteria2 连不通（UDP 端口未放行或密码不对）"}
     if remote_exit_ip(host, node.get("ssh_user") or "root", port=node.get("ssh_port") or 22): return {"health": "proxy", "detail": "机器活着，但代理连不通（密钥或路由不对）"}

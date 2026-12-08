@@ -23,10 +23,10 @@ test('add-server defaults to zero-CLI Direct SSH form while keeping terminal joi
 
 test('reverse join ui: i18n dictionary contains honest keys in both zh and en', () => {
   const i18nSrc = fs.readFileSync(path.join(__dirname, '../web/src/js/01-i18n.js'), 'utf8');
-  assert(i18nSrc.includes('tab_ssh_direct: "Direct SSH (Recommended)"'), 'en tab_ssh_direct missing');
-  assert(i18nSrc.includes('tab_ssh_direct: "填写服务器信息（推荐）"'), 'zh tab_ssh_direct missing');
-  assert(i18nSrc.includes('tab_reverse_join: "Terminal Join (Advanced)"'), 'en tab_reverse_join missing');
-  assert(i18nSrc.includes('tab_reverse_join: "免密终端接入（高级）"'), 'zh tab_reverse_join missing');
+  assert(i18nSrc.includes('tab_ssh_direct: "Direct SSH"'), 'en tab_ssh_direct missing');
+  assert(i18nSrc.includes('tab_ssh_direct: "直接填写"'), 'zh tab_ssh_direct missing');
+  assert(i18nSrc.includes('tab_reverse_join: "Terminal Join"'), 'en tab_reverse_join missing');
+  assert(i18nSrc.includes('tab_reverse_join: "终端接入"'), 'zh tab_reverse_join missing');
   assert(i18nSrc.includes('btn_gen_join_cmd: "Generate Join Command"'), 'en btn_gen_join_cmd missing');
   assert(i18nSrc.includes('btn_gen_join_cmd: "生成接入命令"'), 'zh btn_gen_join_cmd missing');
 });

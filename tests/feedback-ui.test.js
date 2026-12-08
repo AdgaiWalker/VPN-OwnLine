@@ -6,14 +6,15 @@ const path = require('node:path');
 const html = fs.readFileSync(path.join(__dirname, '../web/index.html'), 'utf8');
 
 test('feedback ui: quick feedback entry points and dialog structure', () => {
-  // 1. Duplicate topbar feedback icon removed; consolidated cleanly into footer
-  assert.equal(html.includes('id="btn-open-feedback"'), false, 'duplicate topbar #btn-open-feedback icon must be removed');
-
-  // 2. Footer feedback button
-  const footerMatch = html.match(/<footer[^>]*class="site-footer"[^>]*>([\s\S]*?)<\/footer>/);
-  assert(footerMatch, 'missing footer.site-footer');
-  assert(footerMatch[1].includes('id="btn-footer-feedback"'), '#btn-footer-feedback must exist in footer');
-  assert(footerMatch[1].includes('window.openFeedbackDialog()'), '#btn-footer-feedback must trigger openFeedbackDialog');
+  // 1. Feedback, Preferences, and GitHub repo live in priority-ordered topbar actions
+  assert.equal(html.includes('id="btn-open-feedback"'), false, 'duplicate #btn-open-feedback icon must not exist');
+  const topbarMatch = html.match(/<header[^>]*class="topbar"[^>]*>([\s\S]*?)<\/header>/);
+  assert(topbarMatch, 'missing header.topbar');
+  assert(topbarMatch[1].includes('id="btn-footer-feedback"'), '#btn-footer-feedback must exist in topbar');
+  assert(topbarMatch[1].includes('window.openFeedbackDialog()'), '#btn-footer-feedback must trigger openFeedbackDialog');
+  assert(topbarMatch[1].includes('id="btn-footer-settings"'), '#btn-footer-settings must exist in topbar');
+  assert(topbarMatch[1].includes('id="btn-topbar-github"'), '#btn-topbar-github must exist in topbar');
+  assert(topbarMatch[1].includes('https://github.com/AdgaiWalker/VPN-OwnLine'), '#btn-topbar-github must link to GitHub repo');
 
   // 3. Focused External-Speech Feedback dialog without manual category/tag triage
   assert(html.includes('id="feedback-dialog"'), '#feedback-dialog must exist');

@@ -1,14 +1,10 @@
 """节点控制面统一深模块 (Node Control Plane Deep Module)."""
 from __future__ import annotations
 
-import ipaddress
-import re
-import threading
-import uuid
+import ipaddress, re, threading, uuid
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Protocol, Union
-
 from .store import AtomicJsonStore
 
 _PROXY_HOSTNAME_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
@@ -19,34 +15,33 @@ def _is_valid_proxy_server(host: str) -> bool:
     if not s or len(s) > 253 or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in s) or any(t in s for t in ("://", "/", "@", "\\")):
         return False
     bare = s[1:-1] if s.startswith("[") and s.endswith("]") else s
+    try: ipaddress.ip_address(bare); return True
+    except ValueError: return bool(_PROXY_HOSTNAME_RE.fullmatch(s))
+
+
+def _parse_port(raw: Any, msg: str = "端口必须是 1-65535") -> int:
     try:
-        ipaddress.ip_address(bare)
-        return True
-    except ValueError:
-        return bool(_PROXY_HOSTNAME_RE.fullmatch(s))
+        p = int(raw)
+        if 1 <= p <= 65535: return p
+    except Exception: pass
+    raise NodeValidationError(msg)
 
 
 class NodeManagerError(Exception):
     def __init__(self, message: str, status_code: int = 400, data: Optional[Dict[str, Any]] = None):
-        super().__init__(message)
-        self.message, self.status_code, self.data = message, status_code, data or {}
-
+        super().__init__(message); self.message, self.status_code, self.data = message, status_code, data or {}
 
 class NodeNotFoundError(NodeManagerError):
     def __init__(self, message: str = "没找到这个节点"): super().__init__(message, 404)
 
-
 class CleanupPendingError(NodeManagerError):
     def __init__(self, message: str = "请先移出订阅并完成服务器人工清理"): super().__init__(message, 400)
-
 
 class NodeValidationError(NodeManagerError):
     def __init__(self, message: str, status_code: int = 400): super().__init__(message, status_code)
 
-
 class NodeConflictError(NodeManagerError):
     def __init__(self, message: str): super().__init__(message, 409)
-
 
 class RemoteSyncError(NodeManagerError):
     def __init__(self, message: str, rolled_back: bool = False, verify: Optional[Dict[str, Any]] = None):
@@ -98,6 +93,16 @@ class NodeManager:
             try: self.on_change()
             except Exception as e: self._log("ERROR", "SUB", f"变更后自动触发渲染异常: {e}")
 
+    def _require_remote(self) -> Any:
+        if not self.remote_cfg: raise NodeValidationError("缺少 remote_config 模块支持")
+        return self.remote_cfg
+
+    def _check_sync(self, res: Dict[str, Any], tag: str, log_msg: str, err_msg: str) -> Dict[str, Any]:
+        if not res.get("ok"):
+            self._log("WARN", tag, f"{log_msg}: {res.get('error')}")
+            raise RemoteSyncError(res.get("error") or err_msg, res.get("rolled_back", False), res.get("verify"))
+        return res
+
     def list_nodes(self, filter_fn: Optional[Callable[[Dict[str, Any]], bool]] = None) -> List[Dict[str, Any]]:
         nodes = self.store.load()
         return [n for n in nodes if filter_fn(n)] if filter_fn else nodes
@@ -107,9 +112,7 @@ class NodeManager:
 
     @staticmethod
     def _group(nodes, target):
-        gid = target.get("group_id")
-        if gid:
-            return [n for n in nodes if n.get("group_id") == gid]
+        if gid := target.get("group_id"): return [n for n in nodes if n.get("group_id") == gid]
         name, is_hy2 = target.get("name") or "", target.get("type") == "hysteria2"
         comp = name[:-4] if is_hy2 and name.endswith("-HY2") else name + "-HY2"
         return [n for n in nodes if n is target or (n.get("name") == comp and n.get("host") == target.get("host") and bool(n.get("type") == "hysteria2") != is_hy2)]
@@ -118,64 +121,46 @@ class NodeManager:
     def _ensure_group(cls, nodes, target):
         group = cls._group(nodes, target)
         gid = target.get("group_id") or next((n["group_id"] for n in group if n.get("group_id")), None) or uuid.uuid4().hex
-        for n in group:
-            n["group_id"] = gid
+        for n in group: n["group_id"] = gid
         return group
 
     @classmethod
     def _rename_plan(cls, nodes, target, newname):
-        if not newname or newname == target.get("name"):
-            return {}
+        if not newname or newname == target.get("name"): return {}
         names = {target["name"]: newname}
         if target.get("type") != "hysteria2" and any(n.get("name") == target["name"] + "-HY2" for n in cls._group(nodes, target)):
             names[target["name"] + "-HY2"] = newname + "-HY2"
-        if any(n.get("name") not in names and n.get("name") in names.values() for n in nodes):
-            raise NodeConflictError("节点名称已存在")
+        if any(n.get("name") not in names and n.get("name") in names.values() for n in nodes): raise NodeConflictError("节点名称已存在")
         return names
 
     @staticmethod
     def _rename_references(nodes, names):
         for n in nodes:
             pol = n.get("landing_policy")
-            refs = [n.get("landing"), n.get("fallback_landing")] + ([pol.get("primary"), pol.get("fallback")] if isinstance(pol, dict) else [])
-            for ref in refs:
-                if isinstance(ref, dict) and ref.get("name") in names:
-                    ref["name"] = names[ref["name"]]
+            for ref in [n.get("landing"), n.get("fallback_landing")] + ([pol.get("primary"), pol.get("fallback")] if isinstance(pol, dict) else []):
+                if isinstance(ref, dict) and ref.get("name") in names: ref["name"] = names[ref["name"]]
 
     def add_node(self, node: Dict[str, Any]) -> Dict[str, Any]:
-        if not isinstance(node, dict):
-            raise NodeValidationError("节点数据格式不正确")
+        if not isinstance(node, dict): raise NodeValidationError("节点数据格式不正确")
         host = (node.get("host") or "").strip()
-        if not host:
-            raise NodeValidationError("缺少节点主机地址")
+        if not host: raise NodeValidationError("缺少节点主机地址")
         name = (node.get("name") or "").strip() or f"节点-{host}"
-        node["name"] = name
-        try:
-            port = int(node.get("port") or 443)
-            if not (1 <= port <= 65535): raise ValueError()
-            node["port"] = port
-        except Exception:
-            raise NodeValidationError("端口必须是 1-65535")
+        node["name"], node["port"] = name, _parse_port(node.get("port") or 443)
         node.setdefault("health", "ok")
         if node.get("role") != "relay" and node.get("type") != "hysteria2" and (node.get("exit_country") or node.get("country") or "").upper() != "CN":
             node.setdefault("warp_enabled", True); node.setdefault("hy2_enabled", True)
         elif node.get("type") == "hysteria2":
             node.setdefault("enabled", True)
-
         def _mut(ns):
-            ex = next((n for n in ns if n.get("name") == name), None)
-            if ex and ex.get("group_id"): node["group_id"] = ex["group_id"]
+            if (ex := next((n for n in ns if n.get("name") == name), None)) and ex.get("group_id"): node["group_id"] = ex["group_id"]
             upd = [x for x in ns if x.get("name") != name] + [node]
-            self._ensure_group(upd, node)
-            return upd
-
+            self._ensure_group(upd, node); return upd
         self.store.update(_mut); self._trigger_on_change(); self._log("INFO", "NODE", f"成功纳管节点: {name} ({host})")
         return {"ok": True, "node": node}
 
     def remove_node(self, name: str, cleanup_confirmed: bool = False) -> Dict[str, Any]:
         name = (name or "").strip()
         if not name: raise NodeNotFoundError("缺少节点名称")
-
         def _remove(ns):
             target = next((n for n in ns if n.get("name") == name), None)
             if target is None: raise NodeNotFoundError("没找到这个节点")
@@ -183,10 +168,8 @@ class NodeManager:
             if cleanup_confirmed is True:
                 if not all(n.get("cleanup_pending") for n in group): raise CleanupPendingError("请先移出订阅并完成服务器人工清理")
                 return [n for n in ns if n not in group]
-            for n in group:
-                n["enabled"], n["cleanup_pending"] = False, True; n.pop("quota_control_managed", None)
+            for n in group: n["enabled"], n["cleanup_pending"] = False, True; n.pop("quota_control_managed", None)
             return ns
-
         self.store.update(_remove); self._trigger_on_change()
         if cleanup_confirmed is True:
             self._log("WARN", "NODE", f"用户确认已人工清理，移除节点记录: {name}")
@@ -204,11 +187,7 @@ class NodeManager:
             srv = str(raw_isp.get("server") or "").strip()
             if not srv or not raw_isp.get("server_port"): raise NodeValidationError("ISP 代理缺少服务器地址或端口")
             if not _is_valid_proxy_server(srv): raise NodeValidationError("ISP 代理服务器地址格式无效，请输入合法的 IP 地址或域名")
-            try:
-                pnum = int(raw_isp["server_port"])
-                if not (1 <= pnum <= 65535): raise ValueError()
-            except Exception: raise NodeValidationError("端口号无效")
-            return {"type": raw_isp.get("type", "socks"), "server": srv, "server_port": pnum, **{k: str(raw_isp[k]) for k in ("username", "password") if raw_isp.get(k)}}
+            return {"type": raw_isp.get("type", "socks"), "server": srv, "server_port": _parse_port(raw_isp["server_port"], "端口号无效"), **{k: str(raw_isp[k]) for k in ("username", "password") if raw_isp.get(k)}}
         raise NodeValidationError("ISP 代理参数格式不正确")
 
     def edit_node(self, name: str, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -218,23 +197,13 @@ class NodeManager:
         if target.get("cleanup_pending") and body.get("enabled") is True: raise NodeConflictError("节点待人工清理，不能重新启用")
         newname = (body.get("newname") or "").strip()
         self._rename_plan(nodes, target, newname)
-        newkey, port_raw, new_port = bool(body.get("newkey")), body.get("port"), None
-        if port_raw not in (None, ""):
-            try:
-                new_port = int(port_raw)
-                if not (1 <= new_port <= 65535): raise ValueError()
-            except Exception: raise NodeValidationError("端口必须是 1-65535")
+        newkey, port_raw = bool(body.get("newkey")), body.get("port")
+        new_port = _parse_port(port_raw) if port_raw not in (None, "") else None
         if newkey or (new_port is not None and new_port != target.get("port")):
             raise NodeConflictError("无法确认服务独占，暂不能修改服务器端口或密钥；请人工检查")
         isp_changed = "isp" in body
         parsed_isp = self._parse_isp_body(body["isp"]) if isp_changed else None
-        isp_res = None
-        if isp_changed:
-            if not self.remote_cfg: raise NodeValidationError("缺少 remote_config 模块支持")
-            isp_res = self.remote_cfg.sync_isp(target, parsed_isp)
-            if not isp_res.get("ok"):
-                self._log("WARN", "NODE", f"节点 [{name}] 静态住宅代理同步失败: {isp_res.get('error')}")
-                raise RemoteSyncError(isp_res.get("error") or "远端静态住宅出口同步失败", isp_res.get("rolled_back", False), isp_res.get("verify"))
+        isp_res = self._check_sync(self._require_remote().sync_isp(target, parsed_isp), "NODE", f"节点 [{name}] 静态住宅代理同步失败", "远端静态住宅出口同步失败") if isp_changed else None
 
         def _apply(ns):
             cur = next((n for n in ns if n.get("name") == name), None)
@@ -246,19 +215,15 @@ class NodeManager:
                     if isinstance(body.get("landing_policy"), dict): n["landing_policy"] = dict(body["landing_policy"])
                     if isp_changed:
                         n.pop("isp", None) if parsed_isp is None else n.__setitem__("isp", dict(parsed_isp))
-                        if isp_res:
-                            n.update({"health": "ok", **{k: isp_res[k] for k in ("exit_ip", "exit_country", "health_detail") if isp_res.get(k)}})
+                        if isp_res: n.update({"health": "ok", **{k: isp_res[k] for k in ("exit_ip", "exit_country", "health_detail") if isp_res.get(k)}})
                 if n in group:
                     if "enabled" in body:
-                        n["enabled"] = bool(body["enabled"])
-                        if n.get("type") == "hysteria2" and body["enabled"]:
-                            n["enabled"] = next((x for x in group if x.get("type") != "hysteria2"), {}).get("hy2_enabled", True) is not False
+                        n["enabled"] = (next((x for x in group if x.get("type") != "hysteria2"), {}).get("hy2_enabled", True) is not False) if (n.get("type") == "hysteria2" and body["enabled"]) else bool(body["enabled"])
                     if "expire_at" in body: n["expire_at"] = body["expire_at"]
                     if isinstance(body.get("lifecycle"), dict): n["lifecycle"] = dict(body["lifecycle"])
                     if "state" in body: n["lifecycle"] = {**(n.get("lifecycle") or {}), "state": body["state"]}
                 if n.get("name") in rename: n["name"] = rename[n["name"]]
-            self._rename_references(ns, rename)
-            return ns
+            self._rename_references(ns, rename); return ns
 
         self.store.update(_apply); self._trigger_on_change()
         self._log("INFO", "NODE", f"编辑节点 {name}: 新名称={newname or '未改'}, 端口={new_port or '未改'}, 更换密钥={'是' if newkey else '否'}")
@@ -266,31 +231,29 @@ class NodeManager:
 
     def _find_fallback_exit(self, nodes, target_exit, relay_node, fallback_host=None):
         if fallback_host:
-            hit = next((n for n in nodes if (n.get("host") == fallback_host or n.get("name") == fallback_host) and n.get("type") != "hysteria2"), None)
-            if hit: return hit
-        return next((n for n in nodes if n.get("type") != "hysteria2" and n.get("role") not in ("relay", "standalone")
-                     and (n.get("exit_country") or "").upper() != "CN" and n.get("host") not in (target_exit.get("host"), relay_node.get("host"))), None)
+            if hit := next((n for n in nodes if (n.get("host") == fallback_host or n.get("name") == fallback_host) and n.get("type") != "hysteria2"), None): return hit
+        return next((n for n in nodes if n.get("type") != "hysteria2" and n.get("role") not in ("relay", "standalone") and (n.get("exit_country") or "").upper() != "CN" and n.get("host") not in (target_exit.get("host"), relay_node.get("host"))), None)
 
     def _relay_sync(self, relay_node, target_exit, fallback_exit, mode: str, target_host: str):
-        if not self.remote_cfg: raise NodeValidationError("缺少 remote_config 模块支持")
-        res = (self.remote_cfg.switch_relay if mode == "switch" else self.remote_cfg.bind_relay)(relay_node, target_exit, fallback_exit_node=fallback_exit)
-        if not res.get("ok"):
-            lbl = "中转切流" if mode == "switch" else "中转手动绑定"
-            self._log("WARN", "RELAY", f"{lbl}失败 [{relay_node.get('name')} ➔ {target_host}]: {res.get('error')}")
-            raise RemoteSyncError(res.get("error") or f"远端{lbl}失败", res.get("rolled_back", False), res.get("verify"))
+        rc = self._require_remote()
+        lbl = "中转切流" if mode == "switch" else "中转手动绑定"
+        res = self._check_sync((rc.switch_relay if mode == "switch" else rc.bind_relay)(relay_node, target_exit, fallback_exit_node=fallback_exit), "RELAY", f"{lbl}失败 [{relay_node.get('name')} ➔ {target_host}]", f"远端{lbl}失败")
         rname = relay_node.get("name")
         self.store.update(lambda ns: [n.update(role="relay", landing=res["landing"], landing_policy=res["landing_policy"], health="ok", exit_ip=res["exit_ip"], exit_country=res["exit_country"], health_detail=res["health_detail"]) or n if n.get("name") == rname else n for n in ns])
-        self._trigger_on_change()
-        return res
+        self._trigger_on_change(); return res
+
+    def _resolve_relay_pair(self, nodes, name, target_host, relay_pred, relay_err):
+        relay = next((n for n in nodes if relay_pred(n) and n.get("type") != "hysteria2"), None)
+        if not relay: raise NodeNotFoundError(relay_err)
+        texit = next((n for n in nodes if (n.get("host") == target_host or n.get("ip") == target_host) and n.get("type") != "hysteria2"), None)
+        if not texit: raise NodeNotFoundError("未找到匹配的目标海外出口服务器")
+        return relay, texit
 
     def switch_relay(self, name: str, target_host: str) -> Dict[str, Any]:
         target_host = (target_host or "").strip()
         if not target_host: raise NodeValidationError("缺少 target 目标主机地址")
         nodes = self.store.load()
-        relay = next((n for n in nodes if (n.get("name") == name if name else n.get("role") == "relay") and n.get("type") != "hysteria2"), None)
-        if not relay: raise NodeNotFoundError("未找到可切换的中转入口节点")
-        texit = next((n for n in nodes if (n.get("host") == target_host or n.get("ip") == target_host) and n.get("type") != "hysteria2"), None)
-        if not texit: raise NodeNotFoundError("未找到匹配的目标海外出口服务器")
+        relay, texit = self._resolve_relay_pair(nodes, name, target_host, lambda n: (n.get("name") == name if name else n.get("role") == "relay"), "未找到可切换的中转入口节点")
         res = self._relay_sync(relay, texit, self._find_fallback_exit(nodes, texit, relay), "switch", target_host)
         self._log("INFO", "RELAY", f"管理员完成真实中转切流: 节点 [{relay.get('name')}] ➔ 目标 [{texit.get('name') or target_host}]")
         return {"ok": True, "node": relay.get("name"), "active_target": res["landing"]["host"], "verify": res.get("verify")}
@@ -299,10 +262,7 @@ class NodeManager:
         name, target_host, fallback_host = (name or "").strip(), (target_host or "").strip(), (fallback_host or "").strip() or None
         if not name or not target_host: raise NodeValidationError("缺少节点名称 (name) 或落地目标 (target)")
         nodes = self.store.load()
-        relay = next((n for n in nodes if n.get("name") == name and n.get("type") != "hysteria2"), None)
-        if not relay: raise NodeNotFoundError("未找到指定的中转入口服务器")
-        texit = next((n for n in nodes if (n.get("host") == target_host or n.get("ip") == target_host) and n.get("type") != "hysteria2"), None)
-        if not texit: raise NodeNotFoundError("未找到匹配的目标海外出口服务器")
+        relay, texit = self._resolve_relay_pair(nodes, name, target_host, lambda n: n.get("name") == name, "未找到指定的中转入口服务器")
         res = self._relay_sync(relay, texit, self._find_fallback_exit(nodes, texit, relay, fallback_host), "bind", target_host)
         self._log("INFO", "RELAY", f"建立中转加速专线并完成真实出网验真: 节点 [{name}] ➔ 落地 [{texit.get('name')}]")
         return {"ok": True, "message": "已成功建立中转加速专线并通过真实出网验证", "verify": res.get("verify")}
@@ -312,12 +272,7 @@ class NodeManager:
         if not name: raise NodeValidationError("缺少节点名称 (name)")
         relay = next((n for n in self.store.load() if n.get("name") == name and n.get("type") != "hysteria2"), None)
         if not relay: raise NodeNotFoundError("未找到指定的中转入口服务器")
-        if not self.remote_cfg: raise NodeValidationError("缺少 remote_config 模块支持")
-        res = self.remote_cfg.unbind_relay(relay)
-        if not res.get("ok"):
-            self._log("WARN", "RELAY", f"中转解除绑定失败 [{name}]: {res.get('error')}")
-            raise RemoteSyncError(res.get("error") or "远端中转解绑失败", res.get("rolled_back", False), res.get("verify"))
-
+        res = self._check_sync(self._require_remote().unbind_relay(relay), "RELAY", f"中转解除绑定失败 [{name}]", "远端中转解绑失败")
         def _apply(ns):
             for n in ns:
                 if n.get("name") == name:
@@ -325,7 +280,6 @@ class NodeManager:
                     for k in ("landing", "landing_policy", "exit_ip", "exit_country"): n.pop(k, None)
                     n.update(health=res.get("health", "unknown"), health_detail=res.get("health_detail", "国内独立服务器（未绑定中转，不进订阅）"))
             return ns
-
         self.store.update(_apply); self._trigger_on_change(); self._log("INFO", "RELAY", f"解除中转加速并已同步远端配置: 节点 [{name}] 恢复为独立服务器")
         return {"ok": True, "message": "已解除中转关系，远端配置已还原为独立服务器"}
 
@@ -335,7 +289,7 @@ class NodeManager:
             dom = [n for n in nodes if n.get("type") != "hysteria2" and (n.get("role") in ("relay", "standalone") or (n.get("country") or "").upper() == "CN") and not (n.get("landing") or {}).get("host") and not n.get("cleanup_pending")]
             exits = [n for n in nodes if n.get("type") != "hysteria2" and n.get("role") not in ("relay", "standalone") and (n.get("exit_country") or n.get("country") or "").upper() != "CN" and not n.get("cleanup_pending")]
             if len(dom) != 1 or not exits: return {"ok": False, "reason": "不满足单国内+海外出口自动配对条件"}
-            if not self.remote_cfg: raise NodeValidationError("缺少 remote_config 模块支持")
+            self._require_remote()
             return self.bind_relay(dom[0].get("name"), exits[0].get("host"), fallback_host=exits[1].get("host") if len(exits) > 1 else None)
 
     def toggle_hy2(self, name: str = "", host: str = "", enabled: bool = True) -> Dict[str, Any]:
@@ -352,11 +306,8 @@ class NodeManager:
             ex_hy2 = next((n for n in group if n.get("type") == "hysteria2"), None)
             hy2_name = (ex_hy2 or {}).get("name") or vless["name"] + "-HY2"
             if enabled and any(n.get("name") == hy2_name and n not in group for n in nodes): raise NodeConflictError("HY2 伴生节点名称已存在")
-            if not self.remote_cfg: raise NodeValidationError("缺少 remote_config 模块支持")
-            res = self.remote_cfg.toggle_hy2(vless, existing_hy2_node=ex_hy2, enabled=enabled, open_firewall_fn=self.open_firewall)
-            if not res.get("ok"):
-                self._log("WARN", "NODE", f"切换 HY2 失败 [{vless.get('name')} -> {'开启' if enabled else '关闭'}]: {res.get('error')}")
-                raise RemoteSyncError(res.get("error") or "远端切换 HY2 失败", res.get("rolled_back", False), res.get("verify"))
+            st_s = "开启" if enabled else "关闭"
+            res = self._check_sync(self._require_remote().toggle_hy2(vless, existing_hy2_node=ex_hy2, enabled=enabled, open_firewall_fn=self.open_firewall), "NODE", f"切换 HY2 失败 [{vless.get('name')} -> {st_s}]", "远端切换 HY2 失败")
             hy2_rec = res.get("hy2_node")
 
             def _apply(ns):
@@ -376,7 +327,6 @@ class NodeManager:
                 return out
 
             self.store.update(_apply); self._trigger_on_change()
-            st_s = "开启" if enabled else "关闭"
             self._log("INFO", "NODE", f"切换 HY2 极速通道并完成远端同步: {vless.get('name') or vless.get('host')} ➔ {st_s}")
             return {"ok": True, "enabled": enabled, "message": f"HY2 极速通道已{st_s}并通过远端校验", "verify": res.get("verify")}
 
@@ -386,14 +336,9 @@ class NodeManager:
             if not name: raise NodeValidationError("缺少节点名称 (name)")
             target = next((n for n in self.store.load() if n.get("name") == name), None)
             if not target: raise NodeNotFoundError("未找到指定的节点")
-            tw = None
+            st_s, tw = ("开启" if enabled else "关闭"), None
             if self.remote_cfg and hasattr(self.remote_cfg, "toggle_warp"):
-                res = self.remote_cfg.toggle_warp(target, enabled=enabled)
-                if not res.get("ok"):
-                    self._log("WARN", "WARP", f"切换 WARP 失败 [{name} -> {'开启' if enabled else '关闭'}]: {res.get('error')}")
-                    raise RemoteSyncError(res.get("error") or "远端切换 WARP 失败", res.get("rolled_back", False), res.get("verify"))
-                tw = res.get("warp")
-
+                tw = self._check_sync(self.remote_cfg.toggle_warp(target, enabled=enabled), "WARP", f"切换 WARP 失败 [{name} -> {st_s}]", "远端切换 WARP 失败").get("warp")
             def _apply(ns):
                 for n in ns:
                     if n.get("name") == name:
@@ -401,10 +346,7 @@ class NodeManager:
                         if tw: n["warp"] = tw
                         elif not enabled: n.pop("warp", None)
                 return ns
-
-            self.store.update(_apply); self._trigger_on_change()
-            st_s = "开启" if enabled else "关闭"
-            self._log("INFO", "WARP", f"切换节点 [{name}] WARP 清洁出网: {st_s}")
+            self.store.update(_apply); self._trigger_on_change(); self._log("INFO", "WARP", f"切换节点 [{name}] WARP 清洁出网: {st_s}")
             return {"ok": True, "name": name, "warp_enabled": bool(enabled), "message": f"节点 [{name}] WARP 清洁出网已{st_s}"}
 
     def reconcile_node(self, name: str, apply: bool = False) -> Dict[str, Any]:

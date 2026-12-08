@@ -20,10 +20,8 @@ PORT="${PORT:-443}"; ROLE="${ROLE:-auto}"; UNAME="${UNAME:-root}"; SSH_PORT="${S
 [ -z "$EXPECT_MACHINE" ] || [[ "$EXPECT_MACHINE" =~ ^[a-f0-9]{32}$ ]] || { echo "服务器身份无效"; exit 2; }
 [[ "$JOB_ID" =~ ^[a-zA-Z0-9_-]{1,64}$ ]] || { echo "任务标识无效"; exit 2; }
 [ -n "$HOST_KEY_TYPE" ] && [ -n "$HOST_KEY" ] || { echo "缺少已确认的服务器指纹"; exit 2; }
-REMOTE_ARCHIVE="/tmp/ownline-node-$JOB_ID.tgz"; VER="1.14.4"
-GH="github.com/SagerNet/sing-box/releases/download/v$VER/sing-box-$VER-linux"
-CACHE_DIR="/opt/sing-box/pkg"; KH="/opt/sing-box/known_hosts"
-touch "$KH" 2>/dev/null || true; chmod 600 "$KH" 2>/dev/null || true
+REMOTE_ARCHIVE="/tmp/ownline-node-$JOB_ID.tgz"; VER="1.14.4"; GH="github.com/SagerNet/sing-box/releases/download/v$VER/sing-box-$VER-linux"
+CACHE_DIR="/opt/sing-box/pkg"; KH="/opt/sing-box/known_hosts"; touch "$KH" 2>/dev/null || true; chmod 600 "$KH" 2>/dev/null || true
 
 rsh() { python3 "$SCRIPT_DIR/nodekit/ssh_memory.py" 6 "$@" 6< <(printf '%s' "$JOB_JSON"); }
 rsh_root() { [ "$UNAME" = "root" ] && rsh "$1" || rsh "sudo -n bash -c $(python3 -c 'import shlex,sys; print(shlex.quote(sys.argv[1]))' "$1")"; }
@@ -44,9 +42,7 @@ eval "$PF_OUT"; rm -f "$PF"; echo "  预检通过：架构 $ARCH"
 if [ "$SELF_BOOTSTRAP" = "True" ] || [ "$SELF_BOOTSTRAP" = "true" ]; then
   rsh_root "for p in /opt/web /opt/web-data /etc/caddy/Caddyfile /etc/systemd/system/admin.service; do [ ! -e \"\$p\" ] || exit 3; done" || { echo "目标已有管理配置，未覆盖"; exit 3; }
 fi
-if ! rsh_root "command -v systemctl >/dev/null 2>&1 && systemctl list-units --all --no-legend --no-pager >/dev/null 2>&1 || { echo '无法检查系统服务'; exit 3; }; for p in /opt/sing-box /etc/systemd/system/sing-box.service /lib/systemd/system/sing-box.service /usr/lib/systemd/system/sing-box.service; do [ ! -e \"\$p\" ] || { echo '检测到已有 sing-box'; exit 3; }; done; ! systemctl is-active --quiet sing-box 2>/dev/null || { echo '检测到运行中的 sing-box'; exit 3; }"; then
-  echo "目标服务器的既有服务检查未通过，已停止安装"; exit 3
-fi
+rsh_root "command -v systemctl >/dev/null 2>&1 && systemctl list-units --all --no-legend --no-pager >/dev/null 2>&1 || { echo '无法检查系统服务'; exit 3; }; for p in /opt/sing-box /etc/systemd/system/sing-box.service /lib/systemd/system/sing-box.service /usr/lib/systemd/system/sing-box.service; do [ ! -e \"\$p\" ] || { echo '检测到已有 sing-box'; exit 3; }; done; ! systemctl is-active --quiet sing-box 2>/dev/null || { echo '检测到运行中的 sing-box'; exit 3; }" || { echo "目标服务器的既有服务检查未通过，已停止安装"; exit 3; }
 [ "$DRY" = "true" ] && { echo "演练模式：预检通过，未安装"; exit 0; }
 if [ -n "$HOST_KEY" ]; then
   rsh_root "mkdir /run/ownline-node-install.lock" || { echo "目标上已有安装任务，请稍后再试"; exit 3; }
@@ -89,12 +85,8 @@ node, landing = job.get("node") or {}, job.get("landing") or None
 if landing and not landing.get("uuid"): landing = links.parse(landing.get("link", ""))
 role = job.get("role") or "auto"
 if role == "auto": role = "exit" if os.environ.get("TARGET_DIRECT") == "1" else "relay"
-if role == "relay" and landing: conf = templates.relay_config(port, node["uuid"], node["sni"], node["private_key"], node["sid"], landing)
-else:
-    hy2 = {"port": port, "password": node.get("hy2_password") or node["uuid"], "obfs_password": node.get("obfs_password") or "tz-obfs", "sni": node.get("hy2_sni") or "www.apple.com"}
-    conf = templates.exit_config(port, node["uuid"], node["sni"], node["private_key"], node["sid"], hy2=hy2, isp=node.get("isp"))
-errs = templates.validate(conf)
-if errs: sys.exit("配置校验失败: " + ",".join(errs))
+conf = templates.relay_config(port, node["uuid"], node["sni"], node["private_key"], node["sid"], landing) if (role == "relay" and landing) else templates.exit_config(port, node["uuid"], node["sni"], node["private_key"], node["sid"], hy2={"port": port, "password": node.get("hy2_password") or node["uuid"], "obfs_password": node.get("obfs_password") or "tz-obfs", "sni": node.get("hy2_sni") or "www.apple.com"}, isp=node.get("isp"))
+if errs := templates.validate(conf): sys.exit("配置校验失败: " + ",".join(errs))
 cfg_str, sec = json.dumps(conf, ensure_ascii=False), bytes.fromhex(job["control_secret"])
 man = p.sign_provenance(job["ip"], p.compute_config_sha256(cfg_str + "\n"), sec); assert p.verify_provenance(man, sec)[0]
 print("CONFIG=" + shlex.quote(cfg_str)); print("MANIFEST=" + shlex.quote(json.dumps(man)))
@@ -107,28 +99,22 @@ grep -q 'ConditionPathExists=!/var/lib/ownline/quota-paused' "$UNIT_FILE" || { e
 UNIT_CONTENT=$(cat "$UNIT_FILE")
 
 REMOTE=$(cat <<'EOS'
-set -e
-echo "STEP 3 正在安装并启动"
+set -e; echo "STEP 3 正在安装并启动"
 command -v systemctl >/dev/null 2>&1 && systemctl list-units --all --no-legend --no-pager >/dev/null 2>&1 || { echo "无法检查系统服务"; exit 3; }
-for p in /opt/sing-box/config.json /opt/sing-box/sing-box /etc/systemd/system/sing-box.service /lib/systemd/system/sing-box.service /usr/lib/systemd/system/sing-box.service; do
+for p in /opt/sing-box/config.json /opt/sing-box/sing-box /etc/systemd/system/sing-box.service /lib/systemd/system/sing-box.service /usr/lib/systemd/system/sing-box.service /opt/sing-box; do
   [ ! -e "$p" ] || { echo "检测到已有 sing-box，未覆盖"; exit 3; }
 done
 ! systemctl is-active --quiet sing-box 2>/dev/null || { echo "检测到运行中的 sing-box，未覆盖"; exit 3; }
-[ ! -e /opt/sing-box ] || { echo "检测到已有 sing-box 目录，未覆盖"; exit 3; }
-mkdir /opt/sing-box
-tar xzf "__ARCHIVE__" -C /opt/sing-box --strip-components=1 && rm -f "__ARCHIVE__"
+mkdir /opt/sing-box && tar xzf "__ARCHIVE__" -C /opt/sing-box --strip-components=1 && rm -f "__ARCHIVE__"
 getent group sing-box >/dev/null || groupadd --system sing-box
 getent passwd sing-box >/dev/null || useradd --system --gid sing-box --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin sing-box
-chmod 755 /opt/sing-box /opt/sing-box/sing-box
-touch /var/log/sing-box.log && chown sing-box:sing-box /var/log/sing-box.log && chmod 640 /var/log/sing-box.log
-umask 077
+chmod 755 /opt/sing-box /opt/sing-box/sing-box; touch /var/log/sing-box.log && chown sing-box:sing-box /var/log/sing-box.log && chmod 640 /var/log/sing-box.log; umask 077
 if [ "__HAS_HY2__" = "1" ]; then
   printf '%s' '__CERT_B64__' | base64 -d > /opt/sing-box/hy2.crt; printf '%s' '__KEY_B64__' | base64 -d > /opt/sing-box/hy2.key
   test -s /opt/sing-box/hy2.key && test -s /opt/sing-box/hy2.crt
   chown root:sing-box /opt/sing-box/hy2.key /opt/sing-box/hy2.crt; chmod 640 /opt/sing-box/hy2.key; chmod 644 /opt/sing-box/hy2.crt
 fi
-mkdir -p /etc/sing-box
-cat > /etc/sing-box/.evergreen-provenance.json <<'PROVENANCE'
+mkdir -p /etc/sing-box; cat > /etc/sing-box/.evergreen-provenance.json <<'PROVENANCE'
 __MANIFEST__
 PROVENANCE
 cat > /opt/sing-box/config.json <<'JSONCFG'
@@ -139,6 +125,28 @@ cat > /etc/systemd/system/sing-box.service <<'UNIT'
 __UNIT__
 UNIT
 chmod 644 /etc/systemd/system/sing-box.service
+modprobe tcp_bbr 2>/dev/null || true; [ -d /etc/modules-load.d ] && printf 'tcp_bbr\n' > /etc/modules-load.d/bbr.conf 2>/dev/null || true
+if [ -d /etc/sysctl.d ]; then
+  cat > /etc/sysctl.d/99-ownline-net.conf <<'OWNLINE_SYSCTL' 2>/dev/null || true
+net.core.default_qdisc = fq
+net.ipv4.tcp_congestion_control = bbr
+net.core.rmem_max = 16777216
+net.core.wmem_max = 16777216
+net.core.rmem_default = 1048576
+net.core.wmem_default = 1048576
+net.ipv4.tcp_rmem = 4096 131072 16777216
+net.ipv4.tcp_wmem = 4096 131072 16777216
+net.ipv4.udp_rmem_min = 16384
+net.ipv4.udp_wmem_min = 16384
+net.ipv4.tcp_mtu_probing = 1
+net.ipv4.tcp_fastopen = 3
+net.ipv4.tcp_slow_start_after_idle = 0
+net.ipv4.tcp_notsent_lowat = 16384
+net.core.netdev_max_backlog = 16384
+net.ipv4.tcp_max_syn_backlog = 8192
+OWNLINE_SYSCTL
+  chmod 644 /etc/sysctl.d/99-ownline-net.conf 2>/dev/null || true; sysctl -p /etc/sysctl.d/99-ownline-net.conf >/dev/null 2>&1 || true
+fi
 systemctl daemon-reload && systemctl enable sing-box >/dev/null 2>&1 || true
 /opt/sing-box/sing-box check -c /opt/sing-box/config.json && systemctl start sing-box && sleep 2 && systemctl is-active sing-box
 if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
@@ -146,15 +154,13 @@ if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: a
 fi
 if command -v firewall-cmd >/dev/null 2>&1; then
   firewall-cmd --permanent --add-port=__PORT__/tcp >/dev/null 2>&1 || true
-  [ "__HAS_HY2__" = "1" ] && firewall-cmd --permanent --add-port=__PORT__/udp >/dev/null 2>&1 || true
-  firewall-cmd --reload >/dev/null 2>&1 || true
+  [ "__HAS_HY2__" = "1" ] && firewall-cmd --permanent --add-port=__PORT__/udp >/dev/null 2>&1 || true; firewall-cmd --reload >/dev/null 2>&1 || true
 fi
 AUTH_HOME=$(getent passwd "__UNAME__" | cut -d: -f6); [ -n "$AUTH_HOME" ] && [ -d "$AUTH_HOME" ] || { echo "无法确认 SSH 主目录"; exit 6; }
 SSH_DIR="$AUTH_HOME/.ssh"; AUTH_KEYS="$SSH_DIR/authorized_keys"
 [ ! -L "$SSH_DIR" ] && [ ! -L "$AUTH_KEYS" ] || { echo "SSH 授权路径是符号链接"; exit 6; }
 [ -d "$SSH_DIR" ] || { mkdir -m 700 "$SSH_DIR"; chown "__UNAME__" "$SSH_DIR"; }
-[ -e "$AUTH_KEYS" ] || install -m 600 -o "__UNAME__" /dev/null "$AUTH_KEYS"
-[ -f "$AUTH_KEYS" ] || { echo "SSH 授权文件不是普通文件"; exit 6; }
+[ -e "$AUTH_KEYS" ] || install -m 600 -o "__UNAME__" /dev/null "$AUTH_KEYS"; [ -f "$AUTH_KEYS" ] || { echo "SSH 授权文件不是普通文件"; exit 6; }
 if ! grep -qF "__CTL_PUB__" "$AUTH_KEYS" 2>/dev/null; then
   [ -s "$AUTH_KEYS" ] && [ -n "$(tail -c 1 "$AUTH_KEYS")" ] && printf '\n' >> "$AUTH_KEYS"
   printf '%s\n' "__CTL_PUB__" >> "$AUTH_KEYS"
@@ -162,9 +168,7 @@ fi
 echo PROVISION_OK
 EOS
 )
-for kv in "CONFIG:$CONFIG" "PORT:$PORT" "UNAME:$UNAME" "HAS_HY2:$HAS_HY2" "ARCHIVE:$REMOTE_ARCHIVE" "CTL_PUB:$CTL_PUB" "CERT_B64:$CERT_B64" "KEY_B64:$KEY_B64" "MANIFEST:$MANIFEST" "UNIT:$UNIT_CONTENT"; do
-  REMOTE="${REMOTE//__${kv%%:*}__/${kv#*:}}"
-done
+for kv in "CONFIG:$CONFIG" "PORT:$PORT" "UNAME:$UNAME" "HAS_HY2:$HAS_HY2" "ARCHIVE:$REMOTE_ARCHIVE" "CTL_PUB:$CTL_PUB" "CERT_B64:$CERT_B64" "KEY_B64:$KEY_B64" "MANIFEST:$MANIFEST" "UNIT:$UNIT_CONTENT"; do REMOTE="${REMOTE//__${kv%%:*}__/${kv#*:}}"; done
 [ "$UNAME" = "root" ] && OUT=$(printf '%s' "$REMOTE" | rsh "bash -s" 2>&1) || OUT=$(printf '%s' "$REMOTE" | rsh "sudo -n bash -s" 2>&1)
 echo "$OUT"; printf '%s' "$OUT" | grep -q PROVISION_OK || { echo "安装失败：服务没有启动成功"; exit 5; }
 

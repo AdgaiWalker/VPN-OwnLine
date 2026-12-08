@@ -399,8 +399,8 @@ class HumanScorecardAndBundledSkillE2ETests(unittest.TestCase):
         self.assertRegex(comp_css, r"\.setup-stage-card\s*\{[^}]*border:\s*0;[^}]*box-shadow:\s*none;")
         self.assertRegex(setup_css, r"\.stage-card\s*\{[^}]*border:\s*0;[^}]*box-shadow:\s*none;")
 
-        # TB-02: secondary workspaces and guidance drawers stay hidden at rest
-        for hid in ("ops-workspace", "ai-delegate-strip", "setup-missing-guide", "tc-missing-guide", "setup-onboarding-drawer"):
+        # TB-02: error guidance & static tutorial drawers stay hidden at rest (ready home flattens quota + nodes per user walkthrough)
+        for hid in ("ai-delegate-strip", "setup-missing-guide", "tc-missing-guide", "setup-onboarding-drawer"):
             self.assertRegex(index_html, rf'<[^>]*id="{hid}"[^>]*\bhidden\b', f"index.html #{hid} must be hidden at rest")
         for hid in ("missing-guidance", "ssh-help", "user-ai-strip"):
             self.assertRegex(setup_html, rf'<[^>]*id="{hid}"[^>]*\bhidden\b', f"local-setup.html #{hid} must be hidden at rest")

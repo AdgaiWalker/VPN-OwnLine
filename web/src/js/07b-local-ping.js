@@ -1,44 +1,30 @@
-  // 07b-local-ping.js - Client-Side Real-Time Network Probing
   var LOCAL_DEVICE_PING = { ms: null, probing: false, lastProbeTime: 0, status: "ok" };
 
   function probeDeviceLocalLatency() {
-    LOCAL_DEVICE_PING.probing = true;
-    updateHeaderLocalPingUI();
-    var nowMs = function () { return (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now(); };
-    var finish = function (ms, status) {
-      LOCAL_DEVICE_PING.ms = ms; LOCAL_DEVICE_PING.probing = false; LOCAL_DEVICE_PING.status = status;
-      LOCAL_DEVICE_PING.lastProbeTime = Date.now();
-      updateHeaderLocalPingUI();
-      if (typeof paintStatus === "function") paintStatus();
+    LOCAL_DEVICE_PING.probing = true; updateHeaderLocalPingUI();
+    var nowMs = () => (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now();
+    var finish = (ms, status) => {
+      Object.assign(LOCAL_DEVICE_PING, { ms, probing: false, status, lastProbeTime: Date.now() });
+      updateHeaderLocalPingUI(); if (typeof paintStatus === "function") paintStatus();
       return ms;
     };
-    var attempt = function () {
+    var attempt = () => {
       var t0 = nowMs(), ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-      var timer = ctrl ? setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, 3000) : null;
-      var url = "/api/ping?_t=" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
-      return fetch(url, { method: "GET", cache: "no-store", signal: ctrl ? ctrl.signal : undefined })
-        .then(function () { if (timer) clearTimeout(timer); return Math.max(1, Math.round(nowMs() - t0)); })
-        .catch(function () { if (timer) clearTimeout(timer); return null; });
+      var timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, 3000) : null;
+      return fetch("/api/ping?_t=" + Date.now() + "_" + Math.random().toString(36).slice(2, 6), { method: "GET", cache: "no-store", signal: ctrl?.signal })
+        .then(() => { if (timer) clearTimeout(timer); return Math.max(1, Math.round(nowMs() - t0)); })
+        .catch(() => { if (timer) clearTimeout(timer); return null; });
     };
-    return attempt().then(function (r1) {
-      if (r1 === null) return finish(null, "bad");
-      return new Promise(function (resolve) {
-        setTimeout(function () {
-          attempt().then(function (r2) { var best = r2 !== null ? Math.min(r1, r2) : r1; resolve(finish(best, best <= 80 ? "fast" : (best <= 220 ? "medium" : "slow"))); });
-        }, 60);
-      });
-    });
+    return attempt().then((r1) => r1 === null ? finish(null, "bad") : new Promise((res) => setTimeout(() => attempt().then((r2) => {
+      var best = r2 !== null ? Math.min(r1, r2) : r1;
+      res(finish(best, best <= 80 ? "fast" : (best <= 220 ? "medium" : "slow")));
+    }), 60)));
   }
 
   function updateHeaderLocalPingUI() {
-    var pill = document.getElementById("header-local-ping");
-    if (!pill) return;
-    var zh = typeof isZh === "function" ? isZh() : true;
-    var ico = '<svg class="ico ico-lead-xs" width="11" height="11"><use href="#i-smartphone"/></svg>';
-    var setPill = function (cls, html, title) {
-      pill.hidden = false; pill.style.display = "inline-flex";
-      pill.className = "ping-pill local-ping " + cls; pill.innerHTML = ico + html; pill.title = title;
-    };
+    var pill = document.getElementById("header-local-ping"); if (!pill) return;
+    var zh = typeof isZh === "function" ? isZh() : true, ico = '<svg class="ico ico-lead-xs" width="11" height="11"><use href="#i-smartphone"/></svg>';
+    var setPill = (cls, html, title) => { pill.hidden = false; pill.style.display = "inline-flex"; pill.className = "ping-pill local-ping " + cls; pill.innerHTML = ico + html; pill.title = title; };
     if (LOCAL_DEVICE_PING.probing) return setPill("probing", zh ? "本机: 测速中..." : "Local: Probing...", zh ? "正在测量当前设备到控制台网关的往返物理延迟..." : "Measuring RTT from this device to gateway...");
     if (LOCAL_DEVICE_PING.ms != null) {
       var ms = LOCAL_DEVICE_PING.ms, cls = ms <= 80 ? "fast" : (ms <= 220 ? "medium" : "slow");
@@ -49,13 +35,10 @@
   }
 
   function initLocalPing() {
-    var start = function () { setTimeout(probeDeviceLocalLatency, 800); };
+    var start = () => setTimeout(probeDeviceLocalLatency, 800);
     if (typeof document !== "undefined" && document.visibilityState === "hidden" && typeof document.addEventListener === "function") {
-      var onVis = function () { if (document.visibilityState === "visible") { document.removeEventListener("visibilitychange", onVis); start(); } };
+      var onVis = () => { if (document.visibilityState === "visible") { document.removeEventListener("visibilitychange", onVis); start(); } };
       document.addEventListener("visibilitychange", onVis);
     } else start();
   }
-
-  if (typeof window !== "undefined") {
-    Object.assign(window, { LOCAL_DEVICE_PING: LOCAL_DEVICE_PING, ownlineProbeLocalPing: probeDeviceLocalLatency, updateHeaderLocalPingUI: updateHeaderLocalPingUI, initLocalPing: initLocalPing });
-  }
+  if (typeof window !== "undefined") Object.assign(window, { LOCAL_DEVICE_PING, ownlineProbeLocalPing: probeDeviceLocalLatency, updateHeaderLocalPingUI, initLocalPing });

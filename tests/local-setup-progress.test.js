@@ -443,6 +443,7 @@ test('action-triggered guidance: home actions open setup, empty host triggers se
   h.elements['preview-copy-link'].onclick();
   assert.equal(h.elements['experience-preview'].hidden,true);
   assert.equal(h.elements.connection.hidden,false);
+  assert.equal(h.elements['user-ai-strip'].hidden,false);
   assert.match(h.elements['setup-context-note'].textContent,/尚未生成连接链接/);
   h.elements.connection.elements.host.value='';
   await h.elements.connection.onsubmit(submit);

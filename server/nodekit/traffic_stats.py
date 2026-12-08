@@ -1,64 +1,44 @@
 #!/usr/bin/env python3
 """traffic_stats.py: 多维度流量时序聚合器与智能使用额度规划引擎。"""
 from collections import OrderedDict
-import datetime
-import json
-import marshal
-import math
+import datetime, json, marshal, math, threading
 from typing import Any, Dict, List, Optional, Tuple
 
-try:
-    from .store import AtomicJsonStore
-except ImportError:
-    from store import AtomicJsonStore
+try: from .store import AtomicJsonStore
+except ImportError: from store import AtomicJsonStore
 
-CN_TZ = datetime.timezone(datetime.timedelta(hours=8))
-_GIB = 1024 ** 3
-_AGG_CACHE_MAX = 64
-_AGG_CACHE: "OrderedDict[Any, bytes]" = OrderedDict()
+CN_TZ, _GIB, _AGG_CACHE_MAX = datetime.timezone(datetime.timedelta(hours=8)), 1024 ** 3, 64
+_AGG_CACHE_LOCK, _AGG_CACHE = threading.Lock(), OrderedDict()
 
 
 def _safe_nonneg_float(val: Any, default: Optional[float] = 0.0) -> Optional[float]:
-    if isinstance(val, bool) or val is None:
-        return default
-    try:
-        num = float(val)
-    except (TypeError, ValueError):
-        return default
+    if isinstance(val, bool) or val is None: return default
+    try: num = float(val)
+    except (TypeError, ValueError): return default
     return max(0.0, num) if math.isfinite(num) else default
 
 
 def _fast_key(obj: Any) -> Any:
-    try:
-        return marshal.dumps(obj)
-    except ValueError:
-        return json.dumps(obj, sort_keys=True, default=str, separators=(",", ":"))
+    try: return marshal.dumps(obj)
+    except ValueError: return json.dumps(obj, sort_keys=True, default=str, separators=(",", ":"))
 
 
-def _rxtx(item: Any, scale: int) -> float:
-    return (_safe_nonneg_float(item.get("rx"), 0.0) + _safe_nonneg_float(item.get("tx"), 0.0)) * scale if isinstance(item, dict) else 0.0
+_rxtx = lambda item, scale: (_safe_nonneg_float(item.get("rx"), 0.0) + _safe_nonneg_float(item.get("tx"), 0.0)) * scale if isinstance(item, dict) else 0.0
 
 
 def parse_vnstat_json(data: Any) -> Dict[str, Any]:
     if isinstance(data, str):
-        try:
-            data = json.loads(data)
-        except Exception:
-            return {}
-    if not isinstance(data, dict) or not isinstance(data.get("interfaces"), list) or not data["interfaces"]:
-        return {}
-    try:
-        scale = 1 if int(str(data.get("jsonversion") or "1").strip().split(".", 1)[0]) >= 2 else 1024
-    except (TypeError, ValueError):
-        scale = 1024
+        try: data = json.loads(data)
+        except Exception: return {}
+    if not isinstance(data, dict) or not isinstance(data.get("interfaces"), list) or not data["interfaces"]: return {}
+    try: scale = 1 if int(str(data.get("jsonversion") or "1").strip().split(".", 1)[0]) >= 2 else 1024
+    except (TypeError, ValueError): scale = 1024
     tr = data["interfaces"][0].get("traffic", {}) if isinstance(data["interfaces"][0], dict) else {}
     days, months, years = tr.get("day") or tr.get("days") or [], tr.get("month") or tr.get("months") or [], tr.get("year") or tr.get("years") or []
     today_b = yest_b = week_b = month_b = year_b = 0.0
     if isinstance(days, list) and days:
         sd = sorted(days, key=lambda d: ((d.get("date") or {}).get("year", 0), (d.get("date") or {}).get("month", 0), (d.get("date") or {}).get("day", 0)) if isinstance(d, dict) else (0, 0, 0), reverse=True)
-        today_b = _rxtx(sd[0], scale)
-        yest_b = _rxtx(sd[1], scale) if len(sd) >= 2 else 0.0
-        week_b = sum(_rxtx(d, scale) for d in sd[:7])
+        today_b, yest_b, week_b = _rxtx(sd[0], scale), (_rxtx(sd[1], scale) if len(sd) >= 2 else 0.0), sum(_rxtx(d, scale) for d in sd[:7])
     if isinstance(months, list) and months:
         month_b = _rxtx(max(months, key=lambda m: ((m.get("date") or {}).get("year", 0), (m.get("date") or {}).get("month", 0)) if isinstance(m, dict) else (0, 0)), scale)
     if isinstance(years, list) and years:
@@ -77,11 +57,9 @@ def record_history_snapshot(history: Dict[str, Any], usage_item: Dict[str, Any],
     nd["last_seen_used"], nd["last_date"] = cur_used, today_str
     snaps = nd.setdefault("snapshots", [])
     snaps.append({"ts": int(now.timestamp()), "iso": now.isoformat(), "used": cur_used, "total": cur_total})
-    if len(snaps) > 288:
-        nd["snapshots"] = snaps[-288:]
+    if len(snaps) > 288: nd["snapshots"] = snaps[-288:]
     if len(daily) > 90:
-        for old_d in sorted(daily.keys())[:-90]:
-            daily.pop(old_d, None)
+        for old_d in sorted(daily.keys())[:-90]: daily.pop(old_d, None)
     history["updated_at"] = now.isoformat()
     return history
 
@@ -103,10 +81,8 @@ def generate_usage_guidance(used_gb: float, total_gb: float, start_str: str, end
     used_gb, total_gb, today_used_gb = _safe_nonneg_float(used_gb, 0.0), _safe_nonneg_float(total_gb, 0.0), _safe_nonneg_float(today_used_gb, 0.0)
     days_rem = 30
     if end_str:
-        try:
-            days_rem = max(1, (datetime.date.fromisoformat(end_str[:10]) - now.date()).days)
-        except Exception:
-            pass
+        try: days_rem = max(1, (datetime.date.fromisoformat(end_str[:10]) - now.date()).days)
+        except Exception: pass
     rem_gb = max(0.0, round(total_gb - used_gb, 2)) if total_gb > 0 else 0.0
     db = round(rem_gb / days_rem, 2) if days_rem > 0 and rem_gb > 0 else 0.0
     pace, badge, text, ratio = _pace_message(used_gb, total_gb, rem_gb, db, today_used_gb, days_rem)
@@ -127,8 +103,7 @@ def compute_node_stats(host: str, usage_item: Dict[str, Any], history: Dict[str,
     vn = parse_vnstat_json(vnstat_raw) if vnstat_raw else {}
     daily = (history.get("nodes") or {}).get(host, {}).get("daily_totals") or {}
     daily = daily if isinstance(daily, dict) else {}
-    h_today = round(_safe_nonneg_float(daily.get(today_str), 0.0), 2)
-    h_yest = round(_safe_nonneg_float(daily.get(yest_str), 0.0), 2)
+    h_today, h_yest = round(_safe_nonneg_float(daily.get(today_str), 0.0), 2), round(_safe_nonneg_float(daily.get(yest_str), 0.0), 2)
     h_week = round(sum(_safe_nonneg_float(daily.get(ds), 0.0) for ds in week_strs), 2)
     h_year = round(max(sum(_safe_nonneg_float(v, 0.0) for k, v in daily.items() if isinstance(k, str) and k.startswith(year_pfx)), cur_used), 2)
     today_gb = vn["today_gb"] if (vn.get("today_gb") is not None and vn["today_gb"] > 0) else h_today
@@ -154,8 +129,7 @@ def _cycle_info(usage_dict, primary_cand, primary_guidance, today_date: datetime
             tot_d, rem_d = max(1, (e_dt - s_dt).days), max(0, (e_dt - today_date).days)
             el_d = max(0, min(tot_d, (today_date - s_dt).days))
             el_pct = round(max(0.0, min(100.0, (el_d / tot_d) * 100.0)), 1)
-    except Exception:
-        pass
+    except Exception: pass
     if el_d is None:
         el_d = max(0, tot_d - max(0, rem_d))
         el_pct = round(max(0.0, min(100.0, (el_d / max(1, tot_d)) * 100.0)), 1)
@@ -167,33 +141,24 @@ def _build_daily_series(strs14, nodes_hist, eg_list, rl_list):
     rl_maps = [((nodes_hist.get(h) or {}).get("daily_totals") or {}) for h in rl_list]
     series, hist_days = [], 0
     for d_str, label in strs14:
-        eg_d = rl_d = 0.0
-        has_s = False
-        for dm in eg_maps:
-            if isinstance(dm, dict) and d_str in dm and dm[d_str] is not None:
-                has_s = True
-                eg_d += _safe_nonneg_float(dm[d_str], 0.0)
-        for dm in rl_maps:
-            if isinstance(dm, dict) and d_str in dm and dm[d_str] is not None:
-                rl_d += _safe_nonneg_float(dm[d_str], 0.0)
+        eg_vals = [_safe_nonneg_float(dm[d_str], 0.0) for dm in eg_maps if isinstance(dm, dict) and d_str in dm and dm[d_str] is not None]
+        rl_d = sum(_safe_nonneg_float(dm[d_str], 0.0) for dm in rl_maps if isinstance(dm, dict) and d_str in dm and dm[d_str] is not None)
+        has_s = bool(eg_vals)
         hist_days += int(has_s)
-        series.append({"date": d_str, "label": label, "gb": round(eg_d, 2), "relay_gb": round(rl_d, 2), "missing": not has_s})
+        series.append({"date": d_str, "label": label, "gb": round(sum(eg_vals), 2), "relay_gb": round(rl_d, 2), "missing": not has_s})
     return series, hist_days
 
 
 def _build_runway(nodes_stats, usage_dict, active_nodes, breaker_pct, br_ratio, daily_series, tot_today, tot_month, tot_total, cycle):
     host_meta = {}
     for n in active_nodes or ():
-        h = n.get("host") or n.get("ip")
-        if h:
+        if h := (n.get("host") or n.get("ip")):
             role = "relay" if n.get("role") in ("relay", "standalone") else "exit"
-            if h not in host_meta or role == "exit":
-                host_meta[h] = {"name": str(n.get("name") or h), "role": role}
+            if h not in host_meta or role == "exit": host_meta[h] = {"name": str(n.get("name") or h), "role": role}
     topo = []
     for h, st in nodes_stats.items():
         tg, ug = _safe_nonneg_float(st.get("total_gb"), 0.0), _safe_nonneg_float(st.get("used_gb"), 0.0)
-        if tg <= 0:
-            continue
+        if tg <= 0: continue
         meta = host_meta.get(h) or {"name": str(((usage_dict or {}).get(h) or {}).get("name") or h), "role": "exit"}
         bl = round(tg * br_ratio, 2)
         topo.append({"host": h, "name": meta["name"], "role": meta["role"], "used_gb": round(ug, 2), "total_gb": round(tg, 2), "used_pct": round(min(100.0, (ug / tg) * 100.0), 1), "bill_remaining_gb": max(0.0, round(tg - ug, 2)), "breaker_limit_gb": bl, "safe_before_breaker_gb": max(0.0, round(bl - ug, 2)), "tripped": bool(ug >= bl)})
@@ -210,65 +175,48 @@ def _build_runway(nodes_stats, usage_dict, active_nodes, breaker_pct, br_ratio, 
 
 def aggregate_all_traffic_stats(usage_dict: Dict[str, Any], history: Dict[str, Any], now: Optional[datetime.datetime] = None, active_nodes: Optional[List[Dict[str, Any]]] = None, breaker_threshold_pct: Optional[float] = None) -> Dict[str, Any]:
     now = now or datetime.datetime.now(CN_TZ)
-    try:
-        bp = 85.0 if breaker_threshold_pct is None else float(breaker_threshold_pct)
-    except (TypeError, ValueError):
-        bp = 85.0
+    try: bp = 85.0 if breaker_threshold_pct is None else float(breaker_threshold_pct)
+    except (TypeError, ValueError): bp = 85.0
     breaker_pct = round(max(1.0, min(100.0, bp if math.isfinite(bp) else 85.0)), 1)
     ck = _fast_key((usage_dict, history, now.date().toordinal(), active_nodes, breaker_pct))
-    hit = _AGG_CACHE.get(ck)
+    with _AGG_CACHE_LOCK:
+        hit = _AGG_CACHE.get(ck)
+        if hit is not None: _AGG_CACHE.move_to_end(ck)
     if hit is not None:
-        _AGG_CACHE.move_to_end(ck)
-        out = marshal.loads(hit)
-        out["updated_at"] = now.isoformat()
-        return out
-
-    win = _date_window(now.date())
-    active_h, egress_h = set(), set()
+        out = marshal.loads(hit); out["updated_at"] = now.isoformat(); return out
+    win, active_h, egress_h = _date_window(now.date()), set(), set()
     for n in active_nodes or ():
-        h = n.get("host") or n.get("ip")
-        if h:
+        if h := (n.get("host") or n.get("ip")):
             active_h.add(h)
-            if n.get("role") not in ("relay", "standalone"):
-                egress_h.add(h)
-    use_f, egress_h = bool(active_h), egress_h or set(active_h)
-    nodes_stats, pg, pc = {}, None, None
+            if n.get("role") not in ("relay", "standalone"): egress_h.add(h)
+    use_f, egress_h, nodes_stats, pg, pc = bool(active_h), egress_h or set(active_h), {}, None, None
     t_td = t_yd = t_wk = t_mo = t_yr = t_tot = 0.0
     has_os = has_cl = False
     for k, v in (usage_dict or {}).items():
-        if str(k).startswith("_") or not isinstance(v, dict):
-            continue
+        if str(k).startswith("_") or not isinstance(v, dict): continue
         has_os, has_cl = has_os or v.get("source") == "host_os", has_cl or v.get("source") != "host_os"
-        if use_f and k not in active_h:
-            continue
-        st = compute_node_stats(k, v, history, now=now, _win=win)
-        nodes_stats[k] = st
+        if use_f and k not in active_h: continue
+        st = compute_node_stats(k, v, history, now=now, _win=win); nodes_stats[k] = st
         if (k in egress_h) if use_f else True:
             t_td, t_yd, t_wk, t_mo, t_yr, t_tot = t_td + st["today_gb"], t_yd + st["yesterday_gb"], t_wk + st["this_week_gb"], t_mo + st["this_month_gb"], t_yr + st["this_year_gb"], t_tot + st["total_gb"]
-            if pc is None or st["total_gb"] > pc.get("total_gb", 0):
-                pc, pg = st, {**st["guidance"], "total_gb": st["total_gb"]}
+            if pc is None or st["total_gb"] > pc.get("total_gb", 0): pc, pg = st, {**st["guidance"], "total_gb": st["total_gb"]}
     if pg is None:
         first = next(iter(nodes_stats.values()), None)
         pg = {**first["guidance"], "total_gb": first["total_gb"]} if first else generate_usage_guidance(t_mo, t_tot, "", "", t_td, now=now)
     if pg and t_tot > 0:
         tt_r, tm_r, dr = round(t_tot, 2), round(t_mo, 2), pg.get("days_remaining", 30)
-        rem = max(0.0, round(tt_r - tm_r, 2))
-        db = round(rem / dr, 2) if dr > 0 else 0.0
+        rem = max(0.0, round(tt_r - tm_r, 2)); db = round(rem / dr, 2) if dr > 0 else 0.0
         pace, badge, text, ratio = _pace_message(t_mo, t_tot, rem, db, round(t_td, 2), dr)
         pg.update(remaining_gb=rem, daily_budget_gb=db, total_gb=tt_r, pacing_ratio=round(ratio, 2), today_used_gb=round(t_td, 2), pace=pace, badge=badge, text=text)
-
     min_rl, bn_rl = None, None
     for n in active_nodes or ():
         h = (n.get("host") or n.get("ip")) if n.get("role") == "relay" else None
-        if h and h in nodes_stats:
-            rr = nodes_stats[h]["guidance"].get("remaining_gb", 0.0)
-            if min_rl is None or rr < min_rl:
-                min_rl, bn_rl = rr, n.get("name") or h
+        if h and h in nodes_stats and (min_rl is None or nodes_stats[h]["guidance"].get("remaining_gb", 0.0) < min_rl):
+            min_rl, bn_rl = nodes_stats[h]["guidance"].get("remaining_gb", 0.0), n.get("name") or h
     if pg and min_rl is not None and min_rl < pg.get("remaining_gb", float("inf")):
         cr, dr = pg["remaining_gb"], pg.get("days_remaining")
         sfx = f"（离重置还有 {dr} 天{'，账单周期即将切换，建议保留安全余量避免超量计费' if dr <= 2 else ''}）" if isinstance(dr, int) and dr >= 0 else ""
         pg.update(bottleneck={"is_relay_bottleneck": True, "relay_name": bn_rl, "relay_remaining_gb": min_rl, "egress_remaining_gb": cr}, pace="warn", badge="跳板短板预警", text=f"链路受中转跳板「{bn_rl}」配额限制，实际有效可用仅剩 {min_rl} GB （落地机尚余 {cr} GB）{sfx}，请优先留意跳板流量。")
-
     cycle = _cycle_info(usage_dict, pc, pg, now.date())
     eg_l = [k for k in nodes_stats if (k in egress_h if use_f else True)] or list(nodes_stats.keys())
     series, hdays = _build_daily_series(win[0], history.get("nodes", {}) if isinstance(history, dict) else {}, eg_l, [k for k in nodes_stats if use_f and k not in egress_h])
@@ -281,9 +229,9 @@ def aggregate_all_traffic_stats(usage_dict: Dict[str, Any], history: Dict[str, A
         "nodes": nodes_stats, "updated_at": now.isoformat(),
     }
     try:
-        _AGG_CACHE[ck] = marshal.dumps(result)
-        if len(_AGG_CACHE) > _AGG_CACHE_MAX:
-            _AGG_CACHE.popitem(last=False)
-    except ValueError:
-        pass
+        blob = marshal.dumps(result)
+        with _AGG_CACHE_LOCK:
+            _AGG_CACHE[ck] = blob
+            if len(_AGG_CACHE) > _AGG_CACHE_MAX: _AGG_CACHE.popitem(last=False)
+    except ValueError: pass
     return result

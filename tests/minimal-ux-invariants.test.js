@@ -362,11 +362,11 @@ test('accessibility & color-scheme gate: WCAG AA >= 4.5:1 across all light/dark 
   }
 });
 
-test('experience-first & anti-card canvas gate: single-focus default stage, hidden ops workspace, demand-driven missing guide, and user AI prompt helpers', () => {
-  // 1. 8088 default home canvas hides #ops-workspace (zero node table or quota bar on initial load)
-  assert.match(indexHtml, /<section id="ops-workspace"[^>]*hidden/);
-  assert.ok(indexHtml.includes('id="btn-toggle-ops"'), 'topbar must expose quiet Manage & Billing trigger');
-  assert.ok(indexHtml.includes('window.ownlineToggleOpsWorkspace'), 'ops workspace toggle must be registered');
+test('experience-first & anti-card canvas gate: flat ready dashboard, collapsed low-frequency maintenance, demand-driven missing guide, and user AI prompt helpers', () => {
+  // 1. Ready dashboard flattens connection bar + quota + nodes; low-frequency maintenance stays collapsed; topbar holds priority actions
+  assert.match(indexHtml, /<section id="ops-workspace"[^>]*aria-label=/);
+  assert.ok(indexHtml.includes('id="btn-topbar-github"'), 'topbar must expose GitHub repository icon link');
+  assert.ok(indexHtml.includes('ownlineToggleOpsWorkspace'), 'ops workspace toggle helper must stay registered');
 
   // 2. Anti-card canvas: outer containers must remain borderless & shadowless
   const compCss = fs.readFileSync(path.join(ROOT, 'web/src/css/03-components.css'), 'utf8');

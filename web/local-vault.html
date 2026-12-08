@@ -1,99 +1,60 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>OwnLine · 本机安全凭据输入</title><style>:root {
-  color-scheme: light dark;
-  interpolate-size: allow-keywords;
-  --paper: #fbfbfa;
-  --canvas-bg: linear-gradient(180deg, #fbfbfa 0%, #fbfbfa 100%);
-  --surface: #ffffff;
-  --soft: #f3f3ef;
-  --ink: #111315;
-  --muted: #525866;
-  --subtle: #596273;
-  --line: #e4e4df;
-  --line-strong: #8b93a1;
-  --accent: #111827;
-  --accent-hover: #000000;
-  --accent-fill: #111827;
-  --accent-fill-hover: #000000;
-  --accent-fg: #ffffff;
-  --accent-soft: rgba(17, 24, 39, 0.06);
-  --ok: #166534;
-  --danger: #b91c1c;
-  --danger-bg: #fdf2f2;
-  --danger-border: #dc2626;
-  --shadow-card: none;
-  --ease-standard: cubic-bezier(0.22, 1, 0.36, 1);
-  --ease-swift: cubic-bezier(0.16, 1, 0.3, 1);
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111827'/%3E%3Cpath d='M9 11.5C6.5 11.5 4.8 13.4 4.8 16C4.8 18.6 6.5 20.5 9 20.5C12.8 20.5 15.6 16 16 16C16.4 16 19.2 20.5 23 20.5C25.5 20.5 27.2 18.6 27.2 16C27.2 13.4 25.5 11.5 23 11.5C19.2 11.5 16.4 16 16 16C15.6 16 12.8 11.5 9 11.5Z' fill='none' stroke='%23fff' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"><title>OwnLine · 本机安全凭据输入</title><style>:root {
+  color-scheme: light dark; interpolate-size: allow-keywords;
+  --frame-margin-x: clamp(20px, 16vw, 260px); --frame-margin-y: clamp(28px, 5svh, 64px); --section-gap: clamp(28px, 4svh, 44px);
+  --paper: #fbfbfa; --canvas-bg: linear-gradient(180deg, #fbfbfa 0%, #fbfbfa 100%); --surface: #ffffff; --soft: #f3f3ef; --ink: #111315; --muted: #525866; --subtle: #596273;
+  --line: #e4e4df; --line-strong: #8b93a1; --accent: #111827; --accent-fill: #111827; --accent-fill-hover: #000000; --accent-fg: #ffffff;
+  --ok: #166534; --danger: #b91c1c; --danger-bg: #fdf2f2; --danger-border: #dc2626;
+  --ease-standard: cubic-bezier(0.22, 1, 0.36, 1); --ease-swift: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-spring: linear(0, .2459, .6526, .9468, 1.0764, 1.0915, 1.0585, 1.0219, .9993, .9914, .9921, .9957, .9988, 1.0004, 1);
   --dur-fast: 60ms; --dur-snap: 120ms; --dur-micro: 140ms; --dur-base: 200ms; --dur-panel: 220ms; --dur-slow: 450ms;
-  --ring-hairline: 1px;
-  accent-color: var(--accent);
-  scrollbar-gutter: stable;
+  --ring-hairline: 1px; accent-color: var(--accent); scrollbar-gutter: stable;
   font: 15.5px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-  color: var(--ink);
-  background: var(--paper);
-}
-
-@media (min-resolution: 2dppx), (-webkit-min-device-pixel-ratio: 2) { :root { --ring-hairline: 0.5px; } }
-@media (min-resolution: 3dppx), (-webkit-min-device-pixel-ratio: 3) { :root { --ring-hairline: calc(1px / 3); } }
-@media (prefers-reduced-motion: reduce) {
-  :root { --dur-fast: 40ms; --dur-snap: 80ms; --dur-micro: 80ms; --dur-base: 100ms; --dur-panel: 100ms; --dur-slow: 120ms; --ease-spring: var(--ease-swift); }
-  button, .primary-link, button.secondary, button.text-button { transition: background-color var(--dur-micro) var(--ease-standard), border-color var(--dur-micro) var(--ease-standard), color var(--dur-micro) var(--ease-standard); }
-  button:active:not(:disabled), .primary-link:active, button.secondary:active:not(:disabled) { transform: none; transition: none; }
+  color: var(--ink); background: var(--paper);
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --paper: #0b0d10; --canvas-bg: linear-gradient(180deg, #0b0d10 0%, #0b0d10 100%);
-    --surface: #12161d; --soft: #181e28; --ink: #f1f3f5; --muted: #98a2b3; --subtle: #8b9bb4;
-    --line: #202734; --line-strong: #4f627d; --accent: #60a5fa; --accent-hover: #84bbff;
-    --accent-fill: #2563eb; --accent-fill-hover: #1d4ed8; --accent-fg: #ffffff; --accent-soft: rgba(96, 165, 250, 0.14);
+    --paper: #0b0d10; --canvas-bg: linear-gradient(180deg, #0b0d10 0%, #0b0d10 100%); --surface: #12161d; --soft: #181e28; --ink: #f1f3f5; --muted: #98a2b3; --subtle: #8b9bb4;
+    --line: #202734; --line-strong: #4f627d; --accent: #60a5fa; --accent-fill: #2563eb; --accent-fill-hover: #1d4ed8; --accent-fg: #ffffff;
     --ok: #4ade80; --danger: #f87171; --danger-bg: rgba(248, 113, 113, 0.12); --danger-border: rgba(248, 113, 113, 0.45);
   }
   .brand-mark { background: #1c2433; }
 }
-@media (forced-colors: active) {
-  :root { --shadow-card: none; }
-  body { background-image: none; }
+@media (min-resolution: 2dppx), (-webkit-min-device-pixel-ratio: 2) { :root { --ring-hairline: 0.5px; } }
+@media (min-resolution: 3dppx), (-webkit-min-device-pixel-ratio: 3) { :root { --ring-hairline: calc(1px / 3); } }
+@media (max-width: 640px) { :root { --frame-margin-x: 20px; --frame-margin-y: 20px; --section-gap: 24px; } }
+@media (forced-colors: active) { body { background-image: none; } }
+@media (prefers-reduced-motion: reduce) {
+  :root { --dur-fast: 0ms; --dur-snap: 0ms; --dur-micro: 0ms; --dur-base: 0ms; --dur-panel: 0ms; --dur-slow: 0ms; --ease-spring: var(--ease-swift); }
+  :is(button, .primary-link), :is(button, .primary-link):active { transition: none; transform: none; }
 }
-
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 .svg-sprite { position: absolute; width: 0; height: 0; overflow: hidden; pointer-events: none; }
-body {
-  margin: 0; overflow-x: clip; background-color: var(--paper); background-image: var(--canvas-bg);
-  background-repeat: no-repeat; background-size: 100% 720px; color: var(--ink);
-  min-height: 100vh; min-block-size: 100svh; -webkit-font-smoothing: antialiased;
-}
-main {
-  max-inline-size: 560px; min-block-size: 100svh; margin-inline: auto;
-  padding: clamp(22px, 3.5vw, 38px) clamp(18px, 4vw, 32px) 36px;
-  display: flex; flex-direction: column;
-}
-
-.ico { width: 15px; height: 15px; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; fill: none; flex: none; vertical-align: -2px; }
+body { margin: 0; overflow-x: clip; padding-block: var(--frame-margin-y); padding-inline: var(--frame-margin-x); background-color: var(--paper); background-image: var(--canvas-bg); background-repeat: no-repeat; background-size: 100% 720px; color: var(--ink); min-height: 100vh; min-block-size: 100svh; -webkit-font-smoothing: antialiased; }
+main { max-inline-size: min(100%, 760px); min-block-size: calc(100svh - 2 * var(--frame-margin-y)); margin-inline: auto; display: flex; flex-direction: column; }
+.ico { width: 15px; height: 15px; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; fill: none; flex: none; vertical-align: -2px; }
 h1 .ico { width: 21px; height: 21px; color: var(--accent); vertical-align: -3px; margin-inline-end: 8px; }
 @keyframes ownline-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: no-preference) { .spin-ico { animation: ownline-spin 1.2s linear infinite; } }
 
-header { display: flex; justify-content: space-between; align-items: center; gap: 8px 16px; padding-bottom: 12px; margin-bottom: 12px; }
+header { display: flex; justify-content: space-between; align-items: center; gap: 8px 16px; padding-block-end: 12px; margin-block-end: 12px; }
 .brand-lockup { display: inline-flex; align-items: center; gap: 9px; min-inline-size: 0; }
 .brand-mark { width: 24px; height: 24px; border-radius: 6px; background: #111827; display: inline-flex; align-items: center; justify-content: center; flex: none; }
 header span, small { color: var(--muted); font-size: 13px; }
 header strong { display: inline-flex; align-items: baseline; gap: 6px; white-space: nowrap; font-size: 16px; font-weight: 600; letter-spacing: -0.02em; }
 header strong small { display: none; }
 
-/* Borderless Pure Stage */
+/* L1 Borderless Pure Stage */
 .stage-card { flex: 1; display: flex; flex-direction: column; justify-content: center; background: transparent; border: 0; padding: 16px 0 24px; box-shadow: none; }
-.stage-card:has(#connection:not([hidden]), #tencent:not([hidden]), #confirmation:not([hidden]), #progress:not([hidden]), #delivery:not([hidden])) {
-  justify-content: flex-start; padding-top: 24px;
-}
-.experience-preview { display: flex; flex-direction: column; align-items: center; text-align: center; padding: clamp(24px, 7svh, 64px) 0; }
-.experience-preview h1 { font-size: clamp(32px, 5vw, 42px); letter-spacing: -0.035em; line-height: 1.15; margin: 0 0 12px; text-wrap: balance; }
+.stage-card:has(:is(#connection, #tencent, #confirmation, #progress, #delivery):not([hidden])) { justify-content: flex-start; padding-top: 24px; }
+.experience-preview { display: flex; flex-direction: column; align-items: center; text-align: center; padding-block: clamp(48px, 11svh, 96px); }
+.experience-preview h1 { font-size: clamp(32px, 5vw, 42px); letter-spacing: -0.035em; line-height: 1.15; margin: 0 0 18px; text-wrap: balance; }
 #start-setup { min-block-size: 52px; padding: 10px 36px; border-radius: 999px; font-size: 16px; font-weight: 600; }
 .preview-quiet-links { margin-top: 20px; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px 18px; }
 
-h1 { font-size: clamp(24px, 4.2vw, 30px); line-height: 1.2; letter-spacing: -0.03em; margin: 0 0 8px; color: var(--ink); }
-h2 { font-size: 18px; margin: 0 0 12px; color: var(--ink); }
+h1 { font-size: clamp(24px, 4.2vw, 30px); line-height: 1.2; letter-spacing: -0.03em; margin: 0 0 8px; }
+h2 { font-size: 18px; margin: 0 0 12px; }
 p { margin: 0 0 14px; color: var(--muted); }
 .setup-top-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
 .setup-context-note { font-size: 13.5px; color: var(--muted); margin: 0 0 18px; }
@@ -101,59 +62,33 @@ a { color: var(--ink); text-underline-offset: 3px; }
 a:hover { text-decoration-thickness: 2px; }
 fieldset { border: 0; margin: 0; min-inline-size: 0; padding: 0; }
 label { display: block; font-size: 13.5px; font-weight: 500; color: var(--muted); }
-input {
-  display: block; inline-size: 100%; min-block-size: 46px; border: 1px solid var(--line-strong); border-radius: 8px;
-  padding: 11px 13px; margin-top: 7px; background: transparent; color: var(--ink); font: inherit; font-size: 15px;
-  transition: border-color var(--dur-micro) var(--ease-standard), background-color var(--dur-micro) var(--ease-standard);
-}
+input { display: block; inline-size: 100%; min-block-size: 46px; border: 1px solid var(--line-strong); border-radius: 8px; padding: 11px 13px; margin-top: 7px; background: transparent; color: var(--ink); font: inherit; font-size: 15px; transition: border-color var(--dur-micro) var(--ease-standard), background-color var(--dur-micro) var(--ease-standard); }
 input::placeholder { color: var(--subtle); }
 input:focus { border-color: var(--ink); background: var(--surface); outline: none; }
-.secret-field { position: relative; margin-top: 7px; }
-.secret-field input { margin-top: 0; padding-inline-end: 46px; }
-.pw-toggle {
-  position: absolute; inset-block: 3px; inset-inline-end: 3px; inline-size: 40px; min-block-size: 40px;
-  padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted); box-shadow: none;
-}
-.pw-toggle:hover:not(:disabled) { background: var(--soft); color: var(--ink); box-shadow: none; }
-:where(button, a, input, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-
-button, .primary-link {
-  display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-block-size: 44px;
-  padding: 10px 18px; border: 1px solid transparent; border-radius: 999px; background: var(--accent-fill);
-  color: var(--accent-fg); cursor: pointer; font: inherit; font-size: 14.5px; font-weight: 600;
-  transition: background-color var(--dur-micro) var(--ease-standard), border-color var(--dur-micro) var(--ease-standard), color var(--dur-micro) var(--ease-standard), transform var(--dur-slow) var(--ease-spring);
-}
-.primary-link { text-decoration: none; }
-:is(#experience-preview, #connection-intro, #fingerprint, #confirmation, #progress, #delivery, #vault-card, #vault-done, #ssh-passphrase-wrap, #vault-ssh-passphrase-wrap):not([hidden]) {
-  opacity: 1; transition: opacity var(--dur-panel) var(--ease-standard), transform var(--dur-panel) var(--ease-standard);
-}
-@starting-style {
-  :is(#experience-preview, #fingerprint, #confirmation, #progress, #delivery, #vault-card, #vault-done, #ssh-passphrase-wrap, #vault-ssh-passphrase-wrap):not([hidden]) { opacity: 0; }
-}
-@media (prefers-reduced-motion: no-preference) {
-  :is(#experience-preview, #fingerprint, #confirmation, #progress, #delivery, #vault-card, #vault-done, #ssh-passphrase-wrap, #vault-ssh-passphrase-wrap):not([hidden]) { transform: translateY(0); }
-  @starting-style {
-    :is(#experience-preview, #fingerprint, #confirmation, #progress, #delivery, #vault-card, #vault-done, #ssh-passphrase-wrap, #vault-ssh-passphrase-wrap):not([hidden]) { transform: translateY(4px); }
-  }
-}
-
 :is(input:user-invalid, input[aria-invalid="true"]) { border-color: var(--danger-border); background-color: var(--danger-bg); }
 input:user-valid { border-color: var(--ink); }
-button:hover:not(:disabled), .primary-link:hover { background: var(--accent-fill-hover); }
-button:active:not(:disabled), .primary-link:active { transform: scale(0.975); transition: transform var(--dur-fast) ease-out; }
-#connection-methods button:active:not(:disabled), .pw-toggle:active:not(:disabled) { transform: none; }
-button:disabled { cursor: default; opacity: .55; box-shadow: none; }
-button.secondary {
-  background: transparent; color: var(--ink); border-color: var(--line-strong); border-radius: 8px;
-  min-block-size: 38px; padding: 7px 14px; font-size: 13.5px; font-weight: 500;
-}
+.secret-field { position: relative; margin-top: 7px; }
+.secret-field input { margin-top: 0; padding-inline-end: 46px; }
+.pw-toggle { position: absolute; inset-block: 3px; inset-inline-end: 3px; inline-size: 40px; min-block-size: 40px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted); }
+.pw-toggle:hover:not(:disabled) { background: var(--soft); color: var(--ink); }
+:where(button, a, input, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+button, .primary-link { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-block-size: 44px; padding: 10px 18px; border: 1px solid transparent; border-radius: 999px; background: var(--accent-fill); color: var(--accent-fg); cursor: pointer; font: inherit; font-size: 14.5px; font-weight: 600; text-decoration: none; transition: background-color var(--dur-micro) var(--ease-standard), border-color var(--dur-micro) var(--ease-standard), color var(--dur-micro) var(--ease-standard), transform var(--dur-slow) var(--ease-spring); }
+:is(button, .primary-link):hover:not(:disabled) { background: var(--accent-fill-hover); }
+:is(button, .primary-link):active:not(:disabled) { transform: scale(0.975); transition: transform var(--dur-fast) ease-out; }
+:is(#connection-methods button, .pw-toggle):active:not(:disabled) { transform: none; }
+button:disabled { cursor: default; opacity: .55; }
+button.secondary { background: transparent; color: var(--ink); border-color: var(--line-strong); border-radius: 8px; min-block-size: 38px; padding: 7px 14px; font-size: 13.5px; font-weight: 500; }
 button.secondary:hover:not(:disabled) { background: var(--soft); border-color: var(--ink); }
-button.text-button {
-  justify-content: flex-start; min-block-size: 36px; background: transparent; border-radius: 6px;
-  color: var(--muted); padding: 6px 8px; margin-inline: -4px; text-align: left;
-  font-size: 13.5px; font-weight: 500; text-decoration: none; box-shadow: none;
+button.text-button { justify-content: flex-start; min-block-size: 36px; background: transparent; border-radius: 6px; color: var(--muted); padding: 6px 8px; margin-inline: -4px; text-align: left; font-size: 13.5px; font-weight: 500; }
+button.text-button:hover:not(:disabled) { background: transparent; color: var(--ink); }
+
+:is(#experience-preview, #connection-intro, #fingerprint, #confirmation, #progress, #delivery, #vault-card, #vault-done, #ssh-passphrase-wrap, #vault-ssh-passphrase-wrap):not([hidden]) { opacity: 1; transition: opacity var(--dur-panel) var(--ease-standard), transform var(--dur-panel) var(--ease-standard); }
+@starting-style { :is(#experience-preview, #fingerprint, #confirmation, #progress, #delivery, #vault-card, #vault-done, #ssh-passphrase-wrap, #vault-ssh-passphrase-wrap):not([hidden]) { opacity: 0; } }
+@media (prefers-reduced-motion: no-preference) {
+  :is(#experience-preview, #fingerprint, #confirmation, #progress, #delivery, #vault-card, #vault-done, #ssh-passphrase-wrap, #vault-ssh-passphrase-wrap):not([hidden]) { transform: none; }
+  @starting-style { :is(#experience-preview, #fingerprint, #confirmation, #progress, #delivery, #vault-card, #vault-done, #ssh-passphrase-wrap, #vault-ssh-passphrase-wrap):not([hidden]) { transform: translateY(4px); } }
 }
-button.text-button:hover:not(:disabled) { background: transparent; color: var(--ink); box-shadow: none; }
 
 summary { cursor: pointer; color: var(--muted); font-size: 13.5px; }
 summary:hover { color: var(--ink); }
@@ -161,44 +96,37 @@ details { font-size: 13.5px; }
 details > p { margin: 10px 0; }
 details::details-content { overflow: clip; contain: layout; }
 details:not([open])::details-content { block-size: 0; }
-@media (prefers-reduced-motion: no-preference) {
-  details::details-content { transition-property: block-size, content-visibility, display; transition-duration: var(--dur-panel); transition-timing-function: var(--ease-standard); transition-behavior: allow-discrete; }
-}
-.passphrase-wrap { margin-top: 12px; }
-.prompt-copy-actions { margin: 8px 0; align-items: center; }
-.vault-field-spaced { margin-top: 14px; }
-@media (pointer: coarse) { .pw-toggle, button.text-button { min-inline-size: 44px; min-block-size: 44px; } }
+@media (prefers-reduced-motion: no-preference) { details::details-content { transition: block-size var(--dur-panel) var(--ease-standard), content-visibility var(--dur-panel) allow-discrete, display var(--dur-panel) allow-discrete; } }
+
 .row, .actions, .help-links { display: flex; gap: 10px; flex-wrap: wrap; }
 .row label { flex: 1 1 140px; min-inline-size: 0; }
 .actions { margin-top: 22px; gap: 12px; }
 .help-links { align-items: center; column-gap: 16px; }
 .field-note { font-size: 13px; color: var(--muted); }
 .notice { background: var(--soft); padding: 12px 14px; border-radius: 8px; color: var(--ink); }
+.passphrase-wrap { margin-top: 12px; }
+.prompt-copy-actions { margin: 8px 0; align-items: center; }
+.vault-field-spaced { margin-top: 14px; }
 .vault-context { font-size: 13.5px; color: var(--muted); margin: -2px 0 12px; }
 .vault-badge { display: inline-flex; align-items: center; gap: 7px; padding: 4px 0; margin-bottom: 16px; color: var(--muted); font-size: 12.5px; font-weight: 500; }
 
-/* Inline Step Rail & Method Switcher */
 .step-rail { display: flex; align-items: center; gap: 16px; list-style: none; margin: 0 0 20px; padding: 0; font-size: 12.5px; color: var(--subtle); }
-.step-rail li { display: inline-flex; align-items: center; gap: 6px; padding: 0; white-space: nowrap; }
+.step-rail li { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .step-rail li[data-state="active"] { color: var(--ink); font-weight: 600; }
 .step-rail li[data-state="done"] { color: var(--ok); font-weight: 500; }
 
-#connection-methods { display: flex; inline-size: 100%; gap: 20px; margin: 0 0 22px; padding: 0; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent; }
-#connection-methods button {
-  flex: none; min-block-size: 38px; padding: 6px 2px 10px; border: 0; border-bottom: 2px solid transparent;
-  margin-bottom: -1px; border-radius: 0; background: transparent; color: var(--muted); font-size: 13.5px; font-weight: 500; box-shadow: none;
-}
+#connection-methods { display: flex; inline-size: 100%; gap: 20px; margin: 0 0 22px; border-bottom: 1px solid var(--line); }
+#connection-methods button { flex: none; display: inline-flex; align-items: center; gap: 6px; min-block-size: 38px; padding: 6px 2px 10px; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; border-radius: 0; background: transparent; color: var(--muted); font-size: 13.5px; font-weight: 500; }
 #connection-methods button[aria-pressed="true"] { border-bottom-color: var(--ink); color: var(--ink); font-weight: 600; }
 #connection-methods button:hover:not(:disabled) { color: var(--ink); background: transparent; }
 
-#connection-fields > label + label, #connection-fields > .secret-label,
-#connection-fields .target-card + label, #connection-fields .target-card + .secret-label { margin-top: 16px; }
+:is(#connection-fields > label + label, #connection-fields > .secret-label, #connection-fields .target-card + label, #connection-fields .target-card + .secret-label) { margin-top: 16px; }
 .key-status-row { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
 .key-status-row:has(#ssh-key-status:empty) #ssh-key-status { display: none; }
 #ssh-key-status:not(:empty) { color: var(--ink); font-size: 13px; font-weight: 500; }
 #check, #tencent-read { display: flex; margin-top: 22px; inline-size: 100%; min-block-size: 48px; border-radius: 999px; }
 
-.ai-helper-strip { margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--line); }
+.ai-helper-strip { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 0 0 18px; }
 .missing-guidance { margin-top: 14px; padding: 12px 14px; border-inline-start: 2px solid var(--ink); background: var(--soft); font-size: 13px; color: var(--ink); line-height: 1.55; }
 .missing-guidance strong { display: block; margin-bottom: 3px; }
 .missing-guidance .actions { margin-top: 8px; }
@@ -216,25 +144,21 @@ details:not([open])::details-content { block-size: 0; }
 #selected-address { display: block; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
 #change-instance, #quit { flex: none; }
 #progress-stage { font-weight: 600; color: var(--ink); }
-#progress-time, #target { font-variant-numeric: tabular-nums; }
-#progress-time:empty, #progress-stage:empty { margin: 0; }
-#progress-stages li, #setup-events li { padding-block: 4px; font-variant-numeric: tabular-nums; }
+:is(#progress-time, #target, #progress-stages li, #setup-events li) { font-variant-numeric: tabular-nums; }
+#progress-stages li, #setup-events li { padding-block: 4px; }
 #progress-stages [data-state="running"] { color: var(--ink); font-weight: 600; }
 #progress-stages [data-state="attention"] { color: var(--danger); font-weight: 600; }
 #progress-details, #setup-diagnostics { margin-top: 12px; }
 #status, #vault-status { white-space: pre-wrap; margin: 14px 0 0; font-size: 13.5px; }
-#status:empty, #vault-status:empty { display: none; margin: 0; }
-#status[data-kind="error"], #vault-status[data-kind="error"] { border-inline-start: 2px solid var(--danger); padding: 10px 12px; color: var(--danger); background: var(--danger-bg); }
+:is(#status, #vault-status, #progress-time, #progress-stage, #ssh-copy-status, #user-ai-copy-status, #tc-ai-copy-status):empty { display: none; margin: 0; }
+:is(#status, #vault-status)[data-kind="error"] { border-inline-start: 2px solid var(--danger); padding: 10px 12px; color: var(--danger); background: var(--danger-bg); }
 #vault-card fieldset > label + label { margin-top: 14px; }
-#vault-ssh-options { margin-top: 10px; }
-#vault-ssh-options summary { padding: 8px 0; font-size: 13.5px; color: var(--muted); }
-#vault-ssh-options > label, #vault-ssh-options .row { margin-top: 12px; }
 #vault-ssh-key-status:not(:empty) { display: block; margin-top: 6px; color: var(--ink); font-size: 13px; }
 #vault-handle-out { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 
 #ssh-help { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 12px; font-size: 13.5px; }
 #ssh-help-details { margin-top: 6px; }
-#ssh-help-details summary, .guide-disclosure summary { padding: 6px 0; font-weight: 500; }
+:is(#ssh-help-details, .guide-disclosure) summary { padding: 6px 0; font-weight: 500; }
 .guide-disclosure { margin-top: 4px; }
 .guide-body { background: var(--soft); border-radius: 8px; padding: 12px 14px; margin-top: 6px; color: var(--muted); }
 .guide-body p { margin: 8px 0; overflow-wrap: anywhere; }
@@ -243,26 +167,23 @@ details:not([open])::details-content { block-size: 0; }
 .guide-list { margin: 0 0 10px; padding-inline-start: 18px; }
 .guide-list li { padding-block: 3px; overflow-wrap: anywhere; }
 .guide-body code { display: inline-block; margin: 2px 4px 2px 0; padding: 2px 6px; border-radius: 4px; background: var(--surface); border: 1px solid var(--line); color: var(--ink); font-size: 12px; }
-#ssh-copy-status:empty, #user-ai-copy-status:empty, #tc-ai-copy-status:empty { display: none; }
 #ssh-prompt { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 12px; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--ink); }
-.footer-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-inline-size: 0; }
-#check-update, #quit { color: var(--muted); font-weight: 400; font-size: 12.5px; }
-#check-update:hover:not(:disabled), #quit:hover:not(:disabled) { color: var(--ink); }
-#update-status:not(:empty) { color: var(--muted); font-size: 12.5px; }
 .delivery-credentials { border-block: 1px solid var(--line); margin: 18px 0; padding: 14px 0 8px; }
 .delivery-credentials input { max-inline-size: 25rem; }
-footer { margin-top: auto; padding: 16px 0 0; display: flex; justify-content: space-between; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
-footer:has(#quit[hidden]) { display: none; }
 
-@media (max-width: 480px) {
-  main { padding: 18px 16px 28px; }
-  .row label { flex-basis: 100%; }
-  .actions { flex-direction: column; }
-  .actions button, .actions .primary-link { inline-size: 100%; }
-}
+footer { margin-top: auto; padding-top: 16px; display: flex; justify-content: space-between; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
+footer:has(#quit[hidden]) { display: none; }
+.footer-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-inline-size: 0; }
+#check-update, #quit { color: var(--muted); font-weight: 400; font-size: 12.5px; }
+:is(#check-update, #quit):hover:not(:disabled) { color: var(--ink); }
+#update-status:not(:empty) { color: var(--muted); font-size: 12.5px; }
+
+@media (pointer: coarse) { :is(.pw-toggle, button.text-button, summary) { min-inline-size: 44px; min-block-size: 44px; } }
+@media (max-width: 480px) { .row label { flex-basis: 100%; } .actions { flex-direction: column; } .actions :is(button, .primary-link) { inline-size: 100%; } }
 </style></head>
 <body>
 <svg class="svg-sprite" width="0" height="0" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol>
   <symbol id="i-shield" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.5 3.8 17 5 19 5a1 1 0 0 1 1 1z"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
   <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></symbol>
@@ -277,12 +198,12 @@ footer:has(#quit[hidden]) { display: none; }
   <span>本机安全输入</span>
 </header>
 <div class="stage-card">
-<p id="vault-fallback" class="notice" role="status">页面尚未就绪。请确认浏览器未禁用 JavaScript，然后从本地助手续接重新打开此页面。</p>
+<p id="vault-fallback" class="notice" role="status">页面尚未就绪，请启用 JavaScript 后重新打开。</p>
 <section id="vault-card" hidden aria-labelledby="vault-title">
-  <h1 id="vault-title" tabindex="-1">输入本机凭据</h1>
+  <h1 id="vault-title" tabindex="-1"><svg class="ico" aria-hidden="true"><use href="#i-lock"/></svg>输入本机凭据</h1>
   <p id="vault-context" class="vault-context" hidden></p>
-  <div class="vault-badge"><svg class="ico" aria-hidden="true"><use href="#i-shield"/></svg><span>仅存本机内存 · 不落盘 · 不发给 AI</span></div>
-  <form id="vault-form" method="post">
+  <div class="vault-badge"><svg class="ico" aria-hidden="true"><use href="#i-shield"/></svg><span>仅驻本机内存 · 不落盘</span></div>
+  <form id="vault-form" method="post" novalidate>
     <fieldset id="slot-ssh" hidden disabled aria-label="SSH 服务器凭据">
       <label>服务器地址<input id="vault-ssh-host" name="host" required placeholder="公网 IPv4 或域名" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
       <label for="vault-ssh-credential" class="secret-label vault-field-spaced">服务器密码或 SSH 私钥</label>
@@ -313,30 +234,16 @@ footer:has(#quit[hidden]) { display: none; }
 </section>
 <section id="vault-done" hidden aria-labelledby="vault-done-title">
   <h1 id="vault-done-title" tabindex="-1"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg>已存入本机内存</h1>
-  <p>凭据仅驻留本机内存，现在可关闭此页面。</p>
   <div class="target-card"><div><strong id="vault-handle-out"></strong><span id="vault-summary-out"></span></div></div>
 </section>
 <p id="vault-status" role="status" aria-live="polite"></p>
 </div>
-</main><script>function _perfNow() {
-  return (typeof performance !== "undefined" && performance && typeof performance.now === "function") ? performance.now() : Date.now();
-}
-
+</main><script>const _perfNow = () => (typeof performance !== "undefined" && typeof performance?.now === "function") ? performance.now() : Date.now();
 function _detectPlatform() {
-  const ua = (typeof navigator !== "undefined" && navigator && navigator.userAgent) ? String(navigator.userAgent) : "";
-  const touch = (typeof navigator !== "undefined" && navigator && navigator.maxTouchPoints) ? navigator.maxTouchPoints : 0;
-  if (/MicroMessenger|QQ\//i.test(ua)) return "webview";
-  if (/iPhone|iPod|iPad/i.test(ua) || (/Macintosh/i.test(ua) && touch > 1)) return "ios";
-  if (/Android/i.test(ua)) return "android";
-  if (/Macintosh|Mac OS X/i.test(ua)) return "macos";
-  if (/Windows/i.test(ua)) return "windows";
-  return /Linux/i.test(ua) ? "linux" : "unknown";
+  const ua = typeof navigator !== "undefined" && navigator?.userAgent ? String(navigator.userAgent) : "", touch = (typeof navigator !== "undefined" && navigator?.maxTouchPoints) || 0;
+  return /MicroMessenger|QQ\//i.test(ua) ? "webview" : (/iPhone|iPod|iPad/i.test(ua) || (/Macintosh/i.test(ua) && touch > 1)) ? "ios" : /Android/i.test(ua) ? "android" : /Macintosh|Mac OS X/i.test(ua) ? "macos" : /Windows/i.test(ua) ? "windows" : /Linux/i.test(ua) ? "linux" : "unknown";
 }
-
-function hasSSHPrivateKeyHeader(text) {
-  return /-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----/.test(text);
-}
-
+function hasSSHPrivateKeyHeader(text) { return /-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----/.test(text); }
 function isSSHPrivateKeyEncrypted(text) {
   if (!text || !hasSSHPrivateKeyHeader(text)) return false;
   if (/ENCRYPTED/i.test(text)) return true;
@@ -346,470 +253,268 @@ function isSSHPrivateKeyEncrypted(text) {
   }
   return false;
 }
-
 function parseSSHAddressSpec(raw) {
   let s = String(raw || "").trim();
   if (!s) return { host: "", username: "root", port: 22, explicitUser: false, explicitPort: false, validPort: true, normalized: "" };
   s = s.replace(/^ssh\s+/i, "");
   let explicitPort = false, portNum = 22, validPort = true, explicitUser = false, username = "root", isBracketedIpv6 = false;
   const dashPort = s.match(/(?:^|\s)-p\s*(\d+)\b/i);
-  if (dashPort) {
-    explicitPort = true;
-    portNum = Number(dashPort[1]);
-    s = s.replace(/(?:^|\s)-p\s*\d+\b/ig, " ").trim();
-  }
+  if (dashPort) { explicitPort = true; portNum = Number(dashPort[1]); s = s.replace(/(?:^|\s)-p\s*\d+\b/ig, " ").trim(); }
   s = s.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, "").replace(/[/?#][\s\S]*$/, "").trim().replace(/：/g, ":").replace(/\s+/g, "");
-
   const atIdx = s.lastIndexOf("@");
-  if (atIdx > 0) {
-    const cand = s.slice(0, atIdx);
-    if (/^[A-Za-z0-9_.-]{1,32}$/.test(cand)) { username = cand; explicitUser = true; s = s.slice(atIdx + 1); }
-  }
-
+  if (atIdx > 0) { const cand = s.slice(0, atIdx); if (/^[A-Za-z0-9_.-]{1,32}$/.test(cand)) { username = cand; explicitUser = true; s = s.slice(atIdx + 1); } }
   const bracket = s.match(/^\[([^\[\]]+)\](?::([^:]*))?$/);
   if (bracket) {
-    s = bracket[1];
-    isBracketedIpv6 = s.includes(":");
-    if (bracket[2]) {
-      explicitPort = true;
-      if (/^\d+$/.test(bracket[2])) portNum = Number(bracket[2]);
-      else validPort = false;
-    }
+    s = bracket[1]; isBracketedIpv6 = s.includes(":");
+    if (bracket[2]) { explicitPort = true; if (/^\d+$/.test(bracket[2])) portNum = Number(bracket[2]); else validPort = false; }
   } else if ((s.match(/:/g) || []).length === 1) {
     const pm = s.match(/^([^:]+):(\d+)$/);
     if (pm) { s = pm[1]; explicitPort = true; portNum = Number(pm[2]); }
-    else if (/:$/.test(s)) { s = s.slice(0, -1); }
-    else { s = s.split(":")[0]; explicitPort = true; validPort = false; }
+    else if (/:$/.test(s)) s = s.slice(0, -1); else { s = s.split(":")[0]; explicitPort = true; validPort = false; }
   }
   if (explicitPort && (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535)) validPort = false;
-
-  const validHost = Boolean(s) && s.length <= 253 && !/[\s\x00-\x1f\x7f\\/@]/.test(s) && (/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/.test(s) || /^[0-9a-fA-F:]+$/.test(s));
-  const host = validHost ? s : "";
-  const normHost = (host && (isBracketedIpv6 || (host.includes(":") && explicitPort && portNum !== 22))) ? ("[" + host + "]") : host;
+  const host = (Boolean(s) && s.length <= 253 && !/[\s\x00-\x1f\x7f\\/@]/.test(s) && (/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/.test(s) || /^[0-9a-fA-F:]+$/.test(s))) ? s : "";
+  const normHost = (host && (isBracketedIpv6 || (host.includes(":") && explicitPort && portNum !== 22))) ? `[${host}]` : host;
   const normalized = host ? ((explicitUser && username !== "root" ? username + "@" : "") + normHost + (explicitPort && validPort && portNum !== 22 ? ":" + portNum : "")) : "";
   return { host, username, port: portNum, explicitUser, explicitPort, validPort, normalized };
 }
-
 function bindSSHKeyPaste(input, onKeyChange) {
-  input.addEventListener("paste", (event) => {
-    const text = event.clipboardData && event.clipboardData.getData("text/plain");
-    if (!text || !hasSSHPrivateKeyHeader(text)) return;
-    event.preventDefault();
-    input.value = "";
-    onKeyChange(text);
-  });
+  input.addEventListener("paste", (e) => { const t = e.clipboardData?.getData("text/plain"); if (!t || !hasSSHPrivateKeyHeader(t)) return; e.preventDefault(); input.value = ""; onKeyChange(t); });
   input.addEventListener("input", () => onKeyChange(""));
 }
-
 async function copySetupText(text) {
   try { await navigator.clipboard.writeText(text); return true; } catch (_) {
-    const input = document.createElement("textarea");
-    input.value = text;
-    input.style.position = "fixed";
-    input.style.opacity = "0";
-    document.body.appendChild(input);
-    try { input.select(); return document.execCommand("copy"); } catch (_) { return false; } finally { input.remove(); }
+    const ta = Object.assign(document.createElement("textarea"), { value: text });
+    ta.style.cssText = "position:fixed;opacity:0"; document.body.appendChild(ta);
+    try { ta.select(); return document.execCommand("copy"); } catch (_) { return false; } finally { ta.remove(); }
   }
 }
-
 function _setSecretToggleState(btn, visible) {
   const zh = typeof isZh === "function" ? isZh() : true;
   btn.setAttribute("aria-pressed", String(visible));
   btn.setAttribute("aria-label", zh ? (visible ? "隐藏密码" : "显示密码") : (visible ? "Hide password" : "Show password"));
   const useEl = typeof btn.querySelector === "function" ? btn.querySelector("use") : null;
-  if (useEl && typeof useEl.setAttribute === "function") useEl.setAttribute("href", visible ? "#i-eye-off" : "#i-eye");
+  if (typeof useEl?.setAttribute === "function") useEl.setAttribute("href", visible ? "#i-eye-off" : "#i-eye");
 }
-
 function initSecretToggles(root) {
-  if (!root || typeof root.querySelectorAll !== "function") return;
+  if (typeof root?.querySelectorAll !== "function") return;
   const doc = typeof document !== "undefined" ? document : root;
   root.querySelectorAll("[data-toggle-secret]").forEach((btn) => {
+    if (typeof btn?.addEventListener !== "function") return;
     btn.addEventListener("click", () => {
-      const id = btn.getAttribute("data-toggle-secret");
-      const input = id && typeof doc.getElementById === "function" ? doc.getElementById(id) : null;
-      if (!input) return;
-      const show = input.type === "password";
-      input.type = show ? "text" : "password";
-      _setSecretToggleState(btn, show);
+      const id = btn.getAttribute("data-toggle-secret"), inp = id && typeof doc?.getElementById === "function" ? doc.getElementById(id) : null;
+      if (!inp) return;
+      const show = inp.type === "password"; inp.type = show ? "text" : "password"; _setSecretToggleState(btn, show);
     });
   });
 }
-
 function resetSecretToggles(root) {
-  if (!root || typeof root.querySelectorAll !== "function") return;
+  if (typeof root?.querySelectorAll !== "function") return;
   const doc = typeof document !== "undefined" ? document : root;
   root.querySelectorAll("[data-toggle-secret]").forEach((btn) => {
-    const id = btn.getAttribute("data-toggle-secret");
-    const input = id && typeof doc.getElementById === "function" ? doc.getElementById(id) : null;
-    if (input && input.type === "text") input.type = "password";
+    const id = btn.getAttribute("data-toggle-secret"), inp = id && typeof doc?.getElementById === "function" ? doc.getElementById(id) : null;
+    if (inp && inp.type === "text") inp.type = "password";
     _setSecretToggleState(btn, false);
   });
 }
-
 function initAccessibleValidation(root) {
-  if (!root || typeof root.querySelectorAll !== "function" || typeof root.addEventListener !== "function") return;
+  if (typeof root?.querySelectorAll !== "function" || typeof root?.addEventListener !== "function") return;
   const flagged = typeof WeakSet !== "undefined" ? new WeakSet() : null;
   const syncAria = (el) => {
-    if (!el || typeof el.matches !== "function" || !el.matches("input, select, textarea")) return;
-    let invalid = false;
-    try { invalid = el.matches(":user-invalid"); } catch (_) { return; }
-    if (invalid) { el.setAttribute("aria-invalid", "true"); if (flagged) flagged.add(el); }
-    else if ((flagged && flagged.has(el)) || el.getAttribute("aria-invalid") !== "true") { el.setAttribute("aria-invalid", "false"); if (flagged) flagged.delete(el); }
+    if (typeof el?.matches !== "function" || !el.matches("input, select, textarea")) return;
+    let inv = false; try { inv = el.matches(":user-invalid"); } catch (_) { return; }
+    if (inv) { el.setAttribute("aria-invalid", "true"); flagged?.add(el); }
+    else if (flagged?.has(el) || el.getAttribute("aria-invalid") !== "true") { el.setAttribute("aria-invalid", "false"); flagged?.delete(el); }
   };
   root.querySelectorAll("input, select, textarea").forEach(syncAria);
   ["blur", "change", "invalid"].forEach((ev) => root.addEventListener(ev, (e) => syncAria(e.target), true));
-  root.addEventListener("input", (e) => { if (e.target && typeof e.target.hasAttribute === "function" && e.target.hasAttribute("aria-invalid")) syncAria(e.target); });
-  root.addEventListener("reset", (e) => {
-    if (e.target && e.target.elements) setTimeout(() => Array.prototype.forEach.call(e.target.elements, syncAria), 0);
-  }, true);
+  root.addEventListener("input", (e) => { if (typeof e.target?.hasAttribute === "function" && e.target.hasAttribute("aria-invalid")) syncAria(e.target); });
+  root.addEventListener("reset", (e) => { if (e.target?.elements) setTimeout(() => Array.prototype.forEach.call(e.target.elements, syncAria), 0); }, true);
 }
-
 var OwnlineUxTracker = (() => {
-  let _pageBootMs = _perfNow(), _firstActionMs = 0, _clsCumulative = 0, _opsOpenCount = 0, _primaryTouched = false, _active = null, _ring = [];
-  const _boundRoots = typeof WeakSet !== "undefined" ? new WeakSet() : null;
-  const _detectSurface = () => {
-    if (typeof document !== "undefined" && document && typeof document.getElementById === "function") {
-      if (document.getElementById("vault-form")) return "local_vault";
-      if (document.getElementById("experience-preview")) return "local_setup";
-    }
-    return "dashboard";
+  let _boot = _perfNow(), _first = 0, _cls = 0, _ops = 0, _pri = false, _act = null, _ring = [];
+  const _roots = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+  const _surf = () => (typeof document !== "undefined" && typeof document.getElementById === "function") ? (document.getElementById("vault-form") ? "local_vault" : document.getElementById("experience-preview") ? "local_setup" : "dashboard") : "dashboard";
+  const _push = (a, v) => { if (v && !a.includes(v) && a.length < 8) a.push(v); };
+  const _sig = (e) => Boolean(e && (e.triggers.length || e.frictions.length || e.infra_code !== "none" || e.redline !== "none" || e.default_attempt !== "none"));
+  const _send = (rec) => {
+    _ring.push(rec); if (_ring.length > 20) _ring.shift();
+    if (typeof window !== "undefined" && window) { window.__ownlineUxEpisodes = _ring.slice(); if (typeof window.__ownlineTelemetryTransport === "function") { try { window.__ownlineTelemetryTransport(rec); } catch (_) {} return; } }
+    if (typeof window === "undefined" || !/^https?:$/.test(String(window.location?.protocol || "")) || typeof navigator === "undefined" || typeof navigator?.sendBeacon !== "function") return;
+    try { const j = JSON.stringify(rec); navigator.sendBeacon("/api/ux/episode", typeof Blob === "function" ? new Blob([j], { type: "application/json" }) : j); } catch (_) {}
   };
-  const _pushUnique = (arr, val, max = 8) => { if (val && !arr.includes(val) && arr.length < max) arr.push(val); };
-  const _hasSignal = (ep) => Boolean(ep && (ep.triggers.length || ep.frictions.length || ep.infra_code !== "none" || ep.redline !== "none" || ep.default_attempt !== "none"));
-  const _send = (record) => {
-    _ring.push(record);
-    if (_ring.length > 20) _ring.shift();
-    if (typeof window !== "undefined" && window) {
-      window.__ownlineUxEpisodes = _ring.slice();
-      if (typeof window.__ownlineTelemetryTransport === "function") { try { window.__ownlineTelemetryTransport(record); } catch (_) {} return; }
-    }
-    if (typeof window === "undefined" || !window.location || !/^https?:$/.test(String(window.location.protocol || "")) || typeof navigator === "undefined" || !navigator || typeof navigator.sendBeacon !== "function") return;
-    try {
-      const json = JSON.stringify(record);
-      navigator.sendBeacon("/api/ux/episode", typeof Blob === "function" ? new Blob([json], { type: "application/json" }) : json);
-    } catch (_) {}
-  };
-
   function startEpisode(episode, opts = {}) {
-    if (!_firstActionMs) _firstActionMs = Math.max(1, Math.round(_perfNow() - _pageBootMs));
-    if (episode === "connect_device") _primaryTouched = true;
-    if (_active && _active.episode === episode) {
-      if (opts.default_attempt && _active.default_attempt === "none") _active.default_attempt = opts.default_attempt;
-      if (opts.redline) _active.redline = opts.redline;
-      return _active;
-    }
-    if (_active && _hasSignal(_active)) finishEpisode("abandoned");
-    const hes = (!_ring.length && _firstActionMs > 0) ? _firstActionMs : 0;
-    _active = {
-      episode, surface: opts.surface || _detectSurface(), platform: opts.platform || _detectPlatform(),
-      default_attempt: opts.default_attempt || "none", triggers: [],
-      frictions: hes > 3000 && hes <= 30000 ? ["hesitation_3s"] : [],
-      infra_code: "none", redline: opts.redline || "none", startedAt: _perfNow(),
-      hesitationMs: hes <= 30000 ? hes : 0, clsStart: _clsCumulative, netMs: 0, netStart: 0, modeSwitches: 0,
-    };
-    return _active;
+    if (!_first) _first = Math.max(1, Math.round(_perfNow() - _boot));
+    if (episode === "connect_device") _pri = true;
+    if (_act && _act.episode === episode) { if (opts.default_attempt && _act.default_attempt === "none") _act.default_attempt = opts.default_attempt; if (opts.redline) _act.redline = opts.redline; return _act; }
+    if (_act && _sig(_act)) finishEpisode("abandoned");
+    const hes = (!_ring.length && _first > 0) ? _first : 0;
+    return (_act = { episode, surface: opts.surface || _surf(), platform: opts.platform || _detectPlatform(), default_attempt: opts.default_attempt || "none", triggers: [], frictions: hes > 3000 && hes <= 30000 ? ["hesitation_3s"] : [], infra_code: "none", redline: opts.redline || "none", startedAt: _perfNow(), hesitationMs: hes <= 30000 ? hes : 0, clsStart: _cls, netMs: 0, netStart: 0, modeSwitches: 0 });
   }
-
-  const ensureEpisode = (def, opts) => _active || startEpisode(def || "ops_workspace", opts);
-  const recordTrigger = (trig, fb) => _pushUnique(ensureEpisode(fb || "setup_server").triggers, trig);
-  const recordFriction = (fric, fb) => _pushUnique(ensureEpisode(fb || "ops_workspace").frictions, fric);
-  const noteModeSwitch = () => { const ep = ensureEpisode("setup_server"); if ((ep.modeSwitches = (ep.modeSwitches || 0) + 1) >= 3) _pushUnique(ep.frictions, "mode_thrash"); };
-  const setInfra = (code) => { if (_active && code) _active.infra_code = code; };
-  const setRedline = (rl) => { ensureEpisode("redline_confirm", { redline: rl }).redline = rl || "none"; };
-  const beginNetWait = () => { if (_active && !_active.netStart) _active.netStart = _perfNow(); };
-  const endNetWait = (infraCode) => {
-    if (!_active) return;
-    if (_active.netStart) { _active.netMs += Math.max(0, _perfNow() - _active.netStart); _active.netStart = 0; }
-    if (infraCode) _active.infra_code = infraCode;
-  };
-  const markOpsOpened = () => {
-    const sinceBoot = _perfNow() - _pageBootMs;
-    _opsOpenCount += 1;
-    const ep = startEpisode("ops_workspace");
-    if (!_primaryTouched && sinceBoot >= 0 && sinceBoot <= 3000) _pushUnique(ep.frictions, "fast_pierce_ops");
-    if (_opsOpenCount >= 2) _pushUnique(ep.frictions, "repeat_manual_toggle");
-  };
-
+  const ensure = (d, o) => _act || startEpisode(d || "ops_workspace", o);
+  const recordTrigger = (t, fb) => _push(ensure(fb || "setup_server").triggers, t);
+  const recordFriction = (f, fb) => _push(ensure(fb || "ops_workspace").frictions, f);
+  const noteModeSwitch = () => { const e = ensure("setup_server"); if ((e.modeSwitches = (e.modeSwitches || 0) + 1) >= 3) _push(e.frictions, "mode_thrash"); };
+  const setInfra = (c) => { if (_act && c) _act.infra_code = c; };
+  const setRedline = (r) => { ensure("redline_confirm", { redline: r }).redline = r || "none"; };
+  const beginNetWait = () => { if (_act && !_act.netStart) _act.netStart = _perfNow(); };
+  const endNetWait = (c) => { if (!_act) return; if (_act.netStart) { _act.netMs += Math.max(0, _perfNow() - _act.netStart); _act.netStart = 0; } if (c) _act.infra_code = c; };
+  const markOpsOpened = () => { const dt = _perfNow() - _boot; _ops += 1; const e = startEpisode("ops_workspace"); if (!_pri && dt >= 0 && dt <= 3000) _push(e.frictions, "fast_pierce_ops"); if (_ops >= 2) _push(e.frictions, "repeat_manual_toggle"); };
   function finishEpisode(outcome, opts = {}) {
-    if (!_active) { if (!opts.episode) return null; startEpisode(opts.episode, opts); }
-    const ep = _active;
-    _active = null;
-    if (ep.netStart) { ep.netMs += Math.max(0, _perfNow() - ep.netStart); ep.netStart = 0; }
-    let finalOutcome = outcome || "completed";
-    if (finalOutcome === "direct_hit" && ep.triggers.length > 0) finalOutcome = "recovered";
-    const totalMs = Math.max(0, _perfNow() - ep.startedAt);
-    const clean = {
-      episode: ep.episode, surface: ep.surface, platform: ep.platform, default_attempt: ep.default_attempt,
-      triggers: ep.triggers.slice(0, 8), frictions: ep.frictions.slice(0, 8),
-      infra_code: opts.infra_code || ep.infra_code || "none", redline: opts.redline || ep.redline || "none",
-      outcome: finalOutcome, ui_ms: Math.min(3600000, Math.max(0, Math.round(totalMs - ep.netMs))),
-      net_ms: Math.min(600000, Math.max(0, Math.round(ep.netMs))),
-      hesitation_ms: Math.min(600000, Math.max(0, Math.round(ep.hesitationMs || 0))),
-      cls_milli: Math.min(10000, Math.round(Math.max(0, _clsCumulative - (ep.clsStart || 0)) * 1000)),
-    };
-    _send(clean);
-    return clean;
+    if (!_act) { if (!opts.episode) return null; startEpisode(opts.episode, opts); }
+    const e = _act; _act = null; if (e.netStart) { e.netMs += Math.max(0, _perfNow() - e.netStart); e.netStart = 0; }
+    let out = outcome || "completed"; if (out === "direct_hit" && e.triggers.length > 0) out = "recovered";
+    const clean = { episode: e.episode, surface: e.surface, platform: e.platform, default_attempt: e.default_attempt, triggers: e.triggers.slice(0, 8), frictions: e.frictions.slice(0, 8), infra_code: opts.infra_code || e.infra_code || "none", redline: opts.redline || e.redline || "none", outcome: out, ui_ms: Math.min(3600000, Math.max(0, Math.round(Math.max(0, _perfNow() - e.startedAt) - e.netMs))), net_ms: Math.min(600000, Math.max(0, Math.round(e.netMs))), hesitation_ms: Math.min(600000, Math.max(0, Math.round(e.hesitationMs || 0))), cls_milli: Math.min(10000, Math.round(Math.max(0, _cls - (e.clsStart || 0)) * 1000)) };
+    _send(clean); return clean;
   }
-
   function initWatchers(root) {
     const doc = root || (typeof document !== "undefined" ? document : null);
-    if (!doc || typeof doc.addEventListener !== "function" || (_boundRoots && _boundRoots.has(doc))) return;
-    if (_boundRoots) _boundRoots.add(doc);
-    if (typeof PerformanceObserver === "function") {
-      try {
-        new PerformanceObserver((list) => {
-          (list.getEntries ? list.getEntries() : []).forEach((ent) => { if (!ent.hadRecentInput && typeof ent.value === "number") _clsCumulative += ent.value; });
-        }).observe({ type: "layout-shift", buffered: true });
-      } catch (_) {}
-    }
-    const clickMap = typeof WeakMap !== "undefined" ? new WeakMap() : null;
-    const peekMap = typeof WeakMap !== "undefined" ? new WeakMap() : null;
-    const toggleMap = typeof WeakMap !== "undefined" ? new WeakMap() : null;
-
+    if (typeof doc?.addEventListener !== "function" || _roots?.has(doc)) return;
+    _roots?.add(doc);
+    if (typeof PerformanceObserver === "function") try { new PerformanceObserver((l) => (l.getEntries?.() || []).forEach((en) => { if (!en.hadRecentInput && typeof en.value === "number") _cls += en.value; })).observe({ type: "layout-shift", buffered: true }); } catch (_) {}
+    const cm = typeof WeakMap !== "undefined" ? new WeakMap() : null, pm = typeof WeakMap !== "undefined" ? new WeakMap() : null, tm = typeof WeakMap !== "undefined" ? new WeakMap() : null;
     doc.addEventListener("click", (e) => {
-      const t = e && e.target;
-      if (!t || typeof t.closest !== "function") return;
-      if (!_firstActionMs) _firstActionMs = Math.max(1, Math.round(_perfNow() - _pageBootMs));
-      const container = t.closest("details, dialog, #ops-workspace");
-      if (container && peekMap && peekMap.has(container) && !t.closest("summary, .apple-sheet-close, #btn-close-ops")) {
-        const st = peekMap.get(container); if (st) st.acted = true;
-      }
-      const interactive = t.closest("button, a[href], input, select, textarea, summary, label, [role='button'], [tabindex]");
-      if ((interactive && (interactive.disabled || (typeof interactive.getAttribute === "function" && interactive.getAttribute("aria-disabled") === "true"))) || (!interactive && t.closest(".tag, .badge, .target-card"))) {
-        recordFriction("dead_click");
-        return;
-      }
-      const btn = t.closest("button, [role='button']");
-      if (!btn || !clickMap) return;
-      const now = _perfNow();
-      const times = (clickMap.get(btn) || []).filter((ts) => now - ts <= 1200);
-      times.push(now);
-      clickMap.set(btn, times.length >= 3 ? (recordFriction("rage_click"), []) : times);
+      const t = e?.target; if (typeof t?.closest !== "function") return;
+      if (!_first) _first = Math.max(1, Math.round(_perfNow() - _boot));
+      const c = t.closest("details, dialog, #ops-workspace"); if (c && pm?.has(c) && !t.closest("summary, .apple-sheet-close, #btn-close-ops")) { const st = pm.get(c); if (st) st.acted = true; }
+      const inter = t.closest("button, a[href], input, select, textarea, summary, label, [role='button'], [tabindex]");
+      if ((inter && (inter.disabled || inter.getAttribute?.("aria-disabled") === "true")) || (!inter && t.closest(".tag, .badge, .target-card"))) return recordFriction("dead_click");
+      const btn = t.closest("button, [role='button']"); if (!btn || !cm) return;
+      const now = _perfNow(), ts = (cm.get(btn) || []).filter((x) => now - x <= 1200); ts.push(now); cm.set(btn, ts.length >= 3 ? (recordFriction("rage_click"), []) : ts);
     }, true);
-
     doc.addEventListener("toggle", (e) => {
-      const det = e && e.target;
-      if (!det || !peekMap || det.tagName !== "DETAILS") return;
-      if (det.open) {
-        peekMap.set(det, { openedAt: _perfNow(), acted: false });
-        if (toggleMap) { const cnt = (toggleMap.get(det) || 0) + 1; toggleMap.set(det, cnt); if (cnt >= 2) recordFriction("repeat_manual_toggle"); }
-      } else if (peekMap.has(det)) {
-        const info = peekMap.get(det); peekMap.delete(det);
-        if (info && !info.acted && (_perfNow() - info.openedAt) <= 2000) recordFriction("peek_and_bail");
-      }
+      const d = e?.target; if (!d || !pm || d.tagName !== "DETAILS") return;
+      if (d.open) { pm.set(d, { at: _perfNow(), acted: false }); if (tm) { const n = (tm.get(d) || 0) + 1; tm.set(d, n); if (n >= 2) recordFriction("repeat_manual_toggle"); } }
+      else if (pm.has(d)) { const i = pm.get(d); pm.delete(d); if (i && !i.acted && (_perfNow() - i.at) <= 2000) recordFriction("peek_and_bail"); }
     }, true);
-
-    if (typeof window !== "undefined" && window && typeof window.addEventListener === "function") {
-      window.addEventListener("pagehide", () => { if (_active && _hasSignal(_active)) finishEpisode("abandoned"); });
-    }
-    doc.addEventListener("visibilitychange", () => {
-      if (doc.visibilityState === "hidden" && _active && _active.episode !== "connect_device" && _hasSignal(_active)) finishEpisode("abandoned");
-    });
+    if (typeof window !== "undefined" && typeof window?.addEventListener === "function") window.addEventListener("pagehide", () => { if (_act && _sig(_act)) finishEpisode("abandoned"); });
+    doc.addEventListener("visibilitychange", () => { if (doc.visibilityState === "hidden" && _act && _act.episode !== "connect_device" && _sig(_act)) finishEpisode("abandoned"); });
   }
-
-  function _resetForTests() {
-    _pageBootMs = _perfNow(); _firstActionMs = 0; _clsCumulative = 0; _opsOpenCount = 0; _primaryTouched = false; _active = null; _ring = [];
-    if (typeof window !== "undefined" && window) window.__ownlineUxEpisodes = [];
-  }
-
+  const _resetForTests = () => { _boot = _perfNow(); _first = _cls = _ops = 0; _pri = false; _act = null; _ring = []; if (typeof window !== "undefined" && window) window.__ownlineUxEpisodes = []; };
   const api = { startEpisode, recordTrigger, recordFriction, noteModeSwitch, setInfra, setRedline, beginNetWait, endNetWait, markOpsOpened, finishEpisode, initWatchers, getSnapshot: () => _ring.slice(-20), _resetForTests };
   if (typeof window !== "undefined" && window) { window.OwnlineUxTracker = api; window.__ownlineUxEpisodes = _ring; }
   return api;
 })();
-
 var OwnlineInputPin = (() => {
-  const _boundRoots = typeof WeakSet !== "undefined" ? new WeakSet() : null;
-  const _hasAttr = (el) => Boolean(el && typeof el.getAttribute === "function" && typeof el.setAttribute === "function" && typeof el.removeAttribute === "function");
-  const markDirty = (el) => { if (!el) return; if (_hasAttr(el)) el.setAttribute("data-user-dirty", "true"); else el.__ownlineUserDirty = true; };
-  const clearDirty = (el) => { if (!el) return; if (_hasAttr(el)) el.removeAttribute("data-user-dirty"); else el.__ownlineUserDirty = false; };
-  const isDirty = (el) => !el ? false : (_hasAttr(el) ? el.getAttribute("data-user-dirty") === "true" : Boolean(el.__ownlineUserDirty));
+  const _roots = typeof WeakSet !== "undefined" ? new WeakSet() : null, _attr = (el) => Boolean(el && typeof el.getAttribute === "function" && typeof el.setAttribute === "function" && typeof el.removeAttribute === "function");
+  const markDirty = (el) => { if (!el) return; if (_attr(el)) el.setAttribute("data-user-dirty", "true"); else el.__ownlineUserDirty = true; };
+  const clearDirty = (el) => { if (!el) return; if (_attr(el)) el.removeAttribute("data-user-dirty"); else el.__ownlineUserDirty = false; };
+  const isDirty = (el) => !el ? false : (_attr(el) ? el.getAttribute("data-user-dirty") === "true" : Boolean(el.__ownlineUserDirty));
   const canSystemWrite = (el, doc) => { const d = doc || (typeof document !== "undefined" ? document : null); return Boolean(el) && !(d && d.activeElement === el) && !isDirty(el); };
-  const writeIfClean = (el, value, doc) => canSystemWrite(el, doc) ? ((el.value = value), true) : false;
+  const writeIfClean = (el, v, doc) => canSystemWrite(el, doc) ? ((el.value = v), true) : false;
   function init(root) {
     const doc = root || (typeof document !== "undefined" ? document : null);
-    if (!doc || typeof doc.addEventListener !== "function" || (_boundRoots && _boundRoots.has(doc))) return;
-    if (_boundRoots) _boundRoots.add(doc);
-    const onEdit = (e) => { const t = e && e.target; if (t && t.tagName && /^(INPUT|TEXTAREA|SELECT)$/i.test(String(t.tagName))) markDirty(t); };
-    doc.addEventListener("input", onEdit, true);
-    doc.addEventListener("change", onEdit, true);
-    doc.addEventListener("reset", (e) => { if (e.target && e.target.elements) Array.prototype.forEach.call(e.target.elements, clearDirty); }, true);
+    if (typeof doc?.addEventListener !== "function" || _roots?.has(doc)) return;
+    _roots?.add(doc);
+    const onE = (e) => { const t = e?.target; if (t?.tagName && /^(INPUT|TEXTAREA|SELECT)$/i.test(String(t.tagName))) markDirty(t); };
+    doc.addEventListener("input", onE, true); doc.addEventListener("change", onE, true);
+    doc.addEventListener("reset", (e) => { if (e.target?.elements) Array.prototype.forEach.call(e.target.elements, clearDirty); }, true);
   }
   const api = { init, markDirty, clearDirty, isDirty, canSystemWrite, writeIfClean };
   if (typeof window !== "undefined" && window) window.OwnlineInputPin = api;
   return api;
 })();
-
 var OwnlineImeGuard = (() => {
-  const WINDOW_MS = 500;
-  const _boundRoots = typeof WeakSet !== "undefined" ? new WeakSet() : null;
-  let _endTs = typeof WeakMap !== "undefined" ? new WeakMap() : null, _lastTarget = null, _lastTs = -1;
-  const _isEditable = (el) => Boolean(el && el.tagName && (/^(INPUT|TEXTAREA)$/i.test(String(el.tagName)) || el.isContentEditable));
-  const _isEnter = (e) => Boolean(e && (e.key === "Enter" || e.code === "Enter" || e.code === "NumpadEnter" || e.keyCode === 13 || e.which === 13));
-  const _setTs = (target, ts) => {
-    if (target && typeof target === "object" && _endTs) { if (ts < 0) _endTs.delete(target); else _endTs.set(target, ts); }
-    if (ts < 0) { if (!target || target === _lastTarget) _lastTs = -1; } else { _lastTarget = target || null; _lastTs = ts; }
-  };
-  const _getTs = (target) => (target && typeof target === "object" && _endTs && _endTs.has(target)) ? _endTs.get(target) : ((!target || target === _lastTarget) ? _lastTs : -1);
-  const markCompositionEnd = (target) => { const ts = _perfNow(); _setTs(target, ts); return ts; };
+  const WINDOW_MS = 500, _roots = typeof WeakSet !== "undefined" ? new WeakSet() : null;
+  let _end = typeof WeakMap !== "undefined" ? new WeakMap() : null, _lt = null, _ts = -1;
+  const _ed = (el) => Boolean(el?.tagName && (/^(INPUT|TEXTAREA)$/i.test(String(el.tagName)) || el.isContentEditable));
+  const _ent = (e) => Boolean(e && (e.key === "Enter" || e.code === "Enter" || e.code === "NumpadEnter" || e.keyCode === 13 || e.which === 13));
+  const _set = (t, ts) => { if (t && typeof t === "object" && _end) { if (ts < 0) _end.delete(t); else _end.set(t, ts); } if (ts < 0) { if (!t || t === _lt) _ts = -1; } else { _lt = t || null; _ts = ts; } };
+  const _get = (t) => (t && typeof t === "object" && _end?.has(t)) ? _end.get(t) : ((!t || t === _lt) ? _ts : -1);
+  const markCompositionEnd = (t) => { const ts = _perfNow(); _set(t, ts); return ts; };
   function shouldBlockKeydown(e) {
     if (!e) return false;
-    const target = e.target || null;
-    if (target && target.tagName && !_isEditable(target)) return false;
-    const isEnter = _isEnter(e);
-    if (e.isComposing || e.keyCode === 229) {
-      if (isEnter || (!e.key && !e.code && e.keyCode === 229)) { _setTs(target, -1); return true; }
-      return false;
-    }
-    if (!isEnter) return false;
-    const last = _getTs(target);
-    if (last >= 0) { const elapsed = _perfNow() - last; _setTs(target, -1); if (elapsed >= 0 && elapsed < WINDOW_MS) return true; }
+    const t = e.target || null; if (t?.tagName && !_ed(t)) return false;
+    const isE = _ent(e);
+    if (e.isComposing || e.keyCode === 229) { if (isE || (!e.key && !e.code && e.keyCode === 229)) { _set(t, -1); return true; } return false; }
+    if (!isE) return false;
+    const last = _get(t);
+    if (last >= 0) { const el = _perfNow() - last; _set(t, -1); if (el >= 0 && el < WINDOW_MS) return true; }
     return false;
   }
   function init(root) {
     const doc = root || (typeof document !== "undefined" ? document : null);
-    if (!doc || typeof doc.addEventListener !== "function" || (_boundRoots && _boundRoots.has(doc))) return;
-    if (_boundRoots) _boundRoots.add(doc);
-    doc.addEventListener("compositionstart", (e) => { const t = e && e.target; if (!t || !t.tagName || _isEditable(t)) _setTs(t || null, -1); }, true);
-    doc.addEventListener("compositionend", (e) => { const t = e && e.target; if (!t || !t.tagName || _isEditable(t)) markCompositionEnd(t || null); }, true);
-    doc.addEventListener("keydown", (e) => {
-      if (!shouldBlockKeydown(e)) return;
-      if (typeof e.preventDefault === "function") e.preventDefault();
-      if (typeof e.stopPropagation === "function") e.stopPropagation();
-      if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
-    }, true);
+    if (typeof doc?.addEventListener !== "function" || _roots?.has(doc)) return;
+    _roots?.add(doc);
+    doc.addEventListener("compositionstart", (e) => { const t = e?.target; if (!t?.tagName || _ed(t)) _set(t || null, -1); }, true);
+    doc.addEventListener("compositionend", (e) => { const t = e?.target; if (!t?.tagName || _ed(t)) markCompositionEnd(t || null); }, true);
+    doc.addEventListener("keydown", (e) => { if (!shouldBlockKeydown(e)) return; e.preventDefault?.(); e.stopPropagation?.(); e.stopImmediatePropagation?.(); }, true);
   }
-  const api = { WINDOW_MS, init, markCompositionEnd, getLastCompositionEnd: _getTs, shouldBlockKeydown, _resetForTests: () => { _lastTarget = null; _lastTs = -1; if (typeof WeakMap !== "undefined") _endTs = new WeakMap(); } };
+  const api = { WINDOW_MS, init, markCompositionEnd, getLastCompositionEnd: _get, shouldBlockKeydown, _resetForTests: () => { _lt = null; _ts = -1; if (typeof WeakMap !== "undefined") _end = new WeakMap(); } };
   if (typeof window !== "undefined" && window) window.OwnlineImeGuard = api;
   return api;
 })();
-
 var OwnlineScrollPin = (() => {
   const EDGE_TOLERANCE_PX = 40, COOLDOWN_MS = 150;
-  let _attached = typeof WeakSet !== "undefined" ? new WeakSet() : null;
-  let _lastScrollAt = typeof WeakMap !== "undefined" ? new WeakMap() : null;
-  let _lastFallbackEl = null, _lastFallbackAt = -1, _suppress = null;
-  const _getTs = (el) => (el && typeof el === "object" && _lastScrollAt && _lastScrollAt.has(el)) ? _lastScrollAt.get(el) : (el === _lastFallbackEl ? _lastFallbackAt : -1);
-  const _setTs = (el, ts) => {
-    if (el && typeof el === "object" && _lastScrollAt) { if (ts < 0) _lastScrollAt.delete(el); else _lastScrollAt.set(el, ts); }
-    if (ts < 0) { if (!el || el === _lastFallbackEl) _lastFallbackAt = -1; } else { _lastFallbackEl = el || null; _lastFallbackAt = ts; }
-  };
-  function markUserScroll(el) {
-    if (!el) return -1;
-    if (_suppress && _suppress.el === el && Math.abs((Number(el.scrollTop) || 0) - _suppress.top) < 1 && (_perfNow() - _suppress.at) < 32) return _getTs(el);
-    const ts = _perfNow(); _setTs(el, ts); return ts;
-  }
-  const isInCooldown = (el) => { const ts = _getTs(el); if (ts < 0) return false; const d = _perfNow() - ts; return d >= 0 && d < COOLDOWN_MS; };
-  const isNearBottom = (el) => {
-    if (!el) return true;
-    const sh = Number(el.scrollHeight) || 0, st = Number(el.scrollTop) || 0, ch = Number(el.clientHeight) || 0;
-    return sh <= 0 || ch <= 0 || (sh - st - ch) <= EDGE_TOLERANCE_PX;
-  };
+  let _att = typeof WeakSet !== "undefined" ? new WeakSet() : null, _at = typeof WeakMap !== "undefined" ? new WeakMap() : null, _le = null, _la = -1, _sup = null;
+  const _get = (el) => (el && typeof el === "object" && _at?.has(el)) ? _at.get(el) : (el === _le ? _la : -1);
+  const _set = (el, ts) => { if (el && typeof el === "object" && _at) { if (ts < 0) _at.delete(el); else _at.set(el, ts); } if (ts < 0) { if (!el || el === _le) _la = -1; } else { _le = el || null; _la = ts; } };
+  function markUserScroll(el) { if (!el) return -1; if (_sup?.el === el && Math.abs((Number(el.scrollTop) || 0) - _sup.top) < 1 && (_perfNow() - _sup.at) < 32) return _get(el); const ts = _perfNow(); _set(el, ts); return ts; }
+  const isInCooldown = (el) => { const ts = _get(el); return ts >= 0 && (_perfNow() - ts) >= 0 && (_perfNow() - ts) < COOLDOWN_MS; };
+  const isNearBottom = (el) => !el || ((Number(el.scrollHeight) || 0) <= 0 || (Number(el.clientHeight) || 0) <= 0 || ((Number(el.scrollHeight) || 0) - (Number(el.scrollTop) || 0) - (Number(el.clientHeight) || 0)) <= EDGE_TOLERANCE_PX);
   const shouldPreserve = (el) => Boolean(el && (isInCooldown(el) || (Number(el.scrollTop) || 0) > 0));
-  const _applyTop = (el, nextTop) => { if (!el) return; _suppress = { el, top: nextTop, at: _perfNow() }; el.scrollTop = nextTop; };
-  function attach(el) {
-    if (!el || typeof el.addEventListener !== "function" || (_attached && _attached.has(el))) return;
-    if (_attached) _attached.add(el);
-    const onScroll = () => markUserScroll(el);
-    ["scroll", "wheel", "touchmove"].forEach((ev) => el.addEventListener(ev, onScroll, { passive: true }));
-  }
+  const _apply = (el, top) => { if (!el) return; _sup = { el, top, at: _perfNow() }; el.scrollTop = top; };
+  function attach(el) { if (typeof el?.addEventListener !== "function" || _att?.has(el)) return; _att?.add(el); const fn = () => markUserScroll(el); ["scroll", "wheel", "touchmove"].forEach((ev) => el.addEventListener(ev, fn, { passive: true })); }
   function preserve(el, renderFn, opts) {
-    if (!el) { if (typeof renderFn === "function") renderFn(); return; }
-    attach(el);
-    const prevTop = Number(el.scrollTop) || 0, locked = isInCooldown(el), nearBottom = isNearBottom(el);
-    if (typeof renderFn === "function") renderFn();
-    if (opts && opts.followBottom && !locked && nearBottom && typeof el.scrollHeight === "number") { _applyTop(el, el.scrollHeight); return; }
-    if (locked || prevTop > 0) {
-      const sh = Number(el.scrollHeight) || 0, ch = Number(el.clientHeight) || 0;
-      _applyTop(el, (sh > 0 && ch > 0) ? Math.min(prevTop, Math.max(0, sh - ch)) : prevTop);
-    }
+    if (!el) { renderFn?.(); return; }
+    attach(el); const prev = Number(el.scrollTop) || 0, locked = isInCooldown(el), near = isNearBottom(el);
+    renderFn?.();
+    if (opts?.followBottom && !locked && near && typeof el.scrollHeight === "number") return _apply(el, el.scrollHeight);
+    if (locked || prev > 0) { const sh = Number(el.scrollHeight) || 0, ch = Number(el.clientHeight) || 0; _apply(el, (sh > 0 && ch > 0) ? Math.min(prev, Math.max(0, sh - ch)) : prev); }
   }
-  const api = { EDGE_TOLERANCE_PX, COOLDOWN_MS, attach, markUserScroll, isInCooldown, isNearBottom, shouldPreserve, preserve, _resetForTests: () => { _lastFallbackEl = null; _lastFallbackAt = -1; _suppress = null; if (typeof WeakMap !== "undefined") _lastScrollAt = new WeakMap(); if (typeof WeakSet !== "undefined") _attached = new WeakSet(); } };
+  const api = { EDGE_TOLERANCE_PX, COOLDOWN_MS, attach, markUserScroll, isInCooldown, isNearBottom, shouldPreserve, preserve, _resetForTests: () => { _le = _sup = null; _la = -1; if (typeof WeakMap !== "undefined") _at = new WeakMap(); if (typeof WeakSet !== "undefined") _att = new WeakSet(); } };
   if (typeof window !== "undefined" && window) window.OwnlineScrollPin = api;
   return api;
 })();
-
 function sanitizeAiPromptText(rawText, extraSecrets, opts) {
-  let text = String(rawText || "");
-  if (!text) return "";
-  let candidates = Array.isArray(extraSecrets) ? extraSecrets.filter(Boolean).map(String) : [];
+  let text = String(rawText || ""); if (!text) return "";
+  let cands = Array.isArray(extraSecrets) ? extraSecrets.filter(Boolean).map(String) : [];
   if (typeof document !== "undefined" && document) {
-    ["ssh-credential", "ssh-passphrase", "tencent-secret-id", "tencent-secret-key", "other-ip", "other-credential", "other-passphrase", "tc-sid", "tc-skey", "initial-password"].forEach((id) => {
-      const el = typeof document.getElementById === "function" ? document.getElementById(id) : null;
-      if (el && el.value) candidates.push(String(el.value));
-    });
-    const hostEl = typeof document.querySelector === "function" ? document.querySelector('input[name="host"]') : null;
-    if (hostEl && hostEl.value) candidates.push(String(hostEl.value));
+    ["ssh-credential", "ssh-passphrase", "tencent-secret-id", "tencent-secret-key", "other-ip", "other-credential", "other-passphrase", "tc-sid", "tc-skey", "initial-password"].forEach((id) => { const v = document.getElementById?.(id)?.value; if (v) cands.push(String(v)); });
+    const hv = document.querySelector?.('input[name="host"]')?.value; if (hv) cands.push(String(hv));
   }
-  candidates = candidates.map((s) => s.trim()).filter((s) => s.length >= 4 && s !== "127.0.0.1" && s !== "203.0.113.10").sort((a, b) => b.length - a.length);
-  for (const c of candidates) if (text.includes(c)) text = text.split(c).join("[REDACTED_INPUT]");
-
-  text = text
-    .replace(/-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z0-9]+ )?PRIVATE KEY-----/g, "[REDACTED_KEY]")
-    .replace(/-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----[\s\S]*/g, "[REDACTED_KEY]")
-    .replace(/\bAKID[A-Za-z0-9]{12,}\b/g, "[REDACTED_AKID]")
-    .replace(/[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s/@'"]+:[^\s/@'"]+@[^\s'"]*/g, "[REDACTED_URL_CRED]")
-    .replace(/\/s\/[A-Za-z0-9_-]{8,}/g, "/s/[REDACTED_TOKEN]")
-    .replace(/(^|[^A-Za-z0-9_])(password|passwd|secret_key|private_key|token|密码|口令)(\s*[:=]\s*)([A-Za-z0-9_!@#$%^&*+=./-]{4,})/gi, "$1$2$3[REDACTED]")
-    .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, (ip) => (ip === "127.0.0.1" || ip === "203.0.113.10") ? ip : "[REDACTED_IP]");
-  if (opts && opts.ensureGuard && !/(?:请勿|严禁|切勿|禁止|不要|never|do not)[\s\S]{0,60}(?:密码|私钥|密钥|明文|凭据|secret|password|private key)/i.test(text)) {
-    text += "\n安全红线：严禁在对话窗口索要、发送或回显任何密码、私钥、SecretKey 或明文凭据。";
-  }
+  cands = cands.map((s) => s.trim()).filter((s) => s.length >= 4 && s !== "127.0.0.1" && s !== "203.0.113.10").sort((a, b) => b.length - a.length);
+  for (const c of cands) if (text.includes(c)) text = text.split(c).join("[REDACTED_INPUT]");
+  text = text.replace(/-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z0-9]+ )?PRIVATE KEY-----/g, "[REDACTED_KEY]").replace(/-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----[\s\S]*/g, "[REDACTED_KEY]").replace(/\bAKID[A-Za-z0-9]{12,}\b/g, "[REDACTED_AKID]").replace(/[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s/@'"]+:[^\s/@'"]+@[^\s'"]*/g, "[REDACTED_URL_CRED]").replace(/\/s\/[A-Za-z0-9_-]{8,}/g, "/s/[REDACTED_TOKEN]").replace(/(^|[^A-Za-z0-9_])(password|passwd|secret_key|private_key|token|密码|口令)(\s*[:=]\s*)([A-Za-z0-9_!@#$%^&*+=./-]{4,})/gi, "$1$2$3[REDACTED]").replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, (ip) => (ip === "127.0.0.1" || ip === "203.0.113.10") ? ip : "[REDACTED_IP]");
+  if (opts?.ensureGuard && !/(?:请勿|严禁|切勿|禁止|不要|never|do not)[\s\S]{0,60}(?:密码|私钥|密钥|明文|凭据|secret|password|private key)/i.test(text)) text += "\n安全红线：严禁在对话窗口索要、发送或回显任何密码、私钥、SecretKey 或明文凭据。";
   return text;
 }
-
 function compileOwnlineAiBrief(kind, opts = {}) {
-  const platform = opts.platform || _detectPlatform();
-  const surface = opts.surface || (typeof document !== "undefined" && document && typeof document.getElementById === "function" && document.getElementById("experience-preview") ? "local_setup" : "dashboard");
-  const stageLabels = {
-    missing_host: "缺少服务器公网 IPv4", missing_ip: "缺少服务器公网 IPv4", missing_pwd: "缺少服务器登录凭据",
-    firewall: "SSH 连通超时或云防火墙拦截", auth: "SSH 密码或私钥验证未通过",
-    tc_subaccount: "缺少或未授权腾讯云只读子账号", cloud_general: "准备云控制台权限与入站端口",
+  const platform = opts.platform || _detectPlatform(), surface = opts.surface || (typeof document !== "undefined" && typeof document.getElementById === "function" && document.getElementById("experience-preview") ? "local_setup" : "dashboard");
+  const stages = {
+    missing_host: ["缺少服务器公网 IPv4", "我准备搭建 OwnLine（Ubuntu 22.04+ 或 Debian 12+，带公网 IPv4）。请先确认我是否已有服务器，并一步步带我在云控制台找到公网 IPv4 地址。"],
+    missing_ip: ["缺少服务器公网 IPv4", "我准备搭建 OwnLine（Ubuntu 22.04+ 或 Debian 12+，带公网 IPv4）。请一步步带我在云控制台找到公网 IPv4 地址，或给出高性价比选购建议。"],
+    missing_pwd: ["缺少服务器登录凭据", "我有一台云服务器需要接入 OwnLine，目前缺少 SSH 登录密码或私钥。请一步步带我在云控制台找到「重置实例密码」并生效，由我本人填回本地页面。"],
+    firewall: ["SSH 连通超时或云防火墙拦截", "我的云服务器接入 OwnLine 时连通超时。请一步步带我在云控制台「防火墙 / 安全组」添加入站放行规则：SSH 端口（默认 22）、80/TCP、8443/TCP、443/TCP 与 443/UDP。"],
+    auth: ["SSH 密码或私钥验证未通过", "我的云服务器 SSH 验证未通过。请核对 Ubuntu 默认用户名是否为 ubuntu（或 root），并一步步带我在云控制台重置实例密码。"],
+    tc_subaccount: ["缺少或未授权腾讯云只读子账号", "我需要在腾讯云后台创建或授权只读子账号以自动读取服务器实例：请带我在「访问管理 CAM -> 用户 -> 自定义创建」勾选编程访问，仅授予 QcloudLHReadOnlyAccess 与 QcloudCVMReadOnlyAccess，拿到 SecretId 和 SecretKey 后由我本人填回本地页面。"],
+    cloud_general: ["准备云控制台权限与入站端口", "我正在配置 OwnLine 云服务器接入。请根据上述现场卡点，带我完成腾讯云只读子账号（QcloudLHReadOnlyAccess / QcloudCVMReadOnlyAccess）、入站端口（22、80/TCP、8443/TCP、443/TCP、443/UDP）或公网 IP 核查。"],
   };
-  const portNum = Number(opts.sshPort) || 0;
-  const header = `[现场状态：客户端=${platform} · 入口=${surface === "local_setup" ? "本机引导 (8765)" : "管理控制台"} · 卡点=${stageLabels[kind] || stageLabels.cloud_general}${portNum > 0 && portNum !== 22 ? ` · SSH目标端口=${portNum}` : ""}]`;
-  const defaultBodies = {
-    missing_host: "我准备搭建 OwnLine（Ubuntu 22.04+ 或 Debian 12+，带公网 IPv4）。请先确认我是否已有服务器，并一步步带我在云控制台找到公网 IPv4 地址。",
-    missing_ip: "我准备搭建 OwnLine（Ubuntu 22.04+ 或 Debian 12+，带公网 IPv4）。请一步步带我在云控制台找到公网 IPv4 地址，或给出高性价比选购建议。",
-    missing_pwd: "我有一台云服务器需要接入 OwnLine，目前缺少 SSH 登录密码或私钥。请一步步带我在云控制台找到「重置实例密码」并生效，由我本人填回本地页面。",
-    firewall: "我的云服务器接入 OwnLine 时连通超时。请一步步带我在云控制台「防火墙 / 安全组」添加入站放行规则：SSH 端口（默认 22）、80/TCP、8443/TCP、443/TCP 与 443/UDP。",
-    auth: "我的云服务器 SSH 验证未通过。请核对 Ubuntu 默认用户名是否为 ubuntu（或 root），并一步步带我在云控制台重置实例密码。",
-    tc_subaccount: "我需要在腾讯云后台创建或授权只读子账号以自动读取服务器实例：请带我在「访问管理 CAM -> 用户 -> 自定义创建」勾选编程访问，仅授予 QcloudLHReadOnlyAccess 与 QcloudCVMReadOnlyAccess，拿到 SecretId 和 SecretKey 后由我本人填回本地页面。",
-    cloud_general: "我正在配置 OwnLine 云服务器接入。请根据上述现场卡点，带我完成腾讯云只读子账号（QcloudLHReadOnlyAccess / QcloudCVMReadOnlyAccess）、入站端口（22、80/TCP、8443/TCP、443/TCP、443/UDP）或公网 IP 核查。",
-  };
-  const body = String(opts.basePrompt || "").trim() || defaultBodies[kind] || defaultBodies.cloud_general;
-  const guard = "安全与操控红线：所有密钥与密码仅由我本人在本地页面输入，严禁在对话窗口要求我发送密码、私钥或 SecretKey 明文；若操作受阻请指引我返回本地页面改填或切回手动方式。";
-  return sanitizeAiPromptText(`${header}\n${body}\n${guard}`, opts.extraSecrets);
+  const [label, defBody] = stages[kind] || stages.cloud_general, portNum = Number(opts.sshPort) || 0;
+  return sanitizeAiPromptText(`[现场状态：客户端=${platform} · 入口=${surface === "local_setup" ? "本机引导 (8765)" : "管理控制台"} · 卡点=${label}${portNum > 0 && portNum !== 22 ? ` · SSH目标端口=${portNum}` : ""}]\n${String(opts.basePrompt || "").trim() || defBody}\n安全与操控红线：所有密钥与密码仅由我本人在本地页面输入，严禁在对话窗口要求我发送密码、私钥或 SecretKey 明文；若操作受阻请指引我返回本地页面改填或切回手动方式。`, opts.extraSecrets);
 }
-
-if (typeof window !== "undefined" && window) {
-  window.sanitizeAiPromptText = sanitizeAiPromptText;
-  window.compileOwnlineAiBrief = compileOwnlineAiBrief;
-}
+if (typeof window !== "undefined" && window) Object.assign(window, { sanitizeAiPromptText, compileOwnlineAiBrief });
 
 (() => {
   'use strict';
-  const $ = id => document.getElementById(id);
+  const $ = (id) => document.getElementById(id);
   const SLOTS = ['ssh', 'tencent_api', 'webshare_isp', 'panel_auth'];
   const TITLES = { ssh: '输入服务器 SSH 凭据', tencent_api: '输入腾讯云只读 API 密钥', webshare_isp: '输入静态住宅代理凭据', panel_auth: '输入管理面板登录凭据' };
-  const sshCred = $('vault-ssh-credential');
+  const sshCred = $('vault-ssh-credential'), vaultForm = $('vault-form');
   let reqId = '', activeSlot = '', sshPrivateKey = '', busy = false;
   const setStatus = (text, kind = '') => { const el = $('vault-status'); el.textContent = text; el.dataset.kind = kind; };
-  const setBusy = v => { busy = v; $('vault-submit').disabled = $('vault-cancel').disabled = v; };
+  const setBusy = (v) => { busy = v; $('vault-submit').disabled = $('vault-cancel').disabled = v; };
 
   function setSSHKey(key) {
     if (sshPrivateKey && key !== sshPrivateKey) $('vault-ssh-passphrase').value = '';
-    sshPrivateKey = key;
-    sshCred.required = !key;
+    sshPrivateKey = key; sshCred.required = !key;
     $('vault-ssh-key-status').textContent = key ? '已粘贴 SSH 私钥' : '';
-    const wrap = $('vault-ssh-passphrase-wrap');
-    if (!wrap) return;
+    const wrap = $('vault-ssh-passphrase-wrap'); if (!wrap) return;
     const needPass = Boolean(key && typeof isSSHPrivateKeyEncrypted === 'function' && isSSHPrivateKeyEncrypted(key));
-    wrap.hidden = !needPass;
-    if (!needPass) $('vault-ssh-passphrase').value = '';
+    wrap.hidden = !needPass; if (!needPass) $('vault-ssh-passphrase').value = '';
   }
-
   function clearAllSecrets() {
-    ['vault-ssh-credential', 'vault-ssh-passphrase', 'vault-tencent-id', 'vault-tencent-key', 'vault-isp-proxy', 'vault-panel-password'].forEach(id => { if ($(id)) $(id).value = ''; });
+    ['vault-ssh-credential', 'vault-ssh-passphrase', 'vault-tencent-id', 'vault-tencent-key', 'vault-isp-proxy', 'vault-panel-password'].forEach((id) => { if ($(id)) $(id).value = ''; });
     if (typeof resetSecretToggles === 'function') resetSecretToggles(document);
     setSSHKey('');
   }
@@ -819,7 +524,6 @@ if (typeof window !== "undefined" && window) {
     $('vault-handle-out').textContent = handle || ''; $('vault-summary-out').textContent = formatSummary(slot, summary);
     $('vault-done').hidden = false; $('vault-done-title').focus(); setStatus('');
   }
-
   async function api(path, body) {
     const resp = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : { cache: 'no-store' });
     const data = await resp.json();
@@ -828,22 +532,36 @@ if (typeof window !== "undefined" && window) {
   }
 
   bindSSHKeyPaste(sshCred, setSSHKey);
-  $('vault-form').onsubmit = async event => {
-    event.preventDefault();
-    if (busy || !reqId || !activeSlot) return;
-    let payload = {};
+  const clearInvalid = () => { if (typeof vaultForm?.querySelectorAll === 'function') vaultForm.querySelectorAll('[aria-invalid="true"]').forEach((el) => { el.removeAttribute('aria-invalid'); el.removeAttribute('aria-describedby'); }); };
+  const failField = (el, msg) => { if (el) { el.setAttribute?.('aria-invalid', 'true'); el.setAttribute?.('aria-describedby', 'vault-status'); el.focus?.(); } setStatus(msg, 'error'); };
+  if (typeof vaultForm?.addEventListener === 'function') {
+    vaultForm.addEventListener('input', (e) => { if (e.target?.getAttribute?.('aria-invalid') === 'true') { e.target.removeAttribute('aria-invalid'); e.target.removeAttribute('aria-describedby'); } });
+  }
+  vaultForm.onsubmit = async (event) => {
+    event.preventDefault(); if (busy || !reqId || !activeSlot) return;
+    clearInvalid(); let payload = {};
     if (activeSlot === 'ssh') {
-      if (!sshPrivateKey && hasSSHPrivateKeyHeader(sshCred.value)) { setStatus('请在凭据栏粘贴完整的 SSH 私钥。', 'error'); sshCred.focus(); return; }
+      if (!sshPrivateKey && hasSSHPrivateKeyHeader(sshCred.value)) return failField(sshCred, '请在凭据栏粘贴完整的 SSH 私钥。');
       const rawHost = $('vault-ssh-host').value.trim();
       const spec = typeof parseSSHAddressSpec === 'function' ? parseSSHAddressSpec(rawHost) : { host: rawHost, username: 'root', port: 22, validPort: true, normalized: rawHost };
-      if (!rawHost || !spec.validPort || !spec.host) { setStatus(!spec.validPort ? 'SSH 端口须为 1–65535 的整数。' : '请输入有效的服务器地址。', 'error'); $('vault-ssh-host').focus(); return; }
+      if (!rawHost || !spec.validPort || !spec.host) return failField($('vault-ssh-host'), !spec.validPort ? 'SSH 端口须为 1–65535 的整数。' : '请输入有效的服务器地址。');
+      if (!sshPrivateKey && !sshCred.value.trim()) return failField(sshCred, '请输入服务器密码或粘贴 SSH 私钥。');
       $('vault-ssh-host').value = spec.normalized || spec.host;
-      payload = { host: spec.host, username: spec.username, ssh_port: spec.port };
-      if (sshPrivateKey) { payload.private_key = sshPrivateKey; if ($('vault-ssh-passphrase').value) payload.passphrase = $('vault-ssh-passphrase').value; }
-      else payload.password = sshCred.value;
-    } else if (activeSlot === 'tencent_api') payload = { secret_id: $('vault-tencent-id').value.trim(), secret_key: $('vault-tencent-key').value.trim() };
-    else if (activeSlot === 'webshare_isp') payload = { proxy_url: $('vault-isp-proxy').value.trim() };
-    else if (activeSlot === 'panel_auth') payload = { dashboard_url: $('vault-panel-url').value.trim(), username: $('vault-panel-user').value.trim() || 'admin', password: $('vault-panel-password').value };
+      payload = { host: spec.host, username: spec.username, ssh_port: spec.port, ...(sshPrivateKey ? { private_key: sshPrivateKey, ...($('vault-ssh-passphrase').value ? { passphrase: $('vault-ssh-passphrase').value } : {}) } : { password: sshCred.value }) };
+    } else if (activeSlot === 'tencent_api') {
+      const sid = $('vault-tencent-id').value.trim(), skey = $('vault-tencent-key').value.trim();
+      if (!sid) return failField($('vault-tencent-id'), '请输入腾讯云只读子账号 SecretId。');
+      if (!skey) return failField($('vault-tencent-key'), '请输入腾讯云只读子账号 SecretKey。');
+      payload = { secret_id: sid, secret_key: skey };
+    } else if (activeSlot === 'webshare_isp') {
+      const proxyUrl = $('vault-isp-proxy').value.trim();
+      if (!proxyUrl) return failField($('vault-isp-proxy'), '请粘贴静态住宅代理串。');
+      payload = { proxy_url: proxyUrl };
+    } else if (activeSlot === 'panel_auth') {
+      const pw = $('vault-panel-password').value;
+      if (!pw) return failField($('vault-panel-password'), '请输入管理面板密码。');
+      payload = { dashboard_url: $('vault-panel-url').value.trim(), username: $('vault-panel-user').value.trim() || 'admin', password: pw };
+    }
     setBusy(true); setStatus('正在存入本机内存…');
     try { const data = await api('/api/vault/submit', { request_id: reqId, payload }); showDone(activeSlot, data.handle, data.summary); }
     catch (err) {
@@ -856,8 +574,7 @@ if (typeof window !== "undefined" && window) {
     if (busy || !reqId) return;
     setBusy(true); clearAllSecrets();
     try { await api('/api/vault/cancel', { request_id: reqId }); $('vault-card').hidden = true; setStatus('已取消输入，可关闭此页面。'); }
-    catch (err) { setStatus(err.message || '取消失败。', 'error'); }
-    finally { setBusy(false); }
+    catch (err) { setStatus(err.message || '取消失败。', 'error'); } finally { setBusy(false); }
   };
 
   (async function init() {
@@ -868,19 +585,17 @@ if (typeof window !== "undefined" && window) {
       const info = await api(`/api/vault/status?id=${encodeURIComponent(reqId)}`);
       if (info.state === 'submitted') return showDone(info.slot, info.handle, info.summary);
       if (info.state !== 'pending') return setStatus(info.state === 'expired' ? '凭据输入请求已超时，请回到刚才的界面重新发起。' : '该凭据输入请求已取消。', 'error');
-      activeSlot = info.slot;
-      $('vault-title').textContent = TITLES[activeSlot] || '输入本机凭据';
+      activeSlot = info.slot; $('vault-title').textContent = TITLES[activeSlot] || '输入本机凭据';
       const ctx = [info.label, info.target_hint].filter(Boolean).join(' · ');
       if (ctx) { $('vault-context').textContent = ctx; $('vault-context').hidden = false; }
       if (activeSlot === 'ssh' && info.target_hint && !$('vault-ssh-host').value) $('vault-ssh-host').value = info.target_hint;
-      SLOTS.forEach(name => { const fs = $(`slot-${name}`); fs.hidden = fs.disabled = name !== activeSlot; });
+      SLOTS.forEach((name) => { const fs = $(`slot-${name}`); fs.hidden = fs.disabled = name !== activeSlot; });
       $('vault-card').hidden = false;
       (activeSlot === 'ssh' ? ($('vault-ssh-host').value ? sshCred : $('vault-ssh-host')) : $(`slot-${activeSlot}`).querySelector('input'))?.focus();
     } catch (err) { setStatus(err.message || '无法读取凭据请求状态。', 'error'); }
   })();
-
   if (typeof initSecretToggles === 'function') initSecretToggles(document);
   if (typeof initAccessibleValidation === 'function') initAccessibleValidation(document);
-  if (typeof OwnlineImeGuard !== 'undefined') OwnlineImeGuard?.init?.(document);
+  if (typeof OwnlineImeGuard !== 'undefined' && OwnlineImeGuard && OwnlineImeGuard.init) OwnlineImeGuard.init(document);
 })();
 </script></body></html>

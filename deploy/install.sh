@@ -13,41 +13,32 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --setup-stdin)
       read -r SETUP_JOB; read -r SETUP_TOKEN; read -r SETUP_HASH; read -r DOMAIN; read -r SETUP_PUBLIC_IP
-      [[ "$SETUP_JOB" =~ ^[0-9a-f]{32}$ && "$SETUP_TOKEN" =~ ^[0-9a-f]{64}$ && "$SETUP_HASH" == '$2'* ]] || { echo "invalid setup stdin" >&2; exit 2; }
-      shift ;;
-    --domain|-d) DOMAIN="$2"; shift 2 ;; --tls-internal) TLS_INTERNAL=1; shift ;;
-    --dry-run) DRY_RUN=1; shift ;; --uninstall) UNINSTALL=1; shift ;; --purge) PURGE=1; shift ;;
-    -*) echo "未知参数: $1" >&2; exit 1 ;;
-    *) [ -z "$DOMAIN" ] && DOMAIN="$1" || { echo "冗余参数: $1" >&2; exit 1; }; shift ;;
+      [[ "$SETUP_JOB" =~ ^[0-9a-f]{32}$ && "$SETUP_TOKEN" =~ ^[0-9a-f]{64}$ && "$SETUP_HASH" == '$2'* ]] || { echo "invalid setup stdin" >&2; exit 2; }; shift ;;
+    --domain|-d) DOMAIN="$2"; shift 2 ;; --tls-internal) TLS_INTERNAL=1; shift ;; --dry-run) DRY_RUN=1; shift ;; --uninstall) UNINSTALL=1; shift ;; --purge) PURGE=1; shift ;;
+    -*) echo "未知参数: $1" >&2; exit 1 ;; *) [ -z "$DOMAIN" ] && DOMAIN="$1" || { echo "冗余参数: $1" >&2; exit 1; }; shift ;;
   esac
 done
 say() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }; ok() { printf '  \033[32m✓\033[0m %s\n' "$*"; }
 warn() { printf '  \033[33m!\033[0m %s\n' "$*"; }; die() { printf '\n\033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
 run() { [ "$DRY_RUN" = 1 ] && echo "  [dry-run] $*" || "$@"; }
 progress() { [ -z "$SETUP_JOB" ] || printf '\n__OWNLINE_STAGE_V1__:%s\n' "$1"; }
-ensure_sys_user() {
-  getent group "$1" >/dev/null || groupadd --system "$1"
-  getent passwd "$1" >/dev/null || useradd --system --gid "$1" --home-dir "$2" ${3:-} --shell /usr/sbin/nologin "$1"
-}
+ensure_sys_user() { getent group "$1" >/dev/null || groupadd --system "$1"; getent passwd "$1" >/dev/null || useradd --system --gid "$1" --home-dir "$2" ${3:-} --shell /usr/sbin/nologin "$1"; }
 fetch_verified() {
   local url="$1" alg="$2" expected="$3" dest="$4" prefix
   for prefix in 'https://ghproxy.net/' 'https://ghfast.top/' ''; do
-    if curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 8 --max-time 180 -o "$dest" "${prefix}${url}" && [ "$("${alg}sum" "$dest" | awk '{print $1}')" = "$expected" ]; then return 0; fi
+    curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 8 --max-time 180 -o "$dest" "${prefix}${url}" && [ "$("${alg}sum" "$dest" | awk '{print $1}')" = "$expected" ] && return 0
     rm -f "$dest"
-  done
-  return 1
+  done; return 1
 }
 
 # ---------- 卸载逻辑 ----------
 if [ "$UNINSTALL" = 1 ]; then
-  say "正在卸载 Ladder 服务..."
-  UNINSTALL_HELPER=""; UNINSTALL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  say "正在卸载 Ladder 服务..."; UNINSTALL_HELPER=""; UNINSTALL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   for c in "$UNINSTALL_DIR/../server/nodekit/maintenance.py" "$UNINSTALL_DIR/../nodekit/maintenance.py" /opt/web/nodekit/maintenance.py; do [ -f "$c" ] && { UNINSTALL_HELPER="$c"; break; }; done
   [ -n "$UNINSTALL_HELPER" ] || die "未找到可信卸载校验器，未停止或清理服务"
   UNINSTALL_ARGS=(); [ "$PURGE" = 1 ] && UNINSTALL_ARGS+=(--purge); [ "$DRY_RUN" = 1 ] && UNINSTALL_ARGS+=(--dry-run)
   python3 "$UNINSTALL_HELPER" --uninstall "${UNINSTALL_ARGS[@]+"${UNINSTALL_ARGS[@]}"}" || die "卸载安全检查或服务停止未通过，请人工核实"
-  [ "$DRY_RUN" = 1 ] && ok "归属核验演练完成" || { [ "$PURGE" = 1 ] && ok "已清除项目服务与数据" || { ok "项目服务已清理，配置与数据保留"; warn "如需彻底清除请加 --purge"; }; }
-  exit 0
+  [ "$DRY_RUN" = 1 ] && ok "归属核验演练完成" || { [ "$PURGE" = 1 ] && ok "已清除项目服务与数据" || { ok "项目服务已清理，配置与数据保留"; warn "如需彻底清除请加 --purge"; }; }; exit 0
 fi
 
 # FIRST INSTALL CONFLICT CHECK BEGIN
@@ -63,7 +54,6 @@ installation_conflict() {
 }
 # FIRST INSTALL CONFLICT CHECK END
 
-# 0. 前置检查
 progress preflight
 say "0/10 预检运行环境"
 [ "$(id -u)" = "0" ] || die "必须使用 root 权限运行: sudo $0"
@@ -73,14 +63,13 @@ command -v apt-get >/dev/null 2>&1 || die "目前仅支持 Debian / Ubuntu 系�
 ARCH="$(uname -m)"
 case "$ARCH" in x86_64) SB_ARCH=amd64; EXPECTED_SHA="$SHA256_AMD64" ;; aarch64) SB_ARCH=arm64; EXPECTED_SHA="$SHA256_ARM64" ;; *) die "不支持的架构: $ARCH" ;; esac
 FREE_MB=$(df -m / | awk 'NR==2 {print $4}'); [ "${FREE_MB:-0}" -ge 500 ] || die "磁盘空间不足 (${FREE_MB:-0}MB < 500MB)"
-if [ "$DRY_RUN" = 0 ]; then curl -fsSL --connect-timeout 4 https://www.google.com/generate_204 >/dev/null 2>&1 || curl -fsSL --connect-timeout 4 https://cloudflare.com/cdn-cgi/trace >/dev/null 2>&1 || warn "常用连通性探测未通过，继续检查资源可达性"; fi
+[ "$DRY_RUN" = 1 ] || curl -fsSL --connect-timeout 4 https://www.google.com/generate_204 >/dev/null 2>&1 || curl -fsSL --connect-timeout 4 https://cloudflare.com/cdn-cgi/trace >/dev/null 2>&1 || warn "常用连通性探测未通过，继续检查资源可达性"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)"
 if [ -f "$REPO/server/admin.py" ]; then SRC_SERVER="$REPO/server"; SRC_DEPLOY="$REPO/deploy"
 elif [ -f "./server/admin.py" ]; then SRC_SERVER="./server"; SRC_DEPLOY="./deploy"
 elif [ -f "/opt/web/admin.py" ]; then SRC_SERVER="/opt/web"; SRC_DEPLOY="/opt/web/deploy"
 else die "找不到 server/admin.py，请在仓库目录下运行 ./deploy/install.sh"; fi
 
-# 1. 系统依赖 & Caddy
 progress dependencies
 say "1/10 安装系统依赖"
 APT_PACKAGES=(curl openssl ca-certificates python3 python3-pip gnupg debian-keyring debian-archive-keyring apt-transport-https qrencode sshpass openssh-client)
@@ -107,8 +96,7 @@ if ! command -v caddy >/dev/null 2>&1 && [ "$DRY_RUN" = 0 ]; then
      gpg --batch --yes --dearmor -o "$CADDY_APT_DIR/key.gpg" "$CADDY_APT_DIR/key.asc" &&
      curl -1sLf --connect-timeout 8 --max-time 30 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' -o "$CADDY_APT_DIR/source.original" &&
      sed "s|/usr/share/keyrings/caddy-stable-archive-keyring.gpg|$CADDY_APT_DIR/key.gpg|g" "$CADDY_APT_DIR/source.original" > "$CADDY_APT_DIR/source.list" &&
-     apt-get "${CADDY_APT[@]}" update -qq &&
-     CADDY_APT_VER=$(apt-cache "${CADDY_APT[@]}" madison caddy | awk -v v="$CADDY_VERSION" '$3 == v || index($3,v "-") == 1 {print $3;exit}') &&
+     apt-get "${CADDY_APT[@]}" update -qq && CADDY_APT_VER=$(apt-cache "${CADDY_APT[@]}" madison caddy | awk -v v="$CADDY_VERSION" '$3 == v || index($3,v "-") == 1 {print $3;exit}') &&
      [ -n "$CADDY_APT_VER" ] && apt-get "${CADDY_APT[@]}" install -y -qq "caddy=$CADDY_APT_VER"; then ok "Caddy 官方源安装完成"
   else
     CADDY_PKG="$REPO/packages/caddy_${CADDY_VERSION}_linux_${SB_ARCH}.tar.gz"
@@ -120,8 +108,7 @@ if ! command -v caddy >/dev/null 2>&1 && [ "$DRY_RUN" = 0 ]; then
     [ ! -e /etc/systemd/system/caddy.service ] && [ ! -e /lib/systemd/system/caddy.service ] || die "检测到已有 Caddy 服务，未覆盖"
     install -d -m 755 /usr/local/bin /etc/caddy /var/lib/caddy
     tar xOf "$CADDY_PKG" caddy > /usr/local/bin/caddy && chmod 755 /usr/local/bin/caddy
-    ensure_sys_user caddy /var/lib/caddy; chown caddy:caddy /var/lib/caddy
-    cp "$SRC_DEPLOY/systemd/caddy.service" /etc/systemd/system/caddy.service; ok "已安装 Caddy 发行包"
+    ensure_sys_user caddy /var/lib/caddy; chown caddy:caddy /var/lib/caddy; cp "$SRC_DEPLOY/systemd/caddy.service" /etc/systemd/system/caddy.service; ok "已安装 Caddy 发行包"
   fi
 fi
 if [ "$DRY_RUN" = 0 ]; then
@@ -130,13 +117,11 @@ if [ "$DRY_RUN" = 0 ]; then
   [ "$(printf '%s\n' 2.8.0 "$(caddy version | awk '{print $1}' | sed 's/^v//')" | sort -V | head -1)" = "2.8.0" ] || die "需要 Caddy 2.8+"
 fi
 
-# 2. sing-box & SSH 密钥
 progress core
 say "2/10 安装并校验 sing-box $SINGBOX_VERSION"
 run mkdir -p /opt/sing-box /opt/sing-box/pkg
 if [ "$DRY_RUN" = 0 ]; then
-  printf '%s  sing-box-%s-linux-amd64.tar.gz\n%s  sing-box-%s-linux-arm64.tar.gz\n' "$SHA256_AMD64" "$SINGBOX_VERSION" "$SHA256_ARM64" "$SINGBOX_VERSION" > /opt/sing-box/pkg/SHA256SUMS
-  chmod 644 /opt/sing-box/pkg/SHA256SUMS
+  printf '%s  sing-box-%s-linux-amd64.tar.gz\n%s  sing-box-%s-linux-arm64.tar.gz\n' "$SHA256_AMD64" "$SINGBOX_VERSION" "$SHA256_ARM64" "$SINGBOX_VERSION" > /opt/sing-box/pkg/SHA256SUMS; chmod 644 /opt/sing-box/pkg/SHA256SUMS
   if [ ! -x /opt/sing-box/sing-box ]; then
     CACHED_PKG="/opt/sing-box/pkg/sing-box-$SINGBOX_VERSION-linux-$SB_ARCH.tar.gz"
     if [ -f "$REPO/packages/sing-box-$SINGBOX_VERSION-linux-$SB_ARCH.tar.gz" ]; then cp "$REPO/packages/sing-box-$SINGBOX_VERSION-linux-$SB_ARCH.tar.gz" "$CACHED_PKG"
@@ -151,15 +136,13 @@ if [ "$DRY_RUN" = 0 ]; then
   chmod 600 /root/.ssh/node_ctl && chmod 644 /root/.ssh/node_ctl.pub
 fi
 
-# 3. 代码部署 & 4. 公网 IP / 域名
 progress deploy
 say "3/10 部署代码到 /opt/web"
 run mkdir -p /opt/web /opt/web-data; run chmod 700 /opt/web-data
 [ "$SRC_SERVER" = "/opt/web" ] || run python3 "$SRC_DEPLOY/runtime_manifest.py" "$(cd "$SRC_DEPLOY/.." && pwd)" /opt/web
 if [ "$DRY_RUN" = 0 ] && [ -f "$SRC_SERVER/nodekit/sshcheck/node_check.py" ] && [ -f "$REPO/requirements.lock" ] && [ -f "$SRC_DEPLOY/install-python-deps.sh" ]; then
   NODECHECK_DIR=/opt/ownline-nodecheck; install -d -m 755 "$NODECHECK_DIR/sshcheck"
-  install -m 644 "$SRC_SERVER"/nodekit/sshcheck/{__init__,problem,transport,node_check}.py "$NODECHECK_DIR/sshcheck/"
-  rm -rf "$NODECHECK_DIR/installer"
+  install -m 644 "$SRC_SERVER"/nodekit/sshcheck/{__init__,problem,transport,node_check}.py "$NODECHECK_DIR/sshcheck/"; rm -rf "$NODECHECK_DIR/installer"
   if [ ! -e "$NODECHECK_DIR/deps" ]; then
     NODECHECK_STAGE=$(mktemp -d "$NODECHECK_DIR/.deps-stage.XXXXXXXX")
     if python3 -c 'import re,sys; from pathlib import Path; want={"bcrypt","cffi","cryptography","invoke","paramiko","pycparser","pynacl","typing-extensions"}; sel,found,take=[],set(),False
@@ -182,7 +165,6 @@ say "4/10 确定公网 IP 与域名"
 IFS='.' read -r -a _labels <<< "$DOMAIN"; for _l in "${_labels[@]}"; do [ ${#_l} -le 63 ] || die "管理网页域名无效"; done
 ok "公网 IP: $PUB_IP | 域名: $DOMAIN"
 
-# 5. 本机出口节点配置
 progress config
 say "5/10 生成并校验本机出口节点配置"
 if [ "$DRY_RUN" = 0 ]; then
@@ -233,13 +215,32 @@ PYSEED
   [ -f /opt/sing-box/hy2.crt ] && { chown root:sing-box /opt/sing-box/hy2.crt; chmod 644 /opt/sing-box/hy2.crt; }
 fi
 
-# 6. BBR & 7. 防火墙
 progress tuning
 say "6/10 BBR & 7/10 防火墙"
-if modprobe tcp_bbr 2>/dev/null && [ "$DRY_RUN" = 0 ]; then
-  echo "tcp_bbr" > /etc/modules-load.d/bbr.conf 2>/dev/null || true
-  printf 'net.core.default_qdisc = fq\nnet.ipv4.tcp_congestion_control = bbr\n' > /etc/sysctl.d/99-bbr.conf
-  sysctl -p /etc/sysctl.d/99-bbr.conf >/dev/null 2>&1 || true
+if [ "$DRY_RUN" = 0 ]; then
+  modprobe tcp_bbr 2>/dev/null || true
+  [ -d /etc/modules-load.d ] && echo "tcp_bbr" > /etc/modules-load.d/bbr.conf 2>/dev/null || true
+  if [ -d /etc/sysctl.d ]; then
+    cat <<'OWNLINE_SYSCTL' > /etc/sysctl.d/99-ownline-net.conf 2>/dev/null || true
+net.core.default_qdisc = fq
+net.ipv4.tcp_congestion_control = bbr
+net.core.rmem_max = 16777216
+net.core.wmem_max = 16777216
+net.core.rmem_default = 1048576
+net.core.wmem_default = 1048576
+net.ipv4.tcp_rmem = 4096 131072 16777216
+net.ipv4.tcp_wmem = 4096 131072 16777216
+net.ipv4.udp_rmem_min = 16384
+net.ipv4.udp_wmem_min = 16384
+net.ipv4.tcp_mtu_probing = 1
+net.ipv4.tcp_fastopen = 3
+net.ipv4.tcp_slow_start_after_idle = 0
+net.ipv4.tcp_notsent_lowat = 16384
+net.core.netdev_max_backlog = 16384
+net.ipv4.tcp_max_syn_backlog = 8192
+OWNLINE_SYSCTL
+    chmod 644 /etc/sysctl.d/99-ownline-net.conf 2>/dev/null || true; sysctl -p /etc/sysctl.d/99-ownline-net.conf >/dev/null 2>&1 || true
+  fi
 fi
 progress firewall
 if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
@@ -248,18 +249,16 @@ if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: a
 fi
 if command -v firewall-cmd >/dev/null 2>&1 && systemctl is-active --quiet firewalld 2>/dev/null; then
   [ "$TLS_INTERNAL" = 0 ] && run firewall-cmd --permanent --add-port=80/tcp >/dev/null 2>&1 || true
-  run firewall-cmd --permanent --add-port=443/tcp --add-port=443/udp --add-port=8443/tcp >/dev/null 2>&1 || true
-  run firewall-cmd --reload >/dev/null 2>&1 || true
+  run firewall-cmd --permanent --add-port=443/tcp --add-port=443/udp --add-port=8443/tcp >/dev/null 2>&1 || true; run firewall-cmd --reload >/dev/null 2>&1 || true
 fi
 
-# 8. settings.json 与 Caddyfile
 progress gateway
 say "8/10 渲染 settings.json 与 Caddyfile"
 TOKEN=""; PANEL_PASS=""
 [ -f /opt/web-data/settings.json ] && TOKEN=$(python3 -c "import json; print(json.load(open('/opt/web-data/settings.json')).get('sub_token',''))" 2>/dev/null || true)
 if [ -z "$TOKEN" ]; then
   TOKEN="${SETUP_TOKEN:-$(openssl rand -hex 32)}"
-  if [ "$DRY_RUN" = 0 ]; then printf '{\n  "sub_token": "%s",\n  "domain": "%s",\n  "sub_port": 8443\n}\n' "$TOKEN" "$DOMAIN" > /opt/web-data/settings.json; chmod 600 /opt/web-data/settings.json; fi
+  [ "$DRY_RUN" = 0 ] && { printf '{\n  "sub_token": "%s",\n  "domain": "%s",\n  "sub_port": 8443\n}\n' "$TOKEN" "$DOMAIN" > /opt/web-data/settings.json; chmod 600 /opt/web-data/settings.json; }
 fi
 if [ -f /etc/caddy/Caddyfile ] && { { [ -z "$SETUP_JOB" ] && [ "$CADDYFILE_PREEXISTING" = 1 ]; } || { [ -n "$SETUP_JOB" ] && grep -qF "# ownline-setup-job:$SETUP_JOB" /etc/caddy/Caddyfile; }; }; then
   warn "Caddyfile 已存在，保留不动"; PANEL_PASS="(沿用原密码)"
@@ -268,9 +267,7 @@ else
   if [ "$DRY_RUN" = 0 ]; then
     [ -n "$SETUP_JOB" ] && PASS_HASH="$SETUP_HASH" || PASS_HASH=$(printf '%s\n' "$PANEL_PASS" | caddy hash-password)
     TLS_DIRECTIVE=""; [ "$TLS_INTERNAL" = 1 ] && TLS_DIRECTIVE="tls internal"
-    python3 -c "import os; directory = '/opt/web-data'; path = directory + '/.initial-password-required'
-fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600); os.fchmod(fd, 0o600); os.fsync(fd); os.close(fd)
-dirfd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY); os.fsync(dirfd); os.close(dirfd)"
+    python3 -c "import os; directory = '/opt/web-data'; path = directory + '/.initial-password-required'; fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600); os.fchmod(fd, 0o600); os.fsync(fd); os.close(fd); dirfd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY); os.fsync(dirfd); os.close(dirfd)"
     CADDY_STAGED="$(mktemp /etc/caddy/.ownline-Caddyfile-XXXXXX)"
     cat > "$CADDY_STAGED" << CADDYEOF
 # ownline-setup-job:$SETUP_JOB
@@ -376,7 +373,6 @@ CADDYEOF
   fi
 fi
 
-# 9. 启动 systemd 服务
 progress services
 say "9/10 启动系统服务"
 [ -d "$SRC_DEPLOY/systemd" ] && run cp "$SRC_DEPLOY"/systemd/*.service "$SRC_DEPLOY"/systemd/*.timer /etc/systemd/system/ 2>/dev/null || true
@@ -406,7 +402,6 @@ delivery_http_status() {
 delivery_dns_matches() { getent ahostsv4 "$1" 2>/dev/null | awk '{print $1}' | grep -Fxq -- "$2"; }
 # DELIVERY VERIFICATION FUNCTIONS END
 
-# 10. 部署自检
 progress selfcheck
 say "10/10 部署自检"; DELIVERY_READY=0
 if [ "$DRY_RUN" = 0 ]; then

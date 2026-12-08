@@ -1,7 +1,8 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>OwnLine · 本机安全凭据输入</title><style>/* {{STYLE}} */</style></head>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111827'/%3E%3Cpath d='M9 11.5C6.5 11.5 4.8 13.4 4.8 16C4.8 18.6 6.5 20.5 9 20.5C12.8 20.5 15.6 16 16 16C16.4 16 19.2 20.5 23 20.5C25.5 20.5 27.2 18.6 27.2 16C27.2 13.4 25.5 11.5 23 11.5C19.2 11.5 16.4 16 16 16C15.6 16 12.8 11.5 9 11.5Z' fill='none' stroke='%23fff' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"><title>OwnLine · 本机安全凭据输入</title><style>/* {{STYLE}} */</style></head>
 <body>
 <svg class="svg-sprite" width="0" height="0" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol>
   <symbol id="i-shield" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.5 3.8 17 5 19 5a1 1 0 0 1 1 1z"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
   <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></symbol>
@@ -16,12 +17,12 @@
   <span>本机安全输入</span>
 </header>
 <div class="stage-card">
-<p id="vault-fallback" class="notice" role="status">页面尚未就绪。请确认浏览器未禁用 JavaScript，然后从本地助手续接重新打开此页面。</p>
+<p id="vault-fallback" class="notice" role="status">页面尚未就绪，请启用 JavaScript 后重新打开。</p>
 <section id="vault-card" hidden aria-labelledby="vault-title">
-  <h1 id="vault-title" tabindex="-1">输入本机凭据</h1>
+  <h1 id="vault-title" tabindex="-1"><svg class="ico" aria-hidden="true"><use href="#i-lock"/></svg>输入本机凭据</h1>
   <p id="vault-context" class="vault-context" hidden></p>
-  <div class="vault-badge"><svg class="ico" aria-hidden="true"><use href="#i-shield"/></svg><span>仅存本机内存 · 不落盘 · 不发给 AI</span></div>
-  <form id="vault-form" method="post">
+  <div class="vault-badge"><svg class="ico" aria-hidden="true"><use href="#i-shield"/></svg><span>仅驻本机内存 · 不落盘</span></div>
+  <form id="vault-form" method="post" novalidate>
     <fieldset id="slot-ssh" hidden disabled aria-label="SSH 服务器凭据">
       <label>服务器地址<input id="vault-ssh-host" name="host" required placeholder="公网 IPv4 或域名" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
       <label for="vault-ssh-credential" class="secret-label vault-field-spaced">服务器密码或 SSH 私钥</label>
@@ -52,7 +53,6 @@
 </section>
 <section id="vault-done" hidden aria-labelledby="vault-done-title">
   <h1 id="vault-done-title" tabindex="-1"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg>已存入本机内存</h1>
-  <p>凭据仅驻留本机内存，现在可关闭此页面。</p>
   <div class="target-card"><div><strong id="vault-handle-out"></strong><span id="vault-summary-out"></span></div></div>
 </section>
 <p id="vault-status" role="status" aria-live="polite"></p>

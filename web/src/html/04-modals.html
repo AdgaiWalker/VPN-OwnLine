@@ -2,18 +2,18 @@
         <div class="sheet-inner apple-sheet-box">
           <div class="apple-sheet-grabber"></div>
           <div class="apple-sheet-header">
-            <div class="apple-sheet-title-group"><h2 class="apple-sheet-title" id="hub-device-title">选择客户端</h2></div>
+            <div class="sheet-title-with-ico"><svg class="ico sheet-title-ico" width="17" height="17" aria-hidden="true"><use href="#i-smartphone"/></svg><h2 class="apple-sheet-title" id="hub-device-title">选择客户端</h2></div>
             <button class="apple-sheet-close" type="button" onclick="window.ownlineCloseDialog ? window.ownlineCloseDialog('client-hub-dialog') : document.getElementById('client-hub-dialog').close()" aria-label="关闭"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-x"/></svg></button>
           </div>
           <div class="apple-client-list">
             <div class="apple-client-item" id="client-item-sr">
               <a class="btn action-btn apple-client-row" id="btn-sr" href="#">
                 <span class="card-icon-box apple-client-icon-wrap"><img src="assets/icons/shadowrocket.png" alt="Shadowrocket" width="28" height="28"></span>
-                <div class="apple-client-meta"><b class="card-label apple-client-name">Shadowrocket (小火箭)</b><span class="apple-client-desc" data-i18n="sr_badge">iOS 推荐</span></div>
+                <div class="apple-client-meta"><b class="card-label apple-client-name">Shadowrocket (小火箭)</b></div>
                 <span class="apple-client-action-pill primary" id="pill-sr" data-i18n="btn_open">打开</span>
               </a>
               <div class="client-assist-card" id="assist-sr" hidden>
-                <div class="assist-status-bar"><svg class="ico ping-icon" width="13" height="13"><use href="#i-refresh"/></svg><span data-i18n="launching_client">正在唤起客户端...</span></div>
+                <div class="assist-status-bar"><svg class="ico ping-icon" width="13" height="13" aria-hidden="true"><use href="#i-refresh"/></svg><span data-i18n="launching_client">正在唤起客户端...</span></div>
                 <div class="assist-guidance">
                   <span class="assist-prompt" data-i18n="sr_rules_prompt">第二步：导入防泄漏规则</span>
                   <div class="assist-btn-group"><a class="btn tiny assist-action-btn" id="btn-sr-config" href="#" data-i18n="sr_import_rules">导入防泄漏规则</a></div>
@@ -26,10 +26,10 @@
                   </div>
                 </div>
                 <div id="apple-store-help" class="apple-id-callout" hidden>
-                  <p class="small muted apple-id-text"><span data-i18n="free_acc_prefix">共享账号：</span><a href="https://idapp.app/" target="_blank" rel="noopener noreferrer">idapp.app</a><span data-i18n="free_acc_suffix">（只在 App Store 里登录，千万不要在手机「设置」最上方登录，下载完成后立即退出该账号）。</span></p>
+                  <p class="small muted apple-id-text"><span data-i18n="free_acc_prefix">共享账号：</span><a href="https://idapp.app/" target="_blank" rel="noopener noreferrer">idapp.app</a><span data-i18n="free_acc_suffix">（仅在 App Store 登录，下载后立即退出）。</span></p>
                   <details class="apple-id-fallback">
-                    <summary class="small muted" data-i18n="ios_official_fallback_summary">备选：自己注册美区账号</summary>
-                    <p class="small muted apple-id-fallback-desc" data-i18n="ios_official_fallback_desc">也可自行注册美区 Apple ID，并在 App Store 购买 Shadowrocket（约 $2.99，以官方为准）。</p>
+                    <summary class="small muted" data-i18n="ios_official_fallback_summary">备选：自建美区账号</summary>
+                    <p class="small muted apple-id-fallback-desc" data-i18n="ios_official_fallback_desc">也可自行注册美区 Apple ID 并在 App Store 购买。</p>
                   </details>
                 </div>
               </div>
@@ -37,11 +37,11 @@
             <div class="apple-client-item" id="client-item-clash">
               <a class="btn action-btn apple-client-row" id="btn-clash" href="#">
                 <span class="card-icon-box apple-client-icon-wrap"><img src="assets/icons/clash.png" alt="Clash" width="28" height="28"></span>
-                <div class="apple-client-meta"><b class="card-label apple-client-name">Clash</b><span class="apple-client-desc" data-i18n="clash_badge">桌面推荐</span></div>
+                <div class="apple-client-meta"><b class="card-label apple-client-name">Clash</b></div>
                 <span class="apple-client-action-pill" id="pill-clash" data-i18n="btn_open">打开</span>
               </a>
               <div class="client-assist-card" id="assist-clash" hidden>
-                <div class="assist-status-bar"><svg class="ico ping-icon" width="13" height="13"><use href="#i-refresh"/></svg><span data-i18n="launching_client">正在唤起客户端...</span></div>
+                <div class="assist-status-bar"><svg class="ico ping-icon" width="13" height="13" aria-hidden="true"><use href="#i-refresh"/></svg><span data-i18n="launching_client">正在唤起客户端...</span></div>
                 <div class="assist-guidance">
                   <span class="assist-prompt" data-i18n="not_installed">未安装客户端？</span>
                   <div class="assist-btn-group">
@@ -55,11 +55,11 @@
             <div class="apple-client-item" id="client-item-flclash">
               <a class="btn action-btn apple-client-row" id="btn-flclash" href="#">
                 <span class="card-icon-box apple-client-icon-wrap"><img src="assets/icons/flclash.svg" alt="FL Clash" width="28" height="28"></span>
-                <div class="apple-client-meta"><b class="card-label apple-client-name">FL Clash</b><span class="apple-client-desc" data-i18n="flclash_badge">轻量跨平台</span></div>
+                <div class="apple-client-meta"><b class="card-label apple-client-name">FL Clash</b></div>
                 <span class="apple-client-action-pill" id="pill-flclash" data-i18n="btn_open">打开</span>
               </a>
               <div class="client-assist-card" id="assist-flclash" hidden>
-                <div class="assist-status-bar"><svg class="ico ping-icon" width="13" height="13"><use href="#i-refresh"/></svg><span data-i18n="launching_client">正在唤起客户端...</span></div>
+                <div class="assist-status-bar"><svg class="ico ping-icon" width="13" height="13" aria-hidden="true"><use href="#i-refresh"/></svg><span data-i18n="launching_client">正在唤起客户端...</span></div>
                 <div class="assist-guidance">
                   <span class="assist-prompt" data-i18n="not_installed">未安装客户端？</span>
                   <div class="assist-btn-group"><a class="btn tiny assist-action-btn" id="download-flclash" href="https://github.com/chen08209/FlClash/releases" target="_blank" rel="noopener noreferrer" hidden data-i18n="btn_download">前往下载</a></div>
@@ -86,13 +86,13 @@
         <div class="sheet-inner qr-modal-box">
           <div class="apple-sheet-grabber"></div>
           <div class="apple-sheet-header qr-sheet-header">
-            <div><h2 class="apple-sheet-title" id="qr-dialog-title" data-i18n="scan_qr_title">扫码导入订阅</h2></div>
+            <div class="sheet-title-with-ico"><svg class="ico sheet-title-ico" width="17" height="17" aria-hidden="true"><use href="#i-qr"/></svg><h2 class="apple-sheet-title" id="qr-dialog-title" data-i18n="scan_qr_title">扫码导入订阅</h2></div>
             <button class="apple-sheet-close qr-close-abs" type="button" onclick="window.ownlineCloseDialog ? window.ownlineCloseDialog('qr-dialog') : document.getElementById('qr-dialog').close()" aria-label="关闭"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-x"/></svg></button>
           </div>
           <div class="qr-img-wrap"><img id="qr-code-img" src="qr-sub.png" width="170" height="170" alt="订阅二维码"></div>
           <div class="qr-tip-row"><svg class="ico text-warn" width="13" height="13" aria-hidden="true"><use href="#i-alert"/></svg><span class="small muted" data-i18n="scan_qr_tip">请用小火箭 / Clash 扫码，勿用微信</span></div>
           <div class="qr-copy-stack">
-            <button class="btn tiny qr-copy-btn" type="button" id="btn-copy-qr-url" onclick="window.ownlineCopyQrSubUrl(this)"><svg class="ico" width="13" height="13" aria-hidden="true"><use href="#i-copy"/></svg> <span id="copy-qr-label">复制订阅链接</span></button>
+            <button class="btn tiny qr-copy-btn" type="button" id="btn-copy-qr-url" onclick="window.ownlineCopyQrSubUrl(this)"><svg class="ico" width="13" height="13" aria-hidden="true"><use href="#i-copy"/></svg><span id="copy-qr-label">复制订阅链接</span></button>
             <div id="qr-sub-url-text" hidden class="qr-sub-url-text"></div>
           </div>
         </div>
@@ -102,26 +102,22 @@
         <div class="sheet-inner sheet-inner-narrow">
           <div class="apple-sheet-grabber"></div>
           <div class="apple-sheet-header">
-            <div><h2 class="apple-sheet-title" id="relay-dialog-title" data-i18n="relay_dialog_title">更换落地出口计费流向</h2></div>
+            <div class="sheet-title-with-ico"><svg class="ico sheet-title-ico" width="17" height="17" aria-hidden="true"><use href="#i-globe"/></svg><h2 class="apple-sheet-title" id="relay-dialog-title" data-i18n="relay_dialog_title">更换落地出口计费流向</h2></div>
             <button class="apple-sheet-close" type="button" onclick="window.ownlineCloseDialog ? window.ownlineCloseDialog('relay-dialog') : document.getElementById('relay-dialog').close()" aria-label="关闭"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-x"/></svg></button>
           </div>
           <div id="relay-targets-list" class="relay-targets-list"></div>
         </div>
       </dialog>
 
-      <section id="ops-workspace" class="ops-workspace" hidden aria-label="线路、账单与维护">
-        <div class="ops-workspace-head">
-          <button type="button" class="quiet-inline-link" id="btn-close-ops" onclick="window.ownlineCloseOpsWorkspace()" data-i18n="btn_back_connect">← 返回连接</button>
-          <span class="ops-workspace-title" data-i18n="ops_workspace_title">管理与账单</span>
-        </div>
-
-        <div id="quota-hero-banner" class="quota-hero-card" hidden>
+      <section id="ops-workspace" class="ops-workspace" aria-label="线路、账单与维护">
+        <div id="quota-hero-banner" class="quota-hero-card">
           <button type="button" class="quota-strip-trigger" id="quota-strip-toggle" aria-expanded="false" aria-controls="quota-details-panel" popovertarget="quota-details-panel" onclick="if(!(typeof HTMLElement!=='undefined'&&Object.hasOwn(HTMLElement.prototype,'popover'))){window.ownlineToggleQuotaDetails(this);}">
-            <span class="quota-strip-left"><span class="quota-strip-label" data-i18n="quota_hero_title">本月出海总流量</span><span id="quota-hero-status" class="tag quota-status-tag ok" data-i18n="quota_status_ok">充足</span></span>
+            <span class="quota-strip-left"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-activity"/></svg><span class="quota-strip-label" data-i18n="quota_hero_title">本月出海总流量</span><span id="quota-hero-status" class="tag quota-status-tag ok" data-i18n="quota_status_ok">充足</span></span>
             <span class="bar quota-strip-bar" aria-hidden="true"><i id="quota-hero-fill" style="--pct:0"></i><span id="quota-time-tick" class="quota-bar-tick quota-tick-time" hidden title="周期时间进度"></span><span id="quota-breaker-tick" class="quota-bar-tick quota-tick-breaker" hidden title="保护熔断线"></span></span>
             <span class="quota-strip-usage"><b id="quota-hero-used">0</b> / <span id="quota-hero-total" class="muted">0 GB</span> <span id="quota-hero-percent" class="muted">(0%)</span></span>
             <svg class="ico quota-strip-chevron" width="14" height="14" aria-hidden="true"><use href="#i-chevron-down"/></svg>
           </button>
+          <div id="quota-inline-runway" class="quota-inline-runway" hidden></div>
           <div id="quota-hero-nodes-safe" class="quota-strip-alert" hidden data-i18n="quota_safe_lbl"></div>
 
           <div id="quota-details-panel" class="quota-details-panel" popover="auto">
@@ -150,13 +146,14 @@
         <section class="inner" id="nodes-section">
           <div id="nodes-summary" class="nodes-header">
             <span class="nodes-header-left">
+              <svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-server"/></svg>
               <span data-i18n="nodes_title">已接入服务器</span>
               <span class="small muted nodes-count-badge" id="nodes-count-badge"></span>
-              <span class="ping-pill local-ping" id="header-local-ping" hidden title="当前设备到管理控制台的真实往返延迟"><svg class="ico ico-lead-xs" width="11" height="11"><use href="#i-smartphone"/></svg><span>本机: --</span></span>
+              <span class="ping-pill local-ping" id="header-local-ping" hidden title="当前设备到管理控制台的真实往返延迟"><svg class="ico ico-lead-xs" width="11" height="11" aria-hidden="true"><use href="#i-smartphone"/></svg><span>本机: --</span></span>
             </span>
             <div class="nodes-header-actions">
               <button class="icon-btn-round action-pill-btn" type="button" id="btn-enter-setup" aria-label="添加节点" title="添加节点" onclick="event.preventDefault();event.stopPropagation();if(window.switchScene)window.switchScene('setup')"><svg class="ico" width="14" height="14"><use href="#i-plus"/></svg><span class="action-btn-label" data-i18n="btn_add_node_short">添加节点</span></button>
-              <button class="btn-ping action-pill-btn" type="button" id="btn-ping-action" onclick="event.preventDefault();window.ownlineRefreshPing(this)" aria-label="测速" title="测速"><svg class="ico ping-icon" width="13" height="13"><use href="#i-refresh"/></svg><span class="action-btn-label" data-i18n="btn_speedtest">测速</span></button>
+              <button class="btn-ping action-pill-btn" type="button" id="btn-ping-action" onclick="event.preventDefault();window.ownlineRefreshPing(this)" aria-label="测速" title="测速"><svg class="ico ping-icon" width="13" height="13" aria-hidden="true"><use href="#i-refresh"/></svg><span class="action-btn-label" data-i18n="btn_speedtest">测速</span></button>
             </div>
           </div>
           <div id="contextual-awakening" class="awakening-container" hidden></div>
@@ -165,18 +162,18 @@
 
         <div class="maintenance-band">
         <details class="inner apple-disclosure maintenance-row" id="backup-section" name="maintenance-accordion">
-          <summary class="maintenance-summary"><span data-i18n="nodes_backup_toggle">备份与恢复配置</span><svg class="ico quiet-toggle-chevron" width="14" height="14" aria-hidden="true"><use href="#i-chevron-down"/></svg></summary>
+          <summary class="maintenance-summary"><span class="maintenance-label"><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-hard-drive"/></svg><span data-i18n="nodes_backup_toggle">备份与恢复配置</span></span><svg class="ico quiet-toggle-chevron" width="14" height="14" aria-hidden="true"><use href="#i-chevron-down"/></svg></summary>
           <div id="backup-drawer" class="backup-drawer">
             <div class="backup-btn-group">
-              <button class="btn tiny" type="button" id="backup-export" data-i18n="nodes_export_backup">备份节点</button>
-              <button class="btn tiny" type="button" id="backup-restore" data-i18n="nodes_restore_backup">恢复配置</button>
+              <button class="btn tiny" type="button" id="backup-export"><svg class="ico" width="13" height="13" aria-hidden="true"><use href="#i-download"/></svg><span data-i18n="nodes_export_backup">备份节点</span></button>
+              <button class="btn tiny" type="button" id="backup-restore"><svg class="ico" width="13" height="13" aria-hidden="true"><use href="#i-upload"/></svg><span data-i18n="nodes_restore_backup">恢复配置</span></button>
               <input id="backup-file" type="file" accept=".json,application/json" hidden>
             </div>
             <span class="small muted" id="backup-note" role="status"></span>
           </div>
         </details>
         <details class="inner apple-disclosure maintenance-row" id="quota-section" name="maintenance-accordion">
-          <summary class="maintenance-summary"><span data-i18n="quota_section_title">流量熔断保护设置</span><svg class="ico quiet-toggle-chevron" width="14" height="14" aria-hidden="true"><use href="#i-chevron-down"/></svg></summary>
+          <summary class="maintenance-summary"><span class="maintenance-label"><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-shield"/></svg><span data-i18n="quota_section_title">流量熔断保护设置</span></span><svg class="ico quiet-toggle-chevron" width="14" height="14" aria-hidden="true"><use href="#i-chevron-down"/></svg></summary>
           <div id="quota-list-container" hidden><h2 class="quota-heading" hidden data-i18n="quota_heading">服务器流量</h2><div class="small muted" data-i18n="quota_loading">正在加载流量统计...</div></div>
           <div class="quota-ops-grid">
             <div class="inner quota-ops-card" id="quota-settings" hidden>
@@ -198,7 +195,7 @@
           </div>
         </details>
         <details class="inner apple-disclosure maintenance-row" id="section-logs" name="maintenance-accordion">
-          <summary class="maintenance-summary"><span data-i18n="logs_heading">运行与诊断日志</span><svg class="ico quiet-toggle-chevron" width="14" height="14" aria-hidden="true"><use href="#i-chevron-down"/></svg></summary>
+          <summary class="maintenance-summary"><span class="maintenance-label"><svg class="ico" width="15" height="15" aria-hidden="true"><use href="#i-terminal"/></svg><span data-i18n="logs_heading">运行与诊断日志</span></span><svg class="ico quiet-toggle-chevron" width="14" height="14" aria-hidden="true"><use href="#i-chevron-down"/></svg></summary>
           <div class="maintenance-log-body">
             <div class="log-section-head log-head-end">
               <div class="log-head-actions">
@@ -218,14 +215,14 @@
     <div id="view-setup" hidden>
       <div class="setup-stage-card">
       <div class="setup-stage-header">
-        <div><h2 id="setup-title" tabindex="-1" class="setup-stage-title" data-i18n="setup_title">接入服务器</h2></div>
-        <button class="quiet-inline-link" type="button" id="btn-cancel-setup" aria-label="返回" title="返回" data-i18n="btn_back_connect">← 返回连接</button>
+        <div><h2 id="setup-title" tabindex="-1" class="setup-stage-title"><svg class="ico" width="20" height="20" aria-hidden="true"><use href="#i-server"/></svg><span data-i18n="setup_title">接入服务器</span></h2></div>
+        <button class="quiet-inline-link" type="button" id="btn-cancel-setup" aria-label="返回" title="返回"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-arrow-left"/></svg><span data-i18n="btn_back_connect">返回连接</span></button>
       </div>
       <p id="setup-contextual-lead" class="small muted" hidden></p>
       <div class="seg setup-seg" role="group" aria-label="连接方式">
-        <button class="segbtn active" type="button" id="tab-btn-ssh-direct" aria-pressed="true"><span data-i18n="tab_ssh_direct">直接填服务器</span></button>
-        <button class="segbtn" type="button" id="tab-tc" aria-pressed="false"><span data-i18n="tab_tc">腾讯云子账号读取</span></button>
-        <button class="segbtn" type="button" id="tab-btn-reverse-join" aria-pressed="false"><span data-i18n="tab_reverse_join">免密终端接入</span></button>
+        <button class="segbtn active" type="button" id="tab-btn-ssh-direct" aria-pressed="true"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-terminal"/></svg><span data-i18n="tab_ssh_direct">直接填写</span></button>
+        <button class="segbtn" type="button" id="tab-tc" aria-pressed="false"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-cloud"/></svg><span data-i18n="tab_tc">腾讯云 API</span></button>
+        <button class="segbtn" type="button" id="tab-btn-reverse-join" aria-pressed="false"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-zap"/></svg><span data-i18n="tab_reverse_join">终端接入</span></button>
       </div>
 
       <div id="panel-tc" hidden>
@@ -244,11 +241,12 @@
           </details>
           <div class="tc-read-bar">
             <button class="btn primary" id="btn-tc-read" type="button" disabled data-i18n="tc_btn_read">读取实例列表</button>
+            <button class="btn" id="btn-tc-ai-prompt" type="button"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-copy"/></svg><span data-i18n="tc_copy_ai_prompt">复制 AI 提示词</span></button>
             <span class="small muted" id="tc-read-status"></span>
           </div>
           <div id="tc-missing-guide" class="missing-item-guide" hidden role="status">
             <b>缺少腾讯云只读子账号密钥</b>
-            <span data-i18n="tc_need_assist">复制提示词发给你的 AI（豆包 / ChatGPT / Claude / Kimi），让它一步步带你在腾讯云建好只读子账号，拿到密钥填回上方即可。</span>
+            <span data-i18n="tc_need_assist">复制提示词发给你的 AI，一步步创建只读子账号并取回密钥。</span>
             <div class="missing-item-actions"><button class="btn tiny" type="button" id="btn-copy-ai-prompt" data-i18n="tc_copy_ai_prompt">复制提示词发给我的 AI</button></div>
           </div>
           <div id="panel-tc-cam-ref" hidden><!-- {{PANEL_TC_CAM_GUIDE}} --></div>
@@ -300,7 +298,7 @@
         <div id="setup-missing-guide" class="missing-item-guide" hidden role="status"></div>
         <div id="other-fingerprint-box" class="check-result-box fp-confirm-box" role="region" aria-label="服务器指纹确认" hidden>
           <div class="fp-confirm-title" data-i18n="fp_title">首次连接 · 锁定服务器指纹</div>
-          <p class="small muted fp-confirm-desc" data-i18n="fp_desc">确认上方服务器 IP 与你购买的一致后，点击下方按钮锁定这台机器的唯一身份指纹；后续每次连接都会自动比对防篡改。</p>
+          <p class="small muted fp-confirm-desc" data-i18n="fp_desc">核对 IP 无误后锁定主机指纹，后续连接自动防篡改校验。</p>
           <code id="other-fingerprint-value" class="fp-confirm-code"></code>
           <div class="fp-confirm-actions"><button class="btn primary tiny" id="other-trust-host" type="button" data-i18n="fp_trust">信任并锁定，继续检查</button><button class="btn tiny" id="other-reject-host" type="button" data-i18n="fp_reject">取消</button></div>
         </div>
@@ -314,14 +312,12 @@
         </div></div>
 
         <div class="ai-delegate-strip" id="ai-delegate-strip" hidden>
-          <div class="ai-delegate-title" data-i18n="ai_delegate_title">有了服务器，想让你的 AI 帮你配子账号或防火墙？</div>
-          <p class="ai-delegate-desc" data-i18n="ai_delegate_desc">复制下面这段提示词发给你的 AI（豆包 / ChatGPT / Claude / Kimi），它会一步步带你创建腾讯云只读子账号、放行端口或找回登录信息。</p>
           <pre id="user-ai-cloud-prompt" hidden>我已经准备好一台云服务器，正在接入个人加密网络工具 OwnLine。请你一步步指导我（若支持浏览器协助，也可在我的授权下操作）：
 1. 如需通过腾讯云子账号自动读取实例：带我在「腾讯云控制台 -> 访问管理 CAM -> 用户 -> 新建自定义用户」开启编程访问，仅勾选只读策略 QcloudLHReadOnlyAccess 与 QcloudCVMReadOnlyAccess，拿到 SecretId 和 SecretKey 后由我自己填回本地页面；
 2. 带我在云控制台「防火墙 / 安全组」放行必开端口：SSH（默认 22）、80/TCP（自动签发 HTTPS 证书必需）、8443/TCP、443/TCP 与 443/UDP；
 3. 如果我找不到公网 IPv4 地址或忘记了登录密码，带我在实例页面查看公网 IP，或重置 Ubuntu / Debian 登录密码；
 4. 安全原则：请勿让我在聊天窗口直接发送密码、私钥或 SecretKey 明文。</pre>
-          <div class="ai-delegate-actions"><button class="btn tiny" type="button" id="btn-copy-user-ai-prompt" data-i18n="btn_copy_user_ai_prompt">复制提示词发给我的 AI</button></div>
+          <div class="ai-delegate-actions"><button class="btn" type="button" id="btn-copy-user-ai-prompt"><svg class="ico" width="14" height="14" aria-hidden="true"><use href="#i-copy"/></svg><span data-i18n="btn_copy_user_ai_prompt">复制 AI 提示词</span></button></div>
         </div>
 
         <div id="setup-reference-drawer" hidden>

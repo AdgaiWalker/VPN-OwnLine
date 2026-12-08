@@ -1,136 +1,69 @@
   function updateUserInfo(user) {
     if (!user) return;
-    STATE.currentUsername = user;
-    const initial = (user.charAt(0) || "U").toUpperCase();
-    [["topbar-user-name", user], ["topbar-user-avatar", initial], ["settings-display-username", user], ["account-modal-avatar", initial]].forEach(([id, txt]) => {
-      const el = document.getElementById(id); if (el) el.textContent = txt;
-    });
-    const elNewUser = document.getElementById("settings-username");
-    if (elNewUser) elNewUser.placeholder = isZh() ? `保持当前用户名 (${user})` : `Keep current (${user})`;
+    STATE.currentUsername = user; const init = (user.charAt(0) || "U").toUpperCase();
+    [["topbar-user-name", user], ["topbar-user-avatar", init], ["settings-display-username", user], ["account-modal-avatar", init]].forEach(([id, t]) => { const e = document.getElementById(id); if (e) e.textContent = t; });
+    const elU = document.getElementById("settings-username"); if (elU) elU.placeholder = isZh() ? `保持当前用户名 (${user})` : `Keep current (${user})`;
   }
-
-  function fetchUserInfo() {
-    fetch("/api/user", { cache: "no-store" }).then((r) => r.json()).then((res) => { if (res && res.username) updateUserInfo(res.username); }).catch(() => {});
-  }
-  window.fetchUserInfo = fetchUserInfo;
-
-  function _openDlg(id) {
-    const dlg = document.getElementById(id);
-    if (!dlg) return null;
-    if (typeof dlg.showModal === "function") { if (!dlg.open) dlg.showModal(); }
-    else dlg.setAttribute("open", "");
-    return dlg;
-  }
-
+  function fetchUserInfo() { fetch("/api/user", { cache: "no-store" }).then((r) => r.json()).then((res) => { if (res?.username) updateUserInfo(res.username); }).catch(() => {}); }
+  function _openDlg(id) { const d = document.getElementById(id); if (!d) return null; if (typeof d.showModal === "function") { if (!d.open) d.showModal(); } else d.setAttribute("open", ""); return d; }
   function openSettingsDialog() { _openDlg("settings-dialog"); }
-  window.openSettingsDialog = openSettingsDialog;
-
   function openAccountDialog() {
     if (!document.getElementById("account-dialog")) return;
-    const zh = isZh(), $ = (id) => document.getElementById(id);
-    const cur = $("settings-curr-pass"), p1 = $("settings-new-pass"), p2 = $("settings-confirm-pass"), u = $("settings-username");
-    [cur, p1, p2, u].forEach((el) => { if (el) el.value = ""; });
-    if (u) {
-      u.setAttribute("readonly", "readonly");
-      u.placeholder = zh ? (STATE.currentUsername ? `保持当前用户名 (${STATE.currentUsername})` : "如不修改请留空") : (STATE.currentUsername ? `Keep current (${STATE.currentUsername})` : "Leave empty to keep current");
-    }
-    if ($("settings-status")) { $("settings-status").textContent = ""; $("settings-status").style.color = ""; }
-    [["pwd-strength-wrap", true], ["pwd-match-text", true], ["settings-cred-form", false], ["account-success-card", true]].forEach(([id, hide]) => {
-      const el = $(id); if (el) { el.hidden = hide; el.style.display = hide ? "none" : ""; }
-    });
-    if ($("settings-btn-save")) $("settings-btn-save").disabled = false;
-    if ($("account-user-details")) $("account-user-details").removeAttribute("open");
-    setTimeout(() => [cur, p1, p2, u].forEach((el) => { if (el && !el.matches(":focus")) el.value = ""; }), 60);
-    fetchUserInfo();
-    _openDlg("account-dialog");
+    const zh = isZh(), byId = (id) => document.getElementById(id), fields = ["settings-curr-pass", "settings-new-pass", "settings-confirm-pass", "settings-username"].map(byId);
+    fields.forEach((el) => { if (el) el.value = ""; });
+    if (fields[3]) { fields[3].setAttribute("readonly", "readonly"); fields[3].placeholder = zh ? (STATE.currentUsername ? `保持当前用户名 (${STATE.currentUsername})` : "如不修改请留空") : (STATE.currentUsername ? `Keep current (${STATE.currentUsername})` : "Leave empty to keep current"); }
+    const st = byId("settings-status"); if (st) { st.textContent = ""; st.style.color = ""; }
+    [["pwd-strength-wrap", true], ["pwd-match-text", true], ["settings-cred-form", false], ["account-success-card", true]].forEach(([id, h]) => { const el = byId(id); if (el) { el.hidden = h; el.style.display = h ? "none" : ""; } });
+    if (byId("settings-btn-save")) byId("settings-btn-save").disabled = false;
+    byId("account-user-details")?.removeAttribute("open");
+    setTimeout(() => fields.forEach((el) => { if (el && !el.matches(":focus")) el.value = ""; }), 60);
+    fetchUserInfo(); _openDlg("account-dialog");
   }
-  window.openAccountDialog = openAccountDialog;
-
   function togglePasswordVisibility(id, btn) {
-    const input = document.getElementById(id);
-    if (!input) return;
-    const isPass = input.type === "password";
-    input.type = isPass ? "text" : "password";
-    if (btn) {
-      const open = btn.querySelector(".eye-open"), closed = btn.querySelector(".eye-closed");
-      if (open) { open.hidden = isPass; open.style.display = isPass ? "none" : ""; }
-      if (closed) { closed.hidden = !isPass; closed.style.display = isPass ? "" : "none"; }
-    }
+    const inp = document.getElementById(id); if (!inp) return;
+    const isP = inp.type === "password"; inp.type = isP ? "text" : "password";
+    if (btn) { const o = btn.querySelector(".eye-open"), c = btn.querySelector(".eye-closed"); if (o) { o.hidden = isP; o.style.display = isP ? "none" : ""; } if (c) { c.hidden = !isP; c.style.display = isP ? "" : "none"; } }
   }
-  window.togglePasswordVisibility = togglePasswordVisibility;
-
   function updatePasswordStrength(val) {
-    const wrap = document.getElementById("pwd-strength-wrap");
-    if (!wrap) return;
-    wrap.hidden = !val; wrap.style.display = val ? "" : "none";
-    if (!val) return;
-    let score = 0;
-    if (val.length >= 12) score++;
-    if (val.length >= 16) score++;
-    if (/[a-z]/.test(val) && /[A-Z]/.test(val)) score++;
-    if (/\d/.test(val)) score++;
-    if (/[^a-zA-Z0-9]/.test(val)) score++;
-    const level = score <= 1 ? 1 : score === 2 ? 2 : score <= 4 ? 3 : 4;
-    const color = ["var(--red)", "var(--amber)", "#3b82f6", "var(--green)"][level - 1];
-    for (let i = 1; i <= 4; i++) {
-      const seg = document.getElementById("pwd-seg-" + i);
-      if (seg) seg.style.backgroundColor = i <= level ? color : "var(--line)";
-    }
+    const wrap = document.getElementById("pwd-strength-wrap"); if (!wrap) return;
+    wrap.hidden = !val; wrap.style.display = val ? "" : "none"; if (!val) return;
+    const sc = (val.length >= 12) + (val.length >= 16) + (/[a-z]/.test(val) && /[A-Z]/.test(val)) + /\d/.test(val) + /[^a-zA-Z0-9]/.test(val), lv = sc <= 1 ? 1 : sc === 2 ? 2 : sc <= 4 ? 3 : 4, col = ["var(--red)", "var(--amber)", "#3b82f6", "var(--green)"][lv - 1];
+    for (let i = 1; i <= 4; i++) { const seg = document.getElementById("pwd-seg-" + i); if (seg) seg.style.backgroundColor = i <= lv ? col : "var(--line)"; }
     const txt = document.getElementById("pwd-strength-text");
-    if (txt) {
-      txt.textContent = (isZh() ? ["密码强度：弱", "密码强度：一般", "密码强度：良好", "密码强度：极佳"] : ["Strength: Weak", "Strength: Fair", "Strength: Good", "Strength: Strong"])[level - 1];
-      txt.style.color = color;
-    }
+    if (txt) { txt.textContent = (isZh() ? ["密码强度：弱", "密码强度：一般", "密码强度：良好", "密码强度：极佳"] : ["Strength: Weak", "Strength: Fair", "Strength: Good", "Strength: Strong"])[lv - 1]; txt.style.color = col; }
     window.checkPasswordMatch();
   }
-  window.updatePasswordStrength = updatePasswordStrength;
-
   function checkPasswordMatch() {
-    const p1 = document.getElementById("settings-new-pass"), p2 = document.getElementById("settings-confirm-pass"), matchEl = document.getElementById("pwd-match-text");
-    if (!p1 || !p2 || !matchEl) return;
-    matchEl.hidden = !p2.value; matchEl.style.display = p2.value ? "" : "none";
-    if (!p2.value) return;
-    const ok = p1.value === p2.value, zh = isZh();
-    matchEl.style.color = ok ? "var(--green)" : "var(--red)";
-    matchEl.textContent = ok ? (zh ? "✓ 两次输入的密码一致" : "✓ Passwords match") : (zh ? "✕ 两次输入的密码不一致" : "✕ Passwords do not match");
+    const p1 = document.getElementById("settings-new-pass"), p2 = document.getElementById("settings-confirm-pass"), el = document.getElementById("pwd-match-text");
+    if (!p1 || !p2 || !el) return;
+    el.hidden = !p2.value; el.style.display = p2.value ? "" : "none"; if (!p2.value) return;
+    const ok = p1.value === p2.value, zh = isZh(); el.style.color = ok ? "var(--green)" : "var(--red)";
+    el.textContent = ok ? (zh ? "✓ 两次输入的密码一致" : "✓ Passwords match") : (zh ? "✕ 两次输入的密码不一致" : "✕ Passwords do not match");
   }
-  window.checkPasswordMatch = checkPasswordMatch;
-
-  window.ownlineSaveCredentials = async function(event) {
-    if (event && event.preventDefault) event.preventDefault();
-    const zh = isZh(), $ = (id) => document.getElementById(id);
-    const cur = ($("settings-curr-pass") || {}).value || "", user = (($("settings-username") || {}).value || "").trim();
-    const p1 = ($("settings-new-pass") || {}).value || "", p2 = ($("settings-confirm-pass") || {}).value || "";
-    const stEl = $("settings-status"), btnEl = $("settings-btn-save"), currentUsername = STATE.currentUsername || "admin";
-    const err = (msg) => { if (stEl) { stEl.style.color = "var(--red)"; stEl.textContent = msg; } };
+  window.ownlineSaveCredentials = async function (event) {
+    event?.preventDefault?.();
+    const zh = isZh(), byId = (id) => document.getElementById(id), cur = byId("settings-curr-pass")?.value || "", user = (byId("settings-username")?.value || "").trim(), p1 = byId("settings-new-pass")?.value || "", p2 = byId("settings-confirm-pass")?.value || "";
+    const stEl = byId("settings-status"), btnEl = byId("settings-btn-save"), curUser = STATE.currentUsername || "admin", err = (m) => { if (stEl) { stEl.style.color = "var(--red)"; stEl.textContent = m; } };
     if (!cur) return err(zh ? "请输入当前密码" : "Please enter current password");
-    const isChangingUser = !!user && user !== currentUsername, isChangingPass = !!p1;
-    if (!isChangingUser && !isChangingPass) return err(zh ? "未做任何修改（如需修改请提供新密码或新用户名）" : "No changes detected. Please provide a new username or new password.");
-    if (isChangingUser && !/^[A-Za-z0-9_.-]{1,64}$/.test(user)) return err(zh ? "用户名仅支持字母、数字、点、减号或下划线（1-64位）" : "Username only supports letters, numbers, dot, hyphen, underscore (1-64 chars)");
-    if (isChangingPass) {
+    const chgUser = !!user && user !== curUser, chgPass = !!p1;
+    if (!chgUser && !chgPass) return err(zh ? "未做任何修改（如需修改请提供新密码或新用户名）" : "No changes detected. Please provide a new username or new password.");
+    if (chgUser && !/^[A-Za-z0-9_.-]{1,64}$/.test(user)) return err(zh ? "用户名仅支持字母、数字、点、减号或下划线（1-64位）" : "Username only supports letters, numbers, dot, hyphen, underscore (1-64 chars)");
+    if (chgPass) {
       if (p1 !== p2) return err(zh ? "两次输入的新密码不一致" : "New passwords do not match");
       if (p1.length < 12) return err(zh ? "新密码长度至少需要 12 个字符" : "New password must be at least 12 characters");
-      if (p1 === cur && !isChangingUser) return err(zh ? "新密码不能与原密码相同" : "New password cannot be identical to current password");
+      if (p1 === cur && !chgUser) return err(zh ? "新密码不能与原密码相同" : "New password cannot be identical to current password");
     }
-    if (btnEl) btnEl.disabled = true;
-    if (stEl) { stEl.style.color = "var(--ink-muted)"; stEl.textContent = zh ? "正在保存更改…" : "Saving changes…"; }
+    if (btnEl) btnEl.disabled = true; if (stEl) { stEl.style.color = "var(--ink-muted)"; stEl.textContent = zh ? "正在保存更改…" : "Saving changes…"; }
     try {
-      const payload = { current: cur };
-      if (isChangingUser) payload.username = user;
-      if (isChangingPass) { payload.new = p1; payload.confirm = p2; }
-      const res = await fetch("/api/password/change", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload), cache: "no-store" });
-      const data = await res.json();
-      if (!res.ok || !data.ok) return err(data.error || (zh ? "保存失败，请检查输入" : "Failed to update credentials"));
-      const updatedUser = data.username || (isChangingUser ? user : currentUsername);
-      updateUserInfo(updatedUser);
-      if ($("account-success-user")) $("account-success-user").textContent = updatedUser;
-      if ($("settings-cred-form")) { $("settings-cred-form").hidden = true; $("settings-cred-form").style.display = "none"; }
-      if ($("account-success-card")) { $("account-success-card").hidden = false; $("account-success-card").style.display = ""; }
+      const res = await fetch("/api/password/change", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ current: cur, ...(chgUser ? { username: user } : {}), ...(chgPass ? { new: p1, confirm: p2 } : {}) }), cache: "no-store" });
+      const data = await res.json(); if (!res.ok || !data.ok) return err(data.error || (zh ? "保存失败，请检查输入" : "Failed to update credentials"));
+      const nextU = data.username || (chgUser ? user : curUser); updateUserInfo(nextU);
+      if (byId("account-success-user")) byId("account-success-user").textContent = nextU;
+      [["settings-cred-form", true], ["account-success-card", false]].forEach(([id, h]) => { const el = byId(id); if (el) { el.hidden = h; el.style.display = h ? "none" : ""; } });
       setTimeout(() => window.location.reload(), 2200);
-    } catch (_) {
-      err(zh ? "网络错误或无法确认结果，请尝试使用新凭据登录" : "Error updating credentials. Please try logging in with new credentials.");
-    } finally { if (btnEl) btnEl.disabled = false; }
+    } catch (_) { err(zh ? "网络错误或无法确认结果，请尝试使用新凭据登录" : "Error updating credentials. Please try logging in with new credentials."); }
+    finally { if (btnEl) btnEl.disabled = false; }
   };
-
+  Object.assign(window, { fetchUserInfo, openSettingsDialog, openAccountDialog, togglePasswordVisibility, updatePasswordStrength, checkPasswordMatch });
   var STATE = { cloudMode: "other", otherAuthMode: "password", tcServers: [], tcPickedIndex: -1, csrfToken: "", token: null, logLevel: "ALL", allLogs: [], logStatus: "loading" };
   var NODES = [], STATUS = {}, BASE_SUB_URL = "", otherPrivateKey = "", otherCheckController = null, pendingNodeInstall = null;
