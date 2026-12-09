@@ -7,12 +7,23 @@ config/*.json
 .DS_Store
 node_modules/
 dist/
+go/bin/
+ui/apps/*/dist/
+ui/packages/*/dist/
+.wails/
+dist-desktop/
+desktop/build/bin/
+desktop/frontend/
+desktop/frontend_dist/*
+!desktop/frontend_dist/.gitkeep
+desktop/build/windows/icon.ico
+desktop/build/darwin/iconfile.icns
 __pycache__/
 *.pyc
 
 # Local installer dependencies, immutable download cache and run state
 .venv/
-packages/
+/packages/
 .installer-local/
 
 # CodeGraph 本地索引

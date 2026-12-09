@@ -30,6 +30,11 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Set up Go 1.23
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.23"
+
       - name: Install locked Python preflight dependencies
         run: |
           pip install --no-input --disable-pip-version-check --require-hashes -r requirements.lock

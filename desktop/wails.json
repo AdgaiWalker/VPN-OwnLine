@@ -1,0 +1,18 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "Evergreen OwnLine",
+  "outputfilename": "OwnLine",
+  "frontend:install": "",
+  "frontend:build": "",
+  "assetdir": "frontend_dist",
+  "author": {
+    "name": "Evergreen OwnLine"
+  },
+  "info": {
+    "companyName": "Evergreen OwnLine",
+    "productName": "Evergreen OwnLine",
+    "productVersion": "0.9.5",
+    "copyright": "Copyright (c) Evergreen OwnLine",
+    "comments": "Cross-platform desktop setup and control companion for macOS, Windows, and Linux"
+  }
+}

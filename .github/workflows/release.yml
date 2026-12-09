@@ -28,6 +28,11 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Set up Go 1.23
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.23"
+
       - name: Install locked Python preflight dependencies
         run: |
           pip install --no-input --disable-pip-version-check --require-hashes -r requirements.lock
@@ -43,7 +48,7 @@ jobs:
 
       - name: Package Source Distribution Bundles (.tar.gz + .zip)
         run: |
-          VERSION="${GITHUB_REF_NAME:-v0.9.4}"
+          VERSION="${GITHUB_REF_NAME:-v0.9.5}"
           TAR_NAME="vpn-ownline-${VERSION}.tar.gz"
           ZIP_NAME="vpn-ownline-${VERSION}.zip"
           mkdir -p dist-release
@@ -58,7 +63,7 @@ jobs:
               requirements.lock README.md LICENSE ownline.py "启动安装.command" "启动安装.bat"
           python3 - <<'PY'
           import os, tarfile, zipfile
-          ver = os.environ.get("GITHUB_REF_NAME") or "v0.9.4"
+          ver = os.environ.get("GITHUB_REF_NAME") or "v0.9.5"
           tar_path = f"dist-release/vpn-ownline-{ver}.tar.gz"
           zip_path = f"dist-release/vpn-ownline-{ver}.zip"
           with tarfile.open(tar_path, "r:gz") as tf, zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -113,9 +118,81 @@ jobs:
           name: installer-${{ matrix.os }}
           path: dist-installer/OwnLine-Setup-*.zip
 
+  desktop-apps:
+    name: Build Cross-Platform Desktop App (${{ matrix.label }})
+    needs: source-bundle
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macos-universal-and-cli
+            os: macos-latest
+            targets: "--target darwin/universal --cli-matrix"
+          - label: windows-amd64-arm64
+            os: windows-latest
+            targets: "--target windows/amd64 --target windows/arm64"
+          - label: linux-amd64
+            os: ubuntu-24.04
+            targets: "--target linux/amd64"
+          - label: linux-arm64
+            os: ubuntu-24.04-arm
+            targets: "--target linux/arm64"
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      - name: Set up Go 1.23
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.23"
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Install Linux GTK3 & WebKitGTK 4.1 dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev pkg-config
+
+      - name: Install Wails v2 CLI
+        run: |
+          go install github.com/wailsapp/wails/v2/cmd/wails@v2.9.2
+
+      - name: Install React UI dependencies
+        run: |
+          pnpm --dir ui install --frozen-lockfile || pnpm --dir ui install
+
+      - name: Build Desktop App Artifacts
+        shell: bash
+        run: |
+          python scripts/build_desktop.py ${{ matrix.targets }} --out-dir dist-desktop
+
+      - name: Upload Desktop App Archives
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-${{ matrix.label }}
+          path: |
+            dist-desktop/*.zip
+            dist-desktop/*.tar.gz
+
   publish-release:
     name: Publish GitHub Release
-    needs: [source-bundle, standalone-installers]
+    needs: [source-bundle, standalone-installers, desktop-apps]
     runs-on: ubuntu-latest
 
     steps:

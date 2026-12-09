@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Evergreen OwnLine
+Comment=Personal encrypted network setup and control companion
+Exec=OwnLine
+Icon=ownline
+Terminal=false
+Categories=Network;Utility;
+StartupWMClass=OwnLine
