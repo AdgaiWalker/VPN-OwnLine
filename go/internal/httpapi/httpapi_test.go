@@ -1,0 +1,186 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
+)
+
+func TestNormalizeAPIPathParity(t *testing.T) {
+	cases := map[string]string{
+		"/api/nodes":          "/nodes",
+		"/nodes/":             "/nodes",
+		"/api":                "",
+		"/api/api/ping/":      "/ping",
+		"///api//status.json": "/status.json",
+	}
+	for in, want := range cases {
+		if got := NormalizeAPIPath(in); got != want {
+			t.Fatalf("NormalizeAPIPath(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestHTTPContractsAndGuards(t *testing.T) {
+	dir := t.TempDir()
+	srv := NewServer(dir)
+
+	// Dual /api/* and bare parity for /ping.
+	for _, p := range []string{"/ping", "/api/ping"} {
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("%s expected 204, got %d", p, rec.Code)
+		}
+	}
+
+	// Non-object JSON rejected with 400.
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/resetpw", strings.NewReader("[]")))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on array body, got %d", rec.Code)
+	}
+
+	// Unconfirmed resetpw returns 409 CONFIRMATION_REQUIRED.
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/resetpw", strings.NewReader("{}")))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409, got %d", rec.Code)
+	}
+	var payload map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &payload)
+	if payload["code"] != "CONFIRMATION_REQUIRED" {
+		t.Fatalf("expected CONFIRMATION_REQUIRED, got %v", payload)
+	}
+
+	// Initial password marker gate.
+	if err := os.WriteFile(filepath.Join(dir, ".initial-password-required"), []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/nodes", nil))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when initial password marker exists, got %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/password-gate", nil))
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/change-password" {
+		t.Fatalf("expected 303 -> /change-password, got %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+}
+
+func TestExpandedControlPlaneEndpoints(t *testing.T) {
+	dir := t.TempDir()
+	srv := NewServer(dir)
+
+	// GET read endpoints with /api/* and bare parity.
+	readPaths := []string{
+		"/settings", "/api/settings",
+		"/relay/status", "/api/relay/status",
+		"/quota/guard", "/api/quota/guard",
+		"/system/version", "/api/system/version",
+		"/probe/vantage", "/api/probe/vantage",
+		"/ux/summary", "/api/ux/summary",
+		"/feedback", "/api/feedback",
+		"/backup", "/api/backup",
+	}
+	for _, p := range readPaths {
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s expected 200, got %d: %s", p, rec.Code, rec.Body.String())
+		}
+		var m map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil || m["ok"] != true {
+			t.Fatalf("GET %s expected ok=true JSON, got %s", p, rec.Body.String())
+		}
+		if rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Fatalf("GET %s missing security header", p)
+		}
+	}
+
+	// POST /addnode returns honest 501 NOT_IMPLEMENTED (remote provisioning is P2).
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/addnode", strings.NewReader(`{"name":"us-1","host":"203.0.113.10","port":443,"role":"exit","type":"vless"}`)))
+	if rec.Code != http.StatusNotImplemented {
+		t.Fatalf("POST /api/addnode expected 501, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Seed node via NodeManager and verify POST /editnode metadata update.
+	nm := core.NewNodeManager(dir)
+	if err := nm.Upsert(core.Node{Name: "us-1", Host: "203.0.113.10", Port: 443, Role: "exit", Type: "vless", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/editnode", strings.NewReader(`{"name":"us-1","port":8443,"sni":"cdn.example.com"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/editnode expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var editResp map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &editResp)
+	nodeObj := editResp["node"].(map[string]any)
+	if int(nodeObj["port"].(float64)) != 8443 || nodeObj["sni"] != "cdn.example.com" {
+		t.Fatalf("unexpected edited node: %+v", nodeObj)
+	}
+
+	// POST /feedback redacts secrets including Webshare host:port:user:pass and user:pass@host:port.
+	rec = httptest.NewRecorder()
+	fbBody := `{"type":"bug","message":"fail with AKIDTESTSECRET123456 password=SuperSecret123 isp 198.51.100.8:8080:webu:webpass456 and bareu:barepass789@198.51.100.9:1080","contact":"token=tok999","diagnostics":{"ip":"1.2.3.4","secret_key":"raw-key","version":"v0.9.4"}}`
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/feedback", strings.NewReader(fbBody)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/feedback expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/feedback", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/feedback expected 200, got %d", rec.Code)
+	}
+	fbText := rec.Body.String()
+	for _, leak := range []string{"AKIDTESTSECRET123456", "SuperSecret123", "webpass456", "barepass789", "tok999", "raw-key", "1.2.3.4"} {
+		if strings.Contains(fbText, leak) {
+			t.Fatalf("GET /api/feedback leaked sensitive token %q in %s", leak, fbText)
+		}
+	}
+	if !strings.Contains(fbText, "[REDACTED]") {
+		t.Fatalf("expected [REDACTED] marker in feedback response: %s", fbText)
+	}
+
+	// GET /events SSE stays open until context cancellation.
+	sseCtx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	sseReq := httptest.NewRequest(http.MethodGet, "/api/events", nil).WithContext(sseCtx)
+	sseRec := httptest.NewRecorder()
+	srv.ServeHTTP(sseRec, sseReq)
+	if sseRec.Code != http.StatusOK || !strings.Contains(sseRec.Body.String(), "event: ready") {
+		t.Fatalf("unexpected SSE response: %d %s", sseRec.Code, sseRec.Body.String())
+	}
+
+	// POST /ux/episode validates schema and increments /ux/summary count.
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/ux/episode", strings.NewReader(`{"episode":"bad"}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on invalid ux episode, got %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/ux/episode", strings.NewReader(`{"episode":"connect_device","surface":"dashboard","platform":"macos","outcome":"direct_hit"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on valid ux episode, got %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/ux/summary", nil))
+	var uxResp map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &uxResp)
+	if int(uxResp["episode_count"].(float64)) != 1 {
+		t.Fatalf("expected episode_count=1, got %+v", uxResp)
+	}
+}

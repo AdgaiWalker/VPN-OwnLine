@@ -29,7 +29,7 @@ SLOW_FIRST = {
     "tests/test_formal_invariants.py": 6, "tests/test_service_ownership.py": 7,
     "tests/test_safe_uninstall.py": 8, "tests/test_join_script_safety.py": 9,
 }
-PY_TESTS = sorted(glob.glob("tests/test_*.py"), key=lambda p: (SLOW_FIRST.get(p, 99), p))
+PY_TESTS = sorted(glob.glob("tests/test_*.py") + glob.glob("tests/contract/test_*.py"), key=lambda p: (SLOW_FIRST.get(p, 99), p))
 JS_TESTS = sorted(glob.glob("tests/*.test.js"))
 SH_FILES = sorted(f for pat in ("deploy/*.sh", "server/*.sh", "scripts/*.sh", "scripts/ops/*.sh") for f in glob.glob(pat) if os.path.isfile(f))
 FAST_UT = (
@@ -40,8 +40,11 @@ FAST_UT = (
 
 jobs = [(1, f, [py, f], "py") for f in NODEKIT_TESTS] + [(2, f, [py, "-c", FAST_UT, f], "py") for f in PY_TESTS]
 if os.path.isfile("scripts/build_web.py"): jobs.append((3, "web/src -> web/index.html", [py, "scripts/build_web.py", "--check"], "one"))
+if os.path.isfile("scripts/sync_contracts.py"): jobs.append((3, "contracts -> python/go/ui sync", [py, "scripts/sync_contracts.py", "--check"], "one"))
 if os.path.isfile("scripts/zero_drift.py") and os.path.isfile("zero-drift.toml"): jobs.append((3, "zero-drift -> links/state/adr", [py, "scripts/zero_drift.py", "check"], "one"))
 if os.path.isfile("scripts/lint_repo_invariants.py"): jobs.append((3, "lint-invariants -> code/security/seams", [py, "scripts/lint_repo_invariants.py"], "one"))
+if os.path.isfile("scripts/lint_go_invariants.py"): jobs.append((3, "lint-go-invariants -> go/ui/contracts", [py, "scripts/lint_go_invariants.py"], "one"))
+if os.path.isfile("go/go.mod") and shutil.which("go"): jobs.append((3, "go test -race ./...", ["go", "test", "-race", "./..."], "go"))
 if JS_TESTS and shutil.which("node"): jobs.append((3, "tests/*.test.js", ["node", "--test", *JS_TESTS], "js"))
 sh_cmd = "set -eu\n" + "\n".join(f'/bin/bash -n "{f}"' for f in SH_FILES) + '\nFORWARD_ARGS=(); /bin/bash -c \'set -eu; args=("${FORWARD_ARGS[@]+"${FORWARD_ARGS[@]}"}"); echo ${#args[@]}\' >/dev/null\n'
 jobs.append((4, f"shell syntax ({len(SH_FILES)} scripts) + Bash 3.2", ["/bin/bash", "-c", sh_cmd], "zero"))
@@ -54,13 +57,15 @@ def _prio(j):
 
 def _run(j):
     st, lbl, cmd, mode = j
-    p = subprocess.run(cmd, capture_output=True, text=True)
+    p = subprocess.run(cmd, cwd=(os.path.join(root, "go") if mode == "go" else None), capture_output=True, text=True)
     out = (p.stdout or "") + ("\n" + p.stderr if p.stderr else "")
     n = 1 if (p.returncode == 0 and mode == "one") else 0
     if p.returncode == 0 and mode == "py" and (ms := re.findall(r"(?:^通过 (\d+) 项$|^Ran (\d+) test)", out, re.M)):
         n = int(ms[-1][0] or ms[-1][1])
     elif p.returncode == 0 and mode == "js" and (ms := re.findall(r"^(?:ℹ|#) pass (\d+)$", out, re.M)):
         n = int(ms[-1])
+    elif p.returncode == 0 and mode == "go":
+        n = len(re.findall(r"^ok\s+", out, re.M))
     return (st, lbl, p.returncode, n, out)
 
 workers = min(len(jobs), max(4, os.cpu_count() or 4))

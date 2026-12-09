@@ -1,0 +1,871 @@
+package httpapi
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/contracts"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/guard"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
+)
+
+const (
+	MaxBodyBytes   = 1_000_000
+	CurrentVersion = "v0.9.5"
+)
+
+var (
+	uxEpisodeTypes = map[string]bool{
+		"connect_device":  true,
+		"setup_server":    true,
+		"ops_workspace":   true,
+		"redline_confirm": true,
+	}
+	uxSurfaces = map[string]bool{
+		"dashboard":       true,
+		"local_setup":     true,
+		"local_vault":     true,
+		"change_password": true,
+	}
+	uxPlatforms = map[string]bool{
+		"macos": true, "ios": true, "windows": true,
+		"android": true, "linux": true, "webview": true, "unknown": true,
+	}
+	uxOutcomes = map[string]bool{
+		"direct_hit": true, "recovered": true, "fallback_used": true,
+		"completed": true, "cancelled": true, "abandoned": true,
+	}
+	uxFrictionKeys = []string{
+		"fast_pierce_ops", "peek_and_bail", "rage_click_ui", "rage_click_infra",
+		"mode_thrash", "dead_click", "hesitation_3s", "repeat_manual_toggle", "cls_jank",
+	}
+)
+
+type Server struct {
+	dataDir string
+	nodes   *core.NodeManager
+}
+
+func NewServer(dataDir string) *Server {
+	return &Server{
+		dataDir: dataDir,
+		nodes:   core.NewNodeManager(dataDir),
+	}
+}
+
+func (s *Server) initialPasswordRequired() bool {
+	_, err := os.Stat(filepath.Join(s.dataDir, ".initial-password-required"))
+	return err == nil
+}
+
+func setSecurityHeaders(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		body = []byte(`{"ok":false,"error":"serialization error"}`)
+		status = http.StatusInternalServerError
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	setSecurityHeaders(w)
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
+}
+
+func validateOrigin(r *http.Request) bool {
+	if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+		return false
+	}
+	src := r.Header.Get("Origin")
+	if src == "" {
+		src = r.Header.Get("Referer")
+	}
+	if src == "" {
+		return true
+	}
+	u, err := url.Parse(src)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(r.Host))
+	return host != "" && strings.ToLower(u.Host) == host
+}
+
+func parseJSONObject(w http.ResponseWriter, r *http.Request) (map[string]any, bool) {
+	if r.ContentLength > MaxBodyBytes {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "error": "request body too large"})
+		return nil, false
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, MaxBodyBytes+1))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "failed reading request body"})
+		return nil, false
+	}
+	if len(raw) > MaxBodyBytes {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "error": "request body too large"})
+		return nil, false
+	}
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" {
+		return map[string]any{}, true
+	}
+	var anyVal any
+	if err := json.Unmarshal([]byte(trimmed), &anyVal); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid json body"})
+		return nil, false
+	}
+	obj, ok := anyVal.(map[string]any)
+	if !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "request body must be a JSON object"})
+		return nil, false
+	}
+	return obj, true
+}
+
+func randomHexID(nBytes int) string {
+	buf := make([]byte, nBytes)
+	if _, err := rand.Read(buf); err != nil {
+		return fmt.Sprintf("%08x", time.Now().UnixNano()&0xffffffff)
+	}
+	return hex.EncodeToString(buf)
+}
+
+func (s *Server) loadSettings() map[string]any {
+	m, _ := store.LoadJSON(filepath.Join(s.dataDir, "settings.json"), map[string]any{})
+	if m == nil {
+		return map[string]any{}
+	}
+	return m
+}
+
+func (s *Server) quotaThreshold() int {
+	m, _ := store.LoadJSON(filepath.Join(s.dataDir, "quota_settings.json"), map[string]any{})
+	if raw, ok := m["threshold"]; ok {
+		if f, ok := raw.(float64); ok && f >= 1 && f <= 100 && f == math.Trunc(f) {
+			return int(f)
+		}
+	}
+	return 85
+}
+
+func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
+	settings := s.loadSettings()
+	domain, _ := settings["domain"].(string)
+	if strings.TrimSpace(domain) == "" {
+		domain = strings.TrimSpace(r.Host)
+	}
+	subTok, _ := settings["sub_token"].(string)
+	subURL := ""
+	if domain != "" && subTok != "" {
+		subURL = fmt.Sprintf("https://%s/s/%s", domain, subTok)
+	}
+	_, tcErr := os.Stat(filepath.Join(s.dataDir, "tc.json"))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":                       true,
+		"version":                  CurrentVersion,
+		"domain":                   domain,
+		"sub_token":                subTok,
+		"sub_url":                  subURL,
+		"probe_vantage":            settings["probe_vantage"],
+		"quota_threshold":          s.quotaThreshold(),
+		"tencent_discovery":        true,
+		"tencent_configured":       tcErr == nil,
+		"backup_restore_supported": true,
+		"node_check_supported":     false,
+	})
+}
+
+func (s *Server) handleGetRelayStatus(w http.ResponseWriter) {
+	nodes, _ := s.nodes.List()
+	statusMap, _ := store.LoadJSON(filepath.Join(s.dataDir, "status.json"), map[string]any{})
+
+	var relay *core.Node
+	exits := make([]core.Node, 0)
+	for i := range nodes {
+		n := nodes[i]
+		if relay == nil && n.Role == "relay" {
+			cp := n
+			relay = &cp
+		}
+		if n.Type != "hysteria2" && n.Role != "relay" && n.Role != "standalone" && !strings.EqualFold(n.ExitCountry, "CN") {
+			exits = append(exits, n)
+		}
+	}
+
+	lp := map[string]any{}
+	if relay != nil && relay.LandingPolicy != nil {
+		for k, v := range relay.LandingPolicy {
+			lp[k] = v
+		}
+	}
+
+	mkTarget := func(name, host string, port int) map[string]any {
+		if name == "" {
+			name = host
+		}
+		if port <= 0 {
+			port = 443
+		}
+		return map[string]any{"name": name, "host": host, "port": port}
+	}
+
+	var pri map[string]any
+	if v, ok := lp["primary"].(map[string]any); ok && v != nil {
+		pri = v
+	} else if relay != nil && relay.Landing != nil && relay.Landing.Host != "" {
+		pri = mkTarget(relay.Landing.Name, relay.Landing.Host, relay.Landing.Port)
+	} else if len(exits) > 0 {
+		pri = mkTarget(exits[0].Name, exits[0].Host, exits[0].Port)
+	}
+
+	var fb map[string]any
+	if v, ok := lp["fallback"].(map[string]any); ok && v != nil {
+		fb = v
+	} else if len(exits) > 1 && pri != nil {
+		priHost, _ := pri["host"].(string)
+		if exits[1].Host != priHost {
+			fb = mkTarget(exits[1].Name, exits[1].Host, exits[1].Port)
+		}
+	}
+
+	viewTarget := func(c map[string]any) any {
+		if c == nil {
+			return nil
+		}
+		name, _ := c["name"].(string)
+		host, _ := c["host"].(string)
+		okVal := any(true)
+		var msVal any
+		if st, ok := statusMap[name].(map[string]any); ok && st != nil {
+			if v, exists := st["ok"]; exists {
+				okVal = v
+			}
+			msVal = st["ms"]
+		}
+		return map[string]any{
+			"name": name,
+			"host": host,
+			"ok":   okVal,
+			"ms":   msVal,
+		}
+	}
+
+	var relayName any
+	if relay != nil {
+		relayName = relay.Name
+	}
+	var activeTarget any
+	if v, ok := lp["active_target"]; ok && v != nil && v != "" {
+		activeTarget = v
+	} else if relay != nil && relay.Landing != nil && relay.Landing.Host != "" {
+		activeTarget = relay.Landing.Host
+	} else if pri != nil {
+		activeTarget = pri["host"]
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":             true,
+		"configured":     relay != nil,
+		"node":           relayName,
+		"landing_policy": lp,
+		"primary":        viewTarget(pri),
+		"fallback":       viewTarget(fb),
+		"active_target":  activeTarget,
+		"auto_failover":  pri != nil && fb != nil,
+	})
+}
+
+func usageIsFresh(usage map[string]any) bool {
+	tsStr, _ := usage["_ts"].(string)
+	if tsStr == "" {
+		return false
+	}
+	ts, err := time.Parse(time.RFC3339, tsStr)
+	if err != nil {
+		return false
+	}
+	diff := time.Since(ts).Seconds()
+	return diff >= -300 && diff <= 30*60
+}
+
+func (s *Server) handleGetQuotaGuard(w http.ResponseWriter) {
+	usage, _ := store.LoadJSON(filepath.Join(s.dataDir, "usage.json"), map[string]any{})
+	qState, _ := store.LoadJSON(filepath.Join(s.dataDir, "quota_state.json"), map[string]any{})
+	stopped := map[string]bool{}
+	if rawList, ok := qState["stopped_ips"].([]any); ok {
+		for _, item := range rawList {
+			if ip, ok := item.(string); ok && ip != "" {
+				stopped[ip] = true
+			}
+		}
+	}
+
+	tripPct := s.quotaThreshold()
+	warnPct := tripPct - 10
+	if warnPct < 0 {
+		warnPct = 0
+	}
+	fresh := usageIsFresh(usage)
+	hostPaused := guard.IsQuotaPaused()
+
+	nodes, _ := s.nodes.List()
+	hostOrder := make([]string, 0)
+	byHost := make(map[string][]core.Node)
+	for _, n := range nodes {
+		if n.Host == "" {
+			continue
+		}
+		if _, exists := byHost[n.Host]; !exists {
+			hostOrder = append(hostOrder, n.Host)
+		}
+		byHost[n.Host] = append(byHost[n.Host], n)
+	}
+
+	guards := make([]map[string]any, 0, len(hostOrder))
+	for _, ip := range hostOrder {
+		hnodes := byHost[ip]
+		first := hnodes[0]
+		rawU, _ := usage[ip].(map[string]any)
+
+		var usedGB, totalGB, pct any
+		status := "unknown"
+		if fresh && rawU != nil {
+			uVal, uOK := rawU["used"].(float64)
+			tVal, tOK := rawU["total"].(float64)
+			if uOK && tOK && uVal >= 0 && tVal > 0 && !math.IsNaN(uVal) && !math.IsNaN(tVal) {
+				usedGB = uVal
+				totalGB = tVal
+				ev := guard.EvaluateQuotaWithSentinel(int64(uVal*1073741824), int64(tVal*1073741824), float64(warnPct), float64(tripPct))
+				pct = math.Round(ev.Percent*10) / 10
+				if ev.State == "ok" {
+					status = "normal"
+				} else {
+					status = ev.State
+				}
+			}
+		}
+		src := "cloud_api"
+		if rawU != nil {
+			if sVal, ok := rawU["source"].(string); ok && sVal != "" {
+				src = sVal
+			}
+		}
+		ctrlSupported := true
+		for _, n := range hnodes {
+			if !n.QuotaControlManaged || n.Source == "external" || n.Source == "reverse_join" {
+				ctrlSupported = false
+				break
+			}
+		}
+		guards = append(guards, map[string]any{
+			"ip":                ip,
+			"name":              first.Name,
+			"used_gb":           usedGB,
+			"total_gb":          totalGB,
+			"percent":           pct,
+			"status":            status,
+			"stale":             !fresh,
+			"source":            src,
+			"control_supported": ctrlSupported,
+			"paused":            stopped[ip] || hostPaused,
+			"reset_day":         first.ResetDay,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true,
+		"watermarks": map[string]any{
+			"warning": warnPct,
+			"tripped": tripPct,
+		},
+		"usage_fresh": fresh,
+		"guards":      guards,
+	})
+}
+
+func (s *Server) handleGetSystemVersion(w http.ResponseWriter) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"version":    CurrentVersion,
+		"commit":     "release",
+		"release_id": "",
+		"app":        "Evergreen · OwnLine",
+		"os":         runtime.GOOS,
+		"arch":       runtime.GOARCH,
+		"go":         runtime.Version(),
+		"singbox":    "1.11+",
+	})
+}
+
+func (s *Server) handleGetProbeVantage(w http.ResponseWriter) {
+	settings := s.loadSettings()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"vantage": settings["probe_vantage"],
+	})
+}
+
+func (s *Server) handleGetUXSummary(w http.ResponseWriter) {
+	episodes := readBoundedJSONL(filepath.Join(s.dataDir, "ux_episodes.jsonl"), 200)
+	frictions := make(map[string]int, len(uxFrictionKeys))
+	for _, k := range uxFrictionKeys {
+		frictions[k] = 0
+	}
+	outcomeCounts := make(map[string]int)
+	for _, ep := range episodes {
+		if oc, ok := ep["outcome"].(string); ok && oc != "" {
+			outcomeCounts[oc]++
+		}
+		if rawF, ok := ep["frictions"].([]any); ok {
+			for _, item := range rawF {
+				if fk, ok := item.(string); ok {
+					if _, known := frictions[fk]; known {
+						frictions[fk]++
+					}
+				}
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":                true,
+		"episode_count":     len(episodes),
+		"outcomes":          outcomeCounts,
+		"default_decisions": []any{},
+		"trigger_funnels":   []any{},
+		"friction_signals":  frictions,
+		"redline_gates":     []any{},
+		"ai_collaboration": map[string]any{
+			"copied":        0,
+			"recovered":     outcomeCounts["recovered"],
+			"ui_abandoned":  outcomeCounts["abandoned"],
+			"recovery_rate": 1.0,
+		},
+		"prescriptions": []any{},
+		"experience_scorecard": map[string]any{
+			"headline":           fmt.Sprintf("recorded %d ux episodes", len(episodes)),
+			"dimensions":         []any{},
+			"ai_mutation_prompt": "",
+		},
+	})
+}
+
+func (s *Server) handleGetFeedback(w http.ResponseWriter) {
+	items := readBoundedJSONL(filepath.Join(s.dataDir, "feedback.jsonl"), 50)
+	// Return newest first to match Python admin.py behavior.
+	for i, j := 0, len(items)-1; i < j; i, j = i+1, j-1 {
+		items[i], items[j] = items[j], items[i]
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"feedback": items,
+	})
+}
+
+func (s *Server) handlePostFeedback(w http.ResponseWriter, body map[string]any) {
+	fbType, _ := body["type"].(string)
+	fbType = strings.TrimSpace(fbType)
+	if fbType == "" {
+		fbType = "general"
+	}
+	if len(fbType) > 32 {
+		fbType = fbType[:32]
+	}
+	fbType = RedactText(fbType)
+
+	msg, _ := body["message"].(string)
+	msg = strings.TrimSpace(msg)
+	rawDiag, hasDiag := body["diagnostics"]
+	if msg == "" {
+		if !hasDiag || rawDiag == nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "feedback message cannot be empty"})
+			return
+		}
+		msg = "one-click diagnostics report"
+	}
+	if len([]rune(msg)) > 4000 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "feedback message exceeds 4000 chars"})
+		return
+	}
+
+	contact, _ := body["contact"].(string)
+	contact = strings.TrimSpace(contact)
+	if len(contact) > 128 {
+		contact = contact[:128]
+	}
+
+	entry := map[string]any{
+		"id":          randomHexID(4),
+		"ts":          time.Now().UTC().Format(time.RFC3339),
+		"type":        fbType,
+		"message":     RedactText(msg),
+		"contact":     RedactText(contact),
+		"diagnostics": sanitizeDiagnostics(rawDiag),
+	}
+	if err := appendBoundedJSONL(filepath.Join(s.dataDir, "feedback.jsonl"), entry, 500, 1024*1024); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "failed to persist feedback"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"id":      entry["id"],
+		"message": "feedback received",
+	})
+}
+
+func (s *Server) handlePostUXEpisode(w http.ResponseWriter, body map[string]any) {
+	ep, _ := body["episode"].(string)
+	outcome, _ := body["outcome"].(string)
+	if !uxEpisodeTypes[ep] || !uxOutcomes[outcome] {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid ux episode schema"})
+		return
+	}
+	surface, _ := body["surface"].(string)
+	if surface == "" {
+		surface = "dashboard"
+	}
+	if !uxSurfaces[surface] {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid ux episode surface"})
+		return
+	}
+	platform, _ := body["platform"].(string)
+	if platform == "" {
+		platform = "unknown"
+	}
+	if !uxPlatforms[platform] {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid ux episode platform"})
+		return
+	}
+
+	record := map[string]any{
+		"ts":       time.Now().UTC().Format(time.RFC3339),
+		"episode":  ep,
+		"surface":  surface,
+		"platform": platform,
+		"outcome":  outcome,
+	}
+	if err := appendBoundedJSONL(filepath.Join(s.dataDir, "ux_episodes.jsonl"), record, 500, 512*1024); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "failed to persist ux episode"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleGetBackup(w http.ResponseWriter) {
+	nodes, err := s.nodes.List()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	settings := s.loadSettings()
+	subTok, _ := settings["sub_token"].(string)
+	payload := map[string]any{
+		"ok":          true,
+		"exported_at": time.Now().UTC().Format(time.RFC3339),
+		"node_count":  len(nodes),
+		"nodes":       nodes,
+		"sub_token":   subTok,
+		"links":       []string{},
+	}
+	w.Header().Set("Content-Disposition", `attachment; filename="ladder-nodes-backup.json"`)
+	writeJSON(w, http.StatusOK, payload)
+}
+
+func intFromAny(v any, fallback int) (int, bool) {
+	if v == nil {
+		return fallback, true
+	}
+	if f, ok := v.(float64); ok && f == math.Trunc(f) {
+		return int(f), true
+	}
+	return 0, false
+}
+
+func hasControlChars(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) handlePostAddNode(w http.ResponseWriter, _ map[string]any) {
+	writeJSON(w, http.StatusNotImplemented, map[string]any{
+		"ok":    false,
+		"code":  "NOT_IMPLEMENTED",
+		"error": "remote node provisioning via /addnode is not yet enabled in ownlined",
+	})
+}
+
+func stringField(m map[string]any, key string) string {
+	v, _ := m[key].(string)
+	return strings.TrimSpace(v)
+}
+
+func (s *Server) handlePostEditNode(w http.ResponseWriter, body map[string]any) {
+	name := stringField(body, "name")
+	if name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "missing node name"})
+		return
+	}
+	updated, err := s.nodes.Edit(name, func(n *core.Node) error {
+		if nn := stringField(body, "new_name"); nn != "" {
+			if len(nn) > 128 || hasControlChars(nn) {
+				return core.ErrInvalidNode
+			}
+			n.Name = nn
+		}
+		if h := stringField(body, "host"); h != "" {
+			if hasControlChars(h) {
+				return core.ErrInvalidNode
+			}
+			n.Host = h
+		}
+		if rawPort, exists := body["port"]; exists {
+			p, ok := intFromAny(rawPort, n.Port)
+			if !ok || p < 1 || p > 65535 {
+				return core.ErrInvalidNode
+			}
+			n.Port = p
+		}
+		if role := stringField(body, "role"); role != "" {
+			switch role {
+			case "auto", "exit", "relay", "standalone":
+				n.Role = role
+			default:
+				return core.ErrInvalidNode
+			}
+		}
+		if typ := stringField(body, "type"); typ != "" {
+			n.Type = typ
+		}
+		if rawEn, exists := body["enabled"]; exists {
+			b, ok := rawEn.(bool)
+			if !ok {
+				return core.ErrInvalidNode
+			}
+			n.Enabled = b
+		}
+		if _, exists := body["display_name"]; exists {
+			n.DisplayName = stringField(body, "display_name")
+		}
+		if _, exists := body["sni"]; exists {
+			n.SNI = stringField(body, "sni")
+		}
+		if _, exists := body["exit_country"]; exists {
+			n.ExitCountry = stringField(body, "exit_country")
+		}
+		if _, exists := body["health"]; exists {
+			n.Health = stringField(body, "health")
+		}
+		return nil
+	})
+	if err != nil {
+		code := http.StatusBadRequest
+		if errors.Is(err, core.ErrNodeNotFound) {
+			code = http.StatusNotFound
+		}
+		writeJSON(w, code, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "node": updated})
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	norm := NormalizeAPIPath(r.URL.Path)
+
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		switch norm {
+		case "/ping":
+			w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+			w.WriteHeader(http.StatusNoContent)
+			return
+		case "/password/state":
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "required": s.initialPasswordRequired()})
+			return
+		case "/password-gate":
+			w.Header().Set("Cache-Control", "no-store")
+			if s.initialPasswordRequired() {
+				w.Header().Set("Location", "/change-password")
+				w.WriteHeader(http.StatusSeeOther)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+
+		if s.initialPasswordRequired() {
+			writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "initial password change required"})
+			return
+		}
+
+		switch norm {
+		case "/status.json":
+			snapPath := filepath.Join(s.dataDir, "status.json")
+			if _, err := os.Stat(snapPath); os.IsNotExist(err) {
+				writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "status snapshot not generated yet"})
+				return
+			}
+			snap, _ := store.LoadJSON(snapPath, map[string]any{})
+			writeJSON(w, http.StatusOK, snap)
+			return
+		case "/nodes", "":
+			nodes, err := s.nodes.List()
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, nodes)
+			return
+		case "/settings":
+			s.handleGetSettings(w, r)
+			return
+		case "/relay/status":
+			s.handleGetRelayStatus(w)
+			return
+		case "/quota/guard":
+			s.handleGetQuotaGuard(w)
+			return
+		case "/system/version":
+			s.handleGetSystemVersion(w)
+			return
+		case "/probe/vantage":
+			s.handleGetProbeVantage(w)
+			return
+		case "/ux/summary":
+			s.handleGetUXSummary(w)
+			return
+		case "/feedback":
+			s.handleGetFeedback(w)
+			return
+		case "/backup":
+			s.handleGetBackup(w)
+			return
+		case "/errors":
+			cat, err := contracts.LoadErrors()
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "catalog": cat})
+			return
+		case "/events":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Connection", "keep-alive")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("event: ready\ndata: {\"ok\":true}\n\n"))
+			flusher, hasFlusher := w.(http.Flusher)
+			if hasFlusher {
+				flusher.Flush()
+			}
+			if r.URL.Query().Get("once") == "1" {
+				return
+			}
+			ticker := time.NewTicker(25 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-r.Context().Done():
+					return
+				case <-ticker.C:
+					if _, err := w.Write([]byte(": keepalive\n\n")); err != nil {
+						return
+					}
+					if hasFlusher {
+						flusher.Flush()
+					}
+				}
+			}
+		default:
+			writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "not found"})
+			return
+		}
+	}
+
+	if r.Method == http.MethodPost {
+		if !validateOrigin(r) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "cross-site request rejected"})
+			return
+		}
+		if s.initialPasswordRequired() && norm != "/password/change" && norm != "/credentials/change" {
+			writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "initial password change required"})
+			return
+		}
+		body, ok := parseJSONObject(w, r)
+		if !ok {
+			return
+		}
+		switch norm {
+		case "/resetpw":
+			dryRun, _ := body["dry_run"].(bool)
+			confirm, _ := body["confirm"].(bool)
+			if !dryRun && !confirm {
+				writeJSON(w, http.StatusConflict, map[string]any{
+					"ok":    false,
+					"code":  "CONFIRMATION_REQUIRED",
+					"error": "reset password requires explicit confirm=true",
+				})
+				return
+			}
+			writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "error": "provider reset not enabled in scaffold"})
+			return
+		case "/removenode", "/delnode":
+			name, _ := body["name"].(string)
+			confirmed, _ := body["cleanup_confirmed"].(bool)
+			err := s.nodes.Remove(strings.TrimSpace(name), confirmed)
+			if err != nil {
+				code := http.StatusBadRequest
+				errCode := "REMOVE_FAILED"
+				if errors.Is(err, core.ErrConfirmationRequired) {
+					code = http.StatusConflict
+					errCode = "CONFIRMATION_REQUIRED"
+				} else if errors.Is(err, core.ErrNodeNotFound) {
+					code = http.StatusNotFound
+					errCode = "NODE_NOT_FOUND"
+				}
+				writeJSON(w, code, map[string]any{"ok": false, "code": errCode, "error": err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+			return
+		case "/addnode":
+			s.handlePostAddNode(w, body)
+			return
+		case "/editnode":
+			s.handlePostEditNode(w, body)
+			return
+		case "/feedback":
+			s.handlePostFeedback(w, body)
+			return
+		case "/ux/episode":
+			s.handlePostUXEpisode(w, body)
+			return
+		default:
+			writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "not found"})
+			return
+		}
+	}
+
+	writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+}
