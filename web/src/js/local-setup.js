@@ -29,6 +29,28 @@
       if (ok) ux('recordTrigger', 'ai_prompt_copied', 'setup_server'); copyBtn.textContent = ok ? '已复制提示词' : '复制受限，请稍后重试';
     };
     actRow.appendChild(copyBtn);
+    if (kind === 'firewall') {
+      const probeOut = mkEl('span', { className: 'field-note' });
+      const probeBtn = mkEl('button', { type: 'button', className: 'secondary', textContent: '检测端口连通性' });
+      probeBtn.onclick = async () => {
+        const sp = typeof parseSSHAddressSpec === 'function' && sshForm?.elements?.host ? parseSSHAddressSpec(sshForm.elements.host.value) : { host: '' };
+        if (!sp.host) { probeOut.textContent = '请先填写服务器公网 IPv4 或域名。'; return; }
+        probeBtn.disabled = true; probeOut.textContent = '正在从本机探测常用端口…';
+        try {
+          const ports = [{ port: sp.port || 22, proto: 'tcp' }, { port: 80, proto: 'tcp' }, { port: 8443, proto: 'tcp' }, { port: 443, proto: 'tcp' }, { port: 443, proto: 'udp' }];
+          const res = await request('/api/probe-ports', { host: sp.host, ports });
+          const summary = (res.results || []).map((r) => {
+            const label = r.display_label || (r.reachable ? '已连通' : (r.firewall_open === true ? '防火墙已放行(未监听)' : (r.status === 'uncertain' ? '待确认' : '疑似拦截')));
+            return `${r.port}/${String(r.proto || 'tcp').toUpperCase()}:${label}`;
+          }).join(' · ');
+          probeOut.textContent = `${summary}${res.caveat ? '（' + res.caveat + '）' : ''}`;
+        } catch (e) { probeOut.textContent = e?.data?.message || '端口探测失败，请核对地址后重试。'; }
+        finally { probeBtn.disabled = false; }
+      };
+      actRow.appendChild(probeBtn);
+      box.replaceChildren(mkEl('strong', { textContent: title }), mkEl('span', { textContent: desc }), actRow, probeOut); box.hidden = false;
+      return;
+    }
     if (ex && $('ssh-help')) actRow.appendChild(mkEl('button', { type: 'button', className: 'text-button', textContent: '查看推荐服务器 →', onclick: () => { hide(false, 'ssh-help'); if ($('no-server-guide')) $('no-server-guide').open = true; } }));
     if (ex && $('method-cvm')) actRow.appendChild(mkEl('button', { type: 'button', className: 'text-button', textContent: '服务器在腾讯云？自动读取 →', onclick: () => $('method-cvm').onclick() }));
     box.replaceChildren(mkEl('strong', { textContent: title }), mkEl('span', { textContent: desc }), actRow); box.hidden = false;
@@ -60,8 +82,29 @@
     privateKey = key; sshCredential.required = !key; setText('ssh-key-status', key ? '已粘贴 SSH 私钥' : ''); hide(!key, 'clear-ssh-key');
     if ($('ssh-passphrase-wrap')) { const need = Boolean(key && typeof isSSHPrivateKeyEncrypted === 'function' && isSSHPrivateKeyEncrypted(key)); $('ssh-passphrase-wrap').hidden = !need; if (need) ux('recordTrigger', 'encrypted_key_passphrase', 'setup_server'); else if (sshForm.elements.passphrase) sshForm.elements.passphrase.value = ''; }
   }
+  function applyServerBundle(bundle) {
+    if (!bundle || !bundle.isBundle || !bundle.host) return false;
+    if (sshForm?.elements?.host) sshForm.elements.host.value = bundle.normalizedAddress || bundle.host;
+    if (bundle.privateKey) { sshCredential.value = ''; setSSHKey(bundle.privateKey); }
+    else if (bundle.password) { setSSHKey(''); sshCredential.value = bundle.password; }
+    invalidate();
+    const parts = [];
+    if (bundle.host) parts.push('地址');
+    if (bundle.explicitUser && bundle.username) parts.push('用户名');
+    if (bundle.explicitPort) parts.push('端口');
+    if (bundle.privateKey) parts.push('私钥');
+    else if (bundle.password) parts.push('密码');
+    status(`已从粘贴文本自动填入${parts.join('、')}，请核对后点击连接。`);
+    return true;
+  }
   onClick('clear-ssh-key', () => { clearSecrets(); invalidate(); sshCredential.focus(); });
-  bindSSHKeyPaste(sshCredential, (k) => { setSSHKey(k); invalidate(); });
+  bindSSHKeyPaste(sshCredential, (k) => { setSSHKey(k); invalidate(); }, applyServerBundle);
+  sshForm?.elements?.host?.addEventListener?.('paste', (e) => {
+    const t = e.clipboardData?.getData('text/plain');
+    if (!t || typeof parseServerBundle !== 'function') return;
+    const b = parseServerBundle(t);
+    if (b.isBundle) { e.preventDefault?.(); applyServerBundle(b); }
+  });
   onClick('copy-ssh-prompt', async () => { const raw = $('ssh-prompt')?.textContent || '', ok = await copySetupText(typeof sanitizeAiPromptText === 'function' ? sanitizeAiPromptText(raw) : raw); setText('ssh-copy-status', ok ? '已复制' : '请手动选择任务书文字复制。'); if (!ok) { hide(false, 'ssh-help'); if ($('ssh-help-details')) $('ssh-help-details').open = true; } });
   onClick('copy-user-ai-prompt', async () => { const raw = $('user-ai-prompt')?.textContent || '', text = typeof compileOwnlineAiBrief === 'function' ? compileOwnlineAiBrief('cloud_general', { surface: 'local_setup', basePrompt: raw }) : raw, ok = text ? await copySetupText(text) : false; if (ok) ux('recordTrigger', 'ai_prompt_copied', 'setup_server'); setText('user-ai-copy-status', ok ? '提示词已复制，直接发给你的 AI 即可。' : '复制受限，请稍后重试。'); });
   const clearTencentKeys = () => { $('tencent-secret-id').value = $('tencent-secret-key').value = ''; };

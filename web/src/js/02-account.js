@@ -27,10 +27,17 @@
   function updatePasswordStrength(val) {
     const wrap = document.getElementById("pwd-strength-wrap"); if (!wrap) return;
     wrap.hidden = !val; wrap.style.display = val ? "" : "none"; if (!val) return;
-    const sc = (val.length >= 12) + (val.length >= 16) + (/[a-z]/.test(val) && /[A-Z]/.test(val)) + /\d/.test(val) + /[^a-zA-Z0-9]/.test(val), lv = sc <= 1 ? 1 : sc === 2 ? 2 : sc <= 4 ? 3 : 4, col = ["var(--red)", "var(--amber)", "#3b82f6", "var(--green)"][lv - 1];
+    const pwRes = typeof validatePasswordStrength === "function" ? validatePasswordStrength(val) : null;
+    const sc = (val.length >= 12) + (val.length >= 16) + (/[a-z]/.test(val) && /[A-Z]/.test(val)) + /\d/.test(val) + /[^a-zA-Z0-9]/.test(val);
+    const lv = pwRes && !pwRes.ok ? 1 : (sc <= 1 ? 1 : sc === 2 ? 2 : sc <= 4 ? 3 : 4), col = ["var(--red)", "var(--amber)", "#3b82f6", "var(--green)"][lv - 1];
     for (let i = 1; i <= 4; i++) { const seg = document.getElementById("pwd-seg-" + i); if (seg) seg.style.backgroundColor = i <= lv ? col : "var(--line)"; }
     const txt = document.getElementById("pwd-strength-text");
-    if (txt) { txt.textContent = (isZh() ? ["密码强度：弱", "密码强度：一般", "密码强度：良好", "密码强度：极佳"] : ["Strength: Weak", "Strength: Fair", "Strength: Good", "Strength: Strong"])[lv - 1]; txt.style.color = col; }
+    if (txt) {
+      txt.textContent = pwRes && !pwRes.ok && isZh()
+        ? `密码强度：弱（${pwRes.message}）`
+        : (isZh() ? ["密码强度：弱", "密码强度：一般", "密码强度：良好", "密码强度：极佳"] : ["Strength: Weak", "Strength: Fair", "Strength: Good", "Strength: Strong"])[lv - 1];
+      txt.style.color = col;
+    }
     window.checkPasswordMatch();
   }
   function checkPasswordMatch() {
@@ -51,6 +58,8 @@
     if (chgPass) {
       if (p1 !== p2) return err(zh ? "两次输入的新密码不一致" : "New passwords do not match");
       if (p1.length < 12) return err(zh ? "新密码长度至少需要 12 个字符" : "New password must be at least 12 characters");
+      const pwRes = typeof validatePasswordStrength === "function" ? validatePasswordStrength(p1) : null;
+      if (pwRes && !pwRes.ok) return err(zh ? pwRes.message : "Password is too weak or too common");
       if (p1 === cur && !chgUser) return err(zh ? "新密码不能与原密码相同" : "New password cannot be identical to current password");
     }
     if (btnEl) btnEl.disabled = true; if (stEl) { stEl.style.color = "var(--ink-muted)"; stEl.textContent = zh ? "正在保存更改…" : "Saving changes…"; }

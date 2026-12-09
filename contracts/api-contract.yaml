@@ -1,0 +1,94 @@
+schema_version: 1
+contract_name: evergreen-ownline-api
+updated_at: "2026-12-08"
+
+invariants:
+  dual_http_prefix: "/api/<route> and /<route> must normalize identically"
+  json_security_headers:
+    - "Content-Type: application/json; charset=utf-8"
+    - "Cache-Control: no-store"
+    - "X-Content-Type-Options: nosniff"
+    - "X-Frame-Options: DENY"
+    - "Referrer-Policy: no-referrer"
+  confirmation_redlines:
+    - "POST /resetpw requires confirm=true (else HTTP 409 CONFIRMATION_REQUIRED)"
+    - "POST /removenode and /delnode require cleanup_confirmed=true"
+  secrets_policy:
+    - "Never persist SecretId, SecretKey, SSH passwords, private keys, or passphrases to disk or logs"
+    - "Never echo secret material in API or CLI JSON responses"
+
+cli:
+  entrypoint: "ownline"
+  subcommands:
+    doctor:
+      flags: ["--json", "--check-update", "--ensure-deps"]
+      json_keys: ["ok", "platform", "version"]
+    ui:
+      flags: ["--port", "--no-browser", "--force-new", "--state-file", "--diag-log"]
+    serve:
+      flags: ["--port", "--force-new", "--state-file", "--diag-log"]
+    stop:
+      flags: ["--json"]
+    vault:
+      subcommands: ["request", "list", "clear"]
+      slots: ["ssh", "tencent_api", "webshare_isp", "panel_auth"]
+    check:
+      flags: ["--vault-handle", "--fingerprint", "--host", "--user", "--port", "--json"]
+    tencent-instances:
+      flags: ["--vault-handle", "--product", "--json"]
+    install:
+      flags: ["--check-token", "--confirm", "--json"]
+    status:
+      flags: ["--json"]
+    plan:
+      flags: ["--intent", "--list", "--json"]
+      presets: ["budget_basic", "ai_clean_ip", "peak_stable", "full_stack"]
+    cap:
+      subcommands: ["list", "run"]
+    apply:
+      flags: ["--plan", "--plan-json", "--dry-run", "--json"]
+    logs:
+      flags: ["--limit", "--json"]
+    events:
+      flags: ["--markdown", "--json"]
+      json_keys: ["ok", "events"]
+
+http:
+  public_routes:
+    - method: GET
+      path: /ping
+      status: 204
+      headers: ["Cache-Control", "Access-Control-Allow-Origin"]
+    - method: GET
+      path: /password/state
+      status: 200
+      json_keys: ["ok", "required"]
+    - method: GET
+      path: /password-gate
+      status_when_ready: 204
+      status_when_required: 303
+      location_when_required: "/change-password"
+  authenticated_routes:
+    - method: GET
+      path: /status.json
+      status: 200
+    - method: GET
+      path: /nodes
+      status: 200
+    - method: GET
+      path: /settings
+      status: 200
+    - method: GET
+      path: /events
+      content_type: "text/event-stream"
+      note: "Incremental SSE stream; polling routes remain supported"
+    - method: POST
+      path: /resetpw
+      unconfirmed_status: 409
+      unconfirmed_code: "CONFIRMATION_REQUIRED"
+    - method: POST
+      path: /removenode
+      requires_field: "cleanup_confirmed"
+    - method: POST
+      path: /delnode
+      requires_field: "cleanup_confirmed"

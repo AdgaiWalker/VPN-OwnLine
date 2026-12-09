@@ -38,8 +38,149 @@ function parseSSHAddressSpec(raw) {
   const normalized = host ? ((explicitUser && username !== "root" ? username + "@" : "") + normHost + (explicitPort && validPort && portNum !== 22 ? ":" + portNum : "")) : "";
   return { host, username, port: portNum, explicitUser, explicitPort, validPort, normalized };
 }
-function bindSSHKeyPaste(input, onKeyChange) {
-  input.addEventListener("paste", (e) => { const t = e.clipboardData?.getData("text/plain"); if (!t || !hasSSHPrivateKeyHeader(t)) return; e.preventDefault(); input.value = ""; onKeyChange(t); });
+function _isPrivateIPv4(ip) {
+  const p = String(ip || "").split(".").map(Number);
+  if (p.length !== 4 || p.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  return p[0] === 10 || p[0] === 127 || p[0] === 0 || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) || (p[0] === 192 && p[1] === 168) || (p[0] === 169 && p[1] === 254);
+}
+function _extractValidIPv4s(text) {
+  const out = [];
+  for (const m of String(text || "").matchAll(/\b((?:\d{1,3}\.){3}\d{1,3})\b/g)) {
+    const octs = m[1].split(".").map(Number);
+    if (octs.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) out.push(m[1]);
+  }
+  return out;
+}
+function parseServerBundle(raw) {
+  let text = String(raw || "").replace(/\r\n?/g, "\n");
+  const trimmed = text.trim();
+  const empty = { host: "", username: "", port: 22, explicitPort: false, explicitUser: false, password: "", privateKey: "", normalizedAddress: "", matchedFields: [], isBundle: false };
+  if (!trimmed) return empty;
+  let privateKey = "";
+  const pemMatch = text.match(/-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z0-9]+ )?PRIVATE KEY-----/);
+  if (pemMatch) { privateKey = pemMatch[0].trim(); text = text.replace(pemMatch[0], "\n"); }
+  let host = "", username = "", port = 22, explicitPort = false, explicitUser = false, password = "", labeledHost = false;
+  let fallbackHost = "";
+  const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
+  const maskedRe = /^(?:\*+|•+|●+|未设置|已隐藏|隐藏|无|none|null|n\/a|\(hidden\)|<hidden>)$/i;
+  for (const line of lines) {
+    if (/^ssh\s+/i.test(line)) {
+      const sp = parseSSHAddressSpec(line);
+      if (sp.host) {
+        if (!host) host = sp.host;
+        if (sp.explicitUser && !explicitUser) { username = sp.username; explicitUser = true; }
+        if (sp.explicitPort && sp.validPort && !explicitPort) { port = sp.port; explicitPort = true; }
+      }
+      continue;
+    }
+    const pwdM = line.match(/^(?:初始密码|登录密码|root\s*密码|服务器密码|密码|口令|password|passwd|pass|pwd)\s*[:：=]\s*(.+)$/i);
+    if (pwdM) {
+      const cand = pwdM[1].trim().replace(/^["'`]|["'`]$/g, "");
+      if (cand && !maskedRe.test(cand) && !password) password = cand;
+      continue;
+    }
+    const userM = line.match(/^(?:用户名|登录用户(?:名)?|账号|账户|系统用户|user(?:name)?|login(?:\s*user)?)\s*[:：=]\s*([A-Za-z0-9_.-]{1,32})\b/i);
+    if (userM && !explicitUser) { username = userM[1]; explicitUser = true; continue; }
+    const portM = line.match(/^(?:ssh\s*端口|端口号|端口|ssh\s*port|port)\s*[:：=]\s*(\d{1,5})\b/i);
+    if (portM && !explicitPort) {
+      const pn = Number(portM[1]);
+      if (Number.isInteger(pn) && pn >= 1 && pn <= 65535) { port = pn; explicitPort = true; }
+      continue;
+    }
+    if (/(?:内网|私网|局域网|private\s*ip|internal\s*ip|lan\s*ip)/i.test(line)) {
+      const ips = _extractValidIPv4s(line);
+      if (ips.length && !fallbackHost) fallbackHost = ips[0];
+      continue;
+    }
+    const hostM = line.match(/^(?:公网\s*ip(?:v4)?|外网\s*ip(?:v4)?|服务器(?:地址|ip)?|主机(?:地址|名)?|ip\s*(?:地址|address)?|public\s*ip(?:v4)?|host(?:name)?|server(?:\s*address)?|address)\s*[:：=]\s*(.+)$/i);
+    if (hostM) {
+      const sp = parseSSHAddressSpec(hostM[1].trim());
+      if (sp.host) {
+        host = sp.host; labeledHost = true;
+        if (sp.explicitUser && !explicitUser) { username = sp.username; explicitUser = true; }
+        if (sp.explicitPort && sp.validPort && !explicitPort) { port = sp.port; explicitPort = true; }
+      }
+      continue;
+    }
+    const ips = _extractValidIPv4s(line);
+    for (const ip of ips) {
+      if (!_isPrivateIPv4(ip)) { if (!host) host = ip; }
+      else if (!fallbackHost) fallbackHost = ip;
+    }
+  }
+  if (!host && fallbackHost) host = fallbackHost;
+  if (!host && lines.length === 1) {
+    const sp = parseSSHAddressSpec(lines[0]);
+    if (sp.host) {
+      host = sp.host;
+      if (sp.explicitUser && !explicitUser) { username = sp.username; explicitUser = true; }
+      if (sp.explicitPort && sp.validPort && !explicitPort) { port = sp.port; explicitPort = true; }
+    }
+  }
+  const matchedFields = [];
+  if (host) matchedFields.push("host");
+  if (explicitUser && username) matchedFields.push("username");
+  if (explicitPort) matchedFields.push("port");
+  if (password) matchedFields.push("password");
+  if (privateKey) matchedFields.push("privateKey");
+  const normHost = host && host.includes(":") && explicitPort && port !== 22 ? `[${host}]` : host;
+  const normalizedAddress = host ? ((explicitUser && username && username !== "root" ? username + "@" : "") + normHost + (explicitPort && port !== 22 ? ":" + port : "")) : "";
+  const isBundle = Boolean(host && (labeledHost || matchedFields.length >= 2 || (lines.length >= 2 && (Boolean(password) || Boolean(privateKey) || explicitUser || explicitPort))));
+  return { host, username, port, explicitPort, explicitUser, password, privateKey, normalizedAddress, matchedFields, isBundle };
+}
+const _WEAK_PASSWORD_BLOCKLIST = new Set([
+  "123456", "12345678", "123456789", "1234567890", "123456789012", "1234567890123",
+  "012345678901", "111111111111", "000000000000", "password", "password123",
+  "password1234", "password12345", "password123456", "password123!", "passw0rd", "p@ssw0rd",
+  "p@ssword1234", "admin", "admin123", "admin1234", "admin12345", "admin123456",
+  "admin1234567", "administrator", "administrator1", "root", "root12345678", "root123456789",
+  "qwerty", "qwerty123456", "qwertyuiop", "qwertyuiop12", "abc123456789", "abcdef123456",
+  "abcdefghijkl", "qazwsxedc123", "1q2w3e4r5t6y", "zxcvbnm12345", "letmein",
+  "letmein12345", "welcome", "welcome12345", "iloveyou1234", "changeme",
+  "changeme1234", "default12345", "ownline12345", "ownline123456", "test12345678",
+  "ubuntu123456", "debian123456", "centos123456", "server123456",
+]);
+function _isMonotonicSequence(s) {
+  if (s.length < 6) return false;
+  let asc = true, desc = true;
+  for (let i = 1; i < s.length; i += 1) {
+    const diff = s.charCodeAt(i) - s.charCodeAt(i - 1);
+    if (diff !== 1) asc = false;
+    if (diff !== -1) desc = false;
+  }
+  return asc || desc;
+}
+function validatePasswordStrength(password) {
+  const pwd = String(password ?? ""), lower = pwd.toLowerCase(), reasons = [];
+  if (pwd.length < 12) reasons.push("min_length");
+  if (_WEAK_PASSWORD_BLOCKLIST.has(lower) || /^(?:password|passw0rd|admin|root|qwerty|letmein|welcome|changeme|ownline|iloveyou|default|test|ubuntu)[0-9!@#$%^&*._-]*$/i.test(lower)) reasons.push("common_weak_password");
+  if (pwd.length > 0 && /^(.)\1+$/.test(pwd)) reasons.push("repeated_chars");
+  if (_isMonotonicSequence(lower)) reasons.push("sequential_chars");
+  const variety = [/[a-z]/, /[A-Z]/, /[0-9]/, /[^a-zA-Z0-9]/].filter((r) => r.test(pwd)).length;
+  if (pwd.length >= 12 && variety < 2 && pwd.length < 16) reasons.push("low_variety");
+  if (reasons.length > 0) {
+    const msg = reasons.includes("min_length")
+      ? "密码长度至少 12 位，建议包含大小写字母与数字。"
+      : reasons.includes("common_weak_password") || reasons.includes("repeated_chars") || reasons.includes("sequential_chars")
+        ? "请勿使用常见弱口令、重复字符或连续序列，建议混合大小写字母、数字与符号。"
+        : "密码字符种类过少，建议同时包含字母与数字或使用至少 16 位口令。";
+    return { ok: false, code: "ERR_WEAK_PASSWORD", score: 0, level: "weak", reasons, message: msg };
+  }
+  const strong = variety >= 3 || pwd.length >= 16;
+  const score = (variety >= 3 && pwd.length >= 16) ? 4 : (strong ? 3 : 2);
+  return { ok: true, code: "", score, level: strong ? "strong" : "fair", reasons: [], message: "" };
+}
+function bindSSHKeyPaste(input, onKeyChange, onBundle) {
+  input.addEventListener("paste", (e) => {
+    const t = e.clipboardData?.getData("text/plain");
+    if (!t) return;
+    if (typeof onBundle === "function") {
+      const b = parseServerBundle(t);
+      if (b.isBundle) { e.preventDefault(); onBundle(b); return; }
+    }
+    if (!hasSSHPrivateKeyHeader(t)) return;
+    e.preventDefault(); input.value = ""; onKeyChange(t);
+  });
   input.addEventListener("input", () => onKeyChange(""));
 }
 async function copySetupText(text) {
@@ -253,4 +394,4 @@ function compileOwnlineAiBrief(kind, opts = {}) {
   const [label, defBody] = stages[kind] || stages.cloud_general, portNum = Number(opts.sshPort) || 0;
   return sanitizeAiPromptText(`[现场状态：客户端=${platform} · 入口=${surface === "local_setup" ? "本机引导 (8765)" : "管理控制台"} · 卡点=${label}${portNum > 0 && portNum !== 22 ? ` · SSH目标端口=${portNum}` : ""}]\n${String(opts.basePrompt || "").trim() || defBody}\n安全与操控红线：所有密钥与密码仅由我本人在本地页面输入，严禁在对话窗口要求我发送密码、私钥或 SecretKey 明文；若操作受阻请指引我返回本地页面改填或切回手动方式。`, opts.extraSecrets);
 }
-if (typeof window !== "undefined" && window) Object.assign(window, { sanitizeAiPromptText, compileOwnlineAiBrief });
+if (typeof window !== "undefined" && window) Object.assign(window, { sanitizeAiPromptText, compileOwnlineAiBrief, parseServerBundle, validatePasswordStrength });

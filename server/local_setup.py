@@ -1,5 +1,6 @@
 """Loopback-only cross-platform local setup, update check, and blind credential vault."""
-import argparse, http.client, json, os, socketserver, threading, urllib.parse, webbrowser
+import argparse, http.client, json, os, re, socket, socketserver, threading, time, urllib.parse, webbrowser
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 from http.cookies import CookieError, SimpleCookie
@@ -18,6 +19,138 @@ from server.nodekit.topology_plan import assert_plan_has_no_raw_secrets, execute
 ROOT, TZ_CN = runtime_paths.bundle_root(), timezone(timedelta(hours=8))
 _CSP = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
 _MISSING_DEP_MSG = '缺少本地 SSH 依赖（paramiko / bcrypt），请先按 requirements.lock 安装依赖。'
+_DEFAULT_PROBE_PORTS = ((22, 'tcp'), (80, 'tcp'), (8443, 'tcp'), (443, 'tcp'), (443, 'udp'))
+_PORT_ERROR_CODES = {
+    (22, 'tcp'): 'ERR_PORT_22_BLOCKED',
+    (80, 'tcp'): 'ERR_PORT_80_BLOCKED',
+    (8443, 'tcp'): 'ERR_PORT_8443_BLOCKED',
+    (443, 'tcp'): 'ERR_PORT_443_TCP_BLOCKED',
+    (443, 'udp'): 'ERR_PORT_443_UDP_BLOCKED',
+}
+_PROBE_CAVEAT = '本机探测仅反映当前本地网络到目标端口的连通性，受本地运营商、代理或跨境线路影响可能存在误报，最终请以云控制台防火墙或安全组规则为准。'
+_HOST_RE = re.compile(r'^(?:[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?|[0-9a-fA-F:]+)$')
+_CONTRACT_ERRORS_CACHE = None
+
+
+def _load_contract_errors():
+    global _CONTRACT_ERRORS_CACHE
+    if _CONTRACT_ERRORS_CACHE is None:
+        _CONTRACT_ERRORS_CACHE = {}
+        with suppress(OSError, ValueError, TypeError):
+            data = json.loads((ROOT / 'contracts' / 'errors.json').read_text(encoding='utf-8'))
+            if isinstance(data, dict) and isinstance(data.get('errors'), dict):
+                _CONTRACT_ERRORS_CACHE = data['errors']
+    return _CONTRACT_ERRORS_CACHE
+
+
+def _validate_probe_host(raw_host):
+    host = str(raw_host or '').strip()
+    if host.startswith('[') and host.endswith(']'):
+        host = host[1:-1]
+    if not host or len(host) > 253 or any(ch in host for ch in ('/', '\\', '@', ' ')) or not _HOST_RE.fullmatch(host):
+        raise ValueError('invalid probe host')
+    return host
+
+
+def _normalize_probe_ports(raw_ports):
+    if raw_ports is None:
+        return list(_DEFAULT_PROBE_PORTS)
+    if not isinstance(raw_ports, list) or not (1 <= len(raw_ports) <= 16):
+        raise ValueError('invalid ports list')
+    seen, targets = set(), []
+    for item in raw_ports:
+        if isinstance(item, bool):
+            raise ValueError('invalid port item')
+        if isinstance(item, int):
+            port, proto = item, 'tcp'
+        elif isinstance(item, dict):
+            raw_p = item.get('port')
+            if isinstance(raw_p, bool) or not isinstance(raw_p, int):
+                raise ValueError('invalid port value')
+            port, proto = raw_p, str(item.get('proto', 'tcp')).strip().lower()
+        else:
+            raise ValueError('invalid port item')
+        if not (1 <= port <= 65535) or proto not in ('tcp', 'udp'):
+            raise ValueError('port or proto out of range')
+        key = (port, proto)
+        if key not in seen:
+            seen.add(key)
+            targets.append(key)
+    return targets
+
+
+def _probe_single_port(host, port, proto, timeout):
+    t0 = time.monotonic()
+    status, reachable, firewall_open, uncertain = 'blocked_or_filtered', False, False, True
+    display_label = '疑似拦截'
+    if proto == 'tcp':
+        try:
+            with socket.create_connection((host, port), timeout=timeout):
+                status, reachable, firewall_open, uncertain = 'open', True, True, False
+                display_label = '已连通'
+        except ConnectionRefusedError:
+            # TCP RST proves packets reached the host kernel (cloud firewall is open),
+            # only no service is listening yet (normal on a blank VPS before install).
+            status, reachable, firewall_open, uncertain = 'closed', False, True, False
+            display_label = '防火墙已放行(未监听)'
+        except (TimeoutError, socket.timeout, OSError):
+            status, reachable, firewall_open, uncertain = 'blocked_or_filtered', False, False, True
+            display_label = '疑似拦截'
+    else:
+        try:
+            infos = socket.getaddrinfo(host, port, type=socket.SOCK_DGRAM)
+            af, stype, sproto, _, sa = infos[0]
+            with socket.socket(af, stype, sproto) as sock:
+                sock.settimeout(timeout)
+                sock.connect(sa)
+                sock.send(b'ownline-probe')
+                sock.recv(64)
+                status, reachable, firewall_open, uncertain = 'open', True, True, False
+                display_label = '已连通'
+        except ConnectionRefusedError:
+            status, reachable, firewall_open, uncertain = 'closed', False, True, False
+            display_label = '防火墙已放行(未监听)'
+        except (TimeoutError, socket.timeout):
+            status, reachable, firewall_open, uncertain = 'uncertain', False, None, True
+            display_label = '待确认(空白机未监听UDP属正常)'
+        except OSError:
+            status, reachable, firewall_open, uncertain = 'blocked_or_filtered', False, False, True
+            display_label = '疑似拦截'
+    latency_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
+    error_code = None if (reachable or firewall_open is True) else _PORT_ERROR_CODES.get((port, proto))
+    item = {
+        'port': port,
+        'proto': proto,
+        'status': status,
+        'reachable': reachable,
+        'firewall_open': firewall_open,
+        'uncertain': uncertain,
+        'display_label': display_label,
+        'latency_ms': latency_ms,
+        'error_code': error_code,
+    }
+    if error_code:
+        meta = _load_contract_errors().get(error_code)
+        if isinstance(meta, dict):
+            item['error_title'] = str(meta.get('title') or '')
+            item['error_uncertain'] = bool(meta.get('uncertain', True))
+    return item
+
+
+def probe_ports(host, ports=None, timeout=1.5):
+    clean_host = _validate_probe_host(host)
+    targets = _normalize_probe_ports(ports)
+    clamped = max(0.1, min(5.0, float(timeout)))
+    with ThreadPoolExecutor(max_workers=min(8, len(targets))) as pool:
+        results = list(pool.map(lambda item: _probe_single_port(clean_host, item[0], item[1], clamped), targets))
+    return {
+        'host': clean_host,
+        'probe_source': 'local_host',
+        'uncertain': True,
+        'caveat': _PROBE_CAVEAT,
+        'all_open': all(r['reachable'] for r in results),
+        'results': results,
+    }
 
 
 def _lazy_check(body, allowed_targets=()):
@@ -124,6 +257,12 @@ class _LocalSetupHandler(BaseHTTPRequestHandler):
         ctx = CapabilityContext(vault=self.server.vault, session=self.server.session, emit_diag=self.server.emit_diag, dry_run=bool(body.get('dry_run', False)), panel_client_factory=self.server.panel_client_factory)
         self.send(200, self.server.capabilities.execute(name, params, ctx=ctx))
 
+    def _post_probe_ports(self, body):
+        timeout = body.get('timeout', 1.5)
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+            raise ValueError()
+        self.send(200, probe_ports(body.get('host'), body.get('ports'), timeout=float(timeout)))
+
     def _post_quit(self, _body):
         if self.server.session.status()['state'] == 'running': raise InstallError('安装正在进行，请保持启动窗口运行')
         self.server.vault.clear(); self.server.emit_diag('local_ui_stopped', {}); self.send(200, {'message': '本地服务已关闭。'})
@@ -161,6 +300,7 @@ class _LocalSetupHandler(BaseHTTPRequestHandler):
             if not isinstance(body, dict): raise ValueError()
             if path == '/api/ux/episode': self.server.emit_diag('ux_episode_recorded', local_diag.validate_ux_episode(body)); return self.send(200, {'ok': True})
             if path == '/api/check': return self._post_check(body)
+            if path == '/api/probe-ports': return self._post_probe_ports(body)
             if path == '/api/tencent/instances': return self._post_tencent(body)
             if path == '/api/install':
                 if body.get('confirm') is not True: raise InstallError('请先确认安装目标')

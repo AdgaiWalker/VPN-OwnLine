@@ -483,7 +483,7 @@ class HarnessBoundaryAuthorizationProofTests(unittest.TestCase):
         setup_tiers = {
             "/api/ux/episode": "L0", "/api/vault/request": "L0", "/api/vault/cancel": "L0",
             "/api/vault/clear": "L0", "/api/quit": "L0",
-            "/api/check": "L1", "/api/tencent/instances": "L1",
+            "/api/check": "L1", "/api/probe-ports": "L1", "/api/tencent/instances": "L1",
             "/api/install": "L2", "/api/vault/submit": "L2", "/api/capabilities/run": "L2", "/api/topology/apply": "L2",
         }
         cap_tiers = {
