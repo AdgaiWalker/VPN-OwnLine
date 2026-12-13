@@ -264,10 +264,10 @@ def _load_journal(active):
         raise ValueError("invalid upgrade recovery journal")
     return val
 
-def _finish_transaction(active, journal, status):
+def _finish_transaction(active, journal, status, *, recovered=False):
     _journal_path(active).unlink(); _fsync_directory(active.parent); shutil.rmtree(Path(journal["slot"]).parent, ignore_errors=True)
     if journal.get("job_id") and journal.get("status_dir"):
-        write_status(status, journal.get("target"), job_id=journal["job_id"], status_dir=journal["status_dir"], recovered=True)
+        write_status(status, journal.get("target"), job_id=journal["job_id"], status_dir=journal["status_dir"], recovered=recovered)
 
 def _recover_locked(active, restart, probe, exchange):
     journal = _load_journal(active)
@@ -275,7 +275,7 @@ def _recover_locked(active, restart, probe, exchange):
     slot, current = Path(journal["slot"]), _identity(active)
     if journal["phase"] == "committed":
         if current != journal["new_identity"]: raise RuntimeError("committed runtime identity changed; recovery requires attention")
-        _finish_transaction(active, journal, "succeeded"); return False
+        _finish_transaction(active, journal, "succeeded", recovered=True); return False
     changed = current == journal["new_identity"]
     if changed:
         if _identity(slot) != journal["old_identity"]: raise RuntimeError("previous runtime identity changed; recovery requires attention")
@@ -285,7 +285,7 @@ def _recover_locked(active, restart, probe, exchange):
     if changed or journal["phase"] != "prepared":
         restart()
         if not probe(journal["previous"]): raise RuntimeError("restored runtime failed version verification")
-    _finish_transaction(active, journal, "failed"); return changed
+    _finish_transaction(active, journal, "failed", recovered=True); return changed
 
 def recover_release(web_dir="/opt/web", *, restart=None, probe=None, exchange=None):
     active = Path(web_dir).absolute()
@@ -326,7 +326,7 @@ def upgrade_release(target, web_dir="/opt/web", *, fetch=None, restart=None, pro
                 if sync_host is not None or production_restart: host_sync = (sync_host or sync_host_config)(active)
                 restart()
                 if not probe(expected): raise RuntimeError("new runtime failed version verification")
-                journal["phase"] = "committed"; _atomic_json(_journal_path(active), journal); _finish_transaction(active, journal, "succeeded")
+                journal["phase"] = "committed"; _atomic_json(_journal_path(active), journal); _finish_transaction(active, journal, "succeeded", recovered=False)
             except BaseException as failure:
                 if host_sync and callable(host_sync.get("rollback")):
                     try: host_sync["rollback"]()

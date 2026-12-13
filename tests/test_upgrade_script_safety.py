@@ -502,3 +502,40 @@ release.upgrade_release('v0.6.1', web, fetch=fetch, restart=lambda: None, probe=
             encoding="utf-8",
         )
         self.assertEqual(deployment_release.runtime_version(tuple_dir), "v9.9.9")
+
+    def test_version_ssot_consistent_across_python_web_go_and_desktop(self):
+        import re
+        sys.path.insert(0, str(ROOT / "server"))
+        from nodekit import system_updater
+        ver = system_updater.CURRENT_VERSION
+        self.assertRegex(ver, r"^v\d+\.\d+\.\d+$")
+
+        footer_src = (ROOT / "web" / "src" / "html" / "05-footer.html").read_text(encoding="utf-8")
+        self.assertIn(f'id="footer-version-tag" class="footer-version-tag">{ver}<', footer_src)
+        self.assertIn(f'id="current-version-tag">{ver}<', footer_src)
+
+        built_html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+        self.assertIn(f'id="footer-version-tag" class="footer-version-tag">{ver}<', built_html)
+        self.assertIn(f'id="current-version-tag">{ver}<', built_html)
+
+        self.assertIn(f'"{ver}"', (ROOT / "scripts" / "build_installer.py").read_text(encoding="utf-8"))
+        for go_rel in (
+            "go/internal/httpapi/server.go",
+            "go/pkg/desktopapp/app.go",
+            "go/cmd/ownline/main.go",
+            "go/cmd/ownlined/main.go",
+            "go/cmd/ownline-desktop/main.go",
+        ):
+            self.assertIn(f'"{ver}"', (ROOT / go_rel).read_text(encoding="utf-8"), f"version drift in {go_rel}")
+
+        wails_cfg = json.loads((ROOT / "desktop" / "wails.json").read_text(encoding="utf-8"))
+        self.assertEqual("v" + wails_cfg["info"]["productVersion"], ver)
+
+    def test_happy_path_upgrade_sets_recovered_false(self):
+        status_dir = self.root / "upgrade-jobs"
+        job_id = "b" * 32
+        with patch.dict(os.environ, {"OWNLINE_UPGRADE_JOB_ID": job_id, "OWNLINE_UPGRADE_STATUS_DIR": str(status_dir)}):
+            self.upgrade()
+        payload = json.loads((status_dir / f"{job_id}.json").read_text(encoding="utf-8"))
+        self.assertEqual(payload["status"], "succeeded")
+        self.assertFalse(payload["recovered"])

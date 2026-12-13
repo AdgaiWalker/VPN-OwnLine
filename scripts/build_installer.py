@@ -133,6 +133,7 @@ def build_installer(*, root: Path, version: str, out_dir: Path) -> tuple[Path, P
         if not built.is_file(): raise RuntimeError(f"missing standalone binary: {built}")
         zp, cp = out_dir / f"OwnLine-Setup-{version}-{'Windows' if os.name == 'nt' else platform.system()}-{arch}.zip", out_dir / exe
         shutil.copy2(built, cp)
+        if os.name != "nt": os.chmod(cp, 0o755)
         with zipfile.ZipFile(zp, "w", compression=zipfile.ZIP_DEFLATED) as zf: zf.write(cp, arcname=exe)
         return cp, zp
 
@@ -140,7 +141,7 @@ def build_installer(*, root: Path, version: str, out_dir: Path) -> tuple[Path, P
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description="Stage and build standalone zero-Python installers.")
     p.add_argument("--check-stage", action="store_true"); p.add_argument("--build", action="store_true"); p.add_argument("--smoke")
-    p.add_argument("--version", default=os.environ.get("GITHUB_REF_NAME") or "v0.9.6"); p.add_argument("--out-dir", default="dist-installer")
+    p.add_argument("--version", default=os.environ.get("GITHUB_REF_NAME") or "v0.9.7"); p.add_argument("--out-dir", default="dist-installer")
     args = p.parse_args(argv)
     if args.check_stage:
         with tempfile.TemporaryDirectory() as tmp: stage_payload(ROOT, Path(tmp) / "stage")

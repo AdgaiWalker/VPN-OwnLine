@@ -14,7 +14,7 @@ import (
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/httpapi"
 )
 
-const Version = "v0.9.6"
+const Version = "v0.9.7"
 
 func main() {
 	listen := flag.String("listen", "127.0.0.1:8099", "listen address")
