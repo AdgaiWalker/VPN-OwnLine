@@ -2,7 +2,10 @@
 import json, os, re, secrets, shutil, ssl, subprocess, sys, threading, time, urllib.error, urllib.request
 from pathlib import Path
 
-CURRENT_VERSION, REPO_NAME, CACHE_TTL = "v0.9.5", "AdgaiWalker/VPN-OwnLine", 3600
+# Keep standalone assignment: deployed v0.9.2-v0.9.5 deploy/release.py AST parser requires ast.Name + ast.Constant.
+CURRENT_VERSION = "v0.9.6"
+REPO_NAME = "AdgaiWalker/VPN-OwnLine"
+CACHE_TTL = 3600
 GITHUB_API_URL = f"https://api.github.com/repos/{REPO_NAME}/releases/latest"
 _CACHE_LOCK, _CACHE = threading.Lock(), {"ts": 0, "data": None}
 _UPGRADE_LOCK, _UPGRADING = threading.Lock(), False

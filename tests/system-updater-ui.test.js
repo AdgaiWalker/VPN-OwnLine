@@ -45,7 +45,7 @@ test('updater waits for the specific job result before claiming success', async 
       setTimeout: (fn) => timers.push(fn), isZh: () => true, t: () => '', alert: () => {},
       fetch: async (url) => ({ ok: true, json: async () => url === '/api/system/upgrade'
         ? { ok: true, job_id: 'a'.repeat(32) }
-        : { ok: true, status: ++polls === 1 ? 'running' : terminal } }),
+        : { ok: true, status: ++polls === 1 ? 'running' : terminal, ...(terminal === 'failed' ? { error: 'release has no declared runtime version' } : {}) } }),
     };
     vm.runInNewContext(source, context);
     context.window.ownlinePerformUpgrade();
@@ -60,6 +60,7 @@ test('updater waits for the specific job result before claiming success', async 
     if (terminal === 'failed') {
       assert.equal(nodes.get('update-action-box').style.display, 'block');
       assert.equal(nodes.get('btn-check-update').disabled, false);
+      assert(nodes.get('update-progress-desc').textContent.includes('release has no declared runtime version'), 'failed upgrade must surface backend error detail');
     }
     if (terminal === 'succeeded') timers.shift()();
     assert.equal(reloads, terminal === 'succeeded' ? 1 : 0);

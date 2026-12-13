@@ -34,7 +34,12 @@
     setTimeout(() => {
       fetch("/api/system/upgrade-status?id=" + encodeURIComponent(jobId), { cache: "no-store" }).then((r) => { if (!r.ok) throw new Error("not ready"); return r.json(); }).then((d) => {
         if (d?.ok && d.status === "succeeded") { setText("update-progress-title", zh ? "升级完成！" : "Upgrade Complete!"); setText("update-progress-desc", zh ? "服务已就绪，正在刷新界面..." : "Service reloaded. Refreshing page…"); setTimeout(() => { if (typeof window !== "undefined") window.location?.reload?.(); }, 1200); }
-        else if (d?.ok && d.status === "failed") { allowRetry(); setText("update-progress-title", zh ? "升级失败" : "Upgrade failed"); setText("update-progress-desc", zh ? "请检查服务器状态后重试。" : "Check the server and retry."); }
+        else if (d?.ok && d.status === "failed") {
+          allowRetry();
+          const detail = typeof d.error === "string" && d.error.trim() ? d.error.trim().slice(0, 180) : "";
+          setText("update-progress-title", zh ? "升级失败" : "Upgrade failed");
+          setText("update-progress-desc", detail ? (zh ? `失败原因：${detail}` : `Reason: ${detail}`) : (zh ? "请检查服务器状态后重试。" : "Check the server and retry."));
+        }
         else pollForRecovery(att + 1, jobId);
       }).catch(() => pollForRecovery(att + 1, jobId));
     }, 1500);

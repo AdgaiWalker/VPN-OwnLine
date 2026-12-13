@@ -471,3 +471,34 @@ release.upgrade_release('v0.6.1', web, fetch=fetch, restart=lambda: None, probe=
         with self.assertRaisesRegex(RuntimeError, "previous runtime restored"):
             self.upgrade(probe=Mock(side_effect=[False, True]), sync_host=fake_sync)
         self.assertEqual(len(host_rolled_back), 1)
+
+    def test_real_repository_system_updater_satisfies_legacy_ast_contract(self):
+        """Legacy v0.9.2-v0.9.5 deploy/release.py requires standalone CURRENT_VERSION = '...'."""
+        import ast
+        updater_path = ROOT / "server" / "nodekit" / "system_updater.py"
+        legacy_found = None
+        for item in ast.parse(updater_path.read_bytes()).body:
+            if (isinstance(item, ast.Assign)
+                    and any(isinstance(n, ast.Name) and n.id == "CURRENT_VERSION" for n in item.targets)
+                    and isinstance(item.value, ast.Constant)
+                    and isinstance(item.value.value, str)):
+                legacy_found = item.value.value
+                break
+        self.assertIsNotNone(
+            legacy_found,
+            "server/nodekit/system_updater.py must declare standalone CURRENT_VERSION = 'vX.Y.Z' for legacy upgraders",
+        )
+        self.assertRegex(legacy_found, r"^v\d+\.\d+\.\d+")
+
+    def test_real_repository_stage_and_runtime_version_roundtrip(self):
+        staged = runtime_manifest.stage_runtime(ROOT, self.root / "real-candidate")
+        ver = deployment_release.runtime_version(staged)
+        self.assertRegex(ver, r"^v\d+\.\d+\.\d+")
+
+        tuple_dir = self.root / "tuple-compat"
+        (tuple_dir / "nodekit").mkdir(parents=True)
+        (tuple_dir / "nodekit" / "system_updater.py").write_text(
+            'CURRENT_VERSION, REPO_NAME = "v9.9.9", "AdgaiWalker/VPN-OwnLine"\n',
+            encoding="utf-8",
+        )
+        self.assertEqual(deployment_release.runtime_version(tuple_dir), "v9.9.9")

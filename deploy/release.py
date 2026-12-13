@@ -63,8 +63,15 @@ def extract_archive(archive, destination):
 
 def runtime_version(directory):
     for item in ast.parse((Path(directory) / "nodekit/system_updater.py").read_bytes()).body:
-        if isinstance(item, ast.Assign) and any(isinstance(n, ast.Name) and n.id == "CURRENT_VERSION" for n in item.targets) and isinstance(item.value, ast.Constant) and isinstance(item.value.value, str):
+        if not isinstance(item, ast.Assign): continue
+        if any(isinstance(n, ast.Name) and n.id == "CURRENT_VERSION" for n in item.targets) and isinstance(item.value, ast.Constant) and isinstance(item.value.value, str):
             return item.value.value
+        if isinstance(item.value, (ast.Tuple, ast.List)):
+            for tgt in item.targets:
+                if isinstance(tgt, (ast.Tuple, ast.List)) and len(tgt.elts) == len(item.value.elts):
+                    for name, val in zip(tgt.elts, item.value.elts):
+                        if isinstance(name, ast.Name) and name.id == "CURRENT_VERSION" and isinstance(val, ast.Constant) and isinstance(val.value, str):
+                            return val.value
     raise ValueError("release has no declared runtime version")
 
 def _stamp(directory):
