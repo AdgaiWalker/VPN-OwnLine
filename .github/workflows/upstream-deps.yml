@@ -74,13 +74,14 @@ jobs:
         run: |
           python3 scripts/check_upstream_deps.py --apply-json /tmp/upstream.json
           python3 scripts/sync_contracts.py --sync
+          python3 scripts/sync_embed.py --sync
           chmod +x scripts/test.sh
           ./scripts/test.sh
           BRANCH="chore/upstream-deps-$(date -u +%Y%m%d)"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -b "$BRANCH"
-          git add contracts/dependencies.json go/internal/contracts/embedded/dependencies.json server/nodekit/dependencies.json deploy/install.sh server/addnode.sh
+          git add contracts/dependencies.json go/internal/contracts/embedded/dependencies.json go/internal/assets/embedded/payload.tar.gz server/nodekit/dependencies.json deploy/install.sh server/addnode.sh
           git commit -m "chore(deps): bump verified upstream sing-box/caddy"
           git push --force-with-lease origin "$BRANCH"
           gh pr create \
