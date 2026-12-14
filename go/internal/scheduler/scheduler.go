@@ -89,6 +89,9 @@ func (s *Scheduler) RunProbeOnce(ctx context.Context) {
 	}
 	dialer := net.Dialer{Timeout: 2 * time.Second}
 	for _, n := range nodes {
+		if ctx.Err() != nil {
+			return
+		}
 		if !n.Enabled || n.Name == "" || n.Host == "" || n.Port <= 0 {
 			continue
 		}
@@ -96,11 +99,17 @@ func (s *Scheduler) RunProbeOnce(ctx context.Context) {
 		conn, derr := dialer.DialContext(ctx, "tcp", net.JoinHostPort(n.Host, fmt.Sprintf("%d", n.Port)))
 		ms := time.Since(start).Milliseconds()
 		if derr != nil {
+			if ctx.Err() != nil {
+				return
+			}
 			status[n.Name] = map[string]any{"ok": false, "reason": "port"}
 		} else {
 			_ = conn.Close()
 			status[n.Name] = map[string]any{"ok": true, "ms": ms}
 		}
+	}
+	if ctx.Err() != nil {
+		return
 	}
 	_ = store.DumpJSON(filepath.Join(s.opts.DataDir, "status.json"), status)
 }
