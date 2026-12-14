@@ -83,7 +83,7 @@ jobs:
           git checkout -b "$BRANCH"
           git add contracts/dependencies.json go/internal/contracts/embedded/dependencies.json go/internal/assets/embedded/payload.tar.gz server/nodekit/dependencies.json deploy/install.sh server/addnode.sh
           git commit -m "chore(deps): bump verified upstream sing-box/caddy"
-          git push --force-with-lease origin "$BRANCH"
+          git push --force origin "$BRANCH"
           gh pr create \
             --title "chore(deps): update verified upstream sing-box / caddy" \
             --body "Automated weekly upstream dependency verification passed real sing-box check, caddy validate, live fail-closed leak test, govulncheck, and full offline ./scripts/test.sh." \
