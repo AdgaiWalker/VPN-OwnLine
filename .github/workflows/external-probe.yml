@@ -44,7 +44,8 @@ jobs:
               echo "### External Probe Not Configured"
               echo "Set repository variable \`OWNLINE_PROBE_URL\` or supply \`url\` in workflow_dispatch to run hands-free 7-day SLA & stealth tracking."
             } >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+            echo "::error::OWNLINE_PROBE_URL is not configured; refusing silent green no-op"
+            exit 1
           fi
           set +e
           OUT_JSON="$(python3 scripts/ops/external_probe.py --url "$TARGET_URL" --report --json)"
