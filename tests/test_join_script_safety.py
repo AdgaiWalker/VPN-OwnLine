@@ -32,10 +32,13 @@ class JoinScriptSafetyTests(unittest.TestCase):
         self.mock("useradd", 'echo "useradd $*" >> "$USER_LOG"')
         self.mock("chown", 'echo "chown $*" >> "$USER_LOG"')
         self.mock("openssl", 'if [ "$1" = req ]; then key=""; out=""; while [ "$#" -gt 0 ]; do case "$1" in -keyout) shift; key="$1";; -out) shift; out="$1";; esac; shift; done; [ -n "$key" ] && printf "FAKEKEY\\n" > "$key"; [ -n "$out" ] && printf "FAKECERT\\n" > "$out"; return 0; fi; command openssl "$@"')
+        import json
+        sb_spec = json.loads((Path(__file__).resolve().parents[1] / "contracts/dependencies.json").read_text(encoding="utf-8"))["components"]["sing-box"]
+        sb_ver = sb_spec["version"]
         self.archive = self.root / "sing-box.tar.gz"
-        executable = b'#!/bin/sh\ncase "$1" in version) echo "sing-box version 1.14.4";; generate) printf "PrivateKey: private\\nPublicKey: public\\n";; check) exit "${FAIL_CHECK:-0}";; esac\n'
+        executable = f'#!/bin/sh\ncase "$1" in version) echo "sing-box version {sb_ver}";; generate) printf "PrivateKey: private\\nPublicKey: public\\n";; check) exit "${{FAIL_CHECK:-0}}";; esac\n'.encode("utf-8")
         with tarfile.open(self.archive, "w:gz") as bundle:
-            member = tarfile.TarInfo("sing-box-1.14.4-linux-amd64/sing-box")
+            member = tarfile.TarInfo(f"sing-box-{sb_ver}-linux-amd64/sing-box")
             member.size = len(executable)
             bundle.addfile(member, io.BytesIO(executable))
         self.bad_archive = self.root / "bad.tar.gz"
@@ -44,7 +47,7 @@ class JoinScriptSafetyTests(unittest.TestCase):
         (self.bin / "sing-box").write_bytes(executable)
         (self.bin / "sing-box").chmod(0o755)
         script = generate_install_script("a" * 64, "https://example.com", role="exit")
-        script = script.replace("699a1b510aa4396b2176d32d1181920399ebf1e267835da6f3b598d0f7c24968", hashlib.sha256(self.archive.read_bytes()).hexdigest())
+        script = script.replace(sb_spec["checksums"]["amd64"], hashlib.sha256(self.archive.read_bytes()).hexdigest())
         for old, new in (("/opt/sing-box", self.root / "config"),
                          ("/etc/systemd/system", self.root / "systemd"),
                          ("/run/systemd/system", self.root / "run-systemd"),

@@ -83,21 +83,23 @@ class M1DependencyAndVersionTests(unittest.TestCase):
             self.assertIn("server/nodekit/join_token.py", paths)
 
     def test_version_detection_prefers_opt_singbox_path(self):
+        sb_ver = dependencies.get_component("sing-box")["version"]
+        cd_ver = dependencies.get_component("caddy")["version"]
         with tempfile.TemporaryDirectory() as td:
             sb_bin = Path(td) / "sing-box"
-            sb_bin.write_text("#!/bin/sh\necho 'sing-box version 1.14.4'\n", encoding="utf-8")
+            sb_bin.write_text(f"#!/bin/sh\necho 'sing-box version {sb_ver}'\n", encoding="utf-8")
             sb_bin.chmod(0o755)
             cd_bin = Path(td) / "caddy"
-            cd_bin.write_text("#!/bin/sh\necho 'v2.10.2 h1:test'\n", encoding="utf-8")
+            cd_bin.write_text(f"#!/bin/sh\necho 'v{cd_ver} h1:test'\n", encoding="utf-8")
             cd_bin.chmod(0o755)
             info = system_updater.get_version_info(singbox_candidates=(str(sb_bin),), caddy_candidates=(str(cd_bin),))
-            self.assertEqual(info["singbox"], "1.14.4")
-            self.assertEqual(info["caddy"], "2.10.2")
+            self.assertEqual(info["singbox"], sb_ver)
+            self.assertEqual(info["caddy"], cd_ver)
             status = system_updater.get_dependencies_status(singbox_candidates=(str(sb_bin),), caddy_candidates=(str(cd_bin),))
             self.assertTrue(status["ok"])
-            self.assertEqual(status["components"]["sing-box"]["installed"], "1.14.4")
+            self.assertEqual(status["components"]["sing-box"]["installed"], sb_ver)
             self.assertFalse(status["components"]["sing-box"]["needs_update"])
-            self.assertEqual(status["components"]["caddy"]["installed"], "2.10.2")
+            self.assertEqual(status["components"]["caddy"]["installed"], cd_ver)
 
 
 class M1Hop1ReleaseTests(unittest.TestCase):
@@ -268,6 +270,8 @@ class M1MasterKernelUpgradeTests(unittest.TestCase):
         self.cd_tar = _make_tarball("caddy", self.cd_new)
         self.deps_file = self.root / "dependencies.json"
         deps = json.loads((ROOT / "contracts" / "dependencies.json").read_text(encoding="utf-8"))
+        deps["components"]["sing-box"]["version"] = "1.14.4"
+        deps["components"]["caddy"]["version"] = "2.10.2"
         deps["components"]["sing-box"]["checksums"]["amd64"] = hashlib.sha256(self.sb_tar).hexdigest()
         deps["components"]["caddy"]["checksums"]["amd64"] = hashlib.sha512(self.cd_tar).hexdigest()
         self.deps_file.write_text(json.dumps(deps), encoding="utf-8")

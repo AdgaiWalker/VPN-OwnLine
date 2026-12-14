@@ -29,7 +29,10 @@ class UpstreamDepsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             deps_path = root / "dependencies.json"
-            deps_path.write_bytes((ROOT / "contracts" / "dependencies.json").read_bytes())
+            fixture = json.loads((ROOT / "contracts" / "dependencies.json").read_text(encoding="utf-8"))
+            fixture["components"]["sing-box"]["version"] = "1.14.0"
+            fixture["components"]["caddy"]["version"] = "2.10.0"
+            deps_path.write_text(json.dumps(fixture), encoding="utf-8")
 
             sb_amd = _tar_bytes("sing-box-1.15.0-linux-amd64/sing-box", b"fake-sb-amd64")
             sb_arm = _tar_bytes("sing-box-1.15.0-linux-arm64/sing-box", b"fake-sb-arm64")
