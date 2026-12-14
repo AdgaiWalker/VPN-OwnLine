@@ -289,7 +289,7 @@ def main(argv=None) -> int:
     p.add_argument("--target", action="append", default=[])
     p.add_argument("--smoke")
     p.add_argument("--check-repro", action="store_true")
-    p.add_argument("--version", default=os.environ.get("GITHUB_REF_NAME") or "v0.9.9")
+    p.add_argument("--version", default=os.environ.get("GITHUB_REF_NAME") or "v1.0.0")
     p.add_argument("--out-dir", default="dist-installer")
     args = p.parse_args(argv)
 

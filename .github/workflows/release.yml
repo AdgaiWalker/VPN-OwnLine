@@ -54,7 +54,7 @@ jobs:
 
       - name: Package Source Distribution Bundles (.tar.gz + .zip)
         run: |
-          VERSION="${GITHUB_REF_NAME:-v0.9.9}"
+          VERSION="${GITHUB_REF_NAME:-v1.0.0}"
           TAR_NAME="vpn-ownline-${VERSION}.tar.gz"
           ZIP_NAME="vpn-ownline-${VERSION}.zip"
           mkdir -p dist-release
@@ -69,7 +69,7 @@ jobs:
               requirements.lock README.md LICENSE ownline.py "启动安装.command" "启动安装.bat"
           python3 - <<'PY'
           import os, tarfile, zipfile
-          ver = os.environ.get("GITHUB_REF_NAME") or "v0.9.9"
+          ver = os.environ.get("GITHUB_REF_NAME") or "v1.0.0"
           tar_path = f"dist-release/vpn-ownline-{ver}.tar.gz"
           zip_path = f"dist-release/vpn-ownline-{ver}.zip"
           with tarfile.open(tar_path, "r:gz") as tf, zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -139,6 +139,42 @@ jobs:
         with:
           name: installer-${{ matrix.label }}
           path: dist-installer/OwnLine-Setup-*.zip
+
+  control-plane-binaries:
+    name: Build Pure Static Control Plane (ownlined linux amd64/arm64)
+    needs: source-bundle
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      - name: Set up Go 1.23
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.23"
+
+      - name: Build & Verify Static Reproducible ownlined Binaries
+        run: |
+          mkdir -p dist-ownlined
+          (cd go && \
+            GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOPROXY=off go build -mod=vendor -trimpath -buildvcs=false -ldflags="-s -w" -o ../dist-ownlined/ownlined-linux-amd64 ./cmd/ownlined && \
+            GOOS=linux GOARCH=arm64 CGO_ENABLED=0 GOPROXY=off go build -mod=vendor -trimpath -buildvcs=false -ldflags="-s -w" -o ../dist-ownlined/ownlined-linux-arm64 ./cmd/ownlined && \
+            GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOPROXY=off go build -mod=vendor -trimpath -buildvcs=false -ldflags="-s -w" -o /tmp/ownlined-repro-check ./cmd/ownlined)
+          chmod 755 dist-ownlined/ownlined-linux-amd64 dist-ownlined/ownlined-linux-arm64
+          H1=$(sha256sum dist-ownlined/ownlined-linux-amd64 | awk '{print $1}')
+          H2=$(sha256sum /tmp/ownlined-repro-check | awk '{print $1}')
+          test "$H1" = "$H2"
+          LDD_OUT=$(ldd dist-ownlined/ownlined-linux-amd64 2>&1 || true)
+          echo "$LDD_OUT" | grep -qiE "not a dynamic executable|statically linked"
+          ./dist-ownlined/ownlined-linux-amd64 --self-check
+          ls -lh dist-ownlined/
+
+      - name: Upload ownlined Binaries
+        uses: actions/upload-artifact@v7
+        with:
+          name: ownlined-binaries
+          path: dist-ownlined/ownlined-linux-*
 
   desktop-apps:
     name: Build Cross-Platform Desktop Preview (${{ matrix.label }})
@@ -215,8 +251,8 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [source-bundle, standalone-installers, desktop-apps]
-    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.source-bundle.result == 'success' && needs.standalone-installers.result == 'success' && (needs.desktop-apps.result == 'success' || needs.desktop-apps.result == 'skipped') }}
+    needs: [source-bundle, standalone-installers, control-plane-binaries, desktop-apps]
+    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.source-bundle.result == 'success' && needs.standalone-installers.result == 'success' && needs.control-plane-binaries.result == 'success' && (needs.desktop-apps.result == 'success' || needs.desktop-apps.result == 'skipped') }}
     runs-on: ubuntu-latest
 
     steps:

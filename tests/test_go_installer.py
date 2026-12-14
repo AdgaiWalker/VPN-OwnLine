@@ -27,7 +27,7 @@ class GoInstallerBuilderTests(unittest.TestCase):
         goos, goarch = build_go_installer._host_target()
         with tempfile.TemporaryDirectory(prefix="ownline-go-inst-test-") as td:
             out_dir = Path(td)
-            res = build_go_installer.build_target(goos=goos, goarch=goarch, version="v0.9.9", out_dir=out_dir)
+            res = build_go_installer.build_target(goos=goos, goarch=goarch, version="v1.0.0", out_dir=out_dir)
             zip_path = Path(res["zip"])
             self.assertTrue(zip_path.is_file(), res)
             # Compressed release package must stay compact (target <= 8 MB for dual-binary archive, single binary .gz <= 5 MB).

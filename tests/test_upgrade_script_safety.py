@@ -573,3 +573,70 @@ release.upgrade_release('v0.6.1', web, fetch=fetch, restart=lambda: None, probe=
         self.assertTrue(res["rollback"]())
         for u in deployment_release.LEGACY_TIMER_UNITS:
             self.assertTrue((units / u).exists(), f"{u} should be restored on rollback")
+
+    def test_admin_hop2_execv_transition_and_rollback_drill(self):
+        sys.path.insert(0, str(ROOT / "server"))
+        import admin as admin_mod
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            fake_admin = td_path / "admin.py"
+            fake_admin.write_text("# shim\n", encoding="utf-8")
+            fake_bin = td_path / "ownlined"
+            fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            fake_bin.chmod(0o755)
+            data_dir = td_path / "data"
+            data_dir.mkdir()
+
+            exec_calls = []
+            with patch.object(admin_mod, "__file__", str(fake_admin)), \
+                 patch.object(admin_mod, "DATA", str(data_dir)), \
+                 patch.dict(os.environ, {}, clear=False), \
+                 patch.object(admin_mod.os, "execv", side_effect=lambda p, a: exec_calls.append((p, a))):
+                os.environ.pop("OWNLINE_FORCE_PYTHON", None)
+                admin_mod._maybe_exec_ownlined()
+            self.assertEqual(len(exec_calls), 1)
+            self.assertEqual(exec_calls[0][0], str(fake_bin.resolve()))
+
+            # Fallback flag disables execv
+            (data_dir / ".force-python-fallback").write_text("1", encoding="utf-8")
+            exec_calls.clear()
+            with patch.object(admin_mod, "__file__", str(fake_admin)), \
+                 patch.object(admin_mod, "DATA", str(data_dir)), \
+                 patch.object(admin_mod.os, "execv", side_effect=lambda p, a: exec_calls.append((p, a))):
+                admin_mod._maybe_exec_ownlined()
+            self.assertEqual(exec_calls, [])
+
+        # 20s recovery timer and post-renameat2 ownlined crash rollback drill
+        units_dir = self.root / "recovery-units"
+        stable_dir = self.root / "recovery-stable"
+        deployment_release.install_recovery_runtime(
+            stable_dir=stable_dir,
+            unit_dir=units_dir,
+            runner=lambda cmd, **k: subprocess.CompletedProcess(cmd, 0, "", ""),
+        )
+        timer_txt = (units_dir / "ownline-upgrade-recovery.timer").read_text(encoding="utf-8")
+        self.assertIn("OnBootSec=20s", timer_txt)
+        self.assertIn("OnUnitActiveSec=20s", timer_txt)
+
+        before = self.tree()
+        fake_sha = "a" * 64
+        def stage_fake_bin(url, dst, sha):
+            Path(dst).write_bytes(b"#!/bin/sh\nexit 0\n")
+        def ok_self_check(cmd, **kw):
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"ok": True, "version": "v0.6.1"}), "")
+
+        # Simulate ownlined passing staging --self-check, switching via renameat2, then crashing (probe fails once -> rollback -> old Python probe succeeds)
+        probe = Mock(side_effect=[False, True])
+        restart = Mock()
+        with self.assertRaisesRegex(RuntimeError, "restored and verified"):
+            self.upgrade(
+                restart=restart,
+                probe=probe,
+                fetch_binary_sums=lambda _u: f"{fake_sha}  ownlined-linux-amd64\n",
+                fetch_binary_asset=stage_fake_bin,
+                binary_runner=ok_self_check,
+                binary_arch="x86_64",
+            )
+        self.assertEqual(self.tree(), before)
+        self.assertEqual(restart.call_count, 2)

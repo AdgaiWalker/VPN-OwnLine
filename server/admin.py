@@ -899,5 +899,16 @@ class H(BaseHTTPRequestHandler):
         _err(self, 404, "not found")
 
 
+def _maybe_exec_ownlined():
+    if os.environ.get("OWNLINE_FORCE_PYTHON") == "1":
+        return
+    if (Path(DATA) / ".force-python-fallback").exists():
+        return
+    bin_path = Path(__file__).resolve().parent / "ownlined"
+    if bin_path.is_file() and not bin_path.is_symlink() and os.access(bin_path, os.X_OK):
+        os.execv(str(bin_path), [str(bin_path), "--listen", "127.0.0.1:8099", "--data-dir", DATA])
+
+
 if __name__ == "__main__":
+    _maybe_exec_ownlined()
     HardenedThreadingHTTPServer(("127.0.0.1", 8099), H).serve_forever()

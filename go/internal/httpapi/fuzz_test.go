@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -42,7 +43,10 @@ func FuzzRouteDispatch(f *testing.F) {
 		if strings.ContainsAny(path, "\r\n\x00 ?#") {
 			return
 		}
-		req := httptest.NewRequest(method, "http://127.0.0.1:8099"+path, strings.NewReader(body))
+		req, err := http.NewRequest(method, "http://127.0.0.1:8099"+path, strings.NewReader(body))
+		if err != nil {
+			return
+		}
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
 		srv.ServeHTTP(rec, req)
