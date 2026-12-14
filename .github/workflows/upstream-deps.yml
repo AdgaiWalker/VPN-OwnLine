@@ -48,6 +48,8 @@ jobs:
 
       - name: Fetch latest stable sing-box & Caddy and verify official checksums
         id: check
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python3 scripts/check_upstream_deps.py \
             --check-latest \

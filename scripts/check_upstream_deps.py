@@ -6,6 +6,7 @@ import argparse
 import datetime
 import hashlib
 import json
+import os
 import re
 import sys
 import tarfile
@@ -45,7 +46,11 @@ def _default_fetch_bytes(url: str, *, accept: str = "*/*", timeout: int = 120) -
     if not _is_official_https(url):
         raise ValueError(f"URL outside official hosts: {url}")
     opener = urllib.request.build_opener(_OfficialRedirectHandler())
-    req = urllib.request.Request(url, headers={"User-Agent": "OwnLine-Upstream-Check", "Accept": accept})
+    headers = {"User-Agent": "OwnLine-Upstream-Check", "Accept": accept}
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    if token and urllib.parse.urlsplit(url).hostname == "api.github.com":
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, headers=headers)
     with opener.open(req, timeout=timeout) as resp:
         if not _is_official_https(resp.geturl()):
             raise ValueError(f"final URL outside official hosts: {resp.geturl()}")
