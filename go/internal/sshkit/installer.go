@@ -19,7 +19,7 @@ import (
 
 const installGuardShell = `set -eu
 for p in /opt/web /opt/web-data /opt/sing-box /etc/caddy/Caddyfile /var/lib/ownline-installer; do [ ! -e "$p" ] && [ ! -L "$p" ] || exit 3; done
-for s in caddy sing-box admin; do for d in /etc/systemd/system /lib/systemd/system /usr/lib/systemd/system; do [ ! -e "$d/$s.service" ] && [ ! -L "$d/$s.service" ] || exit 3; done; systemctl is-active --quiet "$s" && exit 3; done
+for s in caddy sing-box admin; do for d in /etc/systemd/system /lib/systemd/system /usr/lib/systemd/system; do [ ! -e "$d/$s.service" ] && [ ! -L "$d/$s.service" ] || exit 3; done; ! systemctl is-active --quiet "$s" || exit 3; done
 `
 
 type InstallRequest struct {
@@ -279,7 +279,7 @@ func InstallController(ctx context.Context, req InstallRequest, onProgress func(
 		instRes, err = cli.Run(ctx, installCmd, stdinPayload, stageReader.Feed)
 	}
 	if err != nil || instRes.ExitCode != 0 {
-		return InstallResult{}, &Problem{Code: "INSTALL_FAILED", Message: "目标安装未完成，请检查原服务器状态。", Status: 500}
+		return InstallResult{}, &Problem{Code: "INSTALL_FAILED", Message: fmt.Sprintf("目标安装未完成 (exit=%d)，请检查原服务器状态。", instRes.ExitCode), Status: 500}
 	}
 
 	report("server_verify")

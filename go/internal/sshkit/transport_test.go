@@ -246,4 +246,7 @@ func TestInstallControllerFallback84OwnlinedRelay(t *testing.T) {
 	if err != nil || !res.Verified || !uploaded || attempts != 2 {
 		t.Fatalf("expected 84->relay->0 success, res=%+v err=%v uploaded=%v attempts=%d", res, err, uploaded, attempts)
 	}
+	if !strings.Contains(installGuardShell, `! systemctl is-active --quiet "$s" || exit 3`) {
+		t.Fatalf("installGuardShell must exit 0 when target services are inactive")
+	}
 }
