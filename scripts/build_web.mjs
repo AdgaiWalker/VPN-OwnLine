@@ -14,7 +14,7 @@ const SRC_DIR = path.join(ROOT, "web", "src");
 const ONBOARDING_PATH = path.join(SRC_DIR, "data", "onboarding.json");
 
 function readUtf8(p) {
-  return fs.readFileSync(p, "utf8");
+  return fs.readFileSync(p, "utf8").replaceAll("\r\n", "\n");
 }
 
 function escapeHtml(v) {
