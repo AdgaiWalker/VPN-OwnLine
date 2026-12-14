@@ -25,13 +25,13 @@ class ResetConfigTests(unittest.TestCase):
     def test_install_persists_marker_before_atomic_config_publish(self):
         script = (ROOT / 'deploy/install.sh').read_text(encoding='utf-8')
         guard = script.index('if [ -f /etc/caddy/Caddyfile ] &&')
-        marker = script.index("path = directory + '/.initial-password-required'", guard)
+        marker = script.index('ownlined init --touch-initial-pw', guard)
         gate = script.index('cat > "$CADDY_STAGED" << CADDYEOF', marker)
         publish = script.index('mv -f "$CADDY_STAGED" /etc/caddy/Caddyfile', gate)
         self.assertLess(guard, marker)
         self.assertLess(marker, gate)
         self.assertLess(gate, publish)
-        self.assertIn('os.fsync(dirfd)', script[marker:gate])
+        self.assertIn('ownlined init --fsync-file', script[gate:publish])
         self.assertIn('caddy validate --config "$CADDY_STAGED"', script[gate:publish])
 
     def test_generated_template_changes_only_password_hashes(self):

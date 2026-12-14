@@ -35,11 +35,11 @@ fetch_verified() {
 
 # ---------- 卸载逻辑 ----------
 if [ "$UNINSTALL" = 1 ]; then
-  say "正在卸载 Ladder 服务..."; UNINSTALL_HELPER=""; UNINSTALL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  for c in "$UNINSTALL_DIR/../server/nodekit/maintenance.py" "$UNINSTALL_DIR/../nodekit/maintenance.py" /opt/web/nodekit/maintenance.py; do [ -f "$c" ] && { UNINSTALL_HELPER="$c"; break; }; done
-  [ -n "$UNINSTALL_HELPER" ] || die "未找到可信卸载校验器，未停止或清理服务"
+  say "正在卸载 Ladder 服务..."; UNINSTALL_BIN=""
+  for c in /opt/web/ownlined "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../ownlined"; do [ -x "$c" ] && { UNINSTALL_BIN="$c"; break; }; done
+  [ -n "$UNINSTALL_BIN" ] || die "未找到可信卸载校验器 (/opt/web/ownlined)，未停止或清理服务"
   UNINSTALL_ARGS=(); [ "$PURGE" = 1 ] && UNINSTALL_ARGS+=(--purge); [ "$DRY_RUN" = 1 ] && UNINSTALL_ARGS+=(--dry-run)
-  python3 "$UNINSTALL_HELPER" --uninstall "${UNINSTALL_ARGS[@]+"${UNINSTALL_ARGS[@]}"}" || die "卸载安全检查或服务停止未通过，请人工核实"
+  "$UNINSTALL_BIN" uninstall "${UNINSTALL_ARGS[@]+"${UNINSTALL_ARGS[@]}"}" || die "卸载安全检查或服务停止未通过，请人工核实"
   [ "$DRY_RUN" = 1 ] && ok "归属核验演练完成" || { [ "$PURGE" = 1 ] && ok "已清除项目服务与数据" || { ok "项目服务已清理，配置与数据保留"; warn "如需彻底清除请加 --purge"; }; }; exit 0
 fi
 
@@ -67,16 +67,16 @@ case "$ARCH" in x86_64) SB_ARCH=amd64; EXPECTED_SHA="$SHA256_AMD64" ;; aarch64) 
 FREE_MB=$(df -m / | awk 'NR==2 {print $4}'); [ "${FREE_MB:-0}" -ge 500 ] || die "磁盘空间不足 (${FREE_MB:-0}MB < 500MB)"
 [ "$DRY_RUN" = 1 ] || curl -fsSL --connect-timeout 4 https://www.google.com/generate_204 >/dev/null 2>&1 || curl -fsSL --connect-timeout 4 https://cloudflare.com/cdn-cgi/trace >/dev/null 2>&1 || warn "常用连通性探测未通过，继续检查资源可达性"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)"
-if [ -f "$REPO/server/admin.py" ]; then SRC_SERVER="$REPO/server"; SRC_DEPLOY="$REPO/deploy"
-elif [ -f "./server/admin.py" ]; then SRC_SERVER="./server"; SRC_DEPLOY="./deploy"
-elif [ -f "/opt/web/admin.py" ]; then SRC_SERVER="/opt/web"; SRC_DEPLOY="/opt/web/deploy"
-else die "找不到 server/admin.py，请在仓库目录下运行 ./deploy/install.sh"; fi
+if [ -f "$REPO/deploy/install.sh" ]; then SRC_DEPLOY="$REPO/deploy"
+elif [ -f "./deploy/install.sh" ]; then REPO="$(pwd)"; SRC_DEPLOY="./deploy"
+elif [ -f "/opt/web/deploy/install.sh" ]; then REPO="/opt/web"; SRC_DEPLOY="/opt/web/deploy"
+else die "找不到 deploy/install.sh，请在仓库目录下运行 ./deploy/install.sh"; fi
 
 progress dependencies
 say "1/10 安装系统依赖"
-APT_PACKAGES=(curl openssl ca-certificates python3 python3-pip gnupg debian-keyring debian-archive-keyring apt-transport-https qrencode sshpass openssh-client)
+APT_PACKAGES=(curl openssl ca-certificates gnupg debian-keyring debian-archive-keyring apt-transport-https openssh-client)
 APT_NET=(-o 'Acquire::Retries=0' -o 'Acquire::http::Timeout=10' -o 'Acquire::https::Timeout=10')
-if ! run apt-get "${APT_NET[@]}" update -qq || ! run apt-get "${APT_NET[@]}" install -y -qq "${APT_PACKAGES[@]}"; then
+if ! dpkg -s "${APT_PACKAGES[@]}" >/dev/null 2>&1 && { ! run apt-get "${APT_NET[@]}" update -qq || ! run apt-get "${APT_NET[@]}" install -y -qq "${APT_PACKAGES[@]}"; }; then
   [ "$DRY_RUN" = 0 ] || die "系统依赖检查失败"
   . /etc/os-release; [[ "${VERSION_CODENAME:-}" =~ ^[a-z0-9-]+$ ]] || { warn "无法识别系统代号"; exit 81; }
   MIRROR_DIR=/run/ownline-installer/apt; install -d -m 700 "$MIRROR_DIR"; MIRROR_LIST="$MIRROR_DIR/sources.list"
@@ -139,23 +139,36 @@ if [ "$DRY_RUN" = 0 ]; then
 fi
 
 progress deploy
-say "3/10 部署代码到 /opt/web"
-run mkdir -p /opt/web /opt/web-data; run chmod 700 /opt/web-data
-[ "$SRC_SERVER" = "/opt/web" ] || run python3 "$SRC_DEPLOY/runtime_manifest.py" "$(cd "$SRC_DEPLOY/.." && pwd)" /opt/web
-if [ "$DRY_RUN" = 0 ] && [ -f "$SRC_SERVER/nodekit/sshcheck/node_check.py" ] && [ -f "$REPO/requirements.lock" ] && [ -f "$SRC_DEPLOY/install-python-deps.sh" ]; then
-  NODECHECK_DIR=/opt/ownline-nodecheck; install -d -m 755 "$NODECHECK_DIR/sshcheck"
-  install -m 644 "$SRC_SERVER"/nodekit/sshcheck/{__init__,problem,transport,node_check}.py "$NODECHECK_DIR/sshcheck/"; rm -rf "$NODECHECK_DIR/installer"
-  if [ ! -e "$NODECHECK_DIR/deps" ]; then
-    NODECHECK_STAGE=$(mktemp -d "$NODECHECK_DIR/.deps-stage.XXXXXXXX")
-    if python3 -c 'import re,sys; from pathlib import Path; want={"bcrypt","cffi","cryptography","invoke","paramiko","pycparser","pynacl","typing-extensions"}; sel,found,take=[],set(),False
-for l in Path(sys.argv[1]).read_text().splitlines(keepends=True):
- if(m:=re.match(r"^([A-Za-z0-9_-]+)==",l)): take=m.group(1).lower() in want; (found.add(m.group(1).lower()) if take else None)
- if take: sel.append(l)
-if found!=want: raise SystemExit("missing")
-Path(sys.argv[2]).write_text("".join(sel))' "$REPO/requirements.lock" "$NODECHECK_STAGE/requirements.lock"; then
-      "$SRC_DEPLOY/install-python-deps.sh" /usr/bin/python3 "$NODECHECK_STAGE" "$NODECHECK_STAGE/requirements.lock" && PYTHONPATH="$NODECHECK_STAGE" PYTHONNOUSERSITE=1 /usr/bin/python3 -c 'import paramiko' && mv "$NODECHECK_STAGE" "$NODECHECK_DIR/deps" || warn "SSH 检查依赖暂不可用；主服务不受影响"
-    else warn "SSH 检查依赖清单不完整；主服务不受影响"; fi
+say "3/10 部署纯 Go 控制面与静态资源到 /opt/web"
+run mkdir -p /opt/web /opt/web-data /opt/web/deploy /opt/web/deploy/systemd; run chmod 700 /opt/web-data
+if [ "$DRY_RUN" = 0 ]; then
+  if [ "$REPO" != "/opt/web" ]; then
+    for wf in index.html change-password.html backup-crypto.js icon.png qr-sub.png; do
+      [ -f "$REPO/web/$wf" ] && install -m 644 "$REPO/web/$wf" "/opt/web/$wf"
+    done
+    [ -d "$REPO/web/assets" ] && { rm -rf /opt/web/assets; cp -R "$REPO/web/assets" /opt/web/assets; }
+    [ -f "$SRC_DEPLOY/install.sh" ] && install -m 755 "$SRC_DEPLOY/install.sh" /opt/web/deploy/install.sh
+    for u in admin.service caddy.service sing-box.service; do
+      [ -f "$SRC_DEPLOY/systemd/$u" ] && install -m 644 "$SRC_DEPLOY/systemd/$u" "/opt/web/deploy/systemd/$u"
+    done
   fi
+  OWNLINED_PKG="$REPO/packages/ownlined-linux-$SB_ARCH"
+  if [ -f "$OWNLINED_PKG" ]; then
+    install -m 755 "$OWNLINED_PKG" /opt/web/ownlined
+  elif [ ! -x /opt/web/ownlined ]; then
+    OWNLINED_VER="${OWNLINE_RELEASE_VERSION:-v1.0.0}"
+    OWNLINED_SUMS="/run/ownline-installer/SHA256SUMS.txt"
+    install -d -m 700 /run/ownline-installer
+    if curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 8 --max-time 30 -o "$OWNLINED_SUMS" "https://github.com/AdgaiWalker/VPN-OwnLine/releases/download/${OWNLINED_VER}/SHA256SUMS.txt"; then
+      OWNLINED_SHA=$(awk -v f="ownlined-linux-$SB_ARCH" '$2==f || $2=="*"f || $2=="./"f {print $1; exit}' "$OWNLINED_SUMS")
+      [ -n "$OWNLINED_SHA" ] || { warn "SHA256SUMS.txt 缺少 ownlined-linux-$SB_ARCH"; exit 84; }
+      fetch_verified "https://github.com/AdgaiWalker/VPN-OwnLine/releases/download/${OWNLINED_VER}/ownlined-linux-${SB_ARCH}" sha256 "$OWNLINED_SHA" /opt/web/.ownlined.stage || { warn "无法获取已校验的 ownlined"; exit 84; }
+      chmod 755 /opt/web/.ownlined.stage && mv -f /opt/web/.ownlined.stage /opt/web/ownlined
+    else
+      warn "无法直连获取 ownlined，请求本机代传"; exit 84
+    fi
+  fi
+  /opt/web/ownlined --self-check >/dev/null || { warn "ownlined 自检未通过"; exit 84; }
 fi
 
 progress address
@@ -170,45 +183,7 @@ ok "公网 IP: $PUB_IP | 域名: $DOMAIN"
 progress config
 say "5/10 生成并校验本机出口节点配置"
 if [ "$DRY_RUN" = 0 ]; then
-  python3 - "$PUB_IP" <<'PYSEED'
-import json, os, secrets, subprocess, sys
-from pathlib import Path
-sys.path.insert(0, "/opt/web")
-from nodekit import templates, provenance, remote_config
-from nodekit.node_manager import NodeManager, FileNodeStore
-binary, config, nodes, seed = "/opt/sing-box/sing-box", Path("/opt/sing-box/config.json"), Path("/opt/web-data/nodes.json"), Path("/opt/web-data/.setup-seed.json")
-def atomic(p, v):
-    t = p.with_suffix(p.suffix + ".tmp")
-    with os.fdopen(os.open(t, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f: json.dump(v, f, ensure_ascii=False, indent=2); f.flush(); os.fsync(f.fileno())
-    os.replace(t, p)
-if config.exists() and nodes.exists():
-    sec, man = provenance.load_master_secret(), json.loads(Path(provenance.PROVENANCE_PATH_LINUX).read_text())
-    if not provenance.verify_provenance(man, sec)[0] or man.get("node_id") != sys.argv[1] or man.get("config_sha256") != provenance.compute_config_sha256(config.read_bytes()): raise SystemExit("已有服务归属或配置未通过核验")
-    print("已有配置与节点底账，归属已核验，保留不动"); raise SystemExit
-if seed.exists():
-    saved = json.loads(seed.read_text()); cfg, records = saved["config"], saved["nodes"]
-    if config.exists() and json.loads(config.read_text()) != cfg: raise SystemExit("已有配置与恢复快照不一致")
-elif config.exists() or nodes.exists(): raise SystemExit("配置与底账不完整，未自动重建")
-else:
-    uid = subprocess.check_output([binary, "generate", "uuid"], text=True).strip()
-    keys = {l.split(":", 1)[0]: l.split(":", 1)[1].strip() for l in subprocess.check_output([binary, "generate", "reality-keypair"], text=True).splitlines() if ":" in l}
-    sid, pw, obfs = secrets.token_hex(4), secrets.token_hex(16), secrets.token_hex(16)
-    cert, priv = remote_config.generate_self_signed_cert_pem("www.apple.com"); Path("/opt/sing-box/hy2.crt").write_text(cert)
-    with os.fdopen(os.open("/opt/sing-box/hy2.key", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out: out.write(priv)
-    cfg = templates.exit_config(443, uid, "www.apple.com", keys["PrivateKey"], sid, hy2={"port": 443, "password": pw, "obfs_password": obfs, "sni": "www.apple.com", "cert_path": "/opt/sing-box/hy2.crt", "key_path": "/opt/sing-box/hy2.key"})
-    if templates.validate(cfg): raise SystemExit("节点配置验证失败")
-    base = {"host": sys.argv[1], "port": 443, "sni": "www.apple.com", "role": "exit", "source": "builtin", "local": True, "quota_control_managed": True, "health": "unknown"}
-    records = [{**base, "name": "主控-出口", "uuid": uid, "pbk": keys["PublicKey"], "sid": sid}, {**base, "name": "主控-出口-HY2", "type": "hysteria2", "password": pw, "obfs_password": obfs}]
-    atomic(seed, {"config": cfg, "nodes": records})
-if not config.exists():
-    staged = config.with_suffix(".staged.json"); atomic(staged, cfg)
-    subprocess.run([binary, "check", "-c", str(staged)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); os.replace(staged, config)
-for r in records: r["provenance_id"] = sys.argv[1]
-if not nodes.exists(): NodeManager(store=FileNodeStore(nodes)).save_nodes(records)
-sec = provenance.load_master_secret(create=True); man = provenance.sign_provenance(sys.argv[1], provenance.compute_config_sha256(config.read_bytes()), sec)
-if not provenance.verify_provenance(man, sec)[0]: raise SystemExit("服务归属签名失败")
-mp = Path(provenance.PROVENANCE_PATH_LINUX); mp.parent.mkdir(parents=True, exist_ok=True); atomic(mp, man); seed.unlink(missing_ok=True)
-PYSEED
+  /opt/web/ownlined seed --full --pub-ip "$PUB_IP" --domain "$DOMAIN" --data-dir /opt/web-data --singbox-bin /opt/sing-box/sing-box --singbox-dir /opt/sing-box --provenance-path /etc/sing-box/.evergreen-provenance.json >/dev/null || die "节点配置或归属签名初始化失败"
   getent group sing-box >/dev/null || groupadd --system sing-box
   getent passwd sing-box >/dev/null || useradd --system --gid sing-box --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin sing-box
   touch /var/log/sing-box.log && chown sing-box:sing-box /var/log/sing-box.log && chmod 640 /var/log/sing-box.log
@@ -257,7 +232,7 @@ fi
 progress gateway
 say "8/10 渲染 settings.json 与 Caddyfile"
 TOKEN=""; PANEL_PASS=""
-[ -f /opt/web-data/settings.json ] && TOKEN=$(python3 -c "import json; print(json.load(open('/opt/web-data/settings.json')).get('sub_token',''))" 2>/dev/null || true)
+[ -f /opt/web-data/settings.json ] && TOKEN=$(/opt/web/ownlined seed --read-token --data-dir /opt/web-data 2>/dev/null || true)
 if [ -z "$TOKEN" ]; then
   TOKEN="${SETUP_TOKEN:-$(openssl rand -hex 32)}"
   [ "$DRY_RUN" = 0 ] && { printf '{\n  "sub_token": "%s",\n  "domain": "%s",\n  "sub_port": 8443\n}\n' "$TOKEN" "$DOMAIN" > /opt/web-data/settings.json; chmod 600 /opt/web-data/settings.json; }
@@ -269,7 +244,7 @@ else
   if [ "$DRY_RUN" = 0 ]; then
     [ -n "$SETUP_JOB" ] && PASS_HASH="$SETUP_HASH" || PASS_HASH=$(printf '%s\n' "$PANEL_PASS" | caddy hash-password)
     TLS_DIRECTIVE=""; [ "$TLS_INTERNAL" = 1 ] && TLS_DIRECTIVE="tls internal"
-    python3 -c "import os; directory = '/opt/web-data'; path = directory + '/.initial-password-required'; fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600); os.fchmod(fd, 0o600); os.fsync(fd); os.close(fd); dirfd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY); os.fsync(dirfd); os.close(dirfd)"
+    /opt/web/ownlined init --touch-initial-pw --data-dir /opt/web-data >/dev/null
     CADDY_STAGED="$(mktemp /etc/caddy/.ownline-Caddyfile-XXXXXX)"
     cat > "$CADDY_STAGED" << CADDYEOF
 # ownline-setup-job:$SETUP_JOB
@@ -369,29 +344,31 @@ https://${DOMAIN}:8443 {
 CADDYEOF
     caddy validate --config "$CADDY_STAGED" --adapter caddyfile >/dev/null 2>&1 || { rm -f "$CADDY_STAGED"; die "管理网页配置未通过检查，未发布"; }
     if getent group caddy >/dev/null 2>&1; then chown root:caddy "$CADDY_STAGED"; chmod 640 "$CADDY_STAGED"; else chmod 644 "$CADDY_STAGED"; fi
-    python3 -c 'import os,sys; fd=os.open(sys.argv[1],os.O_RDONLY); os.fsync(fd); os.close(fd)' "$CADDY_STAGED"
+    /opt/web/ownlined init --fsync-file "$CADDY_STAGED" >/dev/null
     mv -f "$CADDY_STAGED" /etc/caddy/Caddyfile
-    python3 -c 'import os; fd=os.open("/etc/caddy",os.O_RDONLY|os.O_DIRECTORY); os.fsync(fd); os.close(fd)'
+    /opt/web/ownlined init --fsync-dir /etc/caddy >/dev/null
   fi
 fi
 
 progress services
 say "9/10 启动系统服务"
-[ -d "$SRC_DEPLOY/systemd" ] && run cp "$SRC_DEPLOY"/systemd/*.service "$SRC_DEPLOY"/systemd/*.timer /etc/systemd/system/ 2>/dev/null || true
+if [ -d "$SRC_DEPLOY/systemd" ]; then
+  for u in admin.service caddy.service sing-box.service; do
+    [ -f "$SRC_DEPLOY/systemd/$u" ] && run cp "$SRC_DEPLOY/systemd/$u" "/etc/systemd/system/$u"
+  done
+fi
+if [ "$DRY_RUN" = 0 ] && [ -f /etc/systemd/system/admin.service ]; then
+  sed -i 's|^ExecStart=.*|ExecStart=/opt/web/ownlined --listen 127.0.0.1:8099 --data-dir /opt/web-data|' /etc/systemd/system/admin.service
+fi
 if [ "$DRY_RUN" = 0 ] && [ -f /etc/systemd/system/caddy.service ]; then
   CADDY_BIN=$(command -v caddy || echo /usr/local/bin/caddy)
   [ "$CADDY_BIN" = "/usr/local/bin/caddy" ] || sed -i "s|/usr/local/bin/caddy|${CADDY_BIN}|g" /etc/systemd/system/caddy.service
 fi
 run systemctl daemon-reload; run systemctl enable sing-box
 if [ "$DRY_RUN" = 0 ]; then
-  python3 -c 'import subprocess,sys; sys.path.insert(0,"/opt/web"); from nodekit import provenance
-node={"host":sys.argv[1],"local":True,"provenance_id":sys.argv[1]}
-ex=lambda n,s,**kw:subprocess.run(["bash","-c",s],capture_output=True,text=True,**kw)
-ok,_,snap=provenance.verify_target(node,ex)
-if not ok: raise SystemExit("服务归属未通过核验，未启动")
-if ex(node,provenance.guarded_script(node,snap,"test ! -e /var/lib/ownline/quota-paused && systemctl start sing-box"),timeout=15).returncode: raise SystemExit("启动失败，请复查")' "$PUB_IP"
+  /opt/web/ownlined verify-start-singbox --data-dir /opt/web-data >/dev/null || die "服务归属未通过核验或启动失败，请复查"
 fi
-run systemctl enable --now admin probe.timer usage-refresh.timer ipcheck.timer
+run systemctl enable --now admin
 run systemctl enable caddy; run systemctl restart caddy; ok "全部服务已启动"
 
 # DELIVERY VERIFICATION FUNCTIONS BEGIN

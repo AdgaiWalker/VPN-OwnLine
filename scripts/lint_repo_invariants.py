@@ -263,8 +263,8 @@ def check_provenance_guard(root: Path, ctx: _RepoCtx | None = None) -> list[dict
             errors.append(_err("provenance_guard", rel, f"{rel} restarts/stops/kills sing-box or caddy without provenance verification"))
     if c.exists("deploy/release.py") and ("verify_provenance" not in c.text("deploy/release.py") or "authorize_restart()" not in c.text("deploy/release.py")):
         errors.append(_err("provenance_guard", "deploy/release.py", "deploy/release.py must call authorize_restart() / verify_provenance before restarting services"))
-    if c.exists("deploy/install.sh") and ("provenance.verify_target" not in c.text("deploy/install.sh") or "provenance.guarded_script" not in c.text("deploy/install.sh")):
-        errors.append(_err("provenance_guard", "deploy/install.sh", "deploy/install.sh must verify provenance before starting sing-box"))
+    if c.exists("deploy/install.sh") and "ownlined verify-start-singbox" not in c.text("deploy/install.sh"):
+        errors.append(_err("provenance_guard", "deploy/install.sh", "deploy/install.sh must verify provenance via ownlined verify-start-singbox before starting sing-box"))
     return errors
 
 
@@ -318,6 +318,8 @@ def check_host_shell_systemd_invariants(root: Path, ctx: _RepoCtx | None = None)
         else:
             if c.exists("deploy/install.sh"):
                 inst = c.text("deploy/install.sh")
+                if "python3" in inst:
+                    errors.append(_err("host_shell_systemd_invariants", "deploy/install.sh", "deploy/install.sh must remain zero-Python (no python3 invocations)"))
                 for needle in (
                     f'SINGBOX_VERSION="{sb["version"]}"',
                     f'CADDY_VERSION="{cd["version"]}"',

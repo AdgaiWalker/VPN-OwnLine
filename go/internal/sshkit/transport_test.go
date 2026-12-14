@@ -212,3 +212,38 @@ func TestStageReaderAndInstallControllerCleanup(t *testing.T) {
 		t.Fatalf("expected lock acquire and cleanup commands, got:\n%s", joined)
 	}
 }
+
+func TestInstallControllerFallback84OwnlinedRelay(t *testing.T) {
+	attempts := 0
+	uploaded := false
+	srv := startFakeSSHServer(t, "testpass", func(cmd string, stdin []byte) (int, string, string) {
+		if strings.Contains(cmd, "ownlined-linux-amd64") && strings.Contains(cmd, "sha256sum") {
+			uploaded = true
+			sum := sha256.Sum256(stdin)
+			return 0, hex.EncodeToString(sum[:]) + "\n", ""
+		}
+		if strings.Contains(cmd, "--setup-stdin") {
+			attempts++
+			if attempts == 1 {
+				return 84, "", "need ownlined relay"
+			}
+			return 0, "__OWNLINE_STAGE_V1__:services\n", ""
+		}
+		return 0, "", ""
+	})
+	defer func() { _ = srv.ln.Close(); srv.wg.Wait() }()
+	port := srv.ln.Addr().(*net.TCPAddr).Port
+
+	res, err := InstallController(context.Background(), InstallRequest{
+		Target:         Target{Host: "127.0.0.1", Port: port, Username: "root", Fingerprint: srv.fingerprint},
+		Creds:          Credentials{Password: "testpass"},
+		MachineID:      "0123456789abcdef0123456789abcdef",
+		Architecture:   "x86_64",
+		PayloadTarGz:   []byte("fake-tar"),
+		OwnlinedBinary: []byte("FAKE-OWNLINED-ELF"),
+		SkipDelivery:   true,
+	}, nil)
+	if err != nil || !res.Verified || !uploaded || attempts != 2 {
+		t.Fatalf("expected 84->relay->0 success, res=%+v err=%v uploaded=%v attempts=%d", res, err, uploaded, attempts)
+	}
+}

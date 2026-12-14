@@ -238,9 +238,41 @@ func runInit(args []string) int {
 	targetFile := fs.String("write-file", "", "atomic file path to write from stdin")
 	modeVal := fs.Uint("mode", 0o640, "file mode (octal)")
 	touchInitialPw := fs.Bool("touch-initial-pw", false, "atomically create .initial-password-required (0600)")
+	fsyncFile := fs.String("fsync-file", "", "fsync an existing file")
+	fsyncDir := fs.String("fsync-dir", "", "fsync an existing directory")
 	dataDir := fs.String("data-dir", "", "data directory")
 	if err := fs.Parse(args); err != nil {
 		return 2
+	}
+	if strings.TrimSpace(*fsyncFile) != "" {
+		f, err := os.Open(strings.TrimSpace(*fsyncFile))
+		if err != nil {
+			_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": err.Error()})
+			return 1
+		}
+		err = f.Sync()
+		_ = f.Close()
+		if err != nil {
+			_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": err.Error()})
+			return 1
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"ok": true, "fsync_file": strings.TrimSpace(*fsyncFile)})
+		return 0
+	}
+	if strings.TrimSpace(*fsyncDir) != "" {
+		d, err := os.Open(strings.TrimSpace(*fsyncDir))
+		if err != nil {
+			_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": err.Error()})
+			return 1
+		}
+		err = d.Sync()
+		_ = d.Close()
+		if err != nil {
+			_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": err.Error()})
+			return 1
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"ok": true, "fsync_dir": strings.TrimSpace(*fsyncDir)})
+		return 0
 	}
 	if *touchInitialPw {
 		dir := defaultDataDir(*dataDir)

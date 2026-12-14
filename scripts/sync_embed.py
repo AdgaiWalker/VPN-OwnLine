@@ -47,7 +47,7 @@ def _collect_payload_files(root: Path) -> list[tuple[str, Path]]:
     for sub in (root / "deploy", root / "web" / "assets"):
         if sub.is_dir():
             for p in sorted(sub.rglob("*")):
-                if "__pycache__" in p.parts or p.suffix == ".pyc":
+                if "__pycache__" in p.parts or p.suffix == ".pyc" or p.name == "preview.html":
                     continue
                 _add(p)
 

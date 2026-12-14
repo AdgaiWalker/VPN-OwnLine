@@ -195,8 +195,8 @@ class SafeUninstallTests(unittest.TestCase):
     def test_shell_uninstall_delegates_all_mutations_to_verifier(self):
         source = (ROOT / 'deploy/install.sh').read_text()
         block = source.split('# ---------- 卸载逻辑 ----------', 1)[1].split('# FIRST INSTALL CONFLICT CHECK BEGIN', 1)[0]
-        self.assertIn('nodekit/maintenance.py', block)
-        self.assertIn('--uninstall', block)
+        self.assertIn('ownlined', block)
+        self.assertIn('uninstall', block)
         self.assertNotIn('systemctl ', block)
         self.assertNotIn('rm -', block)
 

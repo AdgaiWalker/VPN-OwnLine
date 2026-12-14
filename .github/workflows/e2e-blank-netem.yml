@@ -1,0 +1,152 @@
+name: E2E - Zero-Python & Weak-Network Netem Physical Gate
+
+on:
+  workflow_dispatch:
+
+jobs:
+  e2e-blank-netem:
+    name: Zero-Python Debian 12 + tc netem (15% loss / 250ms) + GitHub-Blocked SSH Relay
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      - name: Set up Go 1.27
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.27"
+          cache-dependency-path: go/go.mod
+
+      - name: Build Pure-Go Static ownline CLI & ownlined Control Plane
+        run: |
+          mkdir -p /tmp/e2e-bins
+          (cd go && \
+            CGO_ENABLED=0 GOPROXY=off go build -mod=vendor -trimpath -buildvcs=false -ldflags="-s -w" -o /tmp/e2e-bins/ownline ./cmd/ownline && \
+            CGO_ENABLED=0 GOPROXY=off go build -mod=vendor -trimpath -buildvcs=false -ldflags="-s -w" -o /tmp/e2e-bins/ownlined-linux-amd64 ./cmd/ownlined)
+          chmod 755 /tmp/e2e-bins/ownline /tmp/e2e-bins/ownlined-linux-amd64
+          ldd /tmp/e2e-bins/ownline 2>&1 | grep -qiE "not a dynamic executable|statically linked"
+          ldd /tmp/e2e-bins/ownlined-linux-amd64 2>&1 | grep -qiE "not a dynamic executable|statically linked"
+          /tmp/e2e-bins/ownlined-linux-amd64 --self-check
+
+      - name: Verify Zero-Python Host PATH Smoke on Pure-Go ownline CLI
+        run: |
+          mkdir -p /tmp/blank-path
+          env -i HOME=/tmp PATH=/tmp/blank-path /tmp/e2e-bins/ownline doctor --json
+          env -i HOME=/tmp PATH=/tmp/blank-path /tmp/e2e-bins/ownline plan --list --json
+
+      - name: Build Zero-Python Debian 12 SSH Target Image
+        run: |
+          mkdir -p /tmp/e2e-img
+          cat > /tmp/e2e-img/systemctl <<'SHIM'
+          #!/bin/sh
+          ACT="$1"; shift || true
+          [ "$ACT" = "--quiet" ] && { ACT="$1"; shift || true; }
+          case "$ACT" in
+            daemon-reload) exit 0 ;;
+            enable)
+              NOW=0
+              for a in "$@"; do [ "$a" = "--now" ] && NOW=1; done
+              [ "$NOW" = 1 ] || exit 0
+              ACT="start"
+              ;;
+          esac
+          SVC=""
+          for a in "$@"; do
+            case "$a" in -*) ;; *) SVC="${a%.service}" ;; esac
+          done
+          PIDF="/run/ownline-shim-${SVC}.pid"
+          alive() { [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF")" 2>/dev/null; }
+          case "$ACT" in
+            is-active)
+              alive && exit 0 || exit 3
+              ;;
+            stop)
+              if alive; then kill "$(cat "$PIDF")" 2>/dev/null || true; sleep 0.3; fi
+              rm -f "$PIDF"; exit 0
+              ;;
+            start|restart|reload)
+              if alive; then kill "$(cat "$PIDF")" 2>/dev/null || true; sleep 0.3; fi
+              rm -f "$PIDF"
+              case "$SVC" in
+                admin)
+                  nohup /opt/web/ownlined --listen 127.0.0.1:8099 --data-dir /opt/web-data --no-scheduler >/var/log/admin.log 2>&1 &
+                  echo $! > "$PIDF"
+                  sleep 0.5
+                  ;;
+                sing-box)
+                  nohup /opt/sing-box/sing-box run -c /opt/sing-box/config.json >/var/log/sing-box.log 2>&1 &
+                  echo $! > "$PIDF"
+                  sleep 0.5
+                  ;;
+                caddy)
+                  nohup /usr/local/bin/caddy run --config /etc/caddy/Caddyfile --adapter caddyfile >/var/log/caddy.log 2>&1 &
+                  echo $! > "$PIDF"
+                  sleep 0.5
+                  ;;
+              esac
+              alive && exit 0 || exit 1
+              ;;
+          esac
+          exit 0
+          SHIM
+          chmod 755 /tmp/e2e-img/systemctl
+          cat > /tmp/e2e-img/Dockerfile <<'DOCKEREOF'
+          FROM debian:12-slim
+          RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+              openssh-server ca-certificates curl openssl iproute2 iptables procps \
+              gnupg debian-keyring debian-archive-keyring apt-transport-https openssh-client \
+              && rm -rf /var/lib/apt/lists/*
+          RUN mkdir -p /run/sshd /run/systemd/system \
+              && echo "root:ownline-e2e-pass" | chpasswd \
+              && sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config \
+              && sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config \
+              && printf '0123456789abcdef0123456789abcdef\n' > /etc/machine-id
+          COPY systemctl /usr/local/bin/systemctl
+          RUN chmod 755 /usr/local/bin/systemctl
+          EXPOSE 22
+          CMD ["/usr/sbin/sshd", "-D", "-e"]
+          DOCKEREOF
+          docker build -t ownline-e2e-zeropy:latest /tmp/e2e-img
+
+      - name: Start Zero-Python Targets, Inject tc netem (250ms / 15% loss) & Block GitHub Egress
+        run: |
+          docker rm -f ownline-e2e-1 ownline-e2e-2 2>/dev/null || true
+          docker run -d --name ownline-e2e-1 --cap-add=NET_ADMIN ownline-e2e-zeropy:latest
+          docker run -d --name ownline-e2e-2 --cap-add=NET_ADMIN ownline-e2e-zeropy:latest
+          sleep 2
+          for c in ownline-e2e-1 ownline-e2e-2; do
+            docker exec "$c" sh -c '! command -v python3 && ! command -v python'
+            docker exec "$c" tc qdisc add dev eth0 root netem delay 250ms loss 15%
+            docker exec "$c" iptables -A OUTPUT -p tcp --dport 443 -j REJECT --reject-with tcp-reset
+            docker exec "$c" iptables -A OUTPUT -p tcp --dport 80 -j REJECT --reject-with tcp-reset
+            docker exec "$c" tc qdisc show dev eth0
+          done
+          IP1=$(docker inspect -f '{{range.NetworkSettings.Networks}}{{.IPAddress}}{{end}}' ownline-e2e-1)
+          IP2=$(docker inspect -f '{{range.NetworkSettings.Networks}}{{.IPAddress}}{{end}}' ownline-e2e-2)
+          echo "E2E_HOST1=$IP1" >> "$GITHUB_ENV"
+          echo "E2E_HOST2=$IP2" >> "$GITHUB_ENV"
+          echo "Target containers: ownline-e2e-1=$IP1 ownline-e2e-2=$IP2"
+
+      - name: Run Pure-Go E2E (TOFU + tc netem + GitHub-Blocked 82/83/84 Relay + Disconnect Re-entry)
+        env:
+          E2E_PASS: "ownline-e2e-pass"
+          E2E_OWNLINED_BIN: "/tmp/e2e-bins/ownlined-linux-amd64"
+        run: |
+          cd go
+          GOPROXY=off go test -mod=vendor -tags=e2e_netem -v -timeout 10m ./internal/sshkit -run TestE2EBlankZeroPythonNetemAndFallbackRelay
+
+      - name: Verify Post-Install Zero-Python Target State & Live Services
+        run: |
+          for c in ownline-e2e-1 ownline-e2e-2; do
+            echo "=== Verifying $c ==="
+            docker exec "$c" sh -c '! command -v python3 && ! command -v python'
+            docker exec "$c" /opt/sing-box/sing-box check -c /opt/sing-box/config.json
+            docker exec "$c" /usr/local/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+            docker exec "$c" sh -c 'TOK=$(/opt/web/ownlined seed --read-token --data-dir /opt/web-data) && curl -fsS "http://127.0.0.1:8099/s/${TOK}" | head -c 120 && echo ""'
+          done
+
+      - name: Cleanup Containers
+        if: always()
+        run: |
+          docker rm -f ownline-e2e-1 ownline-e2e-2 2>/dev/null || true

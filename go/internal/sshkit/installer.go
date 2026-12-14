@@ -28,6 +28,8 @@ type InstallRequest struct {
 	MachineID       string
 	Architecture    string
 	PayloadTarGz    []byte // defaults to embedded assets.DeployPayloadTarGz()
+	OwnlinedBinary  []byte // optional local ownlined binary override for SSH relay (exit 84)
+	OwnlinedVersion string // defaults to v1.0.0 when fetching official ownlined from GitHub Releases
 	DownloadOptions DownloadOptions
 	SkipDelivery    bool // for offline unit tests with mock SSH server
 }
@@ -86,6 +88,72 @@ func pushFallbackPackage(ctx context.Context, cli *Client, remoteDir, compName, 
 	}
 	if _, err := cli.UploadVerified(ctx, remoteDir+"/packages/"+pkgName, data); err != nil {
 		return fmt.Errorf("ssh pipe upload for %s failed: %w", compName, err)
+	}
+	return nil
+}
+
+func pushFallbackOwnlined(ctx context.Context, cli *Client, remoteDir, goArch string, req InstallRequest) error {
+	assetName := "ownlined-linux-" + goArch
+	var data []byte
+	if len(req.OwnlinedBinary) > 0 {
+		data = req.OwnlinedBinary
+	} else {
+		ver := strings.TrimSpace(req.OwnlinedVersion)
+		if ver == "" {
+			ver = "v1.0.0"
+		}
+		sumsURL := fmt.Sprintf("https://github.com/AdgaiWalker/VPN-OwnLine/releases/download/%s/SHA256SUMS.txt", ver)
+		httpCli := req.DownloadOptions.Client
+		if httpCli == nil {
+			httpCli = &http.Client{Timeout: 30 * time.Second}
+		}
+		sReq, err := http.NewRequestWithContext(ctx, http.MethodGet, sumsURL, nil)
+		if err != nil {
+			return err
+		}
+		sReq.Header.Set("User-Agent", "OwnLine-Downloader")
+		resp, err := httpCli.Do(sReq)
+		if err != nil {
+			return fmt.Errorf("fetch SHA256SUMS.txt: %w", err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("SHA256SUMS.txt HTTP %d", resp.StatusCode)
+		}
+		var sb strings.Builder
+		buf := make([]byte, 4096)
+		for {
+			n, rerr := resp.Body.Read(buf)
+			if n > 0 {
+				sb.Write(buf[:n])
+			}
+			if rerr != nil {
+				break
+			}
+		}
+		expected := ""
+		for _, ln := range strings.Split(sb.String(), "\n") {
+			fields := strings.Fields(ln)
+			if len(fields) >= 2 && strings.TrimPrefix(strings.TrimPrefix(fields[1], "*"), "./") == assetName {
+				expected = strings.ToLower(fields[0])
+				break
+			}
+		}
+		if len(expected) != 64 {
+			return fmt.Errorf("SHA256SUMS.txt missing %s", assetName)
+		}
+		dlURL := fmt.Sprintf("https://github.com/AdgaiWalker/VPN-OwnLine/releases/download/%s/%s", ver, assetName)
+		var derr error
+		data, derr = OfficialDownload(ctx, dlURL, expected, "sha256", req.DownloadOptions)
+		if derr != nil {
+			return fmt.Errorf("local fallback download for %s failed: %w", assetName, derr)
+		}
+	}
+	if _, err := cli.Run(ctx, "mkdir -p "+ShellQuote(remoteDir+"/packages"), nil, nil); err != nil {
+		return err
+	}
+	if _, err := cli.UploadVerified(ctx, remoteDir+"/packages/"+assetName, data); err != nil {
+		return fmt.Errorf("ssh pipe upload for %s failed: %w", assetName, err)
 	}
 	return nil
 }
@@ -181,19 +249,34 @@ func InstallController(ctx context.Context, req InstallRequest, onProgress func(
 	}
 	stdinPayload := []byte(strings.Join([]string{jid, initToken, string(hashed), domain, norm.Address}, "\n") + "\n")
 	stageReader := NewStageReader(report)
-	installCmd := wrapSudo(fmt.Sprintf("%sbash %s --setup-stdin", installGuardShell, ShellQuote(remoteDir+"/deploy/install.sh")), useSudo)
+	guardRes, err := cli.Run(ctx, wrapSudo(installGuardShell, useSudo), nil, nil)
+	if err != nil || guardRes.ExitCode != 0 {
+		return InstallResult{}, &Problem{Code: "EXISTING_INSTALL", Message: "目标服务器已有冲突服务或配置，未覆盖。", Status: 409}
+	}
+	installCmd := wrapSudo(fmt.Sprintf("bash %s --setup-stdin", ShellQuote(remoteDir+"/deploy/install.sh")), useSudo)
 
 	report("preflight")
 	instRes, err := cli.Run(ctx, installCmd, stdinPayload, stageReader.Feed)
-	if err == nil && (instRes.ExitCode == 82 || instRes.ExitCode == 83) {
-		// VPS direct GitHub download timed out; fall back to local verified download pushed over SSH.
-		comp := "caddy"
-		if instRes.ExitCode == 83 {
-			comp = "sing-box"
+	pushed := map[int]bool{}
+	for retries := 0; retries < 3 && err == nil && (instRes.ExitCode == 82 || instRes.ExitCode == 83 || instRes.ExitCode == 84); retries++ {
+		if pushed[instRes.ExitCode] {
+			break
 		}
-		if fbErr := pushFallbackPackage(ctx, cli, remoteDir, comp, normalizeGoArch(req.Architecture), req.DownloadOptions); fbErr == nil {
-			instRes, err = cli.Run(ctx, installCmd, stdinPayload, stageReader.Feed)
+		pushed[instRes.ExitCode] = true
+		goArch := normalizeGoArch(req.Architecture)
+		var fbErr error
+		switch instRes.ExitCode {
+		case 82:
+			fbErr = pushFallbackPackage(ctx, cli, remoteDir, "caddy", goArch, req.DownloadOptions)
+		case 83:
+			fbErr = pushFallbackPackage(ctx, cli, remoteDir, "sing-box", goArch, req.DownloadOptions)
+		case 84:
+			fbErr = pushFallbackOwnlined(ctx, cli, remoteDir, goArch, req)
 		}
+		if fbErr != nil {
+			break
+		}
+		instRes, err = cli.Run(ctx, installCmd, stdinPayload, stageReader.Feed)
 	}
 	if err != nil || instRes.ExitCode != 0 {
 		return InstallResult{}, &Problem{Code: "INSTALL_FAILED", Message: "目标安装未完成，请检查原服务器状态。", Status: 500}
