@@ -28,7 +28,8 @@ def _ensure_go_bin(cmd_name: str) -> Path:
     if _GO_TEMP_DIR is None:
         _GO_TEMP_DIR = Path(tempfile.mkdtemp(prefix="ownline-go-contract-"))
         atexit.register(lambda d=_GO_TEMP_DIR: shutil.rmtree(d, ignore_errors=True))
-    out = _GO_TEMP_DIR / cmd_name
+    suffix = ".exe" if os.name == "nt" else ""
+    out = _GO_TEMP_DIR / f"{cmd_name}{suffix}"
     env = dict(os.environ, CGO_ENABLED="0", GOPROXY="off")
     build_cmd = ["go", "build"]
     if (ROOT / "go" / "vendor").is_dir():

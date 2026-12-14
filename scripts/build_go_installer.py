@@ -261,6 +261,12 @@ def smoke_test_binary(target: Path, *, timeout_sec: float = 20.0) -> dict:
             if proc.poll() is None:
                 proc.kill()
                 proc.wait(timeout=5)
+            for stream in (proc.stdout, proc.stderr):
+                if stream is not None and not stream.closed:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
 
 
 def check_reproducible_build() -> dict:

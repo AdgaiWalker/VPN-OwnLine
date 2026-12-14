@@ -59,12 +59,22 @@ def _collect_payload_files(root: Path) -> list[tuple[str, Path]]:
     return sorted(items.items(), key=lambda kv: kv[0])
 
 
+_BINARY_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp", ".woff", ".woff2", ".gz", ".zip", ".tgz", ".pdf"})
+
+
+def _read_canonical_bytes(p: Path) -> bytes:
+    data = p.read_bytes()
+    if p.suffix.lower() not in _BINARY_SUFFIXES:
+        data = data.replace(b"\r\n", b"\n")
+    return data
+
+
 def build_deterministic_payload(root: Path = ROOT) -> bytes:
     buf = io.BytesIO()
     with gzip.GzipFile(filename="", mode="wb", fileobj=buf, compresslevel=9, mtime=0) as gz:
         with tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as tf:
             for rel, src in _collect_payload_files(root):
-                data = src.read_bytes()
+                data = _read_canonical_bytes(src)
                 ti = tarfile.TarInfo(name=rel)
                 ti.size = len(data)
                 ti.mtime = 0
@@ -74,7 +84,10 @@ def build_deterministic_payload(root: Path = ROOT) -> bytes:
                 ti.gname = ""
                 ti.mode = 0o755 if (rel.endswith(".sh") or rel in ("scripts/drift.py",)) else 0o644
                 tf.addfile(ti, io.BytesIO(data))
-    return buf.getvalue()
+    raw = bytearray(buf.getvalue())
+    if len(raw) > 9:
+        raw[9] = 3  # Normalize gzip OS header byte to Unix across Windows/macOS/Linux
+    return bytes(raw)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -89,14 +102,14 @@ def main(argv: list[str] | None = None) -> int:
             if not src.is_file():
                 print(f"FAIL [embed] missing source file: {src.relative_to(ROOT)}", file=sys.stderr)
                 return 1
-            dst.write_bytes(src.read_bytes())
+            dst.write_bytes(_read_canonical_bytes(src))
         payload_dst.write_bytes(payload_bytes)
         print(f"OK: synced {len(DIRECT_MIRRORS)} HTML files and deterministic payload.tar.gz ({len(payload_bytes)} bytes).")
         return 0
 
     drift: list[str] = []
     for src, dst in DIRECT_MIRRORS:
-        if not dst.is_file() or dst.read_bytes() != src.read_bytes():
+        if not dst.is_file() or _read_canonical_bytes(dst) != _read_canonical_bytes(src):
             drift.append(f"{dst.relative_to(ROOT)} out of sync with {src.relative_to(ROOT)}")
     if not payload_dst.is_file() or payload_dst.read_bytes() != payload_bytes:
         drift.append(f"{payload_dst.relative_to(ROOT)} out of sync with repository deploy payload")
