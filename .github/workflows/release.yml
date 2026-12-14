@@ -58,7 +58,7 @@ jobs:
               -czf "dist-release/$TAR_NAME" \
               contracts deploy web skills \
               scripts/verify.sh scripts/ops/cf_origin_lock.sh \
-              README.md LICENSE ownline.py "启动安装.command" "启动安装.bat"
+              README.md LICENSE
           python3 - <<'PY'
           import os, tarfile, zipfile
           ver = os.environ.get("GITHUB_REF_NAME") or "v1.0.3"

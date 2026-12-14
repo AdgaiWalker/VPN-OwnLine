@@ -19,20 +19,20 @@ test('ssh ai prompt: HTML elements, onboarding brief, and optional SKILL.md inte
   assert(html.includes('Ubuntu 22.04+'), 'Prompt must specify Ubuntu 22.04+ compatibility');
   assert(html.includes('Debian 12+'), 'Prompt must specify Debian 12+ compatibility');
   assert(html.includes('22、80、443、8443'), 'Prompt must specify ports 22, 80, 443, 8443');
-  assert(html.includes('verify.py'), 'Prompt must reference verify.py for turnkey test');
+  assert(html.includes('topology-verify'), 'Prompt must reference topology-verify for turnkey test');
 
   // Verify canonical SSOT brief and blind vault & zero plaintext secret policy
   assert.equal(typeof onboarding.agent_brief, 'string', 'onboarding.json must define agent_brief');
   assert(onboarding.agent_brief.includes('Evergreen · OwnLine'), 'agent_brief must reference project');
-  assert(onboarding.agent_brief.includes('ownline.py vault request'), 'agent_brief must reference blind vault CLI');
-  assert(html.includes('ownline.py vault request'), 'index.html prompt must reference blind vault CLI');
+  assert(onboarding.agent_brief.includes('ownline vault request'), 'agent_brief must reference blind vault CLI');
+  assert(html.includes('ownline vault request'), 'index.html prompt must reference blind vault CLI');
   assert(!html.includes('填入新服务器 IP、密码、密钥'), 'index.html must not tell users to paste secrets in chat');
   assert(!onboarding.agent_brief.includes('填入新服务器 IP、密码、密钥'), 'agent_brief must not tell users to paste secrets in chat');
 
   if (fs.existsSync(skillPath)) {
     const skillMd = fs.readFileSync(skillPath, 'utf8');
     assert(skillMd.includes('Evergreen OwnLine Local Agent Skill'), 'SKILL.md must have title');
-    assert(skillMd.includes('ownline.py vault request'), 'SKILL.md must reference blind vault CLI');
+    assert(skillMd.includes('ownline vault request'), 'SKILL.md must reference blind vault CLI');
     assert(!skillMd.includes('填入新服务器 IP、密码、密钥'), 'SKILL.md must not tell users to paste secrets in chat');
   }
 });

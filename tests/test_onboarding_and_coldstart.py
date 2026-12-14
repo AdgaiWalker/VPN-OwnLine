@@ -13,8 +13,6 @@ import urllib.parse
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import ownline
-
 ROOT = Path(__file__).resolve().parents[1]
 EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]")
 
@@ -86,7 +84,6 @@ class OnboardingSsotAndBackwardCompatTests(unittest.TestCase):
 
         for rel in (
             "web/src/data/onboarding.json",
-            "ownline.py",
             "web/local-setup.html",
             "web/local-vault.html",
         ):
@@ -95,27 +92,6 @@ class OnboardingSsotAndBackwardCompatTests(unittest.TestCase):
 
 
 class ColdStartAndCliDefaultsTests(unittest.TestCase):
-    def test_ownline_shim_prefers_prebuilt_go_binary_then_go_run_vendor(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            bin_name = "ownline.exe" if os.name == "nt" else "ownline"
-            prebuilt = tmp_path / "go" / "bin" / bin_name
-            prebuilt.parent.mkdir(parents=True, exist_ok=True)
-            prebuilt.write_text("", encoding="utf-8")
-
-            cmd, cwd = ownline.resolve_go_command(["doctor", "--json"], root=tmp_path, which_fn=lambda _: None)
-            self.assertEqual(cmd, [str(prebuilt), "doctor", "--json"])
-            self.assertEqual(cwd, tmp_path)
-
-            prebuilt.unlink()
-            (tmp_path / "go" / "vendor").mkdir(parents=True, exist_ok=True)
-            cmd2, cwd2 = ownline.resolve_go_command(["doctor", "--json"], root=tmp_path, which_fn=lambda name: "/usr/local/bin/go" if name == "go" else None)
-            self.assertEqual(cmd2, ["/usr/local/bin/go", "run", "-mod=vendor", "./cmd/ownline", "doctor", "--json"])
-            self.assertEqual(cwd2, tmp_path / "go")
-
-            cmd3, _ = ownline.resolve_go_command(["doctor", "--json"], root=tmp_path, which_fn=lambda _: None)
-            self.assertIsNone(cmd3)
-
     def test_go_cli_tencent_instances_defaults_to_all_products(self):
         src = (ROOT / "go" / "cmd" / "ownline" / "main.go").read_text(encoding="utf-8")
         self.assertIn("tencent-instances", src)
@@ -153,6 +129,9 @@ class ReleaseAndCiHygieneTests(unittest.TestCase):
             "server",
             "deploy/release.py",
             "requirements.lock",
+            "ownline.py",
+            "启动安装.command",
+            "启动安装.bat",
             "docs/plans/2026-11-23-onboarding-resource-integration.md",
         ):
             self.assertFalse((ROOT / dead_rel).exists(), f"dead path still exists: {dead_rel}")

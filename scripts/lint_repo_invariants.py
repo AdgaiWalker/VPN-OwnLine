@@ -191,7 +191,7 @@ def check_zero_emojis(root: Path, ctx: _RepoCtx | None = None) -> list[dict[str,
         + c.files("web/src", (".js", ".css", ".html"))
         + c.files("scripts", (".py",), shallow=True)
         + c.files("deploy", (".sh", ".py"))
-        + [s for s in ("ownline.py", "AGENTS.md", "GLOSSARY.md") if c.exists(s)]
+        + [s for s in ("AGENTS.md", "GLOSSARY.md") if c.exists(s)]
         + c.files("skills", (".md",))
     )
     eb_re, e_re = _rx(rb"\xf0\x9f|\xe2[\x98-\x9e]"), None

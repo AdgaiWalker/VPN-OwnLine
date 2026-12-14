@@ -71,15 +71,13 @@ def _python_bin() -> str:
     return str(venv_py) if venv_py.is_file() else sys.executable
 
 
-def run_cli(args: list[str], *, target: str = "python", env_extra: dict[str, str] | None = None, timeout: float = 20.0) -> tuple[int, str, str]:
+def run_cli(args: list[str], *, target: str = "go", env_extra: dict[str, str] | None = None, timeout: float = 20.0) -> tuple[int, str, str]:
+    if target != "go":
+        raise ValueError(f"unsupported CLI target {target!r}; local CLI is pure Go")
     env = dict(os.environ)
     if env_extra:
         env.update(env_extra)
-    if target == "go":
-        cmd = [str(_ensure_go_bin("ownline")), *args]
-    else:
-        env.setdefault("OWNLINE_NO_BOOTSTRAP", "1")
-        cmd = [_python_bin(), "-B", str(ROOT / "ownline.py"), *args]
+    cmd = [str(_ensure_go_bin("ownline")), *args]
     res = subprocess.run(cmd, cwd=str(ROOT), env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout, check=False)
     return res.returncode, res.stdout, res.stderr
 

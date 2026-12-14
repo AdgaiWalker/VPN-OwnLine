@@ -174,7 +174,7 @@ test('the cross-platform task brief stays hidden at rest and reveals on demand o
   assert.equal(h.elements['ssh-help'].hidden,true);
   assert.equal(h.elements['ssh-prompt'].hidden,false);
   await h.elements['copy-ssh-prompt'].onclick();
-  assert.match(copied,/ownline\.py/);
+  assert.match(copied,/ownline vault request/);
   assert.match(copied,/本人在本地页面输入/);
   assert.doesNotMatch(copied,/local-fixture/);
   assert.equal(h.elements['ssh-copy-status'].textContent,'已复制');

@@ -84,9 +84,10 @@ jobs:
           python -m unittest tests/contract/test_cli_contract.py tests/contract/test_local_setup_contract.py tests/test_go_installer.py tests/test_onboarding_and_coldstart.py tests/test_docs_harness.py -v
 
       - name: Smoke Test Local CLI & Zero-Drift Gate
+        shell: bash
         run: |
-          python ownline.py doctor --json
-          python ownline.py plan --list --json
+          (cd go && GOPROXY=off go run -mod=vendor ./cmd/ownline doctor --json)
+          (cd go && GOPROXY=off go run -mod=vendor ./cmd/ownline plan --list --json)
           python scripts/build_go_installer.py --check-stage
           python scripts/zero_drift.py check --json
           python scripts/lint_repo_invariants.py --json
