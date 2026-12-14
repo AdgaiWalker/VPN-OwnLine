@@ -133,6 +133,8 @@ class ReleaseAndCiHygieneTests(unittest.TestCase):
             "ownline.py",
             "启动安装.command",
             "启动安装.bat",
+            "deploy/windows_sni.ps1",
+            "web/assets/icons/preview.html",
             "docs/plans/2026-11-23-onboarding-resource-integration.md",
         ):
             self.assertFalse((ROOT / dead_rel).exists(), f"dead path still exists: {dead_rel}")

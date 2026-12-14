@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/contracts"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/httpapi"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/installer"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/provenance"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/render"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/scheduler"
@@ -485,9 +487,32 @@ func runRenderCompat(outDir string) error {
 	return nil
 }
 
+func runInstall(args []string) int {
+	cfg, err := installer.ParseArgs(args, os.Stdin)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[err] %v\n", err)
+		var ee *installer.ExitError
+		if errors.As(err, &ee) && ee.Code > 0 {
+			return ee.Code
+		}
+		return 1
+	}
+	if err := installer.Run(context.Background(), cfg, os.Stdout, os.Stderr); err != nil {
+		fmt.Fprintf(os.Stderr, "[err] %v\n", err)
+		var ee *installer.ExitError
+		if errors.As(err, &ee) && ee.Code > 0 {
+			return ee.Code
+		}
+		return 1
+	}
+	return 0
+}
+
 func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
+		case "install":
+			os.Exit(runInstall(os.Args[2:]))
 		case "seed":
 			os.Exit(runSeed(os.Args[2:]))
 		case "init":

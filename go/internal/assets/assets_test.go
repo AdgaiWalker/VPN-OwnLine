@@ -45,7 +45,7 @@ func TestEmbeddedAssetsAndPayload(t *testing.T) {
 			t.Fatalf("embedded payload.tar.gz missing required entry %q", want)
 		}
 	}
-	for _, forbid := range []string{"server/admin.py", "deploy/release.py", "requirements.lock"} {
+	for _, forbid := range []string{"server/admin.py", "deploy/release.py", "requirements.lock", "deploy/windows_sni.ps1", "web/assets/icons/preview.html"} {
 		if seen[forbid] {
 			t.Fatalf("embedded payload.tar.gz must not contain retired Python entry %q", forbid)
 		}

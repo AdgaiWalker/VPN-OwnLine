@@ -134,20 +134,10 @@ def _validate_dependencies(data: dict) -> list[str]:
 
 
 def _shell_dependency_blocks(deps: dict) -> tuple[tuple[Path, str], ...]:
-    sb = deps["components"]["sing-box"]
-    cd = deps["components"]["caddy"]
-    install_block = "\n".join((
-        "# BEGIN SYNCED DEPENDENCIES (managed by scripts/sync_contracts.py from contracts/dependencies.json)",
-        f'SINGBOX_VERSION="{sb["version"]}"; CADDY_VERSION="{cd["version"]}"',
-        f'SHA256_AMD64="{sb["checksums"]["amd64"]}"',
-        f'SHA256_ARM64="{sb["checksums"]["arm64"]}"',
-        f'CADDY_SHA512_AMD64="{cd["checksums"]["amd64"]}"',
-        f'CADDY_SHA512_ARM64="{cd["checksums"]["arm64"]}"',
-        "# END SYNCED DEPENDENCIES",
-    ))
-    return (
-        (ROOT / "deploy" / "install.sh", install_block),
-    )
+    # deploy/install.sh is now a pure-Go ownlined launcher; ownlined install reads
+    # contracts/dependencies.json directly via embedded Go contracts (no shell copy).
+    _ = deps
+    return ()
 
 
 def validate_contracts() -> list[str]:

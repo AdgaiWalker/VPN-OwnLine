@@ -33,14 +33,21 @@ HOST_INVARIANTS = (
     ("deploy/Caddyfile.example", ("handle_errors {", "header -Server", "handle_path /api/*"), (":80 {", ":80\n")),
     (
         "deploy/install.sh",
+        ('exec "$OWNLINED_BIN" install --repo "$REPO"', '"$OWNLINED_BIN" --self-check'),
+        ("python3", ":80 {"),
+    ),
+    (
+        "go/internal/installer/installer.go",
         (
-            "handle_errors {", "header -Server", "handle_path /api/*",
-            'chown root:caddy "$CADDY_STAGED"', 'chmod 640 "$CADDY_STAGED"',
-            "chown root:sing-box /opt/sing-box/config.json", "chmod 640 /opt/sing-box/config.json",
-            "chown root:sing-box /opt/sing-box/hy2.key", "chmod 640 /opt/sing-box/hy2.key",
-            "chmod 600 /opt/web-data/settings.json",
+            'chownRootGroup(tmpPath, "caddy")',
+            'chownRootGroup(cfgPath, "sing-box")',
+            'chownRootGroup(hy2Key, "sing-box")',
+            "0o640",
+            "0o600",
+            "httpapi.RenderCanonicalCaddyfile",
+            "contracts.LoadDependencies()",
         ),
-        (":80 {",),
+        ("InsecureSkipVerify",),
     ),
     (
         "deploy/systemd/admin.service",
@@ -303,8 +310,8 @@ def check_provenance_guard(root: Path, ctx: _RepoCtx | None = None) -> list[dict
             errors.append(_err("provenance_guard", rel, f"{rel} restarts/stops/disables sing-box or caddy without provenance verification"))
     if c.exists("go/internal/upgrader/release.go") and "provenance.LoadMasterSecret" not in c.text("go/internal/upgrader/release.go"):
         errors.append(_err("provenance_guard", "go/internal/upgrader/release.go", "upgrader/release.go must verify provenance before restarting services"))
-    if c.exists("deploy/install.sh") and "ownlined verify-start-singbox" not in c.text("deploy/install.sh"):
-        errors.append(_err("provenance_guard", "deploy/install.sh", "deploy/install.sh must verify provenance via ownlined verify-start-singbox before starting sing-box"))
+    if c.exists("go/internal/installer/installer.go") and "provenance.VerifyLocalAndRunSystemctl" not in c.text("go/internal/installer/installer.go"):
+        errors.append(_err("provenance_guard", "go/internal/installer/installer.go", "installer.go must verify provenance via provenance.VerifyLocalAndRunSystemctl before starting sing-box/caddy"))
     return errors
 
 
@@ -351,16 +358,6 @@ def check_host_shell_systemd_invariants(root: Path, ctx: _RepoCtx | None = None)
                 inst = c.text("deploy/install.sh")
                 if "python3" in inst:
                     errors.append(_err("host_shell_systemd_invariants", "deploy/install.sh", "deploy/install.sh must remain zero-Python (no python3 invocations)"))
-                for needle in (
-                    f'SINGBOX_VERSION="{sb["version"]}"',
-                    f'CADDY_VERSION="{cd["version"]}"',
-                    f'SHA256_AMD64="{sb["checksums"]["amd64"]}"',
-                    f'SHA256_ARM64="{sb["checksums"]["arm64"]}"',
-                    f'CADDY_SHA512_AMD64="{cd["checksums"]["amd64"]}"',
-                    f'CADDY_SHA512_ARM64="{cd["checksums"]["arm64"]}"',
-                ):
-                    if needle not in inst:
-                        errors.append(_err("host_shell_systemd_invariants", "deploy/install.sh", f"deploy/install.sh drifts from contracts/dependencies.json (missing {needle})"))
     return errors
 
 

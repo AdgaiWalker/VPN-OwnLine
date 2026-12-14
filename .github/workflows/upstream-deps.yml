@@ -82,7 +82,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -b "$BRANCH"
-          git add contracts/dependencies.json go/internal/contracts/embedded/dependencies.json go/internal/assets/embedded/payload.tar.gz deploy/install.sh
+          git add contracts/dependencies.json go/internal/contracts/embedded/dependencies.json go/internal/assets/embedded/payload.tar.gz
           git commit -m "chore(deps): bump verified upstream sing-box/caddy"
           git push --force origin "$BRANCH"
           gh pr create \
