@@ -137,8 +137,11 @@ class JoinScriptSafetyTests(unittest.TestCase):
         self.assertFalse((self.root / "config").exists())
 
     def test_join_and_first_install_use_identical_pinned_release(self):
+        import json
+        deps = json.loads((Path(__file__).resolve().parents[1] / "contracts/dependencies.json").read_text(encoding="utf-8"))
+        sb = deps["components"]["sing-box"]
         production = generate_install_script("a" * 64, "https://example.com")
         install = (Path(__file__).resolve().parents[1] / "deploy/install.sh").read_text()
-        for value in ("1.14.4", "699a1b510aa4396b2176d32d1181920399ebf1e267835da6f3b598d0f7c24968", "436441f76ee2f7fe21b5b2d426d3cb261a480455a704865789ad533e4273ec26"):
+        for value in (sb["version"], sb["checksums"]["amd64"], sb["checksums"]["arm64"]):
             self.assertIn(value, production)
             self.assertIn(value, install)

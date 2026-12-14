@@ -20,7 +20,10 @@ PORT="${PORT:-443}"; ROLE="${ROLE:-auto}"; UNAME="${UNAME:-root}"; SSH_PORT="${S
 [ -z "$EXPECT_MACHINE" ] || [[ "$EXPECT_MACHINE" =~ ^[a-f0-9]{32}$ ]] || { echo "服务器身份无效"; exit 2; }
 [[ "$JOB_ID" =~ ^[a-zA-Z0-9_-]{1,64}$ ]] || { echo "任务标识无效"; exit 2; }
 [ -n "$HOST_KEY_TYPE" ] && [ -n "$HOST_KEY" ] || { echo "缺少已确认的服务器指纹"; exit 2; }
-REMOTE_ARCHIVE="/tmp/ownline-node-$JOB_ID.tgz"; VER="1.14.4"; GH="github.com/SagerNet/sing-box/releases/download/v$VER/sing-box-$VER-linux"
+REMOTE_ARCHIVE="/tmp/ownline-node-$JOB_ID.tgz"
+# BEGIN SYNCED DEPENDENCIES (managed by scripts/sync_contracts.py from contracts/dependencies.json)
+VER="1.14.4"; GH="github.com/SagerNet/sing-box/releases/download/v$VER/sing-box-$VER-linux"
+# END SYNCED DEPENDENCIES
 CACHE_DIR="/opt/sing-box/pkg"; KH="/opt/sing-box/known_hosts"; touch "$KH" 2>/dev/null || true; chmod 600 "$KH" 2>/dev/null || true
 
 rsh() { python3 "$SCRIPT_DIR/nodekit/ssh_memory.py" 6 "$@" 6< <(printf '%s' "$JOB_JSON"); }

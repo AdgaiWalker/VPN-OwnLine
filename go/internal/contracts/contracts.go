@@ -63,6 +63,24 @@ type PasswordPolicy struct {
 	Blocklist         []string `json:"blocklist"`
 }
 
+type DependencyComponent struct {
+	Repo                  string            `json:"repo"`
+	Version               string            `json:"version"`
+	MinCompatibleVersion  string            `json:"min_compatible_version"`
+	BinaryPath            string            `json:"binary_path"`
+	ServiceName           string            `json:"service_name"`
+	HashAlgorithm         string            `json:"hash_algorithm"`
+	URLTemplate           string            `json:"url_template"`
+	ArchiveMemberTemplate string            `json:"archive_member_template"`
+	Checksums             map[string]string `json:"checksums"`
+}
+
+type Dependencies struct {
+	SchemaVersion int                            `json:"schema_version"`
+	UpdatedAt     string                         `json:"updated_at"`
+	Components    map[string]DependencyComponent `json:"components"`
+}
+
 func readContractBytes(overrideDir, name string) ([]byte, error) {
 	if overrideDir != "" {
 		if data, err := os.ReadFile(filepath.Join(overrideDir, name)); err == nil {
@@ -141,6 +159,22 @@ func LoadPasswordPolicy(overrideDir ...string) (PasswordPolicy, error) {
 	var out PasswordPolicy
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return PasswordPolicy{}, fmt.Errorf("parse password-policy.json: %w", err)
+	}
+	return out, nil
+}
+
+func LoadDependencies(overrideDir ...string) (Dependencies, error) {
+	dir := ""
+	if len(overrideDir) > 0 {
+		dir = overrideDir[0]
+	}
+	raw, err := readContractBytes(dir, "dependencies.json")
+	if err != nil {
+		return Dependencies{}, err
+	}
+	var out Dependencies
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return Dependencies{}, fmt.Errorf("parse dependencies.json: %w", err)
 	}
 	return out, nil
 }

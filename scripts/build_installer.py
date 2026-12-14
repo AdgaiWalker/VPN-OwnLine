@@ -141,7 +141,7 @@ def build_installer(*, root: Path, version: str, out_dir: Path) -> tuple[Path, P
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description="Stage and build standalone zero-Python installers.")
     p.add_argument("--check-stage", action="store_true"); p.add_argument("--build", action="store_true"); p.add_argument("--smoke")
-    p.add_argument("--version", default=os.environ.get("GITHUB_REF_NAME") or "v0.9.7"); p.add_argument("--out-dir", default="dist-installer")
+    p.add_argument("--version", default=os.environ.get("GITHUB_REF_NAME") or "v0.9.8"); p.add_argument("--out-dir", default="dist-installer")
     args = p.parse_args(argv)
     if args.check_stage:
         with tempfile.TemporaryDirectory() as tmp: stage_payload(ROOT, Path(tmp) / "stage")

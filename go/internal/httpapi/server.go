@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -11,7 +12,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -24,7 +27,7 @@ import (
 
 const (
 	MaxBodyBytes   = 1_000_000
-	CurrentVersion = "v0.9.7"
+	CurrentVersion = "v0.9.8"
 )
 
 var (
@@ -401,6 +404,49 @@ func (s *Server) handleGetQuotaGuard(w http.ResponseWriter) {
 	})
 }
 
+var (
+	singBoxVerRe = regexp.MustCompile(`sing-box version ([\d.]+)`)
+	caddyVerRe   = regexp.MustCompile(`v?(\d+\.\d+\.\d+)`)
+)
+
+func detectBinaryVersion(candidates []string, re *regexp.Regexp) string {
+	for _, cand := range candidates {
+		if cand == "" {
+			continue
+		}
+		info, err := os.Stat(cand)
+		if err != nil || info.IsDir() {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		out, err := exec.CommandContext(ctx, cand, "version").CombinedOutput()
+		cancel()
+		if err != nil {
+			continue
+		}
+		if m := re.FindStringSubmatch(string(out)); len(m) == 2 {
+			return m[1]
+		}
+	}
+	return "unknown"
+}
+
+func detectSingBoxVersion() string {
+	cands := []string{"/opt/sing-box/sing-box"}
+	if p, err := exec.LookPath("sing-box"); err == nil && p != cands[0] {
+		cands = append(cands, p)
+	}
+	return detectBinaryVersion(cands, singBoxVerRe)
+}
+
+func detectCaddyVersion() string {
+	cands := []string{"/usr/local/bin/caddy"}
+	if p, err := exec.LookPath("caddy"); err == nil && p != cands[0] {
+		cands = append(cands, p)
+	}
+	return detectBinaryVersion(cands, caddyVerRe)
+}
+
 func (s *Server) handleGetSystemVersion(w http.ResponseWriter) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":         true,
@@ -411,7 +457,40 @@ func (s *Server) handleGetSystemVersion(w http.ResponseWriter) {
 		"os":         runtime.GOOS,
 		"arch":       runtime.GOARCH,
 		"go":         runtime.Version(),
-		"singbox":    "1.11+",
+		"singbox":    detectSingBoxVersion(),
+		"caddy":      detectCaddyVersion(),
+	})
+}
+
+func (s *Server) handleGetSystemDependencies(w http.ResponseWriter) {
+	deps, err := contracts.LoadDependencies()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	installed := map[string]string{
+		"sing-box": detectSingBoxVersion(),
+		"caddy":    detectCaddyVersion(),
+	}
+	components := make(map[string]any, len(deps.Components))
+	for name, spec := range deps.Components {
+		inst := installed[name]
+		if inst == "" {
+			inst = "unknown"
+		}
+		components[name] = map[string]any{
+			"installed":      inst,
+			"target":         spec.Version,
+			"min_compatible": spec.MinCompatibleVersion,
+			"binary_path":    spec.BinaryPath,
+			"service_name":   spec.ServiceName,
+			"needs_update":   inst != "unknown" && inst != spec.Version,
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"updated_at": deps.UpdatedAt,
+		"components": components,
 	})
 }
 
@@ -748,6 +827,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "/system/version":
 			s.handleGetSystemVersion(w)
 			return
+		case "/system/dependencies":
+			s.handleGetSystemDependencies(w)
+			return
 		case "/probe/vantage":
 			s.handleGetProbeVantage(w)
 			return
@@ -860,6 +942,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		case "/ux/episode":
 			s.handlePostUXEpisode(w, body)
+			return
+		case "/system/upgrade-kernel":
+			comp, _ := body["component"].(string)
+			comp = strings.TrimSpace(strings.ToLower(comp))
+			if comp != "sing-box" && comp != "caddy" {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "component must be sing-box or caddy"})
+				return
+			}
+			writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "component": comp, "error": "kernel upgrade execution pending M3 cutover"})
 			return
 		default:
 			writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "not found"})

@@ -183,4 +183,28 @@ func TestExpandedControlPlaneEndpoints(t *testing.T) {
 	if int(uxResp["episode_count"].(float64)) != 1 {
 		t.Fatalf("expected episode_count=1, got %+v", uxResp)
 	}
+
+	// GET /api/system/version & /api/system/dependencies return structured contract info.
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/system/version", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/system/version expected 200, got %d", rec.Code)
+	}
+	var verResp map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &verResp)
+	if verResp["version"] != CurrentVersion || verResp["caddy"] == nil {
+		t.Fatalf("unexpected /api/system/version payload: %+v", verResp)
+	}
+
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/system/dependencies", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/system/dependencies expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var depResp map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &depResp)
+	comps, _ := depResp["components"].(map[string]any)
+	if comps == nil || comps["sing-box"] == nil || comps["caddy"] == nil {
+		t.Fatalf("unexpected /api/system/dependencies payload: %+v", depResp)
+	}
 }

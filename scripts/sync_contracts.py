@@ -21,6 +21,11 @@ MIRRORS = (
     (CONTRACTS / "ai-domains.json", ROOT / "go" / "internal" / "contracts" / "embedded" / "ai-domains.json"),
     (CONTRACTS / "password-policy.json", ROOT / "go" / "internal" / "contracts" / "embedded" / "password-policy.json"),
     (CONTRACTS / "password-policy.json", ROOT / "ui" / "packages" / "core-sdk" / "src" / "generated" / "password-policy.json"),
+    (CONTRACTS / "dependencies.json", ROOT / "go" / "internal" / "contracts" / "embedded" / "dependencies.json"),
+    (CONTRACTS / "dependencies.json", ROOT / "server" / "nodekit" / "dependencies.json"),
+)
+SYNC_BLOCK_RE = re.compile(
+    r"# BEGIN SYNCED DEPENDENCIES[^\n]*\n[\s\S]*?# END SYNCED DEPENDENCIES"
 )
 
 
@@ -109,9 +114,63 @@ def _validate_password_policy(data: dict) -> list[str]:
     return errs
 
 
+def _validate_dependencies(data: dict) -> list[str]:
+    errs = []
+    if data.get("schema_version") != 1:
+        errs.append("dependencies.json schema_version must be 1")
+    comps = data.get("components")
+    if not isinstance(comps, dict):
+        return errs + ["dependencies.json missing 'components' object"]
+    expected = (("sing-box", "sha256", 64), ("caddy", "sha512", 128))
+    for name, alg, hex_len in expected:
+        spec = comps.get(name)
+        if not isinstance(spec, dict):
+            errs.append(f"dependencies.json missing component {name!r}")
+            continue
+        for f in ("repo", "version", "min_compatible_version", "binary_path", "service_name", "url_template", "archive_member_template"):
+            if not isinstance(spec.get(f), str) or not spec[f].strip():
+                errs.append(f"dependencies.json {name} missing non-empty {f!r}")
+        if not str(spec.get("url_template", "")).startswith("https://"):
+            errs.append(f"dependencies.json {name} url_template must start with https://")
+        if spec.get("hash_algorithm") != alg:
+            errs.append(f"dependencies.json {name} hash_algorithm must be {alg!r}")
+        cs = spec.get("checksums")
+        if not isinstance(cs, dict):
+            errs.append(f"dependencies.json {name} missing checksums")
+            continue
+        for arch in ("amd64", "arm64"):
+            val = str(cs.get(arch) or "")
+            if not re.fullmatch(rf"[0-9a-f]{{{hex_len}}}", val):
+                errs.append(f"dependencies.json {name} checksums.{arch} must be {hex_len} lowercase hex chars")
+    return errs
+
+
+def _shell_dependency_blocks(deps: dict) -> tuple[tuple[Path, str], ...]:
+    sb = deps["components"]["sing-box"]
+    cd = deps["components"]["caddy"]
+    install_block = "\n".join((
+        "# BEGIN SYNCED DEPENDENCIES (managed by scripts/sync_contracts.py from contracts/dependencies.json)",
+        f'SINGBOX_VERSION="{sb["version"]}"; CADDY_VERSION="{cd["version"]}"',
+        f'SHA256_AMD64="{sb["checksums"]["amd64"]}"',
+        f'SHA256_ARM64="{sb["checksums"]["arm64"]}"',
+        f'CADDY_SHA512_AMD64="{cd["checksums"]["amd64"]}"',
+        f'CADDY_SHA512_ARM64="{cd["checksums"]["arm64"]}"',
+        "# END SYNCED DEPENDENCIES",
+    ))
+    addnode_block = "\n".join((
+        "# BEGIN SYNCED DEPENDENCIES (managed by scripts/sync_contracts.py from contracts/dependencies.json)",
+        f'VER="{sb["version"]}"; GH="github.com/SagerNet/sing-box/releases/download/v$VER/sing-box-$VER-linux"',
+        "# END SYNCED DEPENDENCIES",
+    ))
+    return (
+        (ROOT / "deploy" / "install.sh", install_block),
+        (ROOT / "server" / "addnode.sh", addnode_block),
+    )
+
+
 def validate_contracts() -> list[str]:
     errs = []
-    for name in ("onboarding.json", "errors.json", "ai-domains.json", "password-policy.json", "api-contract.yaml"):
+    for name in ("onboarding.json", "errors.json", "ai-domains.json", "password-policy.json", "dependencies.json", "api-contract.yaml"):
         p = CONTRACTS / name
         if not p.is_file():
             errs.append(f"missing contract file: contracts/{name}")
@@ -127,6 +186,8 @@ def validate_contracts() -> list[str]:
         errs.extend(_validate_ai_domains(json.loads((CONTRACTS / "ai-domains.json").read_text(encoding="utf-8"))))
     if (CONTRACTS / "password-policy.json").is_file():
         errs.extend(_validate_password_policy(json.loads((CONTRACTS / "password-policy.json").read_text(encoding="utf-8"))))
+    if (CONTRACTS / "dependencies.json").is_file():
+        errs.extend(_validate_dependencies(json.loads((CONTRACTS / "dependencies.json").read_text(encoding="utf-8"))))
     if (CONTRACTS / "api-contract.yaml").is_file():
         errs.extend(_validate_api_contract((CONTRACTS / "api-contract.yaml").read_text(encoding="utf-8")))
     return errs
@@ -140,16 +201,29 @@ def main(argv: list[str] | None = None) -> int:
         for e in errs:
             print(f"FAIL [contracts] {e}", file=sys.stderr)
         return 1
+    deps = json.loads((CONTRACTS / "dependencies.json").read_text(encoding="utf-8"))
+    shell_blocks = _shell_dependency_blocks(deps)
     if do_sync:
         for src, dst in MIRRORS:
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_bytes(src.read_bytes())
-        print(f"OK: synced {len(MIRRORS)} contract mirrors.")
+        for sh_path, expected_block in shell_blocks:
+            txt = sh_path.read_text(encoding="utf-8")
+            if not SYNC_BLOCK_RE.search(txt):
+                print(f"FAIL [contracts-sync] {sh_path.relative_to(ROOT)} missing SYNCED DEPENDENCIES markers", file=sys.stderr)
+                return 1
+            sh_path.write_text(SYNC_BLOCK_RE.sub(lambda _m: expected_block, txt, count=1), encoding="utf-8")
+        print(f"OK: synced {len(MIRRORS)} contract mirrors and {len(shell_blocks)} shell dependency blocks.")
         return 0
     drift = []
     for src, dst in MIRRORS:
         if not dst.is_file() or dst.read_bytes() != src.read_bytes():
             drift.append(f"{dst.relative_to(ROOT)} is out of sync with {src.relative_to(ROOT)}")
+    for sh_path, expected_block in shell_blocks:
+        txt = sh_path.read_text(encoding="utf-8")
+        m = SYNC_BLOCK_RE.search(txt)
+        if not m or m.group(0) != expected_block:
+            drift.append(f"{sh_path.relative_to(ROOT)} dependency block is out of sync with contracts/dependencies.json")
     if drift:
         for d in drift:
             print(f"FAIL [contracts-sync] {d}", file=sys.stderr)

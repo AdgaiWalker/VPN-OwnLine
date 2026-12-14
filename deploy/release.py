@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """Official release transport and transactional runtime replacement."""
-import ast, ctypes, errno, fcntl, grp, hashlib, importlib.util, json, os, pwd, re, shutil, signal, stat, subprocess, sys, tarfile, tempfile, time, urllib.parse, urllib.request
+import ast, ctypes, errno, fcntl, grp, hashlib, hmac, importlib.util, json, os, platform, pwd, re, shutil, signal, stat, subprocess, sys, tarfile, tempfile, time, urllib.error, urllib.parse, urllib.request
 from pathlib import Path, PurePosixPath
 from runtime_manifest import stage_runtime
 
 REPOSITORY, MAX_ARCHIVE, MAX_EXPANDED = "AdgaiWalker/VPN-OwnLine", 100 * 1024 * 1024, 300 * 1024 * 1024
-OFFICIAL_HOSTS = {"github.com", "codeload.github.com"}
+OFFICIAL_HOSTS = {
+    "github.com",
+    "codeload.github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+}
 
 def official_url(target, branch="main"):
     ref = branch if target in (None, "", "latest") else target
@@ -40,6 +45,116 @@ def download_official(target, destination, branch=None, opener=None):
     except BaseException:
         Path(destination).unlink(missing_ok=True); raise
     return digest.hexdigest()
+
+
+def download_verified_asset(url, destination, *, expected_digest, alg="sha256", max_bytes=MAX_ARCHIVE, opener=None):
+    alg_norm = str(alg or "").strip().lower()
+    expected_len = {"sha256": 64, "sha512": 128}.get(alg_norm)
+    if expected_len is None:
+        raise ValueError(f"unsupported hash algorithm: {alg}")
+    digest_norm = str(expected_digest or "").strip().lower()
+    if not re.fullmatch(rf"[0-9a-f]{{{expected_len}}}", digest_norm):
+        raise ValueError(f"missing or invalid {alg_norm} digest")
+    if not _official_https(url):
+        raise ValueError("asset URL is outside official HTTPS hosts")
+    opener = opener or urllib.request.build_opener(_OfficialRedirects()).open
+    dest = Path(destination)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    req = urllib.request.Request(url, headers={"User-Agent": "OwnLine-Updater"})
+    fd, tmp = tempfile.mkstemp(prefix=".ownline-asset-", dir=dest.parent)
+    hasher, size = hashlib.new(alg_norm), 0
+    try:
+        with os.fdopen(fd, "wb") as out:
+            with opener(req, timeout=180) as resp:
+                if not _official_https(resp.geturl()):
+                    raise ValueError("release redirected outside official HTTPS hosts")
+                while (chunk := resp.read(65536)):
+                    size += len(chunk)
+                    if size > max_bytes:
+                        raise ValueError("asset archive is too large")
+                    hasher.update(chunk)
+                    out.write(chunk)
+            out.flush()
+            os.fsync(out.fileno())
+        if not size:
+            raise ValueError("empty asset download")
+        actual = hasher.hexdigest().lower()
+        if not hmac.compare_digest(actual, digest_norm):
+            raise ValueError(f"asset {alg_norm} mismatch: expected {digest_norm[:12]}, got {actual[:12]}")
+        os.replace(tmp, dest)
+        _fsync_directory(dest.parent)
+        return actual
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def parse_sha256sums(text):
+    out = {}
+    for line in str(text or "").splitlines():
+        m = re.match(r"^\s*([0-9a-fA-F]{64})\s+\*?(\S+)\s*$", line)
+        if m:
+            name = m.group(2).lstrip("./")
+            out[name] = m.group(1).lower()
+    return out
+
+
+def detect_go_arch(machine=None):
+    raw = str(machine or platform.machine() or "").strip().lower()
+    mapping = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}
+    if raw not in mapping:
+        raise ValueError(f"unsupported architecture: {raw or 'unknown'}")
+    return mapping[raw]
+
+
+def _fetch_official_text(url, *, max_bytes=262144, opener=None):
+    if not _official_https(url):
+        raise ValueError("checksum URL is outside official HTTPS hosts")
+    opener = opener or urllib.request.build_opener(_OfficialRedirects()).open
+    req = urllib.request.Request(url, headers={"User-Agent": "OwnLine-Updater"})
+    with opener(req, timeout=30) as resp:
+        if not _official_https(resp.geturl()):
+            raise ValueError("checksum redirected outside official HTTPS hosts")
+        raw = resp.read(max_bytes + 1)
+        if len(raw) > max_bytes:
+            raise ValueError("SHA256SUMS.txt exceeds size limit")
+        return raw.decode("utf-8", errors="replace")
+
+
+def stage_optional_ownlined(version, candidate, *, arch=None, fetch_sums=None, fetch_asset=None, runner=None):
+    go_arch = detect_go_arch(arch)
+    asset_name = f"ownlined-linux-{go_arch}"
+    sums_url = f"https://github.com/{REPOSITORY}/releases/download/{version}/SHA256SUMS.txt"
+    try:
+        sums_text = fetch_sums(sums_url) if fetch_sums else _fetch_official_text(sums_url)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return {"staged": False, "reason": "no_sha256sums"}
+        raise
+    sums = parse_sha256sums(sums_text)
+    expected_sha = sums.get(asset_name)
+    if not expected_sha:
+        return {"staged": False, "reason": "no_binary_asset"}
+    asset_url = f"https://github.com/{REPOSITORY}/releases/download/{version}/{asset_name}"
+    dst = Path(candidate) / "ownlined"
+    if dst.is_symlink():
+        dst.unlink()
+    try:
+        if fetch_asset:
+            fetch_asset(asset_url, dst, expected_sha)
+        else:
+            download_verified_asset(asset_url, dst, expected_digest=expected_sha, alg="sha256")
+        os.chmod(dst, 0o755)
+        proc = (runner or subprocess.run)([str(dst), "--self-check"], check=False, capture_output=True, text=True, timeout=15)
+        if proc.returncode != 0:
+            raise RuntimeError("ownlined --self-check failed: " + (proc.stderr or proc.stdout or "")[:200])
+        info = json.loads((proc.stdout or "").strip() or "{}")
+        if info.get("ok") is not True or info.get("version") != version:
+            raise RuntimeError(f"ownlined --self-check version mismatch: expected {version}, got {info.get('version')!r}")
+    except BaseException:
+        dst.unlink(missing_ok=True)
+        raise
+    return {"staged": True, "asset": asset_name, "sha256": expected_sha}
 
 def extract_archive(archive, destination):
     destination = Path(destination); destination.mkdir()
@@ -251,7 +366,7 @@ def _lock_path(active): return active.parent / f".{active.name}-upgrade.lock"
 
 def _identity(directory):
     d = hashlib.sha256()
-    for name in ("admin.py", "nodekit/system_updater.py", ".release.json"):
+    for name in ("admin.py", "nodekit/system_updater.py", ".release.json", "ownlined"):
         p = Path(directory) / name; d.update(name.encode()); d.update(p.read_bytes() if p.is_file() else b"")
     return d.hexdigest()
 
@@ -301,8 +416,9 @@ def _fsync_tree(root):
     for d in sorted((p for p in root.rglob("*") if p.is_dir() and not p.is_symlink()), key=lambda p: len(p.parts), reverse=True): _fsync_directory(d)
     _fsync_directory(root)
 
-def upgrade_release(target, web_dir="/opt/web", *, fetch=None, restart=None, probe=None, stage=None, exchange=None, rename=None, sync_host=None):
+def upgrade_release(target, web_dir="/opt/web", *, fetch=None, restart=None, probe=None, stage=None, exchange=None, rename=None, sync_host=None, fetch_binary_sums=None, fetch_binary_asset=None, binary_runner=None, binary_arch=None):
     production_restart = restart is None
+    use_default_fetch = fetch is None
     fetch, restart, probe, stage, exchange = fetch or download_official, restart or restart_admin, probe or probe_runtime, stage or stage_runtime, exchange or rename or atomic_exchange
     active = Path(web_dir).absolute()
     if active.is_symlink() or not active.is_dir(): raise ValueError("active runtime must be an ordinary directory")
@@ -314,6 +430,8 @@ def upgrade_release(target, web_dir="/opt/web", *, fetch=None, restart=None, pro
             stage(extract_archive(temporary / "release.tar.gz", temporary / "source"), candidate, preserve=active)
             expected = {"version": runtime_version(candidate), "release_id": release_id}
             if target not in (None, "", "latest") and expected["version"] != target: raise ValueError("release version does not match requested tag")
+            if fetch_binary_sums is not None or use_default_fetch:
+                stage_optional_ownlined(expected["version"], candidate, arch=binary_arch, fetch_sums=fetch_binary_sums, fetch_asset=fetch_binary_asset, runner=binary_runner)
             if (candidate / ".release.json").is_symlink(): (candidate / ".release.json").unlink()
             _atomic_json(candidate / ".release.json", {**expected, "source_ref": target or "latest"}); _fsync_tree(candidate)
             if production_restart: authorize_restart()
@@ -355,6 +473,8 @@ def install_recovery_runtime(stable_dir="/opt/ownline-upgrade", unit_dir="/etc/s
     cur, prov = Path(__file__).resolve().parent, _provenance_module()
     for src, name in ((cur / "release.py", "release.py"), (cur / "runtime_manifest.py", "runtime_manifest.py"), (Path(prov.__file__), "upgrade_provenance.py")):
         _atomic_file_write(stable / name, src.read_bytes(), 0o600, prefix=".helper-")
+    if (cur / "kernel_upgrade.py").is_file():
+        _atomic_file_write(stable / "kernel_upgrade.py", (cur / "kernel_upgrade.py").read_bytes(), 0o600, prefix=".helper-")
     _atomic_json(stable / "context.json", {"web_dir": "/opt/web", "data_dir": os.environ.get("LADDER_DATA", "/opt/web-data")})
     service = f"[Unit]\nDescription=Recover an interrupted OwnLine runtime update\nAfter=network.target\n[Service]\nType=oneshot\nExecStart=/usr/bin/python3 {stable / 'release.py'} --recover\n[Install]\nWantedBy=multi-user.target\n"
     timer = "[Unit]\nDescription=Check pending OwnLine runtime recovery\n[Timer]\nOnBootSec=20s\nOnUnitActiveSec=20s\nUnit=ownline-upgrade-recovery.service\n[Install]\nWantedBy=timers.target\n"

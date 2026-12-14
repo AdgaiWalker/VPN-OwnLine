@@ -1,14 +1,26 @@
 """Evergreen · OwnLine 系统版本与平滑升级控制器。"""
 import json, os, re, secrets, shutil, ssl, subprocess, sys, threading, time, urllib.error, urllib.request
 from pathlib import Path
+try:
+    from . import dependencies as deps_mod
+except ImportError:
+    import importlib.util as _ilu
+    _dp = Path(__file__).resolve().parent / "dependencies.py"
+    if _dp.is_file():
+        _sp = _ilu.spec_from_file_location("ownline_dependencies", _dp)
+        deps_mod = _ilu.module_from_spec(_sp)
+        _sp.loader.exec_module(deps_mod)
+    else:
+        deps_mod = None
 
 # Keep standalone assignment: deployed v0.9.2-v0.9.5 deploy/release.py AST parser requires ast.Name + ast.Constant.
-CURRENT_VERSION = "v0.9.7"
+CURRENT_VERSION = "v0.9.8"
 REPO_NAME = "AdgaiWalker/VPN-OwnLine"
 CACHE_TTL = 3600
 GITHUB_API_URL = f"https://api.github.com/repos/{REPO_NAME}/releases/latest"
 _CACHE_LOCK, _CACHE = threading.Lock(), {"ts": 0, "data": None}
 _UPGRADE_LOCK, _UPGRADING = threading.Lock(), False
+_KERNEL_LOCK, _KERNEL_UPGRADING = threading.Lock(), False
 
 
 def _build_ssl_context():
@@ -69,14 +81,61 @@ def get_commit_hash(base_dir=None):
     except Exception: return None
 
 
-def get_version_info(base_dir=None):
+def _detect_binary_version(candidates, pattern, args=("version",)):
+    for cand in candidates:
+        if not cand or not os.path.isfile(cand) or not os.access(cand, os.X_OK):
+            continue
+        try:
+            out = subprocess.check_output([cand, *args], stderr=subprocess.STDOUT, timeout=2).decode("utf-8", errors="ignore")
+            m = re.search(pattern, out)
+            if m:
+                return m.group(1)
+        except Exception:
+            continue
+    return None
+
+
+def _detect_singbox_version(candidates=("/opt/sing-box/sing-box",)):
+    cands = list(candidates)
+    if (found := shutil.which("sing-box")) and found not in cands:
+        cands.append(found)
+    return _detect_binary_version(cands, r"sing-box version ([\d.]+)")
+
+
+def _detect_caddy_version(candidates=("/usr/local/bin/caddy",)):
+    cands = list(candidates)
+    if (found := shutil.which("caddy")) and found not in cands:
+        cands.append(found)
+    return _detect_binary_version(cands, r"v?(\d+\.\d+\.\d+)")
+
+
+def get_version_info(base_dir=None, *, singbox_candidates=("/opt/sing-box/sing-box",), caddy_candidates=("/usr/local/bin/caddy",)):
     import platform
-    rel, sb_ver = _release_stamp(base_dir) if base_dir else _RUNNING_RELEASE, None
-    try:
-        m = re.search(r"sing-box version ([\d.]+)", subprocess.check_output(["sing-box", "version"], stderr=subprocess.DEVNULL, timeout=1).decode("utf-8", errors="ignore"))
-        sb_ver = m.group(1) if m else None
-    except Exception: pass
-    return {"ok": True, "version": CURRENT_VERSION, "commit": get_commit_hash(base_dir=base_dir) or "release", "release_id": rel.get("release_id", ""), "app": "Evergreen · OwnLine", "os": platform.platform(), "arch": platform.machine(), "python": platform.python_version(), "singbox": sb_ver or "1.11+"}
+    rel = _release_stamp(base_dir) if base_dir else _RUNNING_RELEASE
+    sb_ver = _detect_singbox_version(singbox_candidates)
+    cd_ver = _detect_caddy_version(caddy_candidates)
+    return {"ok": True, "version": CURRENT_VERSION, "commit": get_commit_hash(base_dir=base_dir) or "release", "release_id": rel.get("release_id", ""), "app": "Evergreen · OwnLine", "os": platform.platform(), "arch": platform.machine(), "python": platform.python_version(), "singbox": sb_ver or "unknown", "caddy": cd_ver or "unknown"}
+
+
+def get_dependencies_status(deps_path=None, *, singbox_candidates=("/opt/sing-box/sing-box",), caddy_candidates=("/usr/local/bin/caddy",)):
+    data = deps_mod.load_dependencies(path=deps_path)
+    installed_map = {
+        "sing-box": _detect_singbox_version(singbox_candidates),
+        "caddy": _detect_caddy_version(caddy_candidates),
+    }
+    components = {}
+    for name, spec in data["components"].items():
+        inst = installed_map.get(name)
+        target = spec["version"]
+        components[name] = {
+            "installed": inst or "unknown",
+            "target": target,
+            "min_compatible": spec["min_compatible_version"],
+            "binary_path": spec["binary_path"],
+            "service_name": spec["service_name"],
+            "needs_update": bool(inst and parse_version_tuple(target) > parse_version_tuple(inst)),
+        }
+    return {"ok": True, "updated_at": data.get("updated_at", ""), "components": components}
 
 
 def _classify_fetch_error(exc):
@@ -117,8 +176,72 @@ is_upgrading = lambda: _UPGRADING
 
 
 def reset_upgrade_state_for_tests():
-    global _UPGRADING
+    global _UPGRADING, _KERNEL_UPGRADING
     _UPGRADING = False
+    _KERNEL_UPGRADING = False
+
+
+def _find_kernel_upgrade_script(script_path=None):
+    if script_path:
+        return script_path
+    for c in (str(Path(__file__).resolve().parent.parent / "deploy/kernel_upgrade.py"), os.path.abspath(os.path.join(os.path.dirname(__file__), "../../deploy/kernel_upgrade.py"))):
+        if os.path.isfile(c) and (Path(c).parent / "release.py").is_file():
+            return c
+    return None
+
+
+def trigger_kernel_upgrade(component, script_path=None, runner=None, *, dry_run=False):
+    global _KERNEL_UPGRADING
+    comp = str(component or "").strip().lower()
+    if comp not in ("sing-box", "caddy"):
+        return {"ok": False, "error": "仅支持升级 sing-box 或 caddy"}
+    if not _KERNEL_LOCK.acquire(blocking=False):
+        return {"ok": False, "error": "内核升级任务已在进行中，请勿重复操作"}
+    try:
+        if _KERNEL_UPGRADING:
+            return {"ok": False, "error": "内核升级任务已在进行中，请勿重复操作"}
+        _KERNEL_UPGRADING = True
+    finally:
+        _KERNEL_LOCK.release()
+
+    def _abort(msg):
+        global _KERNEL_UPGRADING
+        with _KERNEL_LOCK:
+            _KERNEL_UPGRADING = False
+        return {"ok": False, "error": msg}
+
+    script = _find_kernel_upgrade_script(script_path)
+    if runner:
+        try:
+            return {"ok": True, "status": "upgrading", "component": comp, "detail": runner(script, comp, dry_run)}
+        except Exception as e:
+            return _abort(f"启动内核升级失败: {e}")
+    if not script or not os.path.exists(script):
+        return _abort("未找到内核升级脚本 (deploy/kernel_upgrade.py)")
+    try:
+        job_id = secrets.token_hex(16)
+        _write_upgrade_status(job_id, "running", comp)
+        sdir = str(_upgrade_status_path(job_id).parent)
+        cmd = [sys.executable or "/usr/bin/python3", script, "--component", comp] + (["--dry-run"] if dry_run else [])
+        env = dict(os.environ, OWNLINE_UPGRADE_JOB_ID=job_id, OWNLINE_UPGRADE_STATUS_DIR=sdir)
+        if sys.platform.startswith("linux") and script_path is None:
+            if not (srun := shutil.which("systemd-run")):
+                raise RuntimeError("缺少 systemd-run，无法脱离沙箱执行内核升级")
+            cmd = [srun, f"--unit=ownline-kernel-upgrade-{job_id}", "--wait", "--collect", f"--setenv=OWNLINE_UPGRADE_JOB_ID={job_id}", f"--setenv=OWNLINE_UPGRADE_STATUS_DIR={sdir}", "--"] + cmd
+        proc = subprocess.Popen(cmd, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, env=env)
+        def _mon():
+            global _KERNEL_UPGRADING
+            try:
+                proc.wait()
+                if upgrade_status(job_id).get("status") == "running":
+                    _write_upgrade_status(job_id, "failed", comp)
+            finally:
+                with _KERNEL_LOCK:
+                    _KERNEL_UPGRADING = False
+        threading.Thread(target=_mon, daemon=True).start()
+        return {"ok": True, "status": "upgrading", "component": comp, "job_id": job_id, "message": f"{comp} 升级任务已在独立系统单元启动"}
+    except Exception as e:
+        return _abort(f"无法启动内核升级: {e}")
 
 
 def _find_upgrade_script(script_path):

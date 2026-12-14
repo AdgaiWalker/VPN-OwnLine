@@ -30,6 +30,22 @@ func TestLoadEmbeddedContracts(t *testing.T) {
 	if len(ai.Keywords) == 0 || len(ai.Suffixes) == 0 {
 		t.Fatalf("unexpected ai domains: %+v", ai)
 	}
+
+	deps, err := LoadDependencies()
+	if err != nil {
+		t.Fatalf("LoadDependencies failed: %v", err)
+	}
+	sb, okSB := deps.Components["sing-box"]
+	cd, okCD := deps.Components["caddy"]
+	if !okSB || !okCD || sb.Version == "" || cd.Version == "" {
+		t.Fatalf("unexpected dependencies payload: %+v", deps)
+	}
+	if len(sb.Checksums["amd64"]) != 64 || len(sb.Checksums["arm64"]) != 64 {
+		t.Fatalf("invalid sing-box sha256 checksums: %+v", sb.Checksums)
+	}
+	if len(cd.Checksums["amd64"]) != 128 || len(cd.Checksums["arm64"]) != 128 {
+		t.Fatalf("invalid caddy sha512 checksums: %+v", cd.Checksums)
+	}
 }
 
 func TestOverrideDirFallback(t *testing.T) {

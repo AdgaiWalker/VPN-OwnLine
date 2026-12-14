@@ -478,7 +478,7 @@ class HarnessBoundaryAuthorizationProofTests(unittest.TestCase):
             "/addnode": "L2", "/password/change": "L2", "/credentials/change": "L2", "/node/join-token": "L2",
             "/node/join": "L2", "/join/register": "L2", "/quota/settings": "L2", "/editnode": "L2",
             "/relay/bind": "L2", "/relay/switch": "L2", "/relay/unbind": "L2", "/domain/change": "L2", "/feedback": "L2",
-            "/removenode": "L3", "/delnode": "L3", "/rotate": "L3", "/restore": "L3", "/system/upgrade": "L3", "/resetpw": "L3",
+            "/removenode": "L3", "/delnode": "L3", "/rotate": "L3", "/restore": "L3", "/system/upgrade": "L3", "/system/upgrade-kernel": "L3", "/resetpw": "L3",
         }
         setup_tiers = {
             "/api/ux/episode": "L0", "/api/vault/request": "L0", "/api/vault/cancel": "L0",

@@ -307,6 +307,32 @@ def check_host_shell_systemd_invariants(root: Path, ctx: _RepoCtx | None = None)
     if c.exists("server/reset_admin_password.py") and "def render_canonical_caddyfile" in (rap := c.text("server/reset_admin_password.py")):
         if re.search(r"(?<!\d):80\b", rap.split("def render_canonical_caddyfile", 1)[1].split("\ndef ", 1)[0]):
             errors.append(_err("host_shell_systemd_invariants", "server/reset_admin_password.py", "render_canonical_caddyfile must not emit :80 listener"))
+    if c.exists("contracts/dependencies.json"):
+        import json
+        try:
+            comps = json.loads(c.text("contracts/dependencies.json")).get("components") or {}
+            sb, cd = comps["sing-box"], comps["caddy"]
+        except Exception as exc:
+            errors.append(_err("host_shell_systemd_invariants", "contracts/dependencies.json", f"Invalid dependencies.json: {exc}"))
+        else:
+            if c.exists("deploy/install.sh"):
+                inst = c.text("deploy/install.sh")
+                for needle in (
+                    f'SINGBOX_VERSION="{sb["version"]}"',
+                    f'CADDY_VERSION="{cd["version"]}"',
+                    f'SHA256_AMD64="{sb["checksums"]["amd64"]}"',
+                    f'SHA256_ARM64="{sb["checksums"]["arm64"]}"',
+                    f'CADDY_SHA512_AMD64="{cd["checksums"]["amd64"]}"',
+                    f'CADDY_SHA512_ARM64="{cd["checksums"]["arm64"]}"',
+                ):
+                    if needle not in inst:
+                        errors.append(_err("host_shell_systemd_invariants", "deploy/install.sh", f"deploy/install.sh drifts from contracts/dependencies.json (missing {needle})"))
+            if c.exists("server/addnode.sh") and f'VER="{sb["version"]}"' not in c.text("server/addnode.sh"):
+                errors.append(_err("host_shell_systemd_invariants", "server/addnode.sh", f'server/addnode.sh VER drifts from contracts/dependencies.json ({sb["version"]})'))
+            if c.exists("server/nodekit/join_token.py"):
+                jt = c.text("server/nodekit/join_token.py")
+                if re.search(r'SINGBOX_VERSION="\d+\.\d+', jt) or re.search(r'EXPECTED_SHA="[0-9a-f]{64}"', jt):
+                    errors.append(_err("host_shell_systemd_invariants", "server/nodekit/join_token.py", "join_token.py must load sing-box version/checksums from dependencies.py rather than hardcoding literals"))
     return errors
 
 

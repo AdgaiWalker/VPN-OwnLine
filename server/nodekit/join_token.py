@@ -2,7 +2,7 @@
 from __future__ import annotations
 import json, re, secrets, threading, time
 from typing import Any, Dict, Optional
-from . import net_tune, templates
+from . import dependencies, net_tune, templates
 
 DEFAULT_TTL = 900
 TOKEN_RE = re.compile(r"^[0-9a-fA-F]{64}$")
@@ -84,8 +84,8 @@ if occupied /opt/sing-box/config.json || occupied /opt/sing-box/hy2.key || occup
 fi
 curl -fsS --proto '=https' --connect-timeout 10 --max-time 30 "__SERVER_URL__/join/__TOKEN__" >/dev/null || { echo "[ERROR] 无法验证主控 HTTPS 证书或入网凭据，请检查证书和链接。" >&2; exit 1; }
 case "$(uname -m)" in x86_64) SBOX_ARCH="amd64" ;; aarch64|arm64) SBOX_ARCH="arm64" ;; *) echo "[ERROR] 暂不支持架构: $(uname -m)" >&2; exit 1 ;; esac
-BIN="/usr/local/bin/sing-box"; SINGBOX_VERSION="1.14.4"
-case "$SBOX_ARCH" in amd64) EXPECTED_SHA="699a1b510aa4396b2176d32d1181920399ebf1e267835da6f3b598d0f7c24968" ;; arm64) EXPECTED_SHA="436441f76ee2f7fe21b5b2d426d3cb261a480455a704865789ad533e4273ec26" ;; esac
+BIN="/usr/local/bin/sing-box"; SINGBOX_VERSION="__SINGBOX_VERSION__"
+case "$SBOX_ARCH" in amd64) EXPECTED_SHA="__SINGBOX_SHA256_AMD64__" ;; arm64) EXPECTED_SHA="__SINGBOX_SHA256_ARM64__" ;; esac
 SBOX_TMP="$(mktemp -d)"; trap 'rm -rf "$SBOX_TMP"' EXIT
 DL_URL="https://github.com/SagerNet/sing-box/releases/download/v${SINGBOX_VERSION}/sing-box-${SINGBOX_VERSION}-linux-${SBOX_ARCH}.tar.gz"; FOUND=0
 for PREFIX in '' 'https://ghfast.top/' 'https://ghproxy.net/'; do
@@ -131,11 +131,19 @@ def generate_install_script(token: str, server_url: str, role: str = "exit", lan
     listen_port = _valid_port(port, 8443 if is_relay else 443)
     cert_step = "" if is_relay else 'openssl req -x509 -nodes -newkey rsa:2048 -keyout /opt/sing-box/hy2.key -out /opt/sing-box/hy2.crt -days 365 -subj "/CN=www.apple.com" 2>/dev/null'
     hy2_payload = "" if is_relay else ', "hy2_password": "$HY2_PW", "obfs_password": "$OBFS_PW"'
+    sb = dependencies.get_component("sing-box")
+    preflight = (
+        _PREFLIGHT.replace("__SERVER_URL__", url)
+        .replace("__TOKEN__", token)
+        .replace("__SINGBOX_VERSION__", sb["version"])
+        .replace("__SINGBOX_SHA256_AMD64__", sb["checksums"]["amd64"])
+        .replace("__SINGBOX_SHA256_ARM64__", sb["checksums"]["arm64"])
+    )
     return f"""#!/usr/bin/env bash
 # Evergreen · OwnLine 一键免密反向自举脚本 | Token: {token}
 set -euo pipefail
 umask 077
-{_PREFLIGHT.replace("__SERVER_URL__", url).replace("__TOKEN__", token)}
+{preflight}
 {cert_step}
 if [ -f /opt/sing-box/hy2.key ]; then
   chown root:sing-box /opt/sing-box/hy2.key /opt/sing-box/hy2.crt

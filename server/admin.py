@@ -806,6 +806,7 @@ _GET_ROUTES = {
     "/logs": lambda h, qs: (lambda q: _ok(h, logs=logger.read_logs(limit=_qint(q, "limit", 100), level_filter=(q.get("level") or ["ALL"])[0], src_filter=(q.get("src") or ["ALL"])[0])))(urllib.parse.parse_qs(qs)),
     "/syslogs": lambda h, qs: (lambda res: h._json(200 if res.get("ok") else 400, res))(logger.get_syslog((urllib.parse.parse_qs(qs).get("service") or ["sing-box"])[0], lines=_qint(urllib.parse.parse_qs(qs), "lines", 50))),
     "/system/version": lambda h, _qs: h._json(200, updater_mod.get_version_info()),
+    "/system/dependencies": lambda h, _qs: h._json(200, updater_mod.get_dependencies_status()),
     "/system/upgrade-status": lambda h, qs: (lambda res: h._json(200 if res.get("ok") else 404, res))(updater_mod.upgrade_status(_q(qs, "id"))),
     "/system/check_update": lambda h, qs: h._json(200, updater_mod.check_update(force=_q(qs, "force", "0").lower() in ("1", "true", "yes"))),
     "/ux/summary": _get_ux_summary,
@@ -826,6 +827,7 @@ _POST_ROUTES = {
     "/password/change": _post_password_change,
     "/credentials/change": _post_password_change,
     "/system/upgrade": lambda h, b: (lambda r: h._json(200 if r.get("ok") else (409 if "进行中" in r.get("error", "") else 500), r))(updater_mod.trigger_upgrade(target_version=(b.get("target_version") or "").strip() or None)),
+    "/system/upgrade-kernel": lambda h, b: (lambda r: h._json(200 if r.get("ok") else (400 if "仅支持" in r.get("error", "") else (409 if "进行中" in r.get("error", "") else 500)), r))(updater_mod.trigger_kernel_upgrade((b.get("component") or "").strip(), dry_run=bool(b.get("dry_run")))),
     "/ux/episode": _post_ux_episode,
     "/feedback": _post_feedback,
     "/node/check": _post_node_check,
@@ -875,7 +877,7 @@ class H(BaseHTTPRequestHandler):
         if INITIAL_PASSWORD_MARKER.exists() and not path.startswith("/s/"): return _err(self, 403, "请先修改初始管理密码")
         if norm_path in ("/status.json", "/servers.json", "/usage.json", "/quota.json", "/traffic_stats.json"): return _serve_snapshot_json(self, norm_path[1:])
         if path.startswith("/s/") or path == "/sub": return _get_subscription(self, path, qs)
-        if norm_path in ("/backup", "/qr", "/nodes", "/logs", "/syslogs", "/system/version", "/system/upgrade-status", "/system/check_update", "/ux/summary", "/feedback/analysis", "/feedback/summary", "/feedback", "/probe/vantage", "/settings", "/relay/status", "/traffic/stats", "/reconcile/status", "/quota/guard", "/node/job", "/job") or norm_path == "":
+        if norm_path in ("/backup", "/qr", "/nodes", "/logs", "/syslogs", "/system/version", "/system/dependencies", "/system/upgrade-status", "/system/check_update", "/ux/summary", "/feedback/analysis", "/feedback/summary", "/feedback", "/probe/vantage", "/settings", "/relay/status", "/traffic/stats", "/reconcile/status", "/quota/guard", "/node/job", "/job") or norm_path == "":
             return _GET_ROUTES[norm_path](self, qs)
         _err(self, 404, "not found")
 
@@ -892,7 +894,7 @@ class H(BaseHTTPRequestHandler):
             cleanup_confirmed = body.get("cleanup_confirmed") is True
             return _nm_call(self, lambda: node_manager.remove_node((body.get("name") or "").strip(), cleanup_confirmed=cleanup_confirmed))
         if norm_path == "/resetpw": return _post_resetpw(self, body)
-        if norm_path in ("/password/change", "/credentials/change", "/system/upgrade", "/ux/episode", "/feedback", "/node/check", "/tencent/instances", "/reconcile/apply", "/quota/settings", "/quota/reconcile", "/domain/change", "/rotate", "/restore", "/node/join-token", "/node/join", "/join/register", "/editnode", "/relay/switch", "/relay/bind", "/relay/unbind", "/relay/auto-pair", "/api/relay/auto-pair", "/hy2/toggle", "/warp/toggle", "/node/warp/toggle", "/ping", "/probe/vantage", "/render", "/verify", "/repair", "/addnode"):
+        if norm_path in ("/password/change", "/credentials/change", "/system/upgrade", "/system/upgrade-kernel", "/ux/episode", "/feedback", "/node/check", "/tencent/instances", "/reconcile/apply", "/quota/settings", "/quota/reconcile", "/domain/change", "/rotate", "/restore", "/node/join-token", "/node/join", "/join/register", "/editnode", "/relay/switch", "/relay/bind", "/relay/unbind", "/relay/auto-pair", "/api/relay/auto-pair", "/hy2/toggle", "/warp/toggle", "/node/warp/toggle", "/ping", "/probe/vantage", "/render", "/verify", "/repair", "/addnode"):
             return _POST_ROUTES[norm_path](self, body)
         _err(self, 404, "not found")
 
