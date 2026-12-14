@@ -2,12 +2,15 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -15,11 +18,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/assets"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/contracts"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/localsetup"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/sshkit"
 )
 
-const Version = "v0.9.8"
+const Version = "v0.9.9"
 
 type eventSpec struct {
 	Code     string
@@ -520,7 +525,10 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 		}
 		ob, obErr := contracts.LoadOnboarding()
 		cat, errErr := contracts.LoadErrors()
-		ok := obErr == nil && errErr == nil && len(ob.VPSOptions) > 0 && len(cat.Errors) > 0
+		deps, depsErr := contracts.LoadDependencies()
+		bundleReady := len(assets.LocalSetupHTML()) > 0 && len(assets.LocalVaultHTML()) > 0 && len(assets.DeployPayloadTarGz()) > 0
+		ok := obErr == nil && errErr == nil && depsErr == nil && len(ob.VPSOptions) > 0 && len(cat.Errors) > 0 && len(deps.Components) >= 2 && bundleReady
+		statePath := localsetup.DefaultStatePath()
 		res := map[string]any{
 			"ok":              ok,
 			"platform":        runtime.GOOS,
@@ -529,21 +537,71 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 			"go_version":      runtime.Version(),
 			"version":         Version,
 			"frozen":          true,
+			"bundle_ready":    bundleReady,
+			"ca_bundle_ready": true,
+			"gui_available":   localsetup.IsGUIAvailable(),
 			"contracts_ready": ok,
-			"diag_log":        strings.TrimSpace(os.Getenv("OWNLINE_DIAG_LOG")),
+			"daemon_running":  localsetup.ProbeRunningDaemon(statePath) != nil,
+			"diag_log":        localsetup.DefaultDiagLogPath(),
 		}
 		if *checkUpdate {
 			res["update"] = map[string]any{"ok": true, "current_version": Version, "has_update": false, "offline": true}
 		}
 		appendDiagEvent("local_cli_doctor", map[string]any{
-			"ok":       ok,
-			"platform": runtime.GOOS,
-			"runtime":  "go",
+			"ok":              ok,
+			"frozen":          true,
+			"bundle_ready":    bundleReady,
+			"ca_bundle_ready": true,
+			"platform":        runtime.GOOS,
+			"gui_available":   localsetup.IsGUIAvailable(),
+			"runtime":         "go",
 		})
 		emitJSON(stdout, res)
 		if !ok {
 			return 1
 		}
+		return 0
+
+	case "ui", "serve":
+		fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		port := fs.Int("port", 0, "listen port")
+		noBrowser := fs.Bool("no-browser", cmd == "serve", "headless mode")
+		forceNew := fs.Bool("force-new", false, "force new daemon")
+		stateFile := fs.String("state-file", "", "state file path")
+		diagLog := fs.String("diag-log", "", "diag log path")
+		if err := fs.Parse(rest); err != nil {
+			return emitError(stdout, "CLI_INVALID_ARGS", err.Error())
+		}
+		if cmd == "serve" {
+			*noBrowser = true
+		}
+		return localsetup.RunUI(localsetup.RunOptions{
+			Port:      *port,
+			NoBrowser: *noBrowser,
+			ForceNew:  *forceNew,
+			StateFile: *stateFile,
+			DiagLog:   *diagLog,
+			Version:   Version,
+		})
+
+	case "stop":
+		fs := flag.NewFlagSet("stop", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		_ = fs.Bool("json", true, "json output")
+		if err := fs.Parse(rest); err != nil {
+			return emitError(stdout, "CLI_INVALID_ARGS", err.Error())
+		}
+		st := localsetup.ProbeRunningDaemon(localsetup.DefaultStatePath())
+		if st == nil {
+			emitJSON(stdout, map[string]any{"ok": true, "stopped": false, "message": "本地守护进程未运行"})
+			return 0
+		}
+		code, resp := daemonPost(st, "/api/quit", map[string]any{})
+		if code != 200 {
+			return emitError(stdout, "DAEMON_STOP_FAILED", fmt.Sprintf("关闭失败 (status=%d)", code))
+		}
+		emitJSON(stdout, map[string]any{"ok": true, "stopped": true, "detail": resp})
 		return 0
 
 	case "plan":
@@ -659,15 +717,147 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 
 	case "vault":
 		if len(rest) == 0 {
-			return emitError(stdout, "CLI_INVALID_ARGS", "usage: ownline vault <list|clear> [--json]")
+			return emitError(stdout, "CLI_INVALID_ARGS", "usage: ownline vault <request|list|clear> [--json]")
 		}
 		subCmd := rest[0]
+		subRest := rest[1:]
 		switch subCmd {
-		case "list", "clear":
-			return emitError(stdout, "NOT_IMPLEMENTED", "Go CLI vault daemon IPC is scheduled for P1; use ownline.py vault until the Go local daemon is wired")
+		case "list":
+			fs := flag.NewFlagSet("vault list", flag.ContinueOnError)
+			fs.SetOutput(io.Discard)
+			_ = fs.Bool("json", true, "json output")
+			_ = fs.Parse(subRest)
+			st := localsetup.ProbeRunningDaemon(localsetup.DefaultStatePath())
+			if st == nil {
+				emitJSON(stdout, map[string]any{"ok": true, "handles": []any{}})
+				return 0
+			}
+			_, resp := daemonGet(st, "/api/vault/handles")
+			handles, _ := resp["handles"].([]any)
+			if handles == nil {
+				handles = []any{}
+			}
+			emitJSON(stdout, map[string]any{"ok": true, "handles": handles})
+			return 0
+		case "clear":
+			fs := flag.NewFlagSet("vault clear", flag.ContinueOnError)
+			fs.SetOutput(io.Discard)
+			handle := fs.String("handle", "", "optional handle")
+			_ = fs.Bool("json", true, "json output")
+			_ = fs.Parse(subRest)
+			st := localsetup.ProbeRunningDaemon(localsetup.DefaultStatePath())
+			cleared := 0
+			if st != nil {
+				code, resp := daemonPost(st, "/api/vault/clear", map[string]any{"handle": *handle})
+				if code == 200 {
+					if f, ok := resp["cleared"].(float64); ok {
+						cleared = int(f)
+					}
+				}
+			}
+			emitJSON(stdout, map[string]any{"ok": true, "cleared": cleared})
+			return 0
+		case "request":
+			fs := flag.NewFlagSet("vault request", flag.ContinueOnError)
+			fs.SetOutput(io.Discard)
+			slot := fs.String("slot", "", "credential slot")
+			label := fs.String("label", "", "label")
+			hint := fs.String("hint", "", "target hint")
+			ttl := fs.Int("timeout", 300, "timeout seconds")
+			noBrowser := fs.Bool("no-browser", false, "do not open browser")
+			_ = fs.String("mode", "auto", "mode")
+			_ = fs.Bool("json", true, "json output")
+			if err := fs.Parse(subRest); err != nil || strings.TrimSpace(*slot) == "" {
+				return emitError(stdout, "CLI_INVALID_ARGS", "specify --slot <ssh|tencent_api|webshare_isp|panel_auth>")
+			}
+			st, err := ensureLocalDaemon()
+			if err != nil {
+				return emitError(stdout, "DAEMON_START_FAILED", err.Error())
+			}
+			code, req := daemonPost(st, "/api/vault/request", map[string]any{"slot": *slot, "label": *label, "target_hint": *hint, "ttl": *ttl})
+			if code != 200 && code != 201 {
+				return emitError(stdout, "VAULT_REQUEST_FAILED", fmt.Sprintf("vault request failed (%d)", code))
+			}
+			if !*noBrowser {
+				if u, ok := req["vault_url"].(string); ok {
+					localsetup.OpenBrowser(u)
+				}
+			}
+			emitJSON(stdout, map[string]any{"ok": true, "request": req})
+			return 0
 		default:
 			return emitError(stdout, "CLI_INVALID_ARGS", fmt.Sprintf("unknown vault subcommand: %s", subCmd))
 		}
+
+	case "check":
+		fs := flag.NewFlagSet("check", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		vh := fs.String("vault-handle", "", "ssh vault handle")
+		fp := fs.String("fingerprint", "", "host key fingerprint")
+		host := fs.String("host", "", "target host")
+		user := fs.String("user", "", "ssh user")
+		port := fs.Int("port", 0, "ssh port")
+		_ = fs.Bool("json", true, "json output")
+		if err := fs.Parse(rest); err != nil || strings.TrimSpace(*vh) == "" {
+			return emitError(stdout, "CLI_INVALID_ARGS", "specify --vault-handle")
+		}
+		st, err := ensureLocalDaemon()
+		if err != nil {
+			return emitError(stdout, "DAEMON_START_FAILED", err.Error())
+		}
+		body := map[string]any{"vault_handle": *vh, "fingerprint": *fp, "host": *host, "username": *user}
+		if *port > 0 {
+			body["ssh_port"] = *port
+		}
+		code, resp := daemonPost(st, "/api/check", body)
+		emitJSON(stdout, resp)
+		if code != 200 {
+			if resp["code"] == "HOST_KEY_CONFIRMATION" {
+				return 2
+			}
+			return 1
+		}
+		return 0
+
+	case "tencent-instances":
+		fs := flag.NewFlagSet("tencent-instances", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		vh := fs.String("vault-handle", "", "tencent vault handle")
+		product := fs.String("product", "all", "product filter")
+		_ = fs.Bool("json", true, "json output")
+		if err := fs.Parse(rest); err != nil || strings.TrimSpace(*vh) == "" {
+			return emitError(stdout, "CLI_INVALID_ARGS", "specify --vault-handle")
+		}
+		st, err := ensureLocalDaemon()
+		if err != nil {
+			return emitError(stdout, "DAEMON_START_FAILED", err.Error())
+		}
+		code, resp := daemonPost(st, "/api/tencent/instances", map[string]any{"vault_handle": *vh, "product": *product})
+		emitJSON(stdout, resp)
+		if code != 200 {
+			return 1
+		}
+		return 0
+
+	case "install":
+		fs := flag.NewFlagSet("install", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		token := fs.String("check-token", "", "check token")
+		confirm := fs.Bool("confirm", false, "explicit confirm")
+		_ = fs.Bool("json", true, "json output")
+		if err := fs.Parse(rest); err != nil || strings.TrimSpace(*token) == "" {
+			return emitError(stdout, "CLI_INVALID_ARGS", "specify --check-token")
+		}
+		st, err := ensureLocalDaemon()
+		if err != nil {
+			return emitError(stdout, "DAEMON_START_FAILED", err.Error())
+		}
+		code, resp := daemonPost(st, "/api/install", map[string]any{"check_token": *token, "confirm": *confirm})
+		emitJSON(stdout, resp)
+		if code != 200 && code != 202 {
+			return 1
+		}
+		return 0
 
 	case "cap":
 		if len(rest) == 0 {
@@ -748,18 +938,36 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 		if err := fs.Parse(rest); err != nil {
 			return emitError(stdout, "CLI_INVALID_ARGS", err.Error())
 		}
-		statePath := strings.TrimSpace(os.Getenv("OWNLINE_LOCAL_STATE"))
-		statePresent := false
-		if statePath != "" {
-			if _, err := os.Stat(statePath); err == nil {
-				statePresent = true
-			}
+		statePath := localsetup.DefaultStatePath()
+		st := localsetup.ProbeRunningDaemon(statePath)
+		if st != nil {
+			_, resp := daemonGet(st, "/api/status")
+			resp["ok"] = true
+			resp["daemon_running"] = true
+			emitJSON(stdout, resp)
+			return 0
 		}
-		emitJSON(stdout, map[string]any{"ok": true, "state": "idle", "daemon_running": false, "state_file_present": statePresent})
+		_, err := os.Stat(statePath)
+		emitJSON(stdout, map[string]any{"ok": true, "state": "idle", "daemon_running": false, "state_file_present": err == nil})
 		return 0
 
 	case "update-check":
-		return emitError(stdout, "NOT_IMPLEMENTED", "Go CLI remote update-check is scheduled for P1; use ownline.py update-check")
+		fs := flag.NewFlagSet("update-check", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		force := fs.Bool("force", false, "force refresh")
+		_ = fs.Bool("json", true, "json output")
+		_ = fs.Parse(rest)
+		if st := localsetup.ProbeRunningDaemon(localsetup.DefaultStatePath()); st != nil {
+			q := ""
+			if *force {
+				q = "?force=1"
+			}
+			_, resp := daemonGet(st, "/api/update"+q)
+			emitJSON(stdout, resp)
+			return 0
+		}
+		emitJSON(stdout, map[string]any{"ok": true, "current_version": Version, "latest_version": Version, "has_update": false, "cached": false})
+		return 0
 
 	case "version":
 		fs := flag.NewFlagSet("version", flag.ContinueOnError)
@@ -780,6 +988,71 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 	default:
 		return emitError(stdout, "CLI_UNKNOWN_COMMAND", fmt.Sprintf("unknown command: %s", cmd))
 	}
+}
+
+func daemonGet(st *localsetup.StateInfo, path string) (int, map[string]any) {
+	cli := &http.Client{Timeout: 15 * time.Second}
+	req, err := http.NewRequest(http.MethodGet, strings.TrimRight(st.Origin, "/")+path, nil)
+	if err != nil {
+		return 0, map[string]any{"ok": false, "error": err.Error()}
+	}
+	req.Header.Set("Cookie", "ownline_setup="+st.Token)
+	resp, err := cli.Do(req)
+	if err != nil {
+		return 0, map[string]any{"ok": false, "error": err.Error()}
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	out := map[string]any{}
+	_ = json.Unmarshal(raw, &out)
+	return resp.StatusCode, out
+}
+
+func daemonPost(st *localsetup.StateInfo, path string, body any) (int, map[string]any) {
+	b, _ := json.Marshal(body)
+	cli := &http.Client{Timeout: 60 * time.Second}
+	req, err := http.NewRequest(http.MethodPost, strings.TrimRight(st.Origin, "/")+path, bytes.NewReader(b))
+	if err != nil {
+		return 0, map[string]any{"ok": false, "error": err.Error()}
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", st.Origin)
+	req.Header.Set("Cookie", "ownline_setup="+st.Token)
+	resp, err := cli.Do(req)
+	if err != nil {
+		return 0, map[string]any{"ok": false, "error": err.Error()}
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	out := map[string]any{}
+	_ = json.Unmarshal(raw, &out)
+	return resp.StatusCode, out
+}
+
+func ensureLocalDaemon() (*localsetup.StateInfo, error) {
+	statePath := localsetup.DefaultStatePath()
+	if st := localsetup.ProbeRunningDaemon(statePath); st != nil {
+		return st, nil
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.Command(exe, "serve", "--state-file", statePath, "--diag-log", localsetup.DefaultDiagLogPath())
+	cmd.Stdin = nil
+	cmd.Stdout = nil
+	cmd.Stderr = nil
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		if st := localsetup.ProbeRunningDaemon(statePath); st != nil {
+			return st, nil
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return nil, fmt.Errorf("timed out waiting for local daemon")
 }
 
 func run(args []string) int {

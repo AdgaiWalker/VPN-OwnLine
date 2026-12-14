@@ -77,7 +77,10 @@ func TestProbePortsLoopbackTCPAndUDP(t *testing.T) {
 		{Port: closedPort, Proto: "tcp"},
 	}, 500*time.Millisecond)
 
-	if len(res) != 3 || res[0].Status != "open" || res[1].Status != "open" || res[2].Status != "blocked" {
+	if len(res) != 3 || res[0].Status != "open" || res[1].Status != "open" || res[2].Status != "closed" {
 		t.Fatalf("unexpected probe results: %+v", res)
+	}
+	if res[2].FirewallOpen == nil || !*res[2].FirewallOpen {
+		t.Fatalf("expected TCP RST closed port to mark firewall_open=true: %+v", res[2])
 	}
 }

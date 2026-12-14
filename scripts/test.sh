@@ -41,10 +41,13 @@ FAST_UT = (
 jobs = [(1, f, [py, f], "py") for f in NODEKIT_TESTS] + [(2, f, [py, "-c", FAST_UT, f], "py") for f in PY_TESTS]
 if os.path.isfile("scripts/build_web.py"): jobs.append((3, "web/src -> web/index.html", [py, "scripts/build_web.py", "--check"], "one"))
 if os.path.isfile("scripts/sync_contracts.py"): jobs.append((3, "contracts -> python/go/ui sync", [py, "scripts/sync_contracts.py", "--check"], "one"))
+if os.path.isfile("scripts/sync_embed.py"): jobs.append((3, "web/deploy -> go embed sync", [py, "scripts/sync_embed.py", "--check"], "one"))
 if os.path.isfile("scripts/zero_drift.py") and os.path.isfile("zero-drift.toml"): jobs.append((3, "zero-drift -> links/state/adr", [py, "scripts/zero_drift.py", "check"], "one"))
 if os.path.isfile("scripts/lint_repo_invariants.py"): jobs.append((3, "lint-invariants -> code/security/seams", [py, "scripts/lint_repo_invariants.py"], "one"))
 if os.path.isfile("scripts/lint_go_invariants.py"): jobs.append((3, "lint-go-invariants -> go/ui/contracts", [py, "scripts/lint_go_invariants.py"], "one"))
-if os.path.isfile("go/go.mod") and shutil.which("go"): jobs.append((3, "go test -race ./...", ["go", "test", "-race", "./..."], "go"))
+if os.path.isfile("go/go.mod") and shutil.which("go"):
+    go_cmd = ["go", "test", "-mod=vendor", "-race", "./..."] if os.path.isdir("go/vendor") else ["go", "test", "-race", "./..."]
+    jobs.append((3, "go test -mod=vendor -race ./...", go_cmd, "go"))
 if JS_TESTS and shutil.which("node"): jobs.append((3, "tests/*.test.js", ["node", "--test", *JS_TESTS], "js"))
 sh_cmd = "set -eu\n" + "\n".join(f'/bin/bash -n "{f}"' for f in SH_FILES) + '\nFORWARD_ARGS=(); /bin/bash -c \'set -eu; args=("${FORWARD_ARGS[@]+"${FORWARD_ARGS[@]}"}"); echo ${#args[@]}\' >/dev/null\n'
 jobs.append((4, f"shell syntax ({len(SH_FILES)} scripts) + Bash 3.2", ["/bin/bash", "-c", sh_cmd], "zero"))
@@ -57,7 +60,8 @@ def _prio(j):
 
 def _run(j):
     st, lbl, cmd, mode = j
-    p = subprocess.run(cmd, cwd=(os.path.join(root, "go") if mode == "go" else None), capture_output=True, text=True)
+    env = dict(os.environ, GOPROXY="off") if mode == "go" else None
+    p = subprocess.run(cmd, cwd=(os.path.join(root, "go") if mode == "go" else None), env=env, capture_output=True, text=True)
     out = (p.stdout or "") + ("\n" + p.stderr if p.stderr else "")
     n = 1 if (p.returncode == 0 and mode == "one") else 0
     if p.returncode == 0 and mode == "py" and (ms := re.findall(r"(?:^通过 (\d+) 项$|^Ran (\d+) test)", out, re.M)):

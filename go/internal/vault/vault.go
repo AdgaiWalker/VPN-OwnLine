@@ -54,6 +54,17 @@ func (h *handleEntry) zeroize() {
 	}
 }
 
+type requestEntry struct {
+	id         string
+	slot       string
+	label      string
+	targetHint string
+	state      string // pending | submitted | cancelled | expired
+	handle     string
+	summary    map[string]any
+	expiresAt  time.Time
+}
+
 type BlindVault struct {
 	mu          sync.Mutex
 	defaultTTL  time.Duration
@@ -61,6 +72,7 @@ type BlindVault struct {
 	maxRequests int
 	nowFn       func() time.Time
 	handles     map[string]*handleEntry
+	requests    map[string]*requestEntry
 }
 
 func New(opts ...func(*BlindVault)) *BlindVault {
@@ -70,6 +82,7 @@ func New(opts ...func(*BlindVault)) *BlindVault {
 		maxRequests: 64,
 		nowFn:       time.Now,
 		handles:     make(map[string]*handleEntry),
+		requests:    make(map[string]*requestEntry),
 	}
 	for _, opt := range opts {
 		opt(v)
@@ -217,6 +230,14 @@ func (v *BlindVault) purgeLocked(now time.Time) {
 			delete(v.handles, id)
 		}
 	}
+	for id, req := range v.requests {
+		if req.state == "pending" && !now.Before(req.expiresAt) {
+			req.state = "expired"
+		}
+		if now.After(req.expiresAt.Add(5 * time.Minute)) {
+			delete(v.requests, id)
+		}
+	}
 }
 
 func (v *BlindVault) CreateHandle(slot string, payload map[string]string) (HandleSummary, error) {
@@ -295,6 +316,143 @@ func (v *BlindVault) ClearAll() int {
 		delete(v.handles, id)
 	}
 	return n
+}
+
+func (v *BlindVault) Borrow(handle, expectedSlot string) (map[string]string, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	now := v.nowFn()
+	v.purgeLocked(now)
+	entry, ok := v.handles[strings.TrimSpace(handle)]
+	if !ok {
+		return nil, &VaultError{Code: "VAULT_HANDLE_NOT_FOUND", Message: "凭据句柄不存在或已过期。", Status: 404}
+	}
+	if expectedSlot != "" && entry.slot != expectedSlot {
+		return nil, &VaultError{Code: "VAULT_SLOT_MISMATCH", Message: "凭据句柄类型不匹配。", Status: 400}
+	}
+	out := make(map[string]string, len(entry.secret))
+	for k, b := range entry.secret {
+		out[k] = string(b)
+	}
+	return out, nil
+}
+
+func (v *BlindVault) CreateRequest(slot, label, targetHint string, ttlSec int) (map[string]any, error) {
+	slot = strings.TrimSpace(slot)
+	switch slot {
+	case SlotSSH, SlotTencentAPI, SlotWebshareISP, SlotPanelAuth:
+	default:
+		return nil, &VaultError{Code: "VAULT_SLOT_UNSUPPORTED", Message: fmt.Sprintf("不支持的凭据类型: %s", slot), Status: 400}
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	now := v.nowFn()
+	v.purgeLocked(now)
+	if len(v.requests) >= v.maxRequests {
+		return nil, &VaultError{Code: "VAULT_CAPACITY_REACHED", Message: "凭据请求队列已满。", Status: 429}
+	}
+	ttl := v.defaultTTL
+	if ttlSec > 0 {
+		if ttlSec < 5 {
+			ttlSec = 5
+		}
+		if ttlSec > 1800 {
+			ttlSec = 1800
+		}
+		ttl = time.Duration(ttlSec) * time.Second
+	}
+	buf := make([]byte, 16)
+	_, _ = rand.Read(buf)
+	rid := "vr_" + hex.EncodeToString(buf)
+	exp := now.Add(ttl)
+	v.requests[rid] = &requestEntry{
+		id:         rid,
+		slot:       slot,
+		label:      strings.TrimSpace(label),
+		targetHint: strings.TrimSpace(targetHint),
+		state:      "pending",
+		expiresAt:  exp,
+	}
+	return map[string]any{
+		"request_id":         rid,
+		"slot":               slot,
+		"label":              strings.TrimSpace(label),
+		"target_hint":        strings.TrimSpace(targetHint),
+		"state":              "pending",
+		"expires_in_seconds": int(ttl.Seconds()),
+	}, nil
+}
+
+func (v *BlindVault) RequestStatus(requestID string) (map[string]any, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.purgeLocked(v.nowFn())
+	req, ok := v.requests[strings.TrimSpace(requestID)]
+	if !ok {
+		return nil, &VaultError{Code: "VAULT_REQUEST_NOT_FOUND", Message: "凭据请求不存在或已过期。", Status: 404}
+	}
+	out := map[string]any{
+		"request_id":  req.id,
+		"slot":        req.slot,
+		"label":       req.label,
+		"target_hint": req.targetHint,
+		"state":       req.state,
+	}
+	if req.handle != "" {
+		out["handle"] = req.handle
+		out["summary"] = cloneSummary(req.summary)
+	}
+	return out, nil
+}
+
+func (v *BlindVault) SubmitRequest(requestID string, payload map[string]string) (map[string]any, error) {
+	v.mu.Lock()
+	now := v.nowFn()
+	v.purgeLocked(now)
+	req, ok := v.requests[strings.TrimSpace(requestID)]
+	if !ok {
+		v.mu.Unlock()
+		return nil, &VaultError{Code: "VAULT_REQUEST_NOT_FOUND", Message: "凭据请求不存在或已过期。", Status: 404}
+	}
+	if req.state != "pending" {
+		st := req.state
+		v.mu.Unlock()
+		return nil, &VaultError{Code: "VAULT_REQUEST_NOT_PENDING", Message: fmt.Sprintf("凭据请求状态无效: %s", st), Status: 409}
+	}
+	slot := req.slot
+	v.mu.Unlock()
+
+	h, err := v.CreateHandle(slot, payload)
+	if err != nil {
+		return nil, err
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if cur, exists := v.requests[req.id]; exists {
+		cur.state = "submitted"
+		cur.handle = h.Handle
+		cur.summary = cloneSummary(h.Summary)
+	}
+	return map[string]any{
+		"handle":             h.Handle,
+		"slot":               h.Slot,
+		"summary":            h.Summary,
+		"expires_in_seconds": int(v.defaultTTL.Seconds()),
+	}, nil
+}
+
+func (v *BlindVault) CancelRequest(requestID string) (map[string]any, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.purgeLocked(v.nowFn())
+	req, ok := v.requests[strings.TrimSpace(requestID)]
+	if !ok {
+		return nil, &VaultError{Code: "VAULT_REQUEST_NOT_FOUND", Message: "凭据请求不存在或已过期。", Status: 404}
+	}
+	if req.state == "pending" {
+		req.state = "cancelled"
+	}
+	return map[string]any{"request_id": req.id, "state": req.state}, nil
 }
 
 func cloneSummary(in map[string]any) map[string]any {

@@ -14,7 +14,7 @@ except ImportError:
         deps_mod = None
 
 # Keep standalone assignment: deployed v0.9.2-v0.9.5 deploy/release.py AST parser requires ast.Name + ast.Constant.
-CURRENT_VERSION = "v0.9.8"
+CURRENT_VERSION = "v0.9.9"
 REPO_NAME = "AdgaiWalker/VPN-OwnLine"
 CACHE_TTL = 3600
 GITHUB_API_URL = f"https://api.github.com/repos/{REPO_NAME}/releases/latest"

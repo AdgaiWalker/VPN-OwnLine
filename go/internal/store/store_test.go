@@ -49,3 +49,35 @@ func TestAtomicStoreSensitiveModeAndConcurrency(t *testing.T) {
 		t.Fatalf("expected 16, got %d", got["n"])
 	}
 }
+
+func TestAtomicStoreConcurrentLockExclusivity(t *testing.T) {
+	dir := t.TempDir()
+	counterPath := filepath.Join(dir, "settings.json")
+	var wg sync.WaitGroup
+	const workers = 8
+	const perWorker = 15
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < perWorker; j++ {
+				_, err := UpdateJSON(counterPath, map[string]int{"count": 0}, func(cur map[string]int) (map[string]int, error) {
+					cur["count"]++
+					return cur, nil
+				})
+				if err != nil {
+					t.Errorf("concurrent UpdateJSON failed: %v", err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	got, err := LoadJSON(counterPath, map[string]int{"count": 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["count"] != workers*perWorker {
+		t.Fatalf("expected %d under exclusive lock, got %d", workers*perWorker, got["count"])
+	}
+}

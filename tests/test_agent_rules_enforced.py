@@ -64,10 +64,11 @@ class AgentRulesEnforcedTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             (tmp / "server" / "nodekit").mkdir(parents=True)
+            (tmp / "go" / "internal" / "localsetup").mkdir(parents=True)
             (tmp / "web" / "src" / "js").mkdir(parents=True)
             shutil.copy2(ROOT / "server" / "nodekit" / "http_utils.py", tmp / "server" / "nodekit" / "http_utils.py")
             shutil.copy2(ROOT / "server" / "admin.py", tmp / "server" / "admin.py")
-            shutil.copy2(ROOT / "server" / "local_setup.py", tmp / "server" / "local_setup.py")
+            shutil.copy2(ROOT / "go" / "internal" / "localsetup" / "server.go", tmp / "go" / "internal" / "localsetup" / "server.go")
             (tmp / "web" / "src" / "js" / "99-rogue.js").write_text(
                 "fetch('/api/nonexistent_endpoint');\n", encoding="utf-8"
             )

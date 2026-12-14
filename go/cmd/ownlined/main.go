@@ -15,7 +15,7 @@ import (
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/httpapi"
 )
 
-const Version = "v0.9.8"
+const Version = "v0.9.9"
 
 func runSelfCheck() (map[string]any, error) {
 	if _, err := contracts.LoadOnboarding(); err != nil {

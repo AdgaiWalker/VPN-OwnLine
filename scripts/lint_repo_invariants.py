@@ -23,13 +23,12 @@ SECRET_VARS_B, _RE_CACHE, _MOD_CACHE = tuple(v.encode() for v in SECRET_VARS), {
 MAX_FUNCTION_LINES = 120
 GRANDFATHERED_LONG_FUNCTIONS = {
     ("server/admin.py", "do_GET"): 441, ("server/admin.py", "do_POST"): 756,
-    ("server/local_setup.py", "create_server"): 302, ("server/local_setup.py", "do_POST"): 160,
     ("server/nodekit/ai_feedback.py", "analyze_ux_episodes"): 340, ("server/nodekit/ai_feedback.py", "render_ux_summary_html"): 231,
     ("server/nodekit/capabilities/relay_expand.py", "_handle"): 171, ("server/nodekit/join_token.py", "generate_install_script"): 287,
     ("server/nodekit/local_vault.py", "_validate_and_summarize"): 128, ("server/nodekit/node_manager.py", "edit_node"): 137,
     ("server/nodekit/remote_config.py", "toggle_hy2"): 169, ("server/nodekit/repair.py", "repair_node"): 215,
     ("server/nodekit/subscriptions.py", "render_clash_yaml"): 192, ("server/nodekit/traffic_stats.py", "aggregate_all_traffic_stats"): 331,
-    ("server/nodekit/traffic_stats_tests.py", "main"): 160, ("server/ownline_cli.py", "main"): 205,
+    ("server/nodekit/traffic_stats_tests.py", "main"): 160,
     ("server/reset_admin_password.py", "render_canonical_caddyfile"): 122,
 }
 HOST_INVARIANTS = (
@@ -170,7 +169,7 @@ def _extract_routes_fast(txt: str, var: str) -> set[str]:
 
 def check_dual_http_prefix_parity(root: Path, ctx: _RepoCtx | None = None) -> list[dict[str, str]]:
     c = _ctx(root, ctx)
-    if not (c.exists("server/nodekit/http_utils.py") and c.exists("server/admin.py") and c.exists("server/local_setup.py") and (c.root / "web/src/js").is_dir()): return []
+    if not (c.exists("server/nodekit/http_utils.py") and c.exists("server/admin.py") and c.exists("go/internal/localsetup/server.go") and (c.root / "web/src/js").is_dir()): return []
     errors = []
     try:
         hp = c.root / "server/nodekit/http_utils.py"; st = hp.stat(); key = (str(hp), st.st_mtime_ns, st.st_size)
@@ -185,12 +184,14 @@ def check_dual_http_prefix_parity(root: Path, ctx: _RepoCtx | None = None) -> li
     except Exception as exc: return [_err("dual_http_prefix_parity", "server/nodekit/http_utils.py", f"Failed loading http_utils.py: {exc}")]
     admin_txt = c.text("server/admin.py")
     if "http_utils.normalize_api_path" not in admin_txt: errors.append(_err("dual_http_prefix_parity", "server/admin.py", "server/admin.py must normalize routes with http_utils.normalize_api_path"))
-    admin_routes, local_routes, api_re = _extract_routes_fast(admin_txt, "norm_path"), _extract_routes_fast(c.text("server/local_setup.py"), "path"), _rx(r"/api/[a-zA-Z0-9_./-]+")
+    admin_routes = _extract_routes_fast(admin_txt, "norm_path")
+    local_routes = set(re.findall(r'case\s+"(/api/[^"]+)"', c.text("go/internal/localsetup/server.go")))
+    api_re = _rx(r"/api/[a-zA-Z0-9_./-]+")
     for rel in c.files("web/src/js", (".js",), shallow=True):
         if b"/api/" not in c.raw(rel): continue
         is_local = rel.endswith(("local-setup.js", "local-vault.js"))
         for ep in sorted(set(api_re.findall(c.text(rel)))):
-            if is_local and ep not in local_routes: errors.append(_err("dual_http_prefix_parity", rel, f"{rel} calls {ep}, which is not handled in server/local_setup.py"))
+            if is_local and ep not in local_routes: errors.append(_err("dual_http_prefix_parity", rel, f"{rel} calls {ep}, which is not handled in go/internal/localsetup/server.go"))
             elif not is_local and (norm := normalize(ep)) not in admin_routes: errors.append(_err("dual_http_prefix_parity", rel, f"{rel} calls {ep} (normalized {norm}), which is not handled in server/admin.py"))
     if c.exists("deploy/Caddyfile.example") and "handle_path /api/*" not in c.text("deploy/Caddyfile.example"):
         errors.append(_err("dual_http_prefix_parity", "deploy/Caddyfile.example", "deploy/Caddyfile.example must strip /api prefix via handle_path /api/*"))

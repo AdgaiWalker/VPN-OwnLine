@@ -14,8 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "server"))
 
 import admin  # noqa: E402
-from server import local_setup  # noqa: E402
 from server.nodekit import ai_feedback, local_diag  # noqa: E402
+from tests.contract.harness import LocalSetupProcess  # noqa: E402
 
 
 class BlindTraceAttributionTests(unittest.TestCase):
@@ -241,53 +241,53 @@ class AdversarialCanaryPrivacyTests(unittest.TestCase):
             self.assertNotIn(canary, combined_disk, f"canary leaked to disk: {canary}")
 
     def test_local_setup_ux_episode_and_summary_round_trip_with_strict_guard(self):
+        import urllib.parse
         with tempfile.TemporaryDirectory() as tmp:
+            state_file = Path(tmp) / "local_agent.json"
             diag_file = Path(tmp) / "local_diag.jsonl"
-            srv = local_setup.create_server(0, diag_log=diag_file)
-            t = threading.Thread(target=srv.serve_forever, daemon=True)
-            t.start()
-            try:
-                conn = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=5)
-                conn.request("GET", "/", headers={"Host": f"127.0.0.1:{srv.server_port}"})
-                r0 = conn.getresponse()
-                r0.read()
-                cookie = r0.getheader("Set-Cookie", "").split(";")[0]
+            with LocalSetupProcess("go", state_file, diag_file) as info:
+                origin = info["origin"]
+                u = urllib.parse.urlsplit(origin)
+                conn = http.client.HTTPConnection(u.hostname, u.port, timeout=5)
+                try:
+                    conn.request("GET", "/", headers={"Host": u.netloc})
+                    r0 = conn.getresponse()
+                    r0.read()
+                    cookie = r0.getheader("Set-Cookie", "").split(";")[0]
 
-                headers = {
-                    "Host": f"127.0.0.1:{srv.server_port}",
-                    "Origin": srv.guard.origin,
-                    "Cookie": cookie,
-                    "Content-Type": "text/plain;charset=UTF-8",  # sendBeacon text/plain compatibility
-                }
-                payload = json.dumps({
-                    "episode": "setup_server",
-                    "surface": "local_setup",
-                    "platform": "macos",
-                    "default_attempt": "ssh_direct",
-                    "triggers": ["missing_host_guide", "ai_prompt_copied"],
-                    "frictions": [],
-                    "infra_code": "none",
-                    "outcome": "recovered",
-                    "ui_ms": 4300,
-                    "net_ms": 240,
-                    "secret_key": "CANARY_NEVER_SAVED",
-                })
-                conn.request("POST", "/api/ux/episode", body=payload, headers=headers)
-                r1 = conn.getresponse()
-                self.assertEqual(r1.status, 200)
-                r1.read()
+                    headers = {
+                        "Host": u.netloc,
+                        "Origin": origin,
+                        "Cookie": cookie,
+                        "Content-Type": "text/plain;charset=UTF-8",  # sendBeacon text/plain compatibility
+                    }
+                    payload = json.dumps({
+                        "episode": "setup_server",
+                        "surface": "local_setup",
+                        "platform": "macos",
+                        "default_attempt": "ssh_direct",
+                        "triggers": ["missing_host_guide", "ai_prompt_copied"],
+                        "frictions": [],
+                        "infra_code": "none",
+                        "outcome": "recovered",
+                        "ui_ms": 4300,
+                        "net_ms": 240,
+                        "secret_key": "CANARY_NEVER_SAVED",
+                    })
+                    conn.request("POST", "/api/ux/episode", body=payload, headers=headers)
+                    r1 = conn.getresponse()
+                    self.assertEqual(r1.status, 200)
+                    r1.read()
 
-                conn.request("GET", "/api/ux/summary", headers={"Host": f"127.0.0.1:{srv.server_port}", "Cookie": cookie})
-                r2 = conn.getresponse()
-                self.assertEqual(r2.status, 200)
-                summary = json.loads(r2.read().decode("utf-8"))
-                self.assertEqual(summary["episode_count"], 1)
-                self.assertEqual(summary["trigger_funnels"][0]["recovered"], 1)
-                self.assertNotIn("CANARY_NEVER_SAVED", diag_file.read_text(encoding="utf-8"))
-                conn.close()
-            finally:
-                srv.shutdown()
-                srv.server_close()
+                    conn.request("GET", "/api/ux/summary", headers={"Host": u.netloc, "Cookie": cookie})
+                    r2 = conn.getresponse()
+                    self.assertEqual(r2.status, 200)
+                    summary = json.loads(r2.read().decode("utf-8"))
+                    self.assertEqual(summary["episode_count"], 1)
+                    self.assertEqual(summary["trigger_funnels"][0]["recovered"], 1)
+                    self.assertNotIn("CANARY_NEVER_SAVED", diag_file.read_text(encoding="utf-8"))
+                finally:
+                    conn.close()
 
 
 class FrontendBackendEnumLockstepTests(unittest.TestCase):
@@ -501,10 +501,10 @@ class HarnessBoundaryAuthorizationProofTests(unittest.TestCase):
         self.assertGreaterEqual(len(admin_routes), 34)
         self.assertEqual(admin_routes, set(admin_tiers), "admin POST routes drifted from L0-L4 tier registry")
 
-        setup_post = (ROOT / "server" / "local_setup.py").read_text(encoding="utf-8").split("def do_POST(self):", 1)[1]
-        setup_routes = set(re.findall(r"path\s*==\s*['\"]([^'\"]+)['\"]", setup_post))
+        setup_post = (ROOT / "go" / "internal" / "localsetup" / "server.go").read_text(encoding="utf-8").split("func (s *Server) handlePost(", 1)[1]
+        setup_routes = set(re.findall(r'case\s+"(/api/[^"]+)"', setup_post))
         self.assertGreaterEqual(len(setup_routes), 11)
-        self.assertEqual(setup_routes, set(setup_tiers), "local_setup POST routes drifted from L0-L4 tier registry")
+        self.assertEqual(setup_routes, set(setup_tiers), "localsetup POST routes drifted from L0-L4 tier registry")
 
         caps = {c["name"] for c in CapabilityRegistry.discover().list_specs()}
         self.assertGreaterEqual(len(caps), 4)
@@ -587,36 +587,37 @@ class HarnessBoundaryAuthorizationProofTests(unittest.TestCase):
                     sys.modules["providers"] = orig_providers
 
         # 4. L2 /api/install without confirm=True MUST reject
+        import urllib.parse
         with tempfile.TemporaryDirectory() as tmp:
-            srv = local_setup.create_server(0, diag_log=Path(tmp) / "diag.jsonl")
-            t = threading.Thread(target=srv.serve_forever, daemon=True)
-            t.start()
-            try:
-                conn = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=5)
-                conn.request("GET", "/", headers={"Host": f"127.0.0.1:{srv.server_port}"})
-                r0 = conn.getresponse()
-                r0.read()
-                cookie = r0.getheader("Set-Cookie", "").split(";")[0]
-                body = json.dumps({"check_token": "missing", "confirm": False}).encode("utf-8")
-                conn.request(
-                    "POST",
-                    "/api/install",
-                    body=body,
-                    headers={
-                        "Host": f"127.0.0.1:{srv.server_port}",
-                        "Origin": srv.guard.origin,
-                        "Cookie": cookie,
-                        "Content-Type": "application/json",
-                    },
-                )
-                r_inst = conn.getresponse()
-                inst_payload = json.loads(r_inst.read().decode("utf-8"))
-                self.assertNotEqual(r_inst.status, 202)
-                self.assertIn("确认", inst_payload.get("message", ""))
-                conn.close()
-            finally:
-                srv.shutdown()
-                srv.server_close()
+            state_file = Path(tmp) / "local_agent.json"
+            diag_file = Path(tmp) / "diag.jsonl"
+            with LocalSetupProcess("go", state_file, diag_file) as info:
+                origin = info["origin"]
+                u = urllib.parse.urlsplit(origin)
+                conn = http.client.HTTPConnection(u.hostname, u.port, timeout=5)
+                try:
+                    conn.request("GET", "/", headers={"Host": u.netloc})
+                    r0 = conn.getresponse()
+                    r0.read()
+                    cookie = r0.getheader("Set-Cookie", "").split(";")[0]
+                    body = json.dumps({"check_token": "missing", "confirm": False}).encode("utf-8")
+                    conn.request(
+                        "POST",
+                        "/api/install",
+                        body=body,
+                        headers={
+                            "Host": u.netloc,
+                            "Origin": origin,
+                            "Cookie": cookie,
+                            "Content-Type": "application/json",
+                        },
+                    )
+                    r_inst = conn.getresponse()
+                    inst_payload = json.loads(r_inst.read().decode("utf-8"))
+                    self.assertNotEqual(r_inst.status, 202)
+                    self.assertIn("确认", inst_payload.get("message", ""))
+                finally:
+                    conn.close()
 
         # 5. L4 physical floor CANNOT be bypassed even with confirm=True
         with self.assertRaises(CapabilityError) as ctx_err:

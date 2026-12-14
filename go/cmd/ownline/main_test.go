@@ -74,12 +74,12 @@ func TestDoctorPlanEventsErrorsVersionStatusUpdateCheck(t *testing.T) {
 	}
 
 	rc, out = execCLI([]string{"vault", "list", "--json"}, "")
-	if rc == 0 || !strings.Contains(out, "NOT_IMPLEMENTED") {
-		t.Fatalf("expected honest NOT_IMPLEMENTED for vault list, got rc=%d out=%s", rc, out)
+	if rc != 0 || !strings.Contains(out, `"handles"`) {
+		t.Fatalf("vault list failed: rc=%d out=%s", rc, out)
 	}
 	rc, out = execCLI([]string{"vault", "clear", "--json"}, "")
-	if rc == 0 || !strings.Contains(out, "NOT_IMPLEMENTED") {
-		t.Fatalf("expected honest NOT_IMPLEMENTED for vault clear, got rc=%d out=%s", rc, out)
+	if rc != 0 || !strings.Contains(out, `"cleared"`) {
+		t.Fatalf("vault clear failed: rc=%d out=%s", rc, out)
 	}
 
 	rc, out = execCLI([]string{"logs", "--limit", "5", "--json"}, "")
@@ -101,8 +101,8 @@ func TestDoctorPlanEventsErrorsVersionStatusUpdateCheck(t *testing.T) {
 	}
 
 	rc, out = execCLI([]string{"update-check", "--json"}, "")
-	if rc == 0 || !strings.Contains(out, "NOT_IMPLEMENTED") {
-		t.Fatalf("expected honest NOT_IMPLEMENTED for update-check, got rc=%d out=%s", rc, out)
+	if rc != 0 || !strings.Contains(out, `"current_version"`) {
+		t.Fatalf("update-check failed: rc=%d out=%s", rc, out)
 	}
 
 	rc, out = execCLI([]string{"version", "--json"}, "")

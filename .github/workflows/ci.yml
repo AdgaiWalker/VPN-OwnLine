@@ -73,27 +73,42 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install locked Python preflight dependencies
-        run: |
-          pip install --no-input --disable-pip-version-check --require-hashes -r requirements.lock
+      - name: Set up Go 1.23
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.23"
 
-      - name: Run Cross-Platform Local Engine & Docs Gate
+      - name: Run Cross-Platform Go Local Engine & Store Tests (Unix -race)
+        if: runner.os != 'Windows'
+        shell: bash
         run: |
-          python -m unittest tests/test_s1_local_engine.py tests/test_s2_capabilities.py tests/test_s3_handoff_and_ui.py tests/test_onboarding_and_coldstart.py tests/test_docs_harness.py -v
+          cd go
+          GOPROXY=off go test -mod=vendor -race ./internal/store/... ./internal/localsetup/... ./internal/sshkit/... ./internal/vault/... ./cmd/ownline/... ./cmd/ownline-setup/...
+
+      - name: Run Cross-Platform Go Local Engine & Store Tests (Windows LockFileEx)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cd go
+          CGO_ENABLED=0 GOPROXY=off go test -mod=vendor -v ./internal/store/... ./internal/localsetup/... ./internal/sshkit/... ./internal/vault/... ./cmd/ownline/... ./cmd/ownline-setup/...
+
+      - name: Run Cross-Platform Contract, Installer & Docs Gate
+        run: |
+          python -m unittest tests/contract/test_cli_contract.py tests/contract/test_local_setup_contract.py tests/test_go_installer.py tests/test_onboarding_and_coldstart.py tests/test_docs_harness.py -v
 
       - name: Smoke Test Local CLI & Zero-Drift Gate
         run: |
           python ownline.py doctor --json
           python ownline.py plan --list --json
-          python scripts/build_installer.py --check-stage
+          python scripts/build_go_installer.py --check-stage
           python scripts/zero_drift.py check --json
           python scripts/lint_repo_invariants.py --json
 
-      - name: Install PyInstaller (Pinned) & Build Standalone Installer
+      - name: Build Pure Go Standalone Installer & Verify Reproducibility
         run: |
-          pip install --no-input --disable-pip-version-check pyinstaller==6.22.3
-          python scripts/build_installer.py --build --version ci --out-dir dist-ci
+          python scripts/build_go_installer.py --build --version ci --out-dir dist-ci
+          python scripts/build_go_installer.py --check-repro
 
-      - name: Blank-PATH Frozen Installer Smoke Test
+      - name: Blank-PATH Pure Go Installer Smoke & Linkage Test
         run: |
-          python scripts/build_installer.py --smoke dist-ci
+          python scripts/build_go_installer.py --smoke dist-ci

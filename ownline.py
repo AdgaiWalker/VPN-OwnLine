@@ -1,99 +1,61 @@
 #!/usr/bin/env python3
-"""Cross-platform entrypoint and locked .venv bootstrap for Evergreen OwnLine."""
-import importlib.util, os, subprocess, sys
+"""Thin Go launcher shim for Evergreen OwnLine local CLI and setup UI."""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-_REQUIRED_DEPS = ("paramiko", "bcrypt")
-_BOOTSTRAP_COMMANDS = frozenset({"doctor", "ui", "serve", "check", "install", "vault", "tencent-instances"})
-_PIP_INDEXES = ("https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple", "https://pypi.org/simple")
 
-def venv_python_path(root=ROOT):
-    return Path(root) / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-
-def has_locked_deps():
-    return all(importlib.util.find_spec(pkg) is not None for pkg in _REQUIRED_DEPS)
-
-def venv_has_deps(venv_py, runner=subprocess.run):
-    if not Path(venv_py).is_file(): return False
-    probe = "import importlib.util; raise SystemExit(0 if (importlib.util.find_spec('paramiko') and importlib.util.find_spec('bcrypt')) else 1)"
-    try: return runner([str(venv_py), "-B", "-c", probe], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10).returncode == 0
-    except Exception: return False
-
-def _emit_bootstrap_diag(event, detail, diag_log=None):
-    try:
-        from server.nodekit import local_diag
-        local_diag.emit_event(event, detail, log_path=diag_log)
-    except Exception: pass
-
-def bootstrap_venv(root=ROOT, *, diag_log=None, runner=subprocess.run, venv_has_deps_fn=venv_has_deps):
-    base = Path(root); lockfile, venv_dir, venv_py = base / "requirements.lock", base / ".venv", venv_python_path(base)
-    if not lockfile.is_file(): return None
-    if not venv_py.is_file():
-        if sys.version_info < (3, 10): sys.stderr.write("需要 Python 3.10 或更新版本才能自动初始化本地依赖。\n"); return None
-        sys.stderr.write("首次运行：正在初始化本机隔离 Python 环境 (.venv)...\n"); sys.stderr.flush()
-        try:
-            res = runner([sys.executable, "-m", "venv", str(venv_dir)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=120)
-            if res.returncode != 0 or not venv_py.is_file():
-                _emit_bootstrap_diag("local_env_bootstrap_failed", {"step": "venv", "returncode": res.returncode}, diag_log=diag_log)
-                sys.stderr.write("无法自动创建 .venv，请确认已安装 python3-venv 后重试。\n"); return None
-        except Exception as exc:
-            _emit_bootstrap_diag("local_env_bootstrap_failed", {"step": "venv", "error": type(exc).__name__}, diag_log=diag_log)
-            sys.stderr.write(f"创建 .venv 失败: {exc}\n"); return None
-    if not venv_has_deps_fn(venv_py):
-        sys.stderr.write("首次运行：正在按 requirements.lock 校验安装锁定依赖...\n"); sys.stderr.flush()
-        installed_index, last_err = "", ""
-        for index in _PIP_INDEXES:
-            cmd = [str(venv_py), "-m", "pip", "install", "--no-input", "--disable-pip-version-check", "--timeout", "10", "--retries", "1", "--require-hashes", "-r", str(lockfile), "--index-url", index]
-            try:
-                res = runner(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=300)
-                if res.returncode == 0 and venv_has_deps_fn(venv_py): installed_index = index; break
-                last_err = ((res.stderr or res.stdout or "").strip().splitlines()[-1:] or [""])[0][:200]
-            except Exception as exc: last_err = str(exc)[:200]
-            sys.stderr.write("当前依赖源暂不可用，正在尝试下一来源...\n"); sys.stderr.flush()
-        if not installed_index:
-            _emit_bootstrap_diag("local_env_bootstrap_failed", {"step": "pip", "detail": last_err}, diag_log=diag_log)
-            sys.stderr.write(f"锁定依赖安装未完成。可手动修复后再重试:\n  {venv_py} -m pip install --require-hashes -r {lockfile}\nLinux/macOS 也可运行: bash deploy/install-python-deps.sh\n"); sys.stderr.flush()
-            return None
-        _emit_bootstrap_diag("local_env_bootstrapped", {"index": installed_index}, diag_log=diag_log)
-    return venv_py
-
-def _first_subcommand(argv):
-    return next((t for t in argv if not t.startswith("-")), "")
-
-def _reexec_into_venv(venv_py, argv_list, *, root=ROOT, environ, exec_fn, subprocess_runner):
-    cmd = [str(venv_py), "-B", str(Path(root) / "ownline.py"), *argv_list]
-    environ["OWNLINE_BOOTSTRAPPED"] = "1"
-    if os.name == "nt": return int(subprocess_runner(cmd, env=dict(environ)).returncode)
-    exec_fn(str(venv_py), cmd); return 0
-
-def ensure_runtime_python(argv=None, *, root=ROOT, diag_log=None, environ=None, has_deps_fn=has_locked_deps,
-                          venv_has_deps_fn=venv_has_deps, bootstrap_fn=bootstrap_venv, exec_fn=os.execv, subprocess_runner=subprocess.run):
-    if getattr(sys, "frozen", False): return None
-    argv_list, env = list(sys.argv[1:] if argv is None else argv), (os.environ if environ is None else environ)
-    if "-h" in argv_list or "--help" in argv_list or env.get("OWNLINE_BOOTSTRAPPED") == "1" or env.get("OWNLINE_NO_BOOTSTRAP") == "1" or has_deps_fn(): return None
-    venv_py = venv_python_path(root)
-    if venv_py.is_file() and venv_has_deps_fn(venv_py): return _reexec_into_venv(venv_py, argv_list, root=root, environ=env, exec_fn=exec_fn, subprocess_runner=subprocess_runner)
-    if _first_subcommand(argv_list) not in _BOOTSTRAP_COMMANDS or not (Path(root) / "requirements.lock").is_file(): return None
-    ready_py = bootstrap_fn(root, diag_log=diag_log)
-    return _reexec_into_venv(ready_py, argv_list, root=root, environ=env, exec_fn=exec_fn, subprocess_runner=subprocess_runner) if ready_py is not None else None
 
 def _prepare_stdio_and_argv(argv=None):
-    if sys.stdout is None: sys.stdout = open(os.devnull, "w", encoding="utf-8", errors="replace")
-    if sys.stderr is None: sys.stderr = open(os.devnull, "w", encoding="utf-8", errors="replace")
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8", errors="replace")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8", errors="replace")
     for s in (sys.stdout, sys.stderr):
         if hasattr(s, "reconfigure"):
-            try: s.reconfigure(encoding="utf-8", errors="replace")
-            except Exception: pass
+            try:
+                s.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     argv_list = list(sys.argv[1:] if argv is None else argv)
+    cleaned = [a for a in argv_list if not str(a).startswith("-psn_")]
     if getattr(sys, "frozen", False):
-        argv_list = [a for a in argv_list if not str(a).startswith("-psn_")]
-        return argv_list or ["ui"]
-    return argv_list
+        return cleaned or ["ui"]
+    return cleaned
+
+
+def resolve_go_command(argv, *, root=ROOT, which_fn=shutil.which):
+    base = Path(root)
+    bin_name = "ownline.exe" if os.name == "nt" else "ownline"
+    candidates = [base / "go" / "bin" / bin_name, base / bin_name]
+    for cand in candidates:
+        if cand.is_file():
+            return [str(cand), *argv], base
+    go_bin = which_fn("go")
+    if go_bin:
+        cmd = [go_bin, "run"]
+        if (base / "go" / "vendor").is_dir():
+            cmd.append("-mod=vendor")
+        cmd.extend(["./cmd/ownline", *argv])
+        return cmd, base / "go"
+    return None, base
+
+
+def main(argv=None) -> int:
+    args = _prepare_stdio_and_argv(argv)
+    cmd, cwd = resolve_go_command(args)
+    if cmd is None:
+        sys.stderr.write("未找到已编译的 ownline 二进制文件或 Go 工具链。请直接下载官方 OwnLine-Setup 安装包或安装 Go 后重试。\n")
+        return 1
+    env = dict(os.environ, CGO_ENABLED="0", GOPROXY="off")
+    res = subprocess.run(cmd, cwd=str(cwd), env=env, check=False)
+    return int(res.returncode)
+
 
 if __name__ == "__main__":
-    _argv = _prepare_stdio_and_argv()
-    rc = ensure_runtime_python(_argv)
-    if rc is not None: sys.exit(rc)
-    from server.ownline_cli import main
-    sys.exit(main(_argv))
+    raise SystemExit(main())

@@ -518,11 +518,13 @@ release.upgrade_release('v0.6.1', web, fetch=fetch, restart=lambda: None, probe=
         self.assertIn(f'id="footer-version-tag" class="footer-version-tag">{ver}<', built_html)
         self.assertIn(f'id="current-version-tag">{ver}<', built_html)
 
-        self.assertIn(f'"{ver}"', (ROOT / "scripts" / "build_installer.py").read_text(encoding="utf-8"))
+        self.assertIn(f'"{ver}"', (ROOT / "scripts" / "build_go_installer.py").read_text(encoding="utf-8"))
         for go_rel in (
             "go/internal/httpapi/server.go",
+            "go/internal/localsetup/server.go",
             "go/pkg/desktopapp/app.go",
             "go/cmd/ownline/main.go",
+            "go/cmd/ownline-setup/main.go",
             "go/cmd/ownlined/main.go",
             "go/cmd/ownline-desktop/main.go",
         ):

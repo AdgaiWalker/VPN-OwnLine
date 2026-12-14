@@ -29,9 +29,13 @@ def _ensure_go_bin(cmd_name: str) -> Path:
         _GO_TEMP_DIR = Path(tempfile.mkdtemp(prefix="ownline-go-contract-"))
         atexit.register(lambda d=_GO_TEMP_DIR: shutil.rmtree(d, ignore_errors=True))
     out = _GO_TEMP_DIR / cmd_name
-    env = dict(os.environ, CGO_ENABLED="0")
+    env = dict(os.environ, CGO_ENABLED="0", GOPROXY="off")
+    build_cmd = ["go", "build"]
+    if (ROOT / "go" / "vendor").is_dir():
+        build_cmd.append("-mod=vendor")
+    build_cmd.extend(["-o", str(out), f"./cmd/{cmd_name}"])
     res = subprocess.run(
-        ["go", "build", "-o", str(out), f"./cmd/{cmd_name}"],
+        build_cmd,
         cwd=str(ROOT / "go"),
         env=env,
         capture_output=True,
@@ -53,6 +57,13 @@ def active_targets() -> list[str]:
     if go_available():
         targets.append("go")
     return targets
+
+
+def local_targets() -> list[str]:
+    """Local CLI and local-setup daemon are pure Go since M2 (zero Python local-setup runtime)."""
+    if not go_available():
+        raise RuntimeError("Go toolchain is required for local_targets() contract tests")
+    return ["go"]
 
 
 def _python_bin() -> str:
@@ -120,6 +131,64 @@ class ControlPlaneProcess:
                 time.sleep(0.05)
         self.__exit__(None, None, None)
         raise TimeoutError(f"timed out waiting for {self.target} control plane on port {self.port}")
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        if self._proc is not None:
+            if self._proc.poll() is None:
+                self._proc.terminate()
+                try:
+                    self._proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    self._proc.kill()
+                    self._proc.wait(timeout=2)
+            for stream in (self._proc.stdout, self._proc.stderr):
+                if stream is not None and not stream.closed:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+        self._proc = None
+
+
+class LocalSetupProcess:
+    """Starts Go ownline serve for black-box local-setup HTTP contract testing."""
+
+    def __init__(self, target: str, state_file: Path, diag_log: Path, startup_timeout: float = 10.0) -> None:
+        self.target = target
+        self.state_file = Path(state_file)
+        self.diag_log = Path(diag_log)
+        self.startup_timeout = startup_timeout
+        self._proc: subprocess.Popen | None = None
+
+    def __enter__(self) -> dict:
+        import json
+        env = dict(os.environ, OWNLINE_LOCAL_STATE=str(self.state_file), OWNLINE_DIAG_LOG=str(self.diag_log), OWNLINE_HEADLESS="1")
+        if self.target != "go":
+            raise ValueError(f"unsupported local_setup target {self.target!r}; local setup is pure Go since M2")
+        cmd = [str(_ensure_go_bin("ownline")), "serve", "--force-new", "--port", "0", "--state-file", str(self.state_file), "--diag-log", str(self.diag_log)]
+        self._proc = subprocess.Popen(cmd, cwd=str(ROOT), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        deadline = time.monotonic() + self.startup_timeout
+        while time.monotonic() < deadline:
+            if self._proc.poll() is not None:
+                out, err = self._proc.communicate(timeout=2)
+                rc = self._proc.returncode
+                self.__exit__(None, None, None)
+                raise RuntimeError(f"{self.target} local_setup exited early ({rc}): {err or out}")
+            if self.state_file.is_file():
+                try:
+                    info = json.loads(self.state_file.read_text(encoding="utf-8"))
+                    if isinstance(info, dict) and info.get("origin") and info.get("token"):
+                        return info
+                except ValueError:
+                    pass
+            time.sleep(0.05)
+        self.__exit__(None, None, None)
+        raise TimeoutError(f"timed out waiting for {self.target} local_setup state file")
+
+    def wait_exit(self, timeout: float = 5.0) -> int:
+        if self._proc is None:
+            return 0
+        return self._proc.wait(timeout=timeout)
 
     def __exit__(self, exc_type, exc, tb) -> None:
         if self._proc is not None:

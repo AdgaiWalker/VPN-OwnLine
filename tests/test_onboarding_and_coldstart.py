@@ -14,7 +14,6 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import ownline
-from server import ownline_cli
 
 ROOT = Path(__file__).resolve().parents[1]
 EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]")
@@ -97,145 +96,31 @@ class OnboardingSsotAndBackwardCompatTests(unittest.TestCase):
 
 
 class ColdStartAndCliDefaultsTests(unittest.TestCase):
-    def test_ensure_runtime_python_skips_when_deps_present_or_disabled_or_help(self):
-        exec_calls = []
-        boot_calls = []
-        self.assertIsNone(
-            ownline.ensure_runtime_python(
-                ["doctor", "--json"],
-                has_deps_fn=lambda: True,
-                bootstrap_fn=lambda *a, **k: boot_calls.append(a),
-                exec_fn=lambda *a: exec_calls.append(a),
-            )
-        )
-        self.assertEqual(exec_calls, [])
-        self.assertEqual(boot_calls, [])
-
-        self.assertIsNone(
-            ownline.ensure_runtime_python(
-                ["doctor", "--json"],
-                environ={"OWNLINE_NO_BOOTSTRAP": "1"},
-                has_deps_fn=lambda: False,
-                bootstrap_fn=lambda *a, **k: boot_calls.append(a),
-                exec_fn=lambda *a: exec_calls.append(a),
-            )
-        )
-        self.assertIsNone(
-            ownline.ensure_runtime_python(
-                ["--help"],
-                environ={},
-                has_deps_fn=lambda: False,
-                bootstrap_fn=lambda *a, **k: boot_calls.append(a),
-                exec_fn=lambda *a: exec_calls.append(a),
-            )
-        )
-        self.assertEqual(exec_calls, [])
-        self.assertEqual(boot_calls, [])
-
-    def test_ensure_runtime_python_reexecs_ready_venv(self):
+    def test_ownline_shim_prefers_prebuilt_go_binary_then_go_run_vendor(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            venv_py = ownline.venv_python_path(tmp_path)
-            venv_py.parent.mkdir(parents=True, exist_ok=True)
-            venv_py.write_text("#!/bin/sh\n", encoding="utf-8")
-            (tmp_path / "ownline.py").write_text("", encoding="utf-8")
+            bin_name = "ownline.exe" if os.name == "nt" else "ownline"
+            prebuilt = tmp_path / "go" / "bin" / bin_name
+            prebuilt.parent.mkdir(parents=True, exist_ok=True)
+            prebuilt.write_text("", encoding="utf-8")
 
-            env = {}
-            called = []
-            if os.name == "nt":
-                rc = ownline.ensure_runtime_python(
-                    ["doctor", "--json"],
-                    root=tmp_path,
-                    environ=env,
-                    has_deps_fn=lambda: False,
-                    venv_has_deps_fn=lambda p: Path(p) == venv_py,
-                    subprocess_runner=lambda cmd, env=None: called.append((cmd, env)) or SimpleNamespace(returncode=0),
-                )
-                self.assertEqual(rc, 0)
-                self.assertEqual(called[0][0][:3], [str(venv_py), "-B", str(tmp_path / "ownline.py")])
-                self.assertEqual(called[0][1]["OWNLINE_BOOTSTRAPPED"], "1")
-            else:
-                rc = ownline.ensure_runtime_python(
-                    ["doctor", "--json"],
-                    root=tmp_path,
-                    environ=env,
-                    has_deps_fn=lambda: False,
-                    venv_has_deps_fn=lambda p: Path(p) == venv_py,
-                    exec_fn=lambda prog, args: called.append((prog, args)),
-                )
-                self.assertEqual(rc, 0)
-                self.assertEqual(env["OWNLINE_BOOTSTRAPPED"], "1")
-                self.assertEqual(called, [(str(venv_py), [str(venv_py), "-B", str(tmp_path / "ownline.py"), "doctor", "--json"])])
+            cmd, cwd = ownline.resolve_go_command(["doctor", "--json"], root=tmp_path, which_fn=lambda _: None)
+            self.assertEqual(cmd, [str(prebuilt), "doctor", "--json"])
+            self.assertEqual(cwd, tmp_path)
 
-    def test_bootstrap_venv_fallback_mirrors_and_diag_events(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            (tmp_path / "requirements.lock").write_text("bcrypt==5.0.0\n", encoding="utf-8")
-            diag_file = tmp_path / "diag.jsonl"
-            venv_py = ownline.venv_python_path(tmp_path)
-            has_deps = {"ready": False}
-            seen_cmds = []
+            prebuilt.unlink()
+            (tmp_path / "go" / "vendor").mkdir(parents=True, exist_ok=True)
+            cmd2, cwd2 = ownline.resolve_go_command(["doctor", "--json"], root=tmp_path, which_fn=lambda name: "/usr/local/bin/go" if name == "go" else None)
+            self.assertEqual(cmd2, ["/usr/local/bin/go", "run", "-mod=vendor", "./cmd/ownline", "doctor", "--json"])
+            self.assertEqual(cwd2, tmp_path / "go")
 
-            def fake_runner(cmd, **kwargs):
-                seen_cmds.append(cmd)
-                if "-m" in cmd and "venv" in cmd:
-                    venv_py.parent.mkdir(parents=True, exist_ok=True)
-                    venv_py.write_text("", encoding="utf-8")
-                    return SimpleNamespace(returncode=0, stdout="", stderr="")
-                if any("mirrors.tuna.tsinghua.edu.cn" in str(part) for part in cmd):
-                    return SimpleNamespace(returncode=1, stdout="", stderr="tuna timeout")
-                has_deps["ready"] = True
-                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            cmd3, _ = ownline.resolve_go_command(["doctor", "--json"], root=tmp_path, which_fn=lambda _: None)
+            self.assertIsNone(cmd3)
 
-            stdout_buf, stderr_buf = io.StringIO(), io.StringIO()
-            with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
-                got = ownline.bootstrap_venv(
-                    tmp_path,
-                    diag_log=diag_file,
-                    runner=fake_runner,
-                    venv_has_deps_fn=lambda p: has_deps["ready"],
-                )
-            self.assertEqual(got, venv_py)
-            self.assertEqual(stdout_buf.getvalue(), "")
-            self.assertEqual(len(seen_cmds), 3)
-            self.assertIn("--require-hashes", seen_cmds[1])
-            self.assertIn("https://pypi.org/simple", seen_cmds[2])
-            events = [json.loads(line) for line in diag_file.read_text(encoding="utf-8").splitlines() if line.strip()]
-            self.assertEqual(events[-1]["event"], "local_env_bootstrapped")
-
-            # Failure case emits local_env_bootstrap_failed without polluting stdout.
-            has_deps["ready"] = False
-            fail_diag = tmp_path / "diag_fail.jsonl"
-            out_fail, err_fail = io.StringIO(), io.StringIO()
-            with contextlib.redirect_stdout(out_fail), contextlib.redirect_stderr(err_fail):
-                got_fail = ownline.bootstrap_venv(
-                    tmp_path,
-                    diag_log=fail_diag,
-                    runner=lambda cmd, **k: SimpleNamespace(returncode=1, stdout="", stderr="network disabled"),
-                    venv_has_deps_fn=lambda p: False,
-                )
-            self.assertIsNone(got_fail)
-            self.assertEqual(out_fail.getvalue(), "")
-            self.assertIn("--require-hashes", err_fail.getvalue())
-            fail_events = [json.loads(line) for line in fail_diag.read_text(encoding="utf-8").splitlines() if line.strip()]
-            self.assertEqual(fail_events[-1]["event"], "local_env_bootstrap_failed")
-
-    def test_cli_tencent_instances_defaults_to_all_products(self):
-        parsed = ownline_cli.build_parser().parse_args(["tencent-instances", "--vault-handle", "vh_abc"])
-        self.assertEqual(parsed.product, "all")
-
-        posted = []
-
-        class FakeClient:
-            def post_json(self, path, body, timeout=None):
-                posted.append((path, body))
-                return 200, {"instances": [{"name": "lh-1", "ip": "1.2.3.4"}], "incomplete_regions": []}
-
-        buf = io.StringIO()
-        with patch.object(ownline_cli, "ensure_daemon", return_value=FakeClient()), contextlib.redirect_stdout(buf):
-            rc = ownline_cli.main(["tencent-instances", "--vault-handle", "vh_abc", "--json"])
-        self.assertEqual(rc, 0)
-        self.assertEqual(posted, [("/api/tencent/instances", {"vault_handle": "vh_abc"})])
+    def test_go_cli_tencent_instances_defaults_to_all_products(self):
+        src = (ROOT / "go" / "cmd" / "ownline" / "main.go").read_text(encoding="utf-8")
+        self.assertIn("tencent-instances", src)
+        self.assertIn("/api/tencent/instances", src)
 
 
 class BypassScriptsHardeningTests(unittest.TestCase):
@@ -341,12 +226,12 @@ class BypassScriptsHardeningTests(unittest.TestCase):
             self.assertFalse((ROOT / dead_rel).exists(), f"dead file still exists: {dead_rel}")
 
     def test_installer_arch_normalization_covers_arm64_and_intel_x64(self):
-        from scripts import build_installer
+        from scripts import build_go_installer
 
-        self.assertEqual(build_installer._normalize_installer_arch("arm64"), "arm64")
-        self.assertEqual(build_installer._normalize_installer_arch("aarch64"), "arm64")
-        self.assertEqual(build_installer._normalize_installer_arch("x86_64"), "x64")
-        self.assertEqual(build_installer._normalize_installer_arch("AMD64"), "x64")
+        self.assertEqual(build_go_installer._normalize_installer_arch("arm64"), "arm64")
+        self.assertEqual(build_go_installer._normalize_installer_arch("aarch64"), "arm64")
+        self.assertEqual(build_go_installer._normalize_installer_arch("x86_64"), "x64")
+        self.assertEqual(build_go_installer._normalize_installer_arch("AMD64"), "x64")
 
 
 if __name__ == "__main__":

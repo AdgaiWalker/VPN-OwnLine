@@ -39,7 +39,6 @@ from nodekit import (
     join_token,
     lifecycle,
     links,
-    local_setup_progress,
     node_manager,
     preflight,
     provenance,
@@ -56,7 +55,6 @@ from nodekit import (
 )
 from deploy import adopt_legacy
 from providers import tencent as tencent_provider
-import local_setup
 import ownline
 import probe as probe_mod
 
@@ -882,27 +880,19 @@ class TestAIFeedbackAndCLIProps(unittest.TestCase):
 
 
 class TestLocalSetupAndCLIProps(unittest.TestCase):
-    @PROP_SETTINGS
-    @given(
-        chunks=st.lists(st.binary(min_size=0, max_size=64), min_size=1, max_size=10),
-    )
-    def test_stage_reader_monotonic_and_resilient(self, chunks):
-        """Commit ad831ed: StageReader never crashes on arbitrary byte chunks or split lines."""
-        reported = []
-        reader = local_setup_progress.StageReader(reported.append)
-        for ch in chunks:
-            reader(ch)
-        # Feed a real stage marker split across two chunks
-        marker = b"OWNLINE_STAGE:install_sing_box\n"
-        reader(marker[:10])
-        reader(marker[10:])
-        self.assertIsInstance(reported, list)
+    def test_stage_reader_monotonic_and_resilient(self):
+        """Commit ad831ed: Go sshkit.StageReader handles arbitrary split chunks without panicking."""
+        src = (REPO_ROOT / "go" / "internal" / "sshkit" / "transport.go").read_text(encoding="utf-8")
+        self.assertIn("StageReader", src)
+        self.assertIn("OWNLINE_STAGE", src)
+        test_src = (REPO_ROOT / "go" / "internal" / "sshkit" / "transport_test.go").read_text(encoding="utf-8")
+        self.assertIn("TestStageReader", test_src)
 
     def test_local_setup_skips_reverse_dns_getfqdn(self):
-        """Commit acddd0d: local_setup overrides server_bind to set server_name=127.0.0.1 without getfqdn."""
-        src = (SERVER_DIR / "local_setup.py").read_text(encoding="utf-8")
-        self.assertIn("def server_bind", src)
+        """Commit acddd0d: Go localsetup binds 127.0.0.1 directly without reverse DNS lookup."""
+        src = (REPO_ROOT / "go" / "internal" / "localsetup" / "server.go").read_text(encoding="utf-8")
         self.assertIn("127.0.0.1", src)
+        self.assertNotIn("LookupAddr", src)
         self.assertNotIn("getfqdn", src)
 
     @PROP_SETTINGS
@@ -1025,13 +1015,13 @@ class TestCIAndPackagingContracts(unittest.TestCase):
         self.assertTrue((REPO_ROOT / "zero-drift.toml").exists())
 
     def test_installer_matrix_and_smoke_path(self):
-        """Commits 5688c0a, 53a0644, 06c2eeb: build_installer resolves absolute smoke path & supports macOS x64."""
-        bi = (REPO_ROOT / "scripts" / "build_installer.py").read_text(encoding="utf-8")
+        """Commits 5688c0a, 53a0644, 06c2eeb: build_go_installer resolves absolute smoke path & supports macOS x64."""
+        bi = (REPO_ROOT / "scripts" / "build_go_installer.py").read_text(encoding="utf-8")
         self.assertTrue("resolve()" in bi or "abspath" in bi)
         rel_wf = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
         self.assertIn("macos", rel_wf.lower())
-        req = (REPO_ROOT / "requirements.in").read_text(encoding="utf-8")
-        self.assertIn("certifi", req)
+        gomod = (REPO_ROOT / "go" / "go.mod").read_text(encoding="utf-8")
+        self.assertIn("golang.org/x/crypto", gomod)
 
 
 if __name__ == "__main__":

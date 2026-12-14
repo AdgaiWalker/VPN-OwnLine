@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SKIP_DIRS = frozenset({"node_modules", "dist", "build", "bin", ".wails", "__pycache__"})
+SKIP_DIRS = frozenset({"node_modules", "dist", "build", "bin", ".wails", "__pycache__", "vendor"})
 EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u26FF\u2700-\u2705\u2708-\u270D\u2728\u274C\u274E\u2753-\u2755\u2757\u2795-\u2797\u27B0\u27BF]")
 PROVENANCE_MUTATION_RE = re.compile(r'systemctl["\'\s,]+(?:restart|stop|disable)["\'\s,]+(?:sing-box|caddy)')
 SECRET_STORAGE_RE = re.compile(r"""(?:localStorage|sessionStorage)\.setItem\(\s*["'][^"']*(?:password|passwd|passphrase|secret|private_key|sub_token)""", re.I)
@@ -77,6 +77,27 @@ def run_checks(root: Path = ROOT) -> list[str]:
             txt = p.read_text(encoding="utf-8", errors="replace")
             if EMOJI_RE.search(txt):
                 errs.append(f"[zero_emojis] {p.relative_to(root)} contains forbidden emoji")
+
+    # 1b. Go module external dependency allowlist (only golang.org/x/crypto and golang.org/x/sys permitted)
+    gomod = root / "go/go.mod"
+    if gomod.is_file():
+        allowed_mods = frozenset({"golang.org/x/crypto", "golang.org/x/sys"})
+        in_block = False
+        for raw_ln in gomod.read_text(encoding="utf-8", errors="replace").splitlines():
+            ln = raw_ln.split("//", 1)[0].strip()
+            if ln.startswith("require ("):
+                in_block = True
+                continue
+            if in_block and ln == ")":
+                in_block = False
+                continue
+            mod_path = ""
+            if in_block and ln:
+                mod_path = ln.split()[0]
+            elif ln.startswith("require ") and len(ln.split()) >= 2:
+                mod_path = ln.split()[1]
+            if mod_path and mod_path not in allowed_mods:
+                errs.append(f"[go_mod_allowlist] go/go.mod requires disallowed external module: {mod_path}")
 
     # 2. Go-specific invariants (go/ and desktop/; desktop/ exempt from zero_cgo due to Wails native WebView)
     for p in _iter_files(root / "go", (".go",)) + _iter_files(root / "desktop", (".go",)):
