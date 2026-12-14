@@ -87,7 +87,6 @@ class OnboardingSsotAndBackwardCompatTests(unittest.TestCase):
         for rel in (
             "web/src/data/onboarding.json",
             "ownline.py",
-            "server/change_domain.sh",
             "web/local-setup.html",
             "web/local-vault.html",
         ):
@@ -123,76 +122,7 @@ class ColdStartAndCliDefaultsTests(unittest.TestCase):
         self.assertIn("/api/tencent/instances", src)
 
 
-class BypassScriptsHardeningTests(unittest.TestCase):
-    def test_change_domain_and_rotate_static_contracts(self):
-        cd_text = (ROOT / "server/change_domain.sh").read_text(encoding="utf-8")
-        rot_text = (ROOT / "server/rotate.sh").read_text(encoding="utf-8")
-        self.assertIn("chmod 640", cd_text)
-        self.assertNotIn("chmod 644", cd_text)
-        self.assertNotIn("redir https://", cd_text)
-        self.assertIn("AtomicJsonStore.update", cd_text)
-        self.assertIn("AtomicJsonStore.update", rot_text)
-
-    @unittest.skipIf(os.name == "nt", "POSIX shell scripts run on Linux target servers")
-    def test_change_domain_and_rotate_offline_preserve_permissions_and_lock(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            mock_bin = tmp_path / "bin"
-            mock_bin.mkdir()
-            for name, script in (
-                ("id", "#!/bin/sh\necho 0\n"),
-                ("getent", "#!/bin/sh\nexit 1\n"),
-                ("caddy", "#!/bin/sh\nexit 0\n"),
-                ("systemctl", "#!/bin/sh\nexit 0\n"),
-                ("qrencode", "#!/bin/sh\ntouch \"$2\" 2>/dev/null || true\n"),
-                ("openssl", "#!/bin/sh\nprintf '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\\n'\n"),
-            ):
-                p = mock_bin / name
-                p.write_text(script, encoding="utf-8")
-                p.chmod(0o755)
-
-            settings = tmp_path / "settings.json"
-            settings.write_text(json.dumps({"domain": "old.example.com", "sub_token": "a" * 64, "sub_port": 8443}), encoding="utf-8")
-            settings.chmod(0o600)
-
-            caddyfile = tmp_path / "Caddyfile"
-            caddyfile.write_text("https://old.example.com:8443 {\n  import app\n}\n", encoding="utf-8")
-            caddyfile.chmod(0o640)
-
-            env = dict(
-                os.environ,
-                PATH=f"{mock_bin}:{os.environ.get('PATH', '')}",
-                LADDER_SETTINGS=str(settings),
-                LADDER_CADDYFILE=str(caddyfile),
-                LADDER_QR_OUT=str(tmp_path / "qr.png"),
-            )
-
-            res_cd = subprocess.run(
-                ["bash", str(ROOT / "server/change_domain.sh"), "new.example.com", "--skip-dns-check"],
-                env=env,
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            self.assertIn("new.example.com", res_cd.stdout)
-            self.assertIn("https://new.example.com:8443 {", caddyfile.read_text(encoding="utf-8"))
-            self.assertEqual(stat.S_IMODE(caddyfile.stat().st_mode), 0o640)
-            self.assertEqual(stat.S_IMODE(settings.stat().st_mode), 0o600)
-            self.assertEqual(json.loads(settings.read_text(encoding="utf-8"))["domain"], "new.example.com")
-            self.assertTrue((tmp_path / "settings.json.lock").exists())
-            self.assertTrue(any(p.name.startswith("Caddyfile.bak-") for p in tmp_path.iterdir()))
-
-            subprocess.run(
-                ["bash", str(ROOT / "server/rotate.sh")],
-                env=env,
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            rotated = json.loads(settings.read_text(encoding="utf-8"))
-            self.assertEqual(rotated["sub_token"], "0123456789abcdef" * 4)
-            self.assertEqual(stat.S_IMODE(settings.stat().st_mode), 0o600)
-
+class ReleaseAndCiHygieneTests(unittest.TestCase):
     def test_release_bundle_and_ci_hygiene_contracts(self):
         ci_text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         rel_text = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
@@ -203,7 +133,8 @@ class BypassScriptsHardeningTests(unittest.TestCase):
         self.assertIn("macos-15-intel", rel_text)
         self.assertNotIn("macos-13", ci_text)
         self.assertNotIn("macos-13", rel_text)
-        self.assertIn("hypothesis==", ci_text)
+        self.assertNotIn("requirements.lock", ci_text)
+        self.assertNotIn("requirements.lock", rel_text)
         self.assertNotIn("@v4", ci_text)
         self.assertNotIn("@v5", ci_text)
         self.assertNotIn("node-version: \"20\"", ci_text)
@@ -211,7 +142,7 @@ class BypassScriptsHardeningTests(unittest.TestCase):
         self.assertNotIn("\n              scripts ", rel_text)
         self.assertNotIn("scripts/ops/同步源代码.sh", rel_text)
         self.assertNotIn("scripts/verify_real_binaries.py", rel_text)
-        self.assertIn("scripts/drift.py", rel_text)
+        self.assertIn("scripts/verify.sh", rel_text)
         self.assertIn("scripts/ops/cf_origin_lock.sh", rel_text)
 
         for dead_rel in (
@@ -219,11 +150,12 @@ class BypassScriptsHardeningTests(unittest.TestCase):
             "scripts/evaluate_user_segmentation.py",
             "scripts/predict_journey.py",
             "scripts/predict_risks.py",
-            "server/nodekit/jev.py",
-            "server/nodekit/jev_tests.py",
+            "server",
+            "deploy/release.py",
+            "requirements.lock",
             "docs/plans/2026-11-23-onboarding-resource-integration.md",
         ):
-            self.assertFalse((ROOT / dead_rel).exists(), f"dead file still exists: {dead_rel}")
+            self.assertFalse((ROOT / dead_rel).exists(), f"dead path still exists: {dead_rel}")
 
     def test_installer_arch_normalization_covers_arm64_and_intel_x64(self):
         from scripts import build_go_installer

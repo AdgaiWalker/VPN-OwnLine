@@ -16,7 +16,7 @@ DIRECT_MIRRORS = (
     (ROOT / "web" / "local-vault.html", EMBED_DIR / "local-vault.html"),
 )
 
-_ALLOWED_SCRIPTS = ("scripts/drift.py", "scripts/verify.sh", "scripts/ops/cf_origin_lock.sh")
+_ALLOWED_SCRIPTS = ("scripts/verify.sh", "scripts/ops/cf_origin_lock.sh")
 _ALLOWED_WEB = ("web/index.html", "web/change-password.html", "web/backup-crypto.js", "web/icon.png", "web/qr-sub.png")
 
 
@@ -29,21 +29,6 @@ def _collect_payload_files(root: Path) -> list[tuple[str, Path]]:
         if p.is_file():
             items[p.relative_to(root).as_posix()] = p
 
-    def _is_test_py(p: Path) -> bool:
-        n = p.name
-        return n.endswith("_tests.py") or n == "tests.py" or n.startswith("test_")
-
-    server_dir = root / "server"
-    if server_dir.is_dir():
-        for p in sorted(server_dir.rglob("*")):
-            if "__pycache__" in p.parts or p.suffix == ".pyc":
-                continue
-            rel = p.relative_to(server_dir).parts
-            if len(rel) == 1 and p.suffix in (".py", ".sh") and not _is_test_py(p):
-                _add(p)
-            elif len(rel) >= 2 and rel[0] in ("nodekit", "providers") and not _is_test_py(p):
-                _add(p)
-
     for sub in (root / "deploy", root / "web" / "assets"):
         if sub.is_dir():
             for p in sorted(sub.rglob("*")):
@@ -51,7 +36,7 @@ def _collect_payload_files(root: Path) -> list[tuple[str, Path]]:
                     continue
                 _add(p)
 
-    for rel in (*_ALLOWED_SCRIPTS, *_ALLOWED_WEB, "requirements.lock", "contracts/dependencies.json"):
+    for rel in (*_ALLOWED_SCRIPTS, *_ALLOWED_WEB, "contracts/dependencies.json"):
         p = root / rel
         if p.is_file():
             _add(p)

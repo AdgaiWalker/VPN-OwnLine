@@ -2,7 +2,7 @@
 
 This catalog documents **32 distinct implicit invariants** discovered across Evergreen (OwnLine)'s control plane, quota & traffic accounting, security/crypto/information-flow, reconciliation & codec algebra, and storage/concurrency layers (beyond the 13 explicit static/AST rules in [lint_repo_invariants.py](../scripts/lint_repo_invariants.py)).
 
-Every invariant is backed by an executable machine-checked proof or adversarial falsifier in [test_formal_invariants.py](../tests/test_formal_invariants.py).
+Every invariant is backed by an executable machine-checked proof or adversarial falsifier in `test_formal_invariants.py`.
 
 ## Summary
 

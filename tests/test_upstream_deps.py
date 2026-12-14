@@ -74,26 +74,7 @@ class UpstreamDepsTests(unittest.TestCase):
             self.assertEqual(updated["components"]["caddy"]["version"], "2.11.0")
             self.assertEqual(updated["components"]["sing-box"]["checksums"]["amd64"], hashlib.sha256(sb_amd).hexdigest())
 
-    def test_verify_upstream_compat_checks_all_shapes_and_blocks_failures(self):
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            sb = root / "sing-box"
-            sb.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-            sb.chmod(0o755)
-            cd = root / "caddy"
-            cd.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-            cd.chmod(0o755)
-
-            res = verify_upstream_compat.verify_binaries(str(sb), str(cd), live_leak=False)
-            self.assertTrue(res["ok"])
-            self.assertEqual(len(res["singbox_checked"]), 6)
-            self.assertEqual(len(res["caddy_checked"]), 2)
-
-            sb.write_text("#!/bin/sh\necho 'deprecated field' >&2\nexit 1\n", encoding="utf-8")
-            with self.assertRaisesRegex(RuntimeError, "sing-box check failed"):
-                verify_upstream_compat.verify_binaries(str(sb), str(cd), live_leak=False)
-
-    def test_verify_upstream_compat_go_ownlined_mode(self):
+    def test_verify_upstream_compat_go_ownlined_mode_and_blocks_failures(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             sb = root / "sing-box"
@@ -120,6 +101,10 @@ class UpstreamDepsTests(unittest.TestCase):
             self.assertEqual(res["engine"], "go")
             self.assertEqual(len(res["singbox_checked"]), 6)
             self.assertEqual(len(res["caddy_checked"]), 2)
+
+            sb.write_text("#!/bin/sh\necho 'deprecated field' >&2\nexit 1\n", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "Go sing-box check failed"):
+                verify_upstream_compat.verify_binaries(str(sb), str(cd), live_leak=False, ownlined_bin=str(ownlined))
 
 
 if __name__ == "__main__":

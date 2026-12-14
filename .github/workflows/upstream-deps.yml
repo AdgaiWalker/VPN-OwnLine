@@ -35,11 +35,6 @@ jobs:
           go-version: "stable"
           cache-dependency-path: go/go.mod
 
-      - name: Install locked Python test dependencies
-        run: |
-          pip install --no-input --disable-pip-version-check --require-hashes -r requirements.lock
-          pip install --no-input --disable-pip-version-check hypothesis==6.170.17
-
       - name: Run govulncheck on Go modules
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@latest
@@ -87,7 +82,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -b "$BRANCH"
-          git add contracts/dependencies.json go/internal/contracts/embedded/dependencies.json go/internal/assets/embedded/payload.tar.gz server/nodekit/dependencies.json deploy/install.sh server/addnode.sh
+          git add contracts/dependencies.json go/internal/contracts/embedded/dependencies.json go/internal/assets/embedded/payload.tar.gz deploy/install.sh
           git commit -m "chore(deps): bump verified upstream sing-box/caddy"
           git push --force origin "$BRANCH"
           gh pr create \

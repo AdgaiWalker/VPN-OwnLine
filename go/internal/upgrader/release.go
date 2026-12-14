@@ -347,9 +347,8 @@ func UpgradeRelease(ctx context.Context, opts UpgradeOptions) (UpgradeResult, er
 		hadPrev = true
 	}
 
-	releaseID := hex.EncodeToString(sha256.New().Sum(binBytes)[:32])
 	h := sha256.Sum256(binBytes)
-	releaseID = hex.EncodeToString(h[:])
+	releaseID := hex.EncodeToString(h[:])
 	stampPath := filepath.Join(opts.WebDir, ".release.json")
 	oldStamp, _ := os.ReadFile(stampPath)
 

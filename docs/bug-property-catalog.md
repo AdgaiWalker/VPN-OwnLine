@@ -4,7 +4,7 @@ This document maps **100% of historical bug-fix commits** mined from `git log --
 
 ## Test Suites
 
-- **Python Backend, Control-Plane, Security, Deploy & CI Properties**: [`tests/test_historical_bugs_properties.py`](../tests/test_historical_bugs_properties.py) (46 tests, including Hypothesis `@given(...)` with `derandomize=True, deadline=None` and `_ControlPlaneStateMachine` `RuleBasedStateMachine`).
+- **Python Backend, Control-Plane, Security, Deploy & CI Properties**: `tests/test_historical_bugs_properties.py` (46 tests, including Hypothesis `@given(...)` with `derandomize=True, deadline=None` and `_ControlPlaneStateMachine` `RuleBasedStateMachine`).
 - **Frontend JS, UI, CSS, i18n & Local-Setup Properties**: [`tests/historical-bugs-properties.test.js`](../tests/historical-bugs-properties.test.js) (13 tests using deterministic seeded `mulberry32` + `forAll(..., 80)` under `node --test`).
 
 ## Complete Traceability Matrix (70 Historical Bug Commits)

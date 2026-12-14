@@ -39,14 +39,6 @@ jobs:
         with:
           go-version: "1.27"
 
-      - name: Install locked Python preflight dependencies
-        run: |
-          pip install --no-input --disable-pip-version-check --require-hashes -r requirements.lock
-
-      - name: Install CI-only property fuzzing engine (hypothesis)
-        run: |
-          pip install --no-input --disable-pip-version-check hypothesis==6.170.17
-
       - name: Run Test Gate (Must Pass 100%)
         run: |
           chmod +x scripts/test.sh
@@ -54,7 +46,7 @@ jobs:
 
       - name: Package Source Distribution Bundles (.tar.gz + .zip)
         run: |
-          VERSION="${GITHUB_REF_NAME:-v1.0.1}"
+          VERSION="${GITHUB_REF_NAME:-v1.0.2}"
           TAR_NAME="vpn-ownline-${VERSION}.tar.gz"
           ZIP_NAME="vpn-ownline-${VERSION}.zip"
           mkdir -p dist-release
@@ -64,12 +56,12 @@ jobs:
               --exclude='__pycache__' \
               --exclude='*.pyc' \
               -czf "dist-release/$TAR_NAME" \
-              contracts server deploy web skills \
-              scripts/drift.py scripts/verify.sh scripts/ops/cf_origin_lock.sh \
-              requirements.lock README.md LICENSE ownline.py "启动安装.command" "启动安装.bat"
+              contracts deploy web skills \
+              scripts/verify.sh scripts/ops/cf_origin_lock.sh \
+              README.md LICENSE ownline.py "启动安装.command" "启动安装.bat"
           python3 - <<'PY'
           import os, tarfile, zipfile
-          ver = os.environ.get("GITHUB_REF_NAME") or "v1.0.1"
+          ver = os.environ.get("GITHUB_REF_NAME") or "v1.0.2"
           tar_path = f"dist-release/vpn-ownline-{ver}.tar.gz"
           zip_path = f"dist-release/vpn-ownline-{ver}.zip"
           with tarfile.open(tar_path, "r:gz") as tf, zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:

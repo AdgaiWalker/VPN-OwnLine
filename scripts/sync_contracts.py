@@ -22,7 +22,6 @@ MIRRORS = (
     (CONTRACTS / "password-policy.json", ROOT / "go" / "internal" / "contracts" / "embedded" / "password-policy.json"),
     (CONTRACTS / "password-policy.json", ROOT / "ui" / "packages" / "core-sdk" / "src" / "generated" / "password-policy.json"),
     (CONTRACTS / "dependencies.json", ROOT / "go" / "internal" / "contracts" / "embedded" / "dependencies.json"),
-    (CONTRACTS / "dependencies.json", ROOT / "server" / "nodekit" / "dependencies.json"),
 )
 SYNC_BLOCK_RE = re.compile(
     r"# BEGIN SYNCED DEPENDENCIES[^\n]*\n[\s\S]*?# END SYNCED DEPENDENCIES"
@@ -77,17 +76,6 @@ def _validate_ai_domains(data: dict) -> list[str]:
         v = data.get(k)
         if not isinstance(v, list) or not v or not all(isinstance(x, str) and x.strip() for x in v):
             errs.append(f"ai-domains.json {k!r} must be non-empty string list")
-    py_path = ROOT / "server" / "nodekit" / "ai_domains.py"
-    if py_path.is_file():
-        tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=str(py_path))
-        vals = {}
-        for node in tree.body:
-            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
-                vals[node.targets[0].id] = list(ast.literal_eval(node.value))
-        if vals.get("AI_DOMAIN_KEYWORDS") != data.get("keywords"):
-            errs.append("contracts/ai-domains.json keywords out of sync with server/nodekit/ai_domains.py")
-        if vals.get("AI_DOMAIN_SUFFIXES") != data.get("suffixes"):
-            errs.append("contracts/ai-domains.json suffixes out of sync with server/nodekit/ai_domains.py")
     return errs
 
 
@@ -157,14 +145,8 @@ def _shell_dependency_blocks(deps: dict) -> tuple[tuple[Path, str], ...]:
         f'CADDY_SHA512_ARM64="{cd["checksums"]["arm64"]}"',
         "# END SYNCED DEPENDENCIES",
     ))
-    addnode_block = "\n".join((
-        "# BEGIN SYNCED DEPENDENCIES (managed by scripts/sync_contracts.py from contracts/dependencies.json)",
-        f'VER="{sb["version"]}"; GH="github.com/SagerNet/sing-box/releases/download/v$VER/sing-box-$VER-linux"',
-        "# END SYNCED DEPENDENCIES",
-    ))
     return (
         (ROOT / "deploy" / "install.sh", install_block),
-        (ROOT / "server" / "addnode.sh", addnode_block),
     )
 
 

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Verify candidate sing-box and Caddy binaries against all OwnLine config shapes and live fail-closed leak test."""
+"""Verify candidate sing-box and Caddy binaries against all Go ownlined config shapes and live fail-closed leak test."""
 from __future__ import annotations
 
 import argparse
 import http.server
 import json
+import os
 import socket
 import socketserver
 import subprocess
@@ -15,70 +16,12 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "server"))
-from nodekit import remote_config, templates
-import reset_admin_password
 
 
 def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
-
-
-def _render_all_singbox_configs(tmp_dir: Path) -> dict[str, dict]:
-    cert_pem, key_pem = remote_config.generate_self_signed_cert_pem("www.apple.com")
-    crt_path = tmp_dir / "hy2.crt"
-    key_path = tmp_dir / "hy2.key"
-    crt_path.write_text(cert_pem, encoding="utf-8")
-    key_path.write_text(key_pem, encoding="utf-8")
-
-    uid = "11111111-1111-4111-8111-111111111111"
-    priv = "cGFzc3dvcmQtc2VjcmV0LWtleS0xMjM0NTY3ODkwMTI"
-    pub = "cHVibGljLWtleS1mb3ItdGVzdC0xMjM0NTY3ODkwMTI"
-    sid = "abcd1234"
-    hy2_cfg = {
-        "port": 18443,
-        "password": "hy2-test-password",
-        "obfs_password": "hy2-test-obfs",
-        "sni": "www.apple.com",
-        "cert_path": str(crt_path),
-        "key_path": str(key_path),
-    }
-    isp_socks = {"type": "socks", "server": "127.0.0.1", "server_port": 11080, "username": "u", "password": "p"}
-    isp_http = {"type": "http", "server": "127.0.0.1", "server_port": 13128, "username": "u", "password": "p"}
-    warp_cfg = {"type": "socks", "server": "127.0.0.1", "server_port": 40000}
-    landing = {"host": "198.51.100.10", "port": 443, "uuid": uid, "pbk": pub, "sid": sid, "sni": "www.apple.com"}
-
-    configs = {
-        "direct_vless": templates.exit_config(1443, uid, "www.apple.com", priv, sid),
-        "direct_vless_hy2": templates.exit_config(1443, uid, "www.apple.com", priv, sid, hy2=hy2_cfg),
-        "isp_socks_fail_closed": templates.exit_config(1443, uid, "www.apple.com", priv, sid, isp=isp_socks),
-        "isp_http_fail_closed": templates.exit_config(1443, uid, "www.apple.com", priv, sid, isp=isp_http),
-        "ai_split_warp": templates.exit_config(1443, uid, "www.apple.com", priv, sid, warp=warp_cfg),
-        "relay_chain": templates.relay_config(18443, uid, "www.apple.com", priv, sid, landing),
-    }
-    for cfg in configs.values():
-        if isinstance(cfg.get("log"), dict) and "output" in cfg["log"]:
-            cfg["log"]["output"] = str(tmp_dir / "sing-box.log")
-    return configs
-
-
-def _render_all_caddyfiles() -> dict[str, str]:
-    bcrypt_hash = "$2a$14$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
-    app_lines = [
-        ln.replace("USER HASH", f"admin {bcrypt_hash}")
-        for ln in reset_admin_password._build_app_block(
-            True, include_headers=True, include_handle_errors=True, route_order="s_first"
-        )
-    ]
-    prefix = "# ownline-setup-job:compattest\n# ownline-managed-password-v1\n" + "\n".join(reset_admin_password._GLOBAL_OPTS + app_lines) + "\n"
-    raw_ip = prefix + "https://198.51.100.1:8443 {\n\ttls internal\n\timport app\n}\n"
-    raw_domain = prefix + "https://panel.example.com:8443 {\n\timport app\n}\n"
-    return {
-        "ip_internal_tls": reset_admin_password.render_canonical_caddyfile(raw_ip),
-        "custom_domain": reset_admin_password.render_canonical_caddyfile(raw_domain),
-    }
 
 
 def _run_live_fail_closed_cfg(singbox_bin: str, tmp_dir: Path, cfg: dict, label: str) -> dict:
@@ -157,15 +100,18 @@ def _run_live_fail_closed_cfg(singbox_bin: str, tmp_dir: Path, cfg: dict, label:
         srv.server_close()
 
 
-def _run_live_fail_closed_check(singbox_bin: str, tmp_dir: Path) -> dict:
-    cfg = {
-        "log": {"level": "error"},
-        "dns": {"servers": [{"tag": "bootstrap-dns", "type": "local"}]},
-        "inbounds": [],
-        "outbounds": [{"type": "socks", "tag": "isp-proxy", "server": "127.0.0.1", "server_port": 1}],
-        "route": {"default_domain_resolver": "bootstrap-dns", "final": "isp-proxy"},
-    }
-    return _run_live_fail_closed_cfg(singbox_bin, tmp_dir, cfg, "minimal")
+def _build_temp_ownlined(tmp_dir: Path, run) -> str:
+    suffix = ".exe" if os.name == "nt" else ""
+    out = tmp_dir / f"ownlined{suffix}"
+    env = dict(os.environ, CGO_ENABLED="0", GOPROXY="off")
+    cmd = ["go", "build"]
+    if (ROOT / "go" / "vendor").is_dir():
+        cmd.append("-mod=vendor")
+    cmd.extend(["-o", str(out), "./cmd/ownlined"])
+    proc = run(cmd, cwd=str(ROOT / "go"), env=env, check=False, capture_output=True, text=True, timeout=60)
+    if proc.returncode != 0:
+        raise RuntimeError(f"failed to build Go ownlined: {(proc.stderr or proc.stdout or '').strip()[:300]}")
+    return str(out)
 
 
 def _verify_go_ownlined_artifacts(ownlined_bin: str, singbox_bin: str, caddy_bin: str, tmp_dir: Path, *, live_leak: bool, run) -> dict:
@@ -222,52 +168,23 @@ def verify_binaries(singbox_bin: str, caddy_bin: str, *, live_leak: bool = True,
     run = runner or subprocess.run
     with tempfile.TemporaryDirectory(prefix="ownline-upstream-compat-") as td:
         tmp_dir = Path(td)
-        if ownlined_bin:
-            go_res = _verify_go_ownlined_artifacts(ownlined_bin, singbox_bin, caddy_bin, tmp_dir, live_leak=live_leak, run=run)
-            return {
-                "ok": True,
-                "engine": "go",
-                "singbox_checked": go_res["singbox_checked"],
-                "caddy_checked": go_res["caddy_checked"],
-                "subscriptions_checked": go_res["subscriptions_checked"],
-                "live_fail_closed": go_res["live_fail_closed_go"],
-            }
-
-        sb_configs = _render_all_singbox_configs(tmp_dir)
-        checked_sb = []
-        for name, cfg in sb_configs.items():
-            cfg_path = tmp_dir / f"{name}.json"
-            cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
-            proc = run([singbox_bin, "check", "-c", str(cfg_path)], check=False, capture_output=True, text=True, timeout=30)
-            if proc.returncode != 0:
-                raise RuntimeError(f"sing-box check failed for {name}: {(proc.stderr or proc.stdout or '').strip()[:300]}")
-            checked_sb.append(name)
-
-        caddyfiles = _render_all_caddyfiles()
-        checked_cd = []
-        for name, content in caddyfiles.items():
-            cf_path = tmp_dir / f"Caddyfile.{name}"
-            cf_path.write_text(content, encoding="utf-8")
-            proc = run([caddy_bin, "validate", "--config", str(cf_path), "--adapter", "caddyfile"], check=False, capture_output=True, text=True, timeout=30)
-            if proc.returncode != 0:
-                raise RuntimeError(f"caddy validate failed for {name}: {(proc.stderr or proc.stdout or '').strip()[:300]}")
-            checked_cd.append(name)
-
-        leak_res = _run_live_fail_closed_check(singbox_bin, tmp_dir) if live_leak else {"ok": True, "skipped": True}
+        resolved_bin = ownlined_bin or _build_temp_ownlined(tmp_dir, run)
+        go_res = _verify_go_ownlined_artifacts(resolved_bin, singbox_bin, caddy_bin, tmp_dir, live_leak=live_leak, run=run)
         return {
             "ok": True,
-            "engine": "python",
-            "singbox_checked": checked_sb,
-            "caddy_checked": checked_cd,
-            "live_fail_closed": leak_res,
+            "engine": "go",
+            "singbox_checked": go_res["singbox_checked"],
+            "caddy_checked": go_res["caddy_checked"],
+            "subscriptions_checked": go_res["subscriptions_checked"],
+            "live_fail_closed": go_res["live_fail_closed_go"],
         }
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Verify candidate sing-box and Caddy binaries against all OwnLine configs.")
+    parser = argparse.ArgumentParser(description="Verify candidate sing-box and Caddy binaries against all Go ownlined configs.")
     parser.add_argument("--singbox", required=True)
     parser.add_argument("--caddy", required=True)
-    parser.add_argument("--ownlined", default=None, help="Path to compiled Go ownlined binary (verifies Go-rendered configs)")
+    parser.add_argument("--ownlined", default=None, help="Path to compiled Go ownlined binary (auto-builds if omitted)")
     parser.add_argument("--skip-live-leak", action="store_true")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)

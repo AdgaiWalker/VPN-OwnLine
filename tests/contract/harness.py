@@ -52,12 +52,11 @@ def _ensure_go_bin(cmd_name: str) -> Path:
 
 def active_targets() -> list[str]:
     forced = os.environ.get("OWNLINE_TARGET", "").strip().lower()
-    if forced in ("python", "go"):
-        return [forced]
-    targets = ["python"]
-    if go_available():
-        targets.append("go")
-    return targets
+    if forced == "python":
+        raise RuntimeError("Python control plane was retired in W3; only OWNLINE_TARGET=go is supported")
+    if not go_available():
+        raise RuntimeError("Go toolchain is required for control-plane contract tests")
+    return ["go"]
 
 
 def local_targets() -> list[str]:
@@ -92,7 +91,7 @@ def _free_port() -> int:
 
 
 class ControlPlaneProcess:
-    """Starts either Python server/admin.py or Go ownlined as an isolated external process."""
+    """Starts Go ownlined as an isolated external process."""
 
     def __init__(self, target: str, data_dir: Path, startup_timeout: float = 10.0) -> None:
         self.target = target
@@ -102,16 +101,11 @@ class ControlPlaneProcess:
         self._proc: subprocess.Popen | None = None
 
     def __enter__(self) -> tuple[str, int]:
+        if self.target != "go":
+            raise ValueError(f"unsupported control-plane target {self.target!r}; control plane is pure Go since W3")
         self.data_dir.mkdir(parents=True, exist_ok=True)
         env = dict(os.environ, LADDER_DATA=str(self.data_dir))
-        if self.target == "go":
-            cmd = [str(_ensure_go_bin("ownlined")), "--listen", f"127.0.0.1:{self.port}", "--data-dir", str(self.data_dir), "--no-scheduler"]
-        else:
-            launcher = (
-                "import sys; sys.path.insert(0, sys.argv[1]); import admin; "
-                "admin.HardenedThreadingHTTPServer(('127.0.0.1', int(sys.argv[2])), admin.H).serve_forever()"
-            )
-            cmd = [_python_bin(), "-B", "-c", launcher, str(ROOT / "server"), str(self.port)]
+        cmd = [str(_ensure_go_bin("ownlined")), "--listen", f"127.0.0.1:{self.port}", "--data-dir", str(self.data_dir), "--no-scheduler"]
         self._proc = subprocess.Popen(cmd, cwd=str(ROOT), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         deadline = time.monotonic() + self.startup_timeout
         while time.monotonic() < deadline:

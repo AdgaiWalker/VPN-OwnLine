@@ -4,7 +4,7 @@ After=network.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/python3 /opt/web/admin.py
+ExecStart=/opt/web/ownlined --listen 127.0.0.1:8099 --data-dir /opt/web-data
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=yes

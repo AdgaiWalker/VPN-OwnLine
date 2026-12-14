@@ -24,7 +24,7 @@ import (
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/sshkit"
 )
 
-const Version = "v1.0.1"
+const Version = "v1.0.2"
 
 type eventSpec struct {
 	Code     string
@@ -165,7 +165,7 @@ func defaultEvents() map[string]any {
 func renderEventsMarkdown() string {
 	var sb strings.Builder
 	sb.WriteString("# 本地诊断事件注册表 (Local Diagnostic Event Registry)\n\n")
-	sb.WriteString("> 单一事实源：由 `server/nodekit/local_diag.py` (`EVENT_REGISTRY`) 代码驱动生成；新增或调整事件后须同步更新本文档，离线门禁强制校验完全一致。\n\n")
+	sb.WriteString("> 单一事实源：由 `go/internal/localsetup/diag.go` 代码驱动生成；新增或调整事件后须同步更新本文档，离线门禁强制校验完全一致。\n\n")
 	sb.WriteString("| 事件代码 (`event`) | 所属阶段 (`stage`) | 级别 (`severity`) | 语义说明 |\n")
 	sb.WriteString("| :--- | :--- | :--- | :--- |\n")
 	for _, ev := range eventSpecs {

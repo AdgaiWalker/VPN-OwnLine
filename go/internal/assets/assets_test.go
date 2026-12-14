@@ -40,9 +40,14 @@ func TestEmbeddedAssetsAndPayload(t *testing.T) {
 		}
 		seen[hdr.Name] = true
 	}
-	for _, want := range []string{"deploy/install.sh", "server/admin.py", "web/index.html", "contracts/dependencies.json"} {
+	for _, want := range []string{"deploy/install.sh", "deploy/systemd/admin.service", "web/index.html", "contracts/dependencies.json"} {
 		if !seen[want] {
 			t.Fatalf("embedded payload.tar.gz missing required entry %q", want)
+		}
+	}
+	for _, forbid := range []string{"server/admin.py", "deploy/release.py", "requirements.lock"} {
+		if seen[forbid] {
+			t.Fatalf("embedded payload.tar.gz must not contain retired Python entry %q", forbid)
 		}
 	}
 }

@@ -3,21 +3,14 @@
 import contextlib
 import io
 import json
-import os
 import shutil
-import stat
-import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+
+from scripts import lint_repo_invariants as lri
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "server"))
-
-import admin  # noqa: E402
-from nodekit.store import AtomicJsonStore  # noqa: E402
-from scripts import lint_repo_invariants as lri  # noqa: E402
 
 
 class AgentRulesEnforcedTests(unittest.TestCase):
@@ -39,13 +32,13 @@ class AgentRulesEnforcedTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             (tmp / "web" / "src" / "js").mkdir(parents=True)
-            (tmp / "server").mkdir(parents=True)
+            (tmp / "scripts").mkdir(parents=True)
             (tmp / "AGENTS.md").write_text("# Rules\nNo emoji \U0001f680\n", encoding="utf-8")
             (tmp / "web" / "src" / "js" / "app.js").write_text("const x = '\U0001f525';\n", encoding="utf-8")
-            (tmp / "server" / "mod.py").write_text("MSG = 'ok \u2705'\n", encoding="utf-8")
+            (tmp / "scripts" / "mod.py").write_text("MSG = 'ok \u2705'\n", encoding="utf-8")
             errs = lri.check_zero_emojis(tmp)
             paths = {e["path"] for e in errs}
-            self.assertEqual(paths, {"AGENTS.md", "web/src/js/app.js", "server/mod.py"})
+            self.assertEqual(paths, {"AGENTS.md", "web/src/js/app.js", "scripts/mod.py"})
 
     def test_single_docs_root_rejects_stray_markdown(self):
         with tempfile.TemporaryDirectory() as td:
@@ -53,21 +46,20 @@ class AgentRulesEnforcedTests(unittest.TestCase):
             (tmp / "AGENTS.md").write_text("# Rules\n", encoding="utf-8")
             (tmp / "docs").mkdir()
             (tmp / "docs" / "adr.md").write_text("# ADR\n", encoding="utf-8")
-            (tmp / "server").mkdir()
-            (tmp / "server" / "notes.md").write_text("# Stray\n", encoding="utf-8")
+            (tmp / "deploy").mkdir()
+            (tmp / "deploy" / "notes.md").write_text("# Stray\n", encoding="utf-8")
             (tmp / ".gitignore").write_text(".ops-private/\n.backups-private/\n", encoding="utf-8")
             errs = lri.check_single_docs_root(tmp)
             self.assertEqual(len(errs), 1)
-            self.assertEqual(errs[0]["path"], "server/notes.md")
+            self.assertEqual(errs[0]["path"], "deploy/notes.md")
 
     def test_dual_http_prefix_parity_catches_unhandled_api_call(self):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
-            (tmp / "server" / "nodekit").mkdir(parents=True)
+            (tmp / "go" / "internal" / "httpapi").mkdir(parents=True)
             (tmp / "go" / "internal" / "localsetup").mkdir(parents=True)
             (tmp / "web" / "src" / "js").mkdir(parents=True)
-            shutil.copy2(ROOT / "server" / "nodekit" / "http_utils.py", tmp / "server" / "nodekit" / "http_utils.py")
-            shutil.copy2(ROOT / "server" / "admin.py", tmp / "server" / "admin.py")
+            shutil.copy2(ROOT / "go" / "internal" / "httpapi" / "server.go", tmp / "go" / "internal" / "httpapi" / "server.go")
             shutil.copy2(ROOT / "go" / "internal" / "localsetup" / "server.go", tmp / "go" / "internal" / "localsetup" / "server.go")
             (tmp / "web" / "src" / "js" / "99-rogue.js").write_text(
                 "fetch('/api/nonexistent_endpoint');\n", encoding="utf-8"
@@ -75,56 +67,40 @@ class AgentRulesEnforcedTests(unittest.TestCase):
             errs = lri.check_dual_http_prefix_parity(tmp)
             self.assertTrue(any("/api/nonexistent_endpoint" in e["message"] for e in errs), errs)
 
-    def test_control_plane_single_writer_and_atomic_store_0600(self):
+    def test_control_plane_single_writer_catches_direct_go_write(self):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
-            (tmp / "server" / "nodekit").mkdir(parents=True)
-            (tmp / "server" / "rogue.py").write_text(
-                "def bad_write():\n"
-                "    p = '/opt/web-data/nodes.json'\n"
-                "    with open(p, 'w') as f:\n"
-                "        f.write('[]')\n"
-                "def bad_settings():\n"
-                "    with open('/opt/web-data/settings.json', 'w') as f:\n"
-                "        f.write('{}')\n",
+            (tmp / "go" / "internal" / "httpapi").mkdir(parents=True)
+            (tmp / "go" / "internal" / "httpapi" / "rogue.go").write_text(
+                'package httpapi\nimport "os"\nfunc bad() { _ = os.WriteFile("/opt/web-data/nodes.json", nil, 0o600) }\n',
                 encoding="utf-8",
             )
             errs = lri.check_control_plane_single_writer(tmp)
-            msgs = "\n".join(e["message"] for e in errs)
-            self.assertIn("nodes.json", msgs)
-            self.assertIn("settings.json", msgs)
-
-            if os.name == "posix":
-                settings_p = tmp / "settings.json"
-                AtomicJsonStore.dump(settings_p, {"sub_token": "abc"})
-                self.assertEqual(stat.S_IMODE(settings_p.stat().st_mode), 0o600)
-                AtomicJsonStore.update(settings_p, lambda d: {**d, "domain": "v.example.com"})
-                self.assertEqual(stat.S_IMODE(settings_p.stat().st_mode), 0o600)
+            self.assertEqual(len(errs), 1)
+            self.assertEqual(errs[0]["path"], "go/internal/httpapi/rogue.go")
 
     def test_provenance_guard_catches_unverified_restart(self):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
-            (tmp / "server" / "nodekit").mkdir(parents=True)
-            (tmp / "server" / "nodekit" / "rogue_ops.py").write_text(
-                "import subprocess\n"
-                "def kick():\n"
-                "    subprocess.run(['systemctl', 'restart', 'sing-box'])\n",
+            (tmp / "go" / "internal" / "ops").mkdir(parents=True)
+            (tmp / "go" / "internal" / "ops" / "rogue.go").write_text(
+                'package ops\nimport "os/exec"\nfunc kick() { _ = exec.Command("systemctl", "restart", "sing-box").Run() }\n',
                 encoding="utf-8",
             )
             errs = lri.check_provenance_guard(tmp)
             self.assertEqual(len(errs), 1)
-            self.assertEqual(errs[0]["path"], "server/nodekit/rogue_ops.py")
+            self.assertEqual(errs[0]["path"], "go/internal/ops/rogue.go")
 
     def test_credentials_and_crypto_catches_weak_rsa_and_storage_leak(self):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             (tmp / "web" / "src" / "js").mkdir(parents=True)
-            (tmp / "server").mkdir(parents=True)
+            (tmp / "deploy").mkdir(parents=True)
             (tmp / "web" / "src" / "js" / "bad.js").write_text(
                 "localStorage.setItem('ssh_password', '1234');\n", encoding="utf-8"
             )
-            (tmp / "server" / "weak.py").write_text(
-                "CMD = ['openssl', 'req', '-newkey', 'rsa:1024']\n", encoding="utf-8"
+            (tmp / "deploy" / "weak.sh").write_text(
+                "openssl req -newkey rsa:1024\n", encoding="utf-8"
             )
             errs = lri.check_credentials_and_crypto(tmp)
             msgs = "\n".join(e["message"] for e in errs)
@@ -145,54 +121,22 @@ class AgentRulesEnforcedTests(unittest.TestCase):
     def test_ethical_redlines_rejects_timezone_and_locale_spoofing(self):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
-            (tmp / "server").mkdir(parents=True)
+            (tmp / "go" / "internal" / "ops").mkdir(parents=True)
             (tmp / "web" / "src" / "js").mkdir(parents=True)
-            (tmp / "server" / "tz.py").write_text("CMD = 'timedatectl set-timezone UTC'\n", encoding="utf-8")
+            (tmp / "go" / "internal" / "ops" / "tz.go").write_text('package ops\nconst cmd = "timedatectl set-timezone UTC"\n', encoding="utf-8")
             (tmp / "web" / "src" / "js" / "spoof.js").write_text(
                 "Object.defineProperty(navigator, 'language', { value: 'en-US' });\n", encoding="utf-8"
             )
             errs = lri.check_ethical_redlines(tmp)
             paths = {e["path"] for e in errs}
-            self.assertEqual(paths, {"server/tz.py", "web/src/js/spoof.js"})
-
-    def test_delnode_requires_explicit_cleanup_confirmation(self):
-        with tempfile.TemporaryDirectory() as td:
-            nodes_path = Path(td) / "nodes.json"
-            AtomicJsonStore.dump(nodes_path, [{"name": "JP01", "host": "198.51.100.1", "port": 443, "enabled": True}])
-
-            from nodekit.node_manager import FileNodeStore, NodeManager
-
-            mgr = NodeManager(store=FileNodeStore(nodes_path))
-            captured = {}
-            handler = MagicMock()
-            handler._json = lambda status, data: captured.update(status=status, data=data)
-            handler.path = "/api/delnode"
-            raw = json.dumps({"name": "JP01"}).encode("utf-8")
-            handler.headers = {
-                "Content-Length": str(len(raw)),
-                "Content-Type": "application/json",
-                "Host": "127.0.0.1:8099",
-                "Origin": "http://127.0.0.1:8099",
-            }
-            handler.client_address = ("127.0.0.1", 54321)
-            handler.rfile = MagicMock()
-            handler.rfile.read = lambda n: raw
-
-            with patch.object(admin, "DATA", td), patch.object(admin, "NODES", str(nodes_path)), patch.object(
-                admin, "node_manager", mgr
-            ), patch.object(admin, "INITIAL_PASSWORD_MARKER", Path(td) / ".missing"):
-                admin.H.do_POST(handler)
-
-            self.assertEqual(captured["status"], 200)
-            self.assertTrue(captured["data"]["cleanup_pending"])
-            self.assertEqual(len(mgr.list_nodes()), 1)
+            self.assertEqual(paths, {"go/internal/ops/tz.go", "web/src/js/spoof.js"})
 
     def test_function_size_guard_rejects_new_oversized_function(self):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
-            (tmp / "server" / "nodekit").mkdir(parents=True)
+            (tmp / "scripts").mkdir(parents=True)
             body = "\n".join("    x += 1" for _ in range(125))
-            (tmp / "server" / "nodekit" / "bloat.py").write_text(
+            (tmp / "scripts" / "bloat.py").write_text(
                 f"def huge_fn():\n    x = 0\n{body}\n    return x\n",
                 encoding="utf-8",
             )
@@ -229,18 +173,14 @@ class AgentRulesEnforcedTests(unittest.TestCase):
     def test_relay_logic_ssot_forbids_ad_hoc_landing_policy_duplication(self):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
-            (tmp / "server" / "nodekit").mkdir(parents=True)
-            (tmp / "server" / "admin.py").write_text(
-                "a = n.get('landing_policy')\nb = n.get('landing_policy')\nc = n.get('landing_policy')\n",
-                encoding="utf-8",
-            )
-            (tmp / "server" / "nodekit" / "helper.py").write_text(
-                "x = node.get('landing_policy')\n",
+            (tmp / "go" / "internal" / "ops").mkdir(parents=True)
+            (tmp / "go" / "internal" / "ops" / "helper.go").write_text(
+                'package ops\nconst k = "landing_policy"\n',
                 encoding="utf-8",
             )
             errs = lri.check_relay_logic_ssot(tmp)
             paths = {e["path"] for e in errs}
-            self.assertEqual(paths, {"server/admin.py", "server/nodekit/helper.py"})
+            self.assertEqual(paths, {"go/internal/ops/helper.go"})
 
 
 if __name__ == "__main__":

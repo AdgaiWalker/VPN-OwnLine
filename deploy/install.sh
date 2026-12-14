@@ -46,7 +46,7 @@ fi
 # FIRST INSTALL CONFLICT CHECK BEGIN
 installation_conflict() {
   local base="${1:-/}" path service
-  for path in /etc/caddy/Caddyfile /opt/sing-box/config.json /opt/web/admin.py /opt/web-data/nodes.json /opt/web-data/settings.json \
+  for path in /etc/caddy/Caddyfile /opt/sing-box/config.json /opt/web/ownlined /opt/web-data/nodes.json /opt/web-data/settings.json \
       /etc/systemd/system/caddy.service /lib/systemd/system/caddy.service /usr/lib/systemd/system/caddy.service \
       /etc/systemd/system/sing-box.service /lib/systemd/system/sing-box.service /usr/lib/systemd/system/sing-box.service /etc/systemd/system/admin.service; do
     [ -e "${base%/}${path}" ] && { printf '已有配置或服务文件：%s\n' "$path"; return 0; }
@@ -156,7 +156,7 @@ if [ "$DRY_RUN" = 0 ]; then
   if [ -f "$OWNLINED_PKG" ]; then
     install -m 755 "$OWNLINED_PKG" /opt/web/ownlined
   elif [ ! -x /opt/web/ownlined ]; then
-    OWNLINED_VER="${OWNLINE_RELEASE_VERSION:-v1.0.1}"
+    OWNLINED_VER="${OWNLINE_RELEASE_VERSION:-v1.0.2}"
     OWNLINED_SUMS="/run/ownline-installer/SHA256SUMS.txt"
     install -d -m 700 /run/ownline-installer
     if curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 8 --max-time 30 -o "$OWNLINED_SUMS" "https://github.com/AdgaiWalker/VPN-OwnLine/releases/download/${OWNLINED_VER}/SHA256SUMS.txt"; then
