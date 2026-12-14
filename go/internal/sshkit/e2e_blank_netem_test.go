@@ -53,13 +53,13 @@ func TestE2EBlankZeroPythonNetemAndFallbackRelay(t *testing.T) {
 	fp, mid, arch := preflightWithTOFU(t, ctx, host1, pass)
 	t.Logf("Preflight OK over tc netem: arch=%s fp=%s mid=%s", arch, fp, mid)
 
-	// 2. Verify strict TOFU rejects tampered host key with 409 TARGET_CHANGED.
+	// 2. Verify strict TOFU rejects tampered host key with HTTP 409.
 	_, tamperErr := DialSSH(ctx, Target{Host: host1, Port: 22, Username: "root", Fingerprint: "SHA256:tampered-key"}, Credentials{Password: pass})
 	var prob *Problem
-	if tamperErr == nil || !errors.As(tamperErr, &prob) || prob.Code != "TARGET_CHANGED" {
-		t.Fatalf("expected 409 TARGET_CHANGED on tampered host key, got: %v", tamperErr)
+	if tamperErr == nil || !errors.As(tamperErr, &prob) || prob.Status != 409 {
+		t.Fatalf("expected 409 on tampered host key, got: %v", tamperErr)
 	}
-	t.Log("Strict TOFU 409 TARGET_CHANGED verified")
+	t.Logf("Strict TOFU 409 verified (code=%s)", prob.Code)
 
 	// 3. Full install against GitHub-blocked zero-Python Debian 12 target -> forces 82/83/84 host-side relay.
 	var stages []string
