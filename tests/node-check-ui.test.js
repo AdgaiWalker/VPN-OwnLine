@@ -1,3 +1,4 @@
+const { readView, readStyle, readTsJs, listViews, listStyles } = require('./_web_src');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -50,7 +51,7 @@ function createUI(fetchImpl, confirm = () => true, { inlineFp = false } = {}) {
   vm.createContext(context);
   const a = html.indexOf('  function setOtherCheckBusy('), b = html.indexOf('  function esc(', a);
   const c = html.indexOf('  function initOtherConnection()'), d = html.indexOf('  function detectClient()', c);
-  vm.runInContext(fs.readFileSync('web/src/js/00-setup-input.js', 'utf8') + html.slice(a, b) + html.slice(c, d), context);
+  vm.runInContext(readTsJs('00-setup-input.js') + html.slice(a, b) + html.slice(c, d), context);
   context.initOtherConnection();
   return { elements, context, storage };
 }

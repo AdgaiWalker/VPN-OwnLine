@@ -1,4 +1,4 @@
-/* L2 Node Rows, Advisories & Ping Pills */
+export const css: string = `/* L2 Node Rows, Advisories & Ping Pills */
 .node { position: relative; display: flex; flex-direction: column; align-items: stretch; min-height: 64px; padding: 16px 4px; background: transparent; border-bottom: 1px solid var(--line-light); transition: background-color var(--dur-micro) var(--ease-standard); }
 .node::after { content: ""; position: absolute; inset: 4px; border-radius: 12px; border: 2px solid var(--amber); opacity: 0; pointer-events: none; transition: opacity var(--dur-panel) var(--ease-standard); }
 .node.is-issue-focus::after { opacity: 1; }
@@ -230,3 +230,4 @@
 @media (prefers-reduced-motion: reduce) {
   :is(.more, .btn-ping, .awakening-btn, .adv-btn, .sbtn):active { transform: none; transition: none; }
 }
+`;

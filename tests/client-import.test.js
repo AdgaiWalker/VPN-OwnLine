@@ -1,3 +1,4 @@
+const { readView, readStyle, readTsJs, listViews, listStyles } = require('./_web_src');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -113,7 +114,7 @@ test('btn-sr-config handles trailing slash, click launch guard, and missing DOM 
   noCfg.c.BASE_SUB_URL = 'https://example.test/s/abcd1234';
   assert.doesNotThrow(() => noCfg.c.wireLinks(true));
 
-  const modalsHtml = fs.readFileSync(path.join(__dirname, '../web/src/html/04-modals.html'), 'utf8');
+  const modalsHtml = readView('04-modals.html');
   const assistSrMatch = modalsHtml.match(/<div[^>]*id="assist-sr"[^>]*>([\s\S]*?)<div id="apple-store-help"/);
   assert(assistSrMatch, 'missing #assist-sr section in 04-modals.html');
   const assistSrHtml = assistSrMatch[1];

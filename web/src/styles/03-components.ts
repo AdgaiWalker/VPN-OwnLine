@@ -1,4 +1,4 @@
-/* Buttons, Segmented Controls & L1 Focal Hero */
+export const css: string = `/* Buttons, Segmented Controls & L1 Focal Hero */
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 38px; padding: 8px 16px; font: 500 13.5px var(--font); text-decoration: none; cursor: pointer; border-radius: 6px; background: var(--paper-card); color: var(--ink); border: 1px solid var(--line); transition: background-color var(--dur-micro) var(--ease-standard), border-color var(--dur-micro) var(--ease-standard), color var(--dur-micro) var(--ease-standard), transform var(--dur-slow) var(--ease-spring); }
 .btn:hover { background: var(--paper-card-secondary); border-color: var(--ink-muted); color: var(--ink); }
 .btn:is(:disabled, [aria-disabled="true"]) { opacity: 0.55; cursor: not-allowed; }
@@ -392,3 +392,4 @@ details:not([open])::details-content { block-size: 0; }
   :is(.btn, .apple-hero-copy, .apple-hero-qr, .icon-btn-round, .apple-client-row, .more, .btn-ping, .awakening-btn, .adv-btn, .sbtn) { transition: background-color var(--dur-micro) var(--ease-standard), border-color var(--dur-micro) var(--ease-standard), color var(--dur-micro) var(--ease-standard); }
   :is(.btn, .apple-hero-copy, .apple-hero-qr, .icon-btn-round, .apple-client-row, .more, .btn-ping, .awakening-btn, .adv-btn, .sbtn):active { transform: none; transition: none; }
 }
+`;

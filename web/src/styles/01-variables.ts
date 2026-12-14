@@ -1,4 +1,4 @@
-:root {
+export const css: string = `:root {
   color-scheme: light dark; interpolate-size: allow-keywords;
   --frame-margin-x: clamp(20px, 16vw, 260px); --frame-margin-y: clamp(28px, 5svh, 64px); --section-gap: clamp(28px, 4svh, 44px);
   --paper: #fbfbfa; --canvas-bg: linear-gradient(180deg, #fbfbfa 0%, #fbfbfa 100%); --paper-card: #ffffff; --paper-card-subtle: #f4f4f1; --paper-card-secondary: #ecece7;
@@ -50,3 +50,4 @@
 [hidden] { display: none !important; }
 html { background: var(--paper); color: var(--ink); font: 400 15.5px/1.6 var(--font); scrollbar-gutter: stable; -webkit-font-smoothing: antialiased; }
 body { margin: 0; padding-block: var(--frame-margin-y); padding-inline: var(--frame-margin-x); background-color: var(--paper); background-image: var(--canvas-bg); background-repeat: no-repeat; background-size: 100% 720px; color: var(--ink); min-height: 100vh; min-block-size: 100svh; overflow-x: clip; }
+`;

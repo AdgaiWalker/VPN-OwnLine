@@ -1,4 +1,4 @@
-.page { max-inline-size: 960px; margin-inline: auto; min-block-size: calc(100svh - 2 * var(--frame-margin-y)); display: flex; flex-direction: column; }
+export const css: string = `.page { max-inline-size: 960px; margin-inline: auto; min-block-size: calc(100svh - 2 * var(--frame-margin-y)); display: flex; flex-direction: column; }
 .svg-sprite { position: absolute; width: 0; height: 0; overflow: hidden; pointer-events: none; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .ico { width: 15px; height: 15px; vertical-align: -2px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: none; }
@@ -71,3 +71,4 @@ label { display: block; font-size: 13px; font-weight: 500; color: var(--ink-mute
   .quiet-nav-btn { font-size: 12.5px; }
   :is(.topbar-icon-btn, button.pill-preview, .quiet-nav-btn, .user-pill-btn, .quiet-inline-link, .setup-seg .segbtn, .pwd-eye-btn) { min-height: 40px; min-width: 40px; }
 }
+`;

@@ -38,7 +38,7 @@
       form.addEventListener("input", (e) => { if (e.target?.getAttribute?.("aria-invalid") === "true") { e.target.removeAttribute("aria-invalid"); e.target.removeAttribute("aria-describedby"); setDisp("feedback-status", "none"); } });
     }
     const msgEl = $("feedback-message"), contactEl = $("feedback-contact");
-    [["ownline_draft_fb_msg", msgEl], ["ownline_draft_fb_contact", contactEl]].forEach(([k, el]) => {
+    ([["ownline_draft_fb_msg", msgEl], ["ownline_draft_fb_contact", contactEl]] as [string, HTMLElement | null][]).forEach(([k, el]) => {
       if (!el) return;
       try { const s = sessionStorage.getItem(k); if (s) el.value = s; if (!el.dataset?.draftBound && typeof el.addEventListener === "function") { if (el.dataset) el.dataset.draftBound = "1"; el.addEventListener("input", () => { try { sessionStorage.setItem(k, el.value); } catch (_) {} }); } } catch (_) {}
     });

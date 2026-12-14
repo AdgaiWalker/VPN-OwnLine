@@ -1,3 +1,4 @@
+const { readView, readStyle, readTsJs, listViews, listStyles } = require('./_web_src');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -65,7 +66,7 @@ test('C1: #section-logs renders redacted log stream directly without category/dr
     }),
   };
   vm.createContext(context);
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../web/src/js/10-diagnostics.js'), 'utf8'), context);
+  vm.runInContext(readTsJs('10-diagnostics.js'), context);
 
   context.fetchLogs();
   await new Promise(r => setImmediate(r));
@@ -110,7 +111,7 @@ test('C2: billing reconcile form inside #quota-section calls /api/quota/reconcil
     },
   };
   vm.createContext(context);
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../web/src/js/05-state-sync.js'), 'utf8'), context);
+  vm.runInContext(readTsJs('05-state-sync.js'), context);
   context.initQuotaSettings();
   await els['billing-reconcile-form'].onsubmit({ preventDefault() {} });
   await new Promise(r => setImmediate(r));
@@ -147,7 +148,7 @@ test('C4: custom domain binding form inside #settings-dialog sanitizes URL and c
     },
   };
   vm.createContext(context);
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../web/src/js/10b-updater.js'), 'utf8'), context);
+  vm.runInContext(readTsJs('10b-updater.js'), context);
   context.window.ownlineChangeDomain({ preventDefault() {} });
   await new Promise(r => setImmediate(r));
   await new Promise(r => setImmediate(r));
@@ -177,7 +178,7 @@ test('B5: local-setup copy-password copies initial password cleanly', async () =
   };
   vm.createContext(context);
   for (const f of ['00-setup-input.js', 'local-setup.js']) {
-    vm.runInContext(fs.readFileSync(path.join(__dirname, '../web/src/js/' + f), 'utf8'), context);
+    vm.runInContext(readTsJs(f), context);
   }
   els['initial-password'].value = 'InitPass#2026!';
   await els['copy-password'].onclick();
@@ -192,11 +193,11 @@ test('v0.9.1 regressions: auto locale detection, zero /api/setup 404, 80/TCP in 
     navigator: { language: 'zh-CN' },
   };
   vm.createContext(i18nCtx);
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../web/src/js/01-i18n.js'), 'utf8'), i18nCtx);
+  vm.runInContext(readTsJs('01-i18n.js'), i18nCtx);
   assert.equal(i18nCtx.window.isZh ? i18nCtx.window.isZh() : i18nCtx.isZh(), true);
 
   // P2-1: 05-state-sync does not issue dead /api/setup request
-  const stateSyncSrc = fs.readFileSync(path.join(__dirname, '../web/src/js/05-state-sync.js'), 'utf8');
+  const stateSyncSrc = readTsJs('05-state-sync.js');
   assert.equal(stateSyncSrc.includes('/api/setup'), false);
 
   // P1-6: 80/TCP included in onboarding agent_brief & panel ssh brief
@@ -234,7 +235,7 @@ test('v0.9.1 regressions: auto locale detection, zero /api/setup 404, 80/TCP in 
   };
   vm.createContext(ctx);
   for (const f of ['00-setup-input.js', 'local-setup.js']) {
-    vm.runInContext(fs.readFileSync(path.join(__dirname, '../web/src/js/' + f), 'utf8'), ctx);
+    vm.runInContext(readTsJs(f), ctx);
   }
   await els.connection.onsubmit({ preventDefault() {} });
   assert.equal(els.connection.elements.host.value, '43.153.56.137');
@@ -244,7 +245,7 @@ test('v0.9.1 regressions: auto locale detection, zero /api/setup 404, 80/TCP in 
 });
 
 test('v0.9.2 regressions: refreshState awaits /api/status.json before renderNodes', () => {
-  const stateSyncSrc = fs.readFileSync(path.join(__dirname, '../web/src/js/05-state-sync.js'), 'utf8');
+  const stateSyncSrc = readTsJs('05-state-sync.js');
   const settledIdx = stateSyncSrc.indexOf('Promise.allSettled([');
   const statusReqIdx = stateSyncSrc.indexOf('jsonRequest("/api/status.json?_t="', settledIdx);
   const renderIdx = stateSyncSrc.indexOf('renderNodes(NODES, STATUS, quota);', settledIdx);
@@ -275,7 +276,7 @@ test('client setup and vault pages enforce Paper & Ink light/dark tokens, stage 
 });
 
 test('00-setup-input secret toggle and accessible validation helpers handle reveal, reset, and aria-invalid transitions', () => {
-  const src = fs.readFileSync(path.join(__dirname, '../web/src/js/00-setup-input.js'), 'utf8');
+  const src = readTsJs('00-setup-input.js');
 
   function makeDomElement(id, initialType = 'text', selectorMatch = 'input') {
     const attrs = {};

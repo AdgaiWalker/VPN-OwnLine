@@ -13,7 +13,7 @@
     fields.forEach((el) => { if (el) el.value = ""; });
     if (fields[3]) { fields[3].setAttribute("readonly", "readonly"); fields[3].placeholder = zh ? (STATE.currentUsername ? `保持当前用户名 (${STATE.currentUsername})` : "如不修改请留空") : (STATE.currentUsername ? `Keep current (${STATE.currentUsername})` : "Leave empty to keep current"); }
     const st = byId("settings-status"); if (st) { st.textContent = ""; st.style.color = ""; }
-    [["pwd-strength-wrap", true], ["pwd-match-text", true], ["settings-cred-form", false], ["account-success-card", true]].forEach(([id, h]) => { const el = byId(id); if (el) { el.hidden = h; el.style.display = h ? "none" : ""; } });
+    ([["pwd-strength-wrap", true], ["pwd-match-text", true], ["settings-cred-form", false], ["account-success-card", true]] as [string, boolean][]).forEach(([id, h]) => { const el = byId(id); if (el) { el.hidden = h; el.style.display = h ? "none" : ""; } });
     if (byId("settings-btn-save")) byId("settings-btn-save").disabled = false;
     byId("account-user-details")?.removeAttribute("open");
     setTimeout(() => fields.forEach((el) => { if (el && !el.matches(":focus")) el.value = ""; }), 60);
@@ -28,7 +28,7 @@
     const wrap = document.getElementById("pwd-strength-wrap"); if (!wrap) return;
     wrap.hidden = !val; wrap.style.display = val ? "" : "none"; if (!val) return;
     const pwRes = typeof validatePasswordStrength === "function" ? validatePasswordStrength(val) : null;
-    const sc = (val.length >= 12) + (val.length >= 16) + (/[a-z]/.test(val) && /[A-Z]/.test(val)) + /\d/.test(val) + /[^a-zA-Z0-9]/.test(val);
+    const sc = Number(val.length >= 12) + Number(val.length >= 16) + Number(/[a-z]/.test(val) && /[A-Z]/.test(val)) + Number(/\d/.test(val)) + Number(/[^a-zA-Z0-9]/.test(val));
     const lv = pwRes && !pwRes.ok ? 1 : (sc <= 1 ? 1 : sc === 2 ? 2 : sc <= 4 ? 3 : 4), col = ["var(--red)", "var(--amber)", "#3b82f6", "var(--green)"][lv - 1];
     for (let i = 1; i <= 4; i++) { const seg = document.getElementById("pwd-seg-" + i); if (seg) seg.style.backgroundColor = i <= lv ? col : "var(--line)"; }
     const txt = document.getElementById("pwd-strength-text");
@@ -68,11 +68,11 @@
       const data = await res.json(); if (!res.ok || !data.ok) return err(data.error || (zh ? "保存失败，请检查输入" : "Failed to update credentials"));
       const nextU = data.username || (chgUser ? user : curUser); updateUserInfo(nextU);
       if (byId("account-success-user")) byId("account-success-user").textContent = nextU;
-      [["settings-cred-form", true], ["account-success-card", false]].forEach(([id, h]) => { const el = byId(id); if (el) { el.hidden = h; el.style.display = h ? "none" : ""; } });
+      ([["settings-cred-form", true], ["account-success-card", false]] as [string, boolean][]).forEach(([id, h]) => { const el = byId(id); if (el) { el.hidden = h; el.style.display = h ? "none" : ""; } });
       setTimeout(() => window.location.reload(), 2200);
     } catch (_) { err(zh ? "网络错误或无法确认结果，请尝试使用新凭据登录" : "Error updating credentials. Please try logging in with new credentials."); }
     finally { if (btnEl) btnEl.disabled = false; }
   };
   Object.assign(window, { fetchUserInfo, openSettingsDialog, openAccountDialog, togglePasswordVisibility, updatePasswordStrength, checkPasswordMatch });
-  var STATE = { cloudMode: "other", otherAuthMode: "password", tcServers: [], tcPickedIndex: -1, csrfToken: "", token: null, logLevel: "ALL", allLogs: [], logStatus: "loading" };
-  var NODES = [], STATUS = {}, BASE_SUB_URL = "", otherPrivateKey = "", otherCheckController = null, pendingNodeInstall = null;
+  var STATE: Record<string, any> = { cloudMode: "other", otherAuthMode: "password", tcServers: [], tcPickedIndex: -1, csrfToken: "", token: null, logLevel: "ALL", allLogs: [], logStatus: "loading" };
+  var NODES: any[] = [], STATUS: Record<string, any> = {}, BASE_SUB_URL = "", otherPrivateKey = "", otherCheckController: any = null, pendingNodeInstall: any = null;

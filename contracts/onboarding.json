@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "checked_at": "2026-11-23",
+  "checked_at": "2026-12-14",
   "price_note": "以下价格为历史参考区间，实际以各官网实时页面为准；均不含推广返佣链接。",
   "vps_options": [
     {
@@ -56,14 +56,15 @@
   "webshare_isp": {
     "name": "Webshare Static Residential",
     "url": "https://www.webshare.io/",
-    "cost_range": "约 $12/年区间（以官方为准）",
-    "select_hint": "购买后在后台左侧进入「Static Residential」（静态住宅）页签，选择对应节点即可查看连接信息；注意静态住宅不支持 UDP 游戏加速转发。",
+    "purity_check_url": "https://ippure.com/",
+    "cost_range": "约 $13/年（1 个 IP · 50 次换 IP · 250 GB/月）",
+    "select_hint": "进入「Static Residential」选美区，服务商选 AS20012，用 ippure.com 测纯净度低于 5%（不支持 UDP 游戏转发）。",
     "paste_formats": [
       "ip:port:user:pass",
       "socks5://user:pass@ip:port",
       "curl --proxy http://ip:port --proxy-user user:pass ..."
     ],
-    "checked_at": "2026-11-23"
+    "checked_at": "2026-12-14"
   },
   "clients": [
     {

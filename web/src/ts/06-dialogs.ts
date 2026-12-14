@@ -19,7 +19,7 @@
     wrap.classList?.add("is-visible"); if (_toastTimer) clearTimeout(_toastTimer); _toastTimer = setTimeout(() => wrap?.classList?.remove("is-visible"), 2000);
   }
   if (typeof window !== "undefined") Object.assign(window, { ownlineCloseDialog: closeSheetDialog, toast });
-  function mountSheet(content, resolve, initialSel) {
+  function mountSheet(content: string, resolve: (val: any) => void, initialSel?: string) {
     const prev = document.activeElement, w = Object.assign(document.createElement("dialog"), { className: "sheet", innerHTML: `<div class="sheet-inner">${content}</div>` });
     document.body.appendChild(w); let done = false;
     const close = (val) => {
@@ -32,7 +32,7 @@
     w.showModal(); requestAnimationFrame(() => w.querySelector(initialSel || ".sbtn.ok,.sbtn.danger,.sbtn")?.focus());
     return close;
   }
-  function dialog(o = {}) {
+  function dialog(o: Record<string, any> = {}) {
     return new Promise((res) => {
       const msg = esc(o.message || "").replace(/\n/g, "<br>");
       const close = mountSheet(`<h2>${esc(o.title || "")}</h2>${msg ? `<p>${msg}</p>` : ""}<div class="sheetbtns">${o.cancelText === null ? "" : `<button type="button" class="sbtn cancel">${esc(o.cancelText || "取消")}</button>`}<button type="button" class="sbtn ${o.danger ? "danger" : "ok"}">${esc(o.confirmText || "确定")}</button></div>`, res);
@@ -45,7 +45,7 @@
       const a = document.querySelector("dialog.sheet[open]"); a?.querySelectorAll(".sbtn[data-i]").forEach((b) => b.addEventListener("click", () => close(parseInt(b.getAttribute("data-i"), 10)))); a?.querySelector(".sbtn.cancel")?.addEventListener("click", () => close(-1));
     });
   }
-  function formSheet(title, fields, confirmText) {
+  function formSheet(title: string, fields: any[], confirmText?: string) {
     return new Promise((res) => {
       const close = mountSheet(`<h2>${esc(title)}</h2>${fields.map((f, i) => `<div class="field"><label for="sf${i}">${esc(f.label)}</label><input id="sf${i}" type="${f.type || "text"}" value="${esc(f.value === undefined ? "" : String(f.value))}" placeholder="${esc(f.ph || "")}"></div>`).join("")}<div class="sheetbtns sheet-actions-spaced"><button type="button" class="sbtn cancel">取消</button><button type="button" class="sbtn ok">${esc(confirmText || "保存")}</button></div>`, res, "#sf0");
       const a = document.querySelector("dialog.sheet[open]"), save = () => close(fields.map((_, i) => document.getElementById("sf" + i).value.trim()));

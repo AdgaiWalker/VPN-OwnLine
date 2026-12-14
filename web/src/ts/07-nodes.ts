@@ -57,7 +57,7 @@
     return { host, st, isBad, expBadge, hasHy2, isHy2Active, isDomestic, isBondedRelay, targetText, qInfo, ms, isCongested, isReverseJoin, isWindowsFrozen, canRemoteMutate };
   }
   if (typeof window !== "undefined") window.deriveNodeState = deriveNodeState;
-  function renderNodes(nodes, status, quota) {
+  function renderNodes(nodes?: any[], status?: Record<string, any>, quota?: any) {
     var box = document.getElementById("nodes"); if (!box) return;
     var zh = typeof isZh === "function" ? isZh() : true;
     if (!nodes?.length) {
@@ -173,18 +173,18 @@
   }
   const _zh = () => typeof isZh === "function" ? isZh() : true, _byId = (id) => document.getElementById(id);
   const _postJson = (url, body) => jsonRequest(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  const _errDlg = (title, err, ok) => dialog({ title, message: err?.message || String(err || "未知错误"), cancelText: null, confirmText: ok || "确定" });
-  const _nodeUx = (m, a, b) => { if (typeof OwnlineUxTracker !== "undefined" && OwnlineUxTracker) OwnlineUxTracker[m](a, b); };
-  const _postAction = (url, body, errTitle, okToast, okBtn, fb) => _postJson(url, body).then((d) => { if (!d.ok) return _errDlg(errTitle, d.error || fb, okBtn); if (okToast && typeof toast === "function") toast(okToast); refreshState(); }).catch((e) => _errDlg(errTitle, e, okBtn));
+  const _errDlg = (title: string, err?: any, ok?: string) => dialog({ title, message: err?.message || String(err || "未知错误"), cancelText: null, confirmText: ok || "确定" });
+  const _nodeUx = (m: string, a?: any, b?: any) => { if (typeof OwnlineUxTracker !== "undefined" && OwnlineUxTracker) OwnlineUxTracker[m](a, b); };
+  const _postAction = (url: string, body: any, errTitle: string, okToast?: string, okBtn?: string, fb?: string) => _postJson(url, body).then((d) => { if (!d.ok) return _errDlg(errTitle, d.error || fb, okBtn); if (okToast && typeof toast === "function") toast(okToast); refreshState(); }).catch((e) => _errDlg(errTitle, e, okBtn));
   const notifyInlineOrDialog = (title, message) => typeof dialog === "function" ? dialog({ title, message, cancelText: null, confirmText: "确定" }) : (typeof alert === "function" && alert(message || title), Promise.resolve());
   function nodeMenu(i) {
     if (typeof closeAllNodePopovers === "function") closeAllNodePopovers();
     var n = NODES[i], st = STATUS[n.name], zh = typeof isZh === "function" ? isZh() : true, cap = n.capability || null, isRJ = n.source === "reverse_join" || cap?.mode === "reverse_join", isWin = n.os === "windows" || n.ssh_user === "Administrator" || cap?.mode === "windows_frozen", canMut = cap ? (cap.controllable === true) : (n.source !== "external" && !isRJ && !isWin && !n.cleanup_pending);
-    var items = [{ label: zh ? "设置到期提醒" : "Set Expiration Notice", id: "lifecycle" }];
+    var items: { label: string; id: string; danger?: boolean }[] = [{ label: zh ? "设置到期提醒" : "Set Expiration Notice", id: "lifecycle" }];
     if (canMut) items.push({ label: zh ? "重置密钥（断开所有设备）" : "Reset Key (Disconnect All Devices)", id: "rotate" });
     items.push({ label: n.cleanup_pending ? (zh ? "彻底删除节点" : "Delete Permanently") : (zh ? "删除节点" : "Delete Node"), id: "del", danger: true });
     var ms = st?.cn_ms ?? st?.ms ?? null, summary = n.source === "external" ? (zh ? "外部订阅节点" : "External Subscription Node") : isRJ ? (zh ? "免密反向接入（仅观测与订阅，本机运维）" : "Reverse Join (Observe-Only, Local Ops)") : isWin ? (zh ? "Windows 节点（受控分支已冻结）" : "Windows Node (Remote Control Frozen)") : st?.ok === false ? ((zh ? "服务异常 · " : "Offline · ") + ((zh ? { port: "端口阻断", proxy: "代理转发不通", tls: "安全握手失败", landing: "无法连接落地", role_mismatch: "出口仍为国内" } : { port: "Port Blocked", proxy: "Proxy Egress Failed", tls: "TLS Failed", landing: "Landing Unreachable", role_mismatch: "Domestic Egress" })[String(st.reason || "")] || (zh ? "连接不通" : "Unreachable"))) : st?.cn_ok === false ? (zh ? "国内直连不通" : "Unreachable from China") : st?.ok ? (ms != null ? (zh ? `在线 · 延迟 ${ms}ms` : `Online · ${ms}ms`) : (zh ? "在线" : "Online")) : (zh ? "未验证" : "Unverified");
-    choose(n.name, `${n.host || n.ip}${zh ? " · 端口 " : " · Port "}${n.port || 443}\n${summary}`, items).then((k) => { var act = items[k]?.id; if (act === "lifecycle") setNodeLifecycle(i); else if (act === "rotate") rotateKey(i); else if (act === "del") delNode(i); });
+    choose(n.name, `${n.host || n.ip}${zh ? " · 端口 " : " · Port "}${n.port || 443}\n${summary}`, items).then((k: any) => { var act = items[k]?.id; if (act === "lifecycle") setNodeLifecycle(i); else if (act === "rotate") rotateKey(i); else if (act === "del") delNode(i); });
   }
   function drillRelaySwitch(i) {
     var n = NODES[i]; if (!n || n.role !== "relay") return;
@@ -224,7 +224,7 @@
     if (typeof closeAllNodePopovers === "function") closeAllNodePopovers();
     var n = NODES[i]; if (!n) return;
     var zh = _zh(), cur = n.isp || null, curDesc = cur ? `<div class="isp-active-card"><div class="isp-active-head"><b>${zh ? "当前住宅出口：" : "Active Residential Egress:"}</b><span class="isp-proto-tag">${esc(cur.type || "socks").toUpperCase()}</span></div><code class="isp-active-uri">${esc(`${cur.type || "socks"}://${cur.username ? cur.username + "@" : ""}${cur.server}:${cur.server_port}`)}</code></div>` : "";
-    var content = `<div class="isp-sheet-head"><h2 class="isp-sheet-title">${zh ? `住宅 IP 出口 · "${esc(n.name)}"` : `Residential IP · "${esc(n.name)}"`}</h2><div class="isp-badge-row"><span class="isp-adapt-badge">已深度适配 Webshare</span><span class="small muted">${zh ? "自动识别协议并验证链式出网" : "Auto-detects protocol & verifies chained egress"}</span></div><div class="isp-rule-callout"><b>防泄漏与分流建议：</b>Clash/Mihomo 订阅已内置防 DNS 泄漏与分流规则，保持<b>「规则模式」</b>（Rule）即可锁定 AI 走住宅 IP、国内应用直连；Shadowrocket 请额外导入托管防泄漏规则配置并启用「配置」路由。</div></div>${curDesc}<div class="isp-field-block"><div class="isp-field-head"><label for="isp-smart-input">${zh ? "静态住宅代理串" : "Proxy Connection String"}</label><a href="https://www.webshare.io" target="_blank" rel="noopener noreferrer" class="isp-ext-link">${zh ? "前往 Webshare（选择「Static Residential」静态住宅）" : "Get Webshare (choose Static Residential)"}</a></div><textarea id="isp-smart-input" class="isp-smart-textarea" rows="3" placeholder="ip:port:user:pass&#10;socks5://user:pass@ip:port 或 curl 命令"></textarea><div id="isp-parse-chip" class="isp-parse-chip" hidden></div></div><div id="isp-err" class="small isp-err-msg" hidden></div><div class="sheetbtns sheetbtns-row"><button type="button" class="sbtn cancel">${zh ? "取消" : "Cancel"}</button>${cur ? `<button type="button" class="sbtn danger" id="isp-unbind-btn">${zh ? "解绑（恢复机房直连）" : "Unmount"}</button>` : ""}<button type="button" class="sbtn ok" id="isp-save-btn">${zh ? "保存" : "Save"}</button></div>`;
+    var content = `<div class="isp-sheet-head"><h2 class="isp-sheet-title">${zh ? `住宅 IP 出口 · "${esc(n.name)}"` : `Residential IP · "${esc(n.name)}"`}</h2><div class="isp-badge-row"><span class="isp-adapt-badge">已深度适配 Webshare</span><span class="small muted">${zh ? "自动识别协议并验证链式出网" : "Auto-detects protocol & verifies chained egress"}</span></div><div class="isp-rule-callout"><b>防泄漏与分流建议：</b>Clash/Mihomo 订阅已内置防 DNS 泄漏与分流规则，保持<b>「规则模式」</b>（Rule）即可锁定 AI 走住宅 IP、国内应用直连；Shadowrocket 请额外导入托管防泄漏规则配置并启用「配置」路由。<br><b>Webshare 选配：</b>推荐约 $13/年（1 IP · 50 次换 IP · 250 GB/月），服务商选 <code>AS20012</code>，用 <a href="https://ippure.com/" target="_blank" rel="noopener noreferrer">ippure.com</a> 测纯净度低于 5%。</div></div>${curDesc}<div class="isp-field-block"><div class="isp-field-head"><label for="isp-smart-input">${zh ? "静态住宅代理串" : "Proxy Connection String"}</label><a href="https://www.webshare.io" target="_blank" rel="noopener noreferrer" class="isp-ext-link">${zh ? "前往 Webshare（选择「Static Residential」静态住宅）" : "Get Webshare (choose Static Residential)"}</a></div><textarea id="isp-smart-input" class="isp-smart-textarea" rows="3" placeholder="ip:port:user:pass&#10;socks5://user:pass@ip:port 或 curl 命令"></textarea><div id="isp-parse-chip" class="isp-parse-chip" hidden></div></div><div id="isp-err" class="small isp-err-msg" hidden></div><div class="sheetbtns sheetbtns-row"><button type="button" class="sbtn cancel">${zh ? "取消" : "Cancel"}</button>${cur ? `<button type="button" class="sbtn danger" id="isp-unbind-btn">${zh ? "解绑（恢复机房直连）" : "Unmount"}</button>` : ""}<button type="button" class="sbtn ok" id="isp-save-btn">${zh ? "保存" : "Save"}</button></div>`;
     new Promise((resolve) => {
       var close = mountSheet(content, resolve, "#isp-smart-input"), active = document.querySelector("dialog.sheet[open]"); if (!active) return;
       var q = (s) => active.querySelector(s), smart = q("#isp-smart-input"), chip = q("#isp-parse-chip"), errDiv = q("#isp-err"), showErr = (m) => { if (errDiv) { errDiv.textContent = m; errDiv.hidden = false; } };
@@ -240,10 +240,10 @@
         var val = (smart?.value || "").trim(); if (!val) return showErr(zh ? "请粘贴静态住宅代理连接串" : "Please paste a residential proxy connection string");
         var p = parseWebshareProxy(val); if (!p?.server || !p.server_port) return showErr(zh ? "格式无法识别，请使用 ip:port:user:pass 或 socks5://user:pass@ip:port" : "Unrecognized format; use ip:port:user:pass or socks5://user:pass@ip:port");
         if (!isValidProxyHost(p.server)) return showErr(zh ? "服务器地址格式无效，请输入合法的 IP 地址或域名" : "Invalid proxy server address");
-        var pNum = parseInt(p.server_port, 10); if (isNaN(pNum) || pNum < 1 || pNum > 65535) return showErr(zh ? "端口必须是 1 到 65535 之间的整数" : "Port must be between 1 and 65535");
+        var pNum = parseInt(String(p.server_port), 10); if (isNaN(pNum) || pNum < 1 || pNum > 65535) return showErr(zh ? "端口必须是 1 到 65535 之间的整数" : "Port must be between 1 and 65535");
         close({ isp: { type: p.type === "http" ? "http" : "socks", server: p.server, server_port: pNum, ...(p.username ? { username: p.username } : {}), ...(p.password ? { password: p.password } : {}) } });
       });
-    }).then((res) => {
+    }).then((res: any) => {
       if (!res) return;
       if (location.protocol === "file:") { if (res === "unbind") delete n.isp; else n.isp = res.isp; renderNodes(NODES, STATUS); if (typeof toast === "function") toast(res === "unbind" ? "已恢复机房原生直连（演示模式）" : "静态住宅 IP 出口已生效（演示模式）"); return; }
       var okText = zh ? "确定" : "OK";
@@ -342,7 +342,7 @@
   }
   var _autoHealedHy2Hosts = {}, _autoPairedRelayHosts = {}, isTogglingHy2 = false;
   if (typeof window !== "undefined") window.isTogglingHy2 = false;
-  function toggleHy2(name, host, enable, opts) {
+  function toggleHy2(name: string, host: string, enable: boolean, opts?: Record<string, any>) {
     if (isTogglingHy2) return;
     var silent = Boolean(opts?.silent), zh = typeof isZh === "function" ? isZh() : true, actText = enable ? (zh ? "开启" : "Enable") : (zh ? "关闭" : "Disable"), shouldRefreshState = false;
     isTogglingHy2 = true; if (typeof window !== "undefined") window.isTogglingHy2 = true;
@@ -351,7 +351,7 @@
     jsonRequest("/api/hy2/toggle", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, host, enabled: enable }) }).then((res) => { if (!res?.ok) showMsg(actText + (zh ? " HY2 失败" : " HY2 Failed"), res?.error || "未知错误"); shouldRefreshState = true; }).catch((err) => {
       var errMsg = err?.message ? String(err.message) : String(err || "");
       if (!(!err || err.name === "TypeError" || /Failed to fetch|NetworkError|network|abort/i.test(errMsg))) { showMsg(zh ? "请求失败" : "Request Failed", (zh ? "请求失败：" : "Request failed: ") + errMsg); shouldRefreshState = true; return; }
-      return new Promise((res) => setTimeout(() => jsonRequest("/api/nodes").then((nodes) => {
+      return new Promise<void>((res) => setTimeout(() => jsonRequest("/api/nodes").then((nodes) => {
         var match = (n) => (host && (n.host === host || n.ip === host)) || (name && (n.name === name || n.name === name + "-HY2")), target = (nodes || []).find(match), hy2Target = (nodes || []).find((n) => n.type === "hysteria2" && match(n));
         var actual = hy2Target ? (hy2Target.enabled !== false) : (target ? (target.hy2_enabled === true) : false);
         if (actual !== enable) showMsg(zh ? "操作未确认" : "Unconfirmed", actText + (zh ? " HY2 失败：网络连接瞬断且未确认生效" : " HY2 failed: Network interrupted and unconfirmed"));
@@ -417,9 +417,9 @@
     if (advSpan) advSpan.textContent = zh ? "正在测试端口、握手与真实出网..." : "Testing port, handshake, and egress...";
     _postJson("/api/verify", { name }).then((d) => { var r = d.result || {}; if (r.health !== "ok") { reset(); if (advSpan) advSpan.textContent = r.detail || (zh ? "仍未通过出网校验，请检查服务与端口。" : "Still failing egress check."); } if (typeof refreshState === "function") refreshState(); }).catch((e) => { reset(); if (advSpan) advSpan.textContent = (zh ? "检测请求异常：" : "Check failed: ") + String(e?.message || e); });
   }
-  function refreshPing(btn) {
+  function refreshPing(btn?: any) {
     btn?.classList.add("refreshing"); var zh = _zh(), done = () => btn?.classList.remove("refreshing");
-    if (location.protocol === "file:") return setTimeout(() => { [["香港 · HK01", 20, 12], ["日本 · JP01", 55, 15], ["新加坡 · SG01", 70, 20], ["美西 · US01", 135, 25]].forEach(([k, b, r]) => { if (STATUS[k]) STATUS[k].cn_ms = Math.floor(b + Math.random() * r); }); paintStatus(); done(); }, 500);
+    if (location.protocol === "file:") return setTimeout(() => { ([["香港 · HK01", 20, 12], ["日本 · JP01", 55, 15], ["新加坡 · SG01", 70, 20], ["美西 · US01", 135, 25]] as [string, number, number][]).forEach(([k, b, r]) => { if (STATUS[k]) STATUS[k].cn_ms = Math.floor(b + Math.random() * r); }); paintStatus(); done(); }, 500);
     (NODES || []).forEach((_, i) => { var s = _byId("s" + i), ex = s?.querySelector(".ping-pill"); if (ex) { ex.className = "ping-pill probing"; ex.textContent = zh ? "测速中..." : "Testing..."; } else if (s) s.innerHTML = `<span class="ping-pill probing">${zh ? "测速中..." : "Testing..."}</span>`; });
     (typeof ownlineProbeLocalPing === "function" ? ownlineProbeLocalPing : (typeof window !== "undefined" ? window.ownlineProbeLocalPing : null))?.(true);
     _postJson("/api/ping", { ts: Date.now() }).then((r) => { if (r?.status) STATUS = r.status; paintStatus(); done(); }).catch(() => jsonRequest("/api/status.json?_t=" + Date.now()).then((st) => { STATUS = st || {}; paintStatus(); done(); }).catch(done));

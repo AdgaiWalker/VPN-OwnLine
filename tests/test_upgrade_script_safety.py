@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class VersionSsotAndGoUpgradeTests(unittest.TestCase):
     def test_version_ssot_consistent_across_web_go_desktop_and_release(self):
-        footer = (ROOT / "web/src/html/05-footer.html").read_text(encoding="utf-8")
+        footer = (ROOT / "web/src/views/05-footer.ts").read_text(encoding="utf-8")
         m_web = re.search(r'id="footer-version-tag"[^>]*>(v\d+\.\d+\.\d+)<', footer)
         self.assertIsNotNone(m_web, "web/src/html/05-footer.html missing footer-version-tag")
         ver = m_web.group(1)

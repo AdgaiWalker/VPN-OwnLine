@@ -1,3 +1,4 @@
+const { readView, readStyle, readTsJs, listViews, listStyles } = require('./_web_src');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -193,7 +194,7 @@ test('accessibility & theme parity: dark primary contrast, change-password align
   assert.match(html, /\.sbtn\.ok\s*\{[\s\S]*?background:\s*var\(--btn-primary-bg\);[\s\S]*?color:\s*var\(--accent-fg\);/);
   assert.match(html, /\.apple-client-action-pill\.primary\s*\{[\s\S]*?background:\s*var\(--btn-primary-bg\);[\s\S]*?color:\s*var\(--accent-fg\);/);
 
-  const localSetupCss = fs.readFileSync(path.join(__dirname, '../web/src/css/local-setup.css'), 'utf8');
+  const localSetupCss = readStyle('local-setup.css');
   assert(localSetupCss.includes('--accent-fill: #2563eb;'), 'local-setup.css dark mode must use --accent-fill: #2563eb');
   assert(localSetupCss.includes('--accent-fg: #ffffff;'), 'local-setup.css must preserve --accent-fg: #ffffff');
 
@@ -224,7 +225,7 @@ test('minimal-ux-motion-guard: motion baseline tokens, reduced motion, composito
 
   // 2. Zero transition: all in web/src/css
   for (const name of ['01-variables.css', '02-layout.css', '03-components.css', '04-nodes.css', 'local-setup.css']) {
-    const css = fs.readFileSync(path.join(__dirname, '../web/src/css', name), 'utf8');
+    const css = readStyle(name);
     assert.equal(/transition:\s*all\b/.test(css), false, `${name} must not use transition: all`);
   }
 
@@ -270,7 +271,7 @@ test('ux-motion-guard remediation: setup sibling DOM, honest QR copy, Chinese pl
 
   // 4. CSS hygiene: no var(--text), var(--blue), or legacy 0.15s ease in web/src/css
   for (const name of ['01-variables.css', '02-layout.css', '03-components.css', '04-nodes.css']) {
-    const css = fs.readFileSync(path.join(__dirname, '../web/src/css', name), 'utf8');
+    const css = readStyle(name);
     assert.equal(css.includes('var(--text)'), false, `${name} must not reference undefined var(--text)`);
     assert.equal(css.includes('var(--blue'), false, `${name} must not reference undefined var(--blue)`);
     assert.equal(/\b0\.15s\s+ease\b/.test(css), false, `${name} must use --dur-micro --ease-standard instead of 0.15s ease`);
@@ -278,8 +279,8 @@ test('ux-motion-guard remediation: setup sibling DOM, honest QR copy, Chinese pl
 });
 
 test('frontend redesign guards: mobile relay arrow preserved, setup cardized, uniform dialogs, crisp svg chart', () => {
-  const nodesCss = fs.readFileSync(path.join(__dirname, '../web/src/css/04-nodes.css'), 'utf8');
-  const varsCss = fs.readFileSync(path.join(__dirname, '../web/src/css/01-variables.css'), 'utf8');
+  const nodesCss = readStyle('04-nodes.css');
+  const varsCss = readStyle('01-variables.css');
 
   // 1. Mobile 480px breakpoint must NOT hide .relay-pipeline .pipeline-arrow
   assert.equal(/\.relay-pipeline\s+\.pipeline-arrow[\s\S]*?display:\s*none/.test(nodesCss), false, 'mobile breakpoint must keep .relay-pipeline .pipeline-arrow visible');
@@ -295,8 +296,8 @@ test('frontend redesign guards: mobile relay arrow preserved, setup cardized, un
   assert.ok(varsCss.includes('background-size: 100% 720px;'), '01-variables.css must avoid fullPage canvas gradient seam');
 
   // 4. Audit P0/P1 guards: status_web_test_ready in both locales, #other-credential i18n, and adaptive .quota-chart-wrap height
-  const i18nSrc = fs.readFileSync(path.join(__dirname, '../web/src/js/01-i18n.js'), 'utf8');
-  const compCss = fs.readFileSync(path.join(__dirname, '../web/src/css/03-components.css'), 'utf8');
+  const i18nSrc = readTsJs('01-i18n.js');
+  const compCss = readStyle('03-components.css');
   assert.ok(i18nSrc.includes('status_web_test_ready: "Connection test only;'), 'en i18n must define status_web_test_ready');
   assert.ok(i18nSrc.includes('status_web_test_ready: "仅测试连接，尚未安装节点。"'), 'zh i18n must define status_web_test_ready');
   assert.ok(i18nSrc.includes("getElementById('other-credential')"), 'applyLanguage must translate #other-credential placeholder');

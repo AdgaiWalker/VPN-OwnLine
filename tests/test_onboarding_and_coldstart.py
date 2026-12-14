@@ -25,6 +25,7 @@ class OnboardingSsotAndBackwardCompatTests(unittest.TestCase):
         urls = [item["url"] for item in data["vps_options"]]
         urls += [item["url"] for item in data["clients"]]
         urls.append(data["webshare_isp"]["url"])
+        urls.append(data["webshare_isp"]["purity_check_url"])
         urls.append(data["ios_apple_id"]["shared_url"])
         urls.append(data["custom_domain"]["url"])
         bad_query_keys = {"ref", "aff", "affiliate", "invite", "code", "via", "r"}
@@ -49,6 +50,11 @@ class OnboardingSsotAndBackwardCompatTests(unittest.TestCase):
 
         self.assertIn('id="vault-webshare-guide"', vault_html)
         self.assertIn("Static Residential", vault_html)
+        self.assertIn("$13", vault_html)
+        self.assertIn("250 GB", vault_html)
+        self.assertIn("AS20012", vault_html)
+        self.assertIn("5%", vault_html)
+        self.assertIn("https://ippure.com/", vault_html)
         self.assertIn("ip:port:user:pass", vault_html)
 
         self.assertIn('id="panel-onboarding-guide"', panel_html)
@@ -57,7 +63,7 @@ class OnboardingSsotAndBackwardCompatTests(unittest.TestCase):
         self.assertIn("只在 App Store 里登录，千万不要在手机「设置」最上方登录", panel_html)
         self.assertIn("下载完成后立即退出该账号", panel_html)
 
-        setup_js = (ROOT / "web/src/js/local-setup.js").read_text(encoding="utf-8")
+        setup_js = (ROOT / "web/src/ts/local-setup.ts").read_text(encoding="utf-8")
         self.assertIsNone(re.search(r"product\s*=\s*['\"]cvm['\"]", setup_js))
 
     def test_backward_compat_links_archived_legacy_and_zero_plaintext_prompts(self):

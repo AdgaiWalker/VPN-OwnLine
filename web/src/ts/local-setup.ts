@@ -11,7 +11,7 @@
   }
   const clearSetupFieldErrors = () => [sshForm?.elements?.host, sshCredential, $('tencent-secret-id'), $('tencent-secret-key')].forEach((e) => setFieldValidityState(e, false));
   const hideMissingGuidance = () => { clearSetupFieldErrors(); const b = $('missing-guidance'); if (b) { b.hidden = true; b.replaceChildren(); } };
-  const failField = (el, msg, guide) => { status(msg, 'error'); if (guide) showMissingGuidance(guide); setFieldValidityState(el, true, guide ? ['status', 'missing-guidance'] : ['status']); el.focus(); };
+  const failField = (el: any, msg: string, guide?: string) => { status(msg, 'error'); if (guide) showMissingGuidance(guide); setFieldValidityState(el, true, guide ? ['status', 'missing-guidance'] : ['status']); el.focus(); };
   const GUIDANCE = {
     missing_host: ['还没有服务器，或不确定地址填什么？', '可查看高性价比服务器推荐，或复制提示词发给你的 AI（豆包 / ChatGPT / Claude / Kimi）带你选购并找到公网 IPv4。', '我准备搭建个人加密网络工具 OwnLine，目前需要准备一台海外云服务器（Ubuntu 22.04+ 或 Debian 12+，带公网 IPv4）。请根据性价比帮我对比购买渠道，或一步步指引我在云控制台找到已购实例的公网 IPv4 地址。', 'missing_host_guide', '', true],
     missing_pwd: ['缺少服务器登录密码', '可在云厂商控制台实例详情页点击「重置密码」，或复制提示词让你的 AI 一步步带你完成。', '我有一台云服务器，需要获取或重置它的 SSH 登录密码以便接入 OwnLine。请一步步指导我在云控制台找到「重置实例密码」并重启生效（请勿让我在聊天窗口发送密码明文）。', 'missing_pwd_guide', '', false],
@@ -33,7 +33,7 @@
       const probeOut = mkEl('span', { className: 'field-note' });
       const probeBtn = mkEl('button', { type: 'button', className: 'secondary', textContent: '检测端口连通性' });
       probeBtn.onclick = async () => {
-        const sp = typeof parseSSHAddressSpec === 'function' && sshForm?.elements?.host ? parseSSHAddressSpec(sshForm.elements.host.value) : { host: '' };
+        const sp: Record<string, any> = typeof parseSSHAddressSpec === 'function' && sshForm?.elements?.host ? parseSSHAddressSpec(sshForm.elements.host.value) : { host: '' };
         if (!sp.host) { probeOut.textContent = '请先填写服务器公网 IPv4 或域名。'; return; }
         probeBtn.disabled = true; probeOut.textContent = '正在从本机探测常用端口…';
         try {
@@ -60,8 +60,8 @@
     if (label !== lastDiagnostic) { diagnostics.unshift(mkEl('li', { textContent: `${new Date().toLocaleTimeString('zh-CN', { hour12: false })} · ${label}` })); if (diagnostics.length > 12) diagnostics.pop(); $('setup-events').replaceChildren(...diagnostics); lastDiagnostic = label; }
     if (att) $('setup-diagnostics').hidden = false;
   }
-  async function request(path, body, controller = new AbortController()) {
-    const opts = Object.assign(body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : { cache: 'no-store' }, { signal: controller.signal });
+  async function request(path: string, body?: any, controller = new AbortController()) {
+    const opts: RequestInit = Object.assign(body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : { cache: 'no-store' as RequestCache }, { signal: controller.signal });
     const timeout = setTimeout(() => controller.abort(), path === '/api/check' || path === '/api/tencent/instances' ? 90000 : 15000);
     try { const r = await fetch(path, opts), d = await r.json(); if (!r.ok) { const e = new Error(d.message || '操作未完成。'); e.data = d; throw e; } return d; } finally { clearTimeout(timeout); }
   }
@@ -121,7 +121,7 @@
     event.preventDefault(); if (!idle() || cloudLookup || !cvmActive) return; hideMissingGuidance();
     const sid = String($('tencent-secret-id').value || '').trim(), skey = String($('tencent-secret-key').value || '').trim();
     if (!sid || !skey) return failField(!sid ? $('tencent-secret-id') : $('tencent-secret-key'), '请填写腾讯云只读子账号 SecretId 与 SecretKey。', 'tc_subaccount');
-    const creds = Object.fromEntries(new FormData($('tencent-credentials'))), ctrl = new AbortController();
+    const creds = Object.fromEntries(new FormData($('tencent-credentials') as HTMLFormElement)), ctrl = new AbortController();
     cloudLookup = ctrl; setCheckCancelVisible(true); $('tencent-fields').disabled = true; status('正在读取腾讯云实例…'); record('开始读取腾讯云实例');
     try {
       const data = await request('/api/tencent/instances', creds, ctrl); if (cloudLookup !== ctrl || jobStarted || stopped) return;
@@ -159,7 +159,7 @@
     hostEl.value = spec.normalized || spec.host;
     if (!privateKey && !sshCredential.value) return failField(sshCredential, '请输入服务器登录密码或粘贴 SSH 私钥。', 'missing_pwd');
     if (!privateKey && hasSSHPrivateKeyHeader(sshCredential.value)) return failField(sshCredential, '请在凭据栏粘贴完整的 SSH 私钥。');
-    const values = { host: spec.host, username: spec.username, ssh_port: spec.port, auto_user: !spec.explicitUser, ...(privateKey ? { private_key: privateKey, ...(sshForm.elements.passphrase?.value ? { passphrase: sshForm.elements.passphrase.value } : {}) } : { password: sshCredential.value }) };
+    const values: Record<string, any> = { host: spec.host, username: spec.username, ssh_port: spec.port, auto_user: !spec.explicitUser, ...(privateKey ? { private_key: privateKey, ...(sshForm.elements.passphrase?.value ? { passphrase: sshForm.elements.passphrase.value } : {}) } : { password: sshCredential.value }) };
     busy = true; const ctrl = new AbortController(); checkLookup = ctrl; setCheckCancelVisible(true); invalidate(); lockConnectionMethods(true); setDis(true, 'connection-fields', 'quit'); status('正在检查连接和服务器条件…'); record('开始测试 SSH 连接');
     let focusCred = false;
     try {

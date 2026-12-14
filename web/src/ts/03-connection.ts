@@ -163,7 +163,7 @@
       if (!password && !otherPrivateKey) { fieldError("other-credential", zh ? "请输入服务器密码，或粘贴完整的 SSH 私钥。" : "Enter the server password or paste the complete SSH private key."); return renderMissingGuide("missing_pwd"); }
       if (!otherPrivateKey && hasSSHPrivateKeyHeader(password)) return fieldError("other-credential", zh ? "请粘贴完整的 SSH 私钥。" : "Paste the complete SSH private key.");
       hideMissingGuide();
-      const body = { host, username: spec.username, ssh_port: spec.port, auto_user: !spec.explicitUser, password, private_key: otherPrivateKey, passphrase: otherPrivateKey ? passphrase : "" };
+      const body: Record<string, any> = { host, username: spec.username, ssh_port: spec.port, auto_user: !spec.explicitUser, password, private_key: otherPrivateKey, passphrase: otherPrivateKey ? passphrase : "" };
       otherCheckController = new AbortController(); const controller = otherCheckController;
       setOtherCheckBusy(true); show(resultBox, false); setNote("正在只读检测服务器连接...");
       const requestCheck = async () => { ux()?.beginNetWait(); try { return (await fetch(typeof safeUrl === "function" ? safeUrl("/api/node/check") : "/api/node/check", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: controller.signal })).json(); } finally { ux()?.endNetWait(); } };

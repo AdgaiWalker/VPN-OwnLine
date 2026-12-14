@@ -1,4 +1,4 @@
-  <section class="panel-card" id="card-serving">
+export const html: string = `  <section class="panel-card" id="card-serving">
     <div id="install-task" class="check-result-box install-task-banner" hidden role="status">
       <strong id="install-task-title">安装任务</strong>
       <p class="small muted install-task-msg" id="install-task-message"></p>
@@ -46,3 +46,4 @@
           </div>
         </div>
       </div>
+`;

@@ -1223,7 +1223,7 @@ details:not([open])::details-content { block-size: 0; }
           </details>
         </div>
         </div>
-        <div id="setup-onboarding-drawer" hidden><details class="inner" id="panel-onboarding-guide" name="setup-ssh-help"><summary>还没有服务器或想看选型与可选域名？</summary><div class="guide-body small muted"><ul class="guide-list"><li><a href="https://www.oracle.com/cloud/free/" target="_blank" rel="noopener noreferrer">Oracle Cloud Always Free</a>：永久免费额度（需外币信用卡验证，以官方为准）；arm64 机型需对应 arm64 镜像；注意官方闲置回收规则。</li><li><a href="https://university.aliyun.com/" target="_blank" rel="noopener noreferrer">阿里云高校「云工开物」</a>：约 0–10 元/月（学生/青年开发者补贴，以官方为准）；购买或开通前核实海外地域（如美西/新加坡/日本）是否在活动范围内。</li><li><a href="https://www.tencentcloud.com/products/lighthouse" target="_blank" rel="noopener noreferrer">腾讯云轻量应用服务器（Lighthouse）</a>：约 99–138 元/年大促区间（以官方为准）；优先美西（硅谷/洛杉矶）或新加坡；支持本机工具只读 API 自动发现。</li><li><a href="https://www.racknerd.com/" target="_blank" rel="noopener noreferrer">RackNerd</a>：约 7 元/月起年付区间（以官方为准）；高性价比海外年付 KVM，建议优先选美西机房。</li><li><a href="https://linux.do/" target="_blank" rel="noopener noreferrer">LINUX DO 社区促销板块</a>：实时低价特惠情报；可用于比对各云厂商近期真实特惠活动与避坑反馈。</li></ul><p><b>系统与端口：</b>空白 Ubuntu 22.04+ 或 Debian 12+（x86_64 / arm64，支持 root 或云商默认免密 sudo 账号如 ubuntu，且有公网 IPv4）；放行 SSH 端口（默认 22）、80/TCP（自动申请 HTTPS 证书必需：默认 sslip.io 与自定义域名均需放行）、8443/TCP（管理后台与订阅分发）、443/TCP（VLESS Reality 主通道）、443/UDP（Hysteria2 晚高峰高速通道）。</p><p><b>方案参考：</b>单机直连（多数个人首选）：1 台美西/海外节点自带 VLESS Reality（日常稳）与 Hysteria2（晚高峰抗丢包），同一固定出口防跨区风控。 双机中转加速（4K / 跨境办公进阶）：加购 1 台国内轻量服务器（如北京/广州），通过 8443 端口直通海外落地机改善晚高峰丢包。</p><p><b>自定义域名（可选）：</b>默认无需购买域名：系统自动通过免费 sslip.io 签发 HTTPS 管理地址。 可选 <a href="https://www.spaceship.com/" target="_blank" rel="noopener noreferrer">Spaceship</a>（约 $1–$3/首年（以官方为准），可选绑定自有域名时推荐使用，含终身 WHOIS 隐私保护且免实名备案；解析 A 记录指向服务器 IP 后，在管理后台「偏好设置 -&gt; 自定义域名」即可一键绑定。）。</p><p class="guide-footnote">核实日期：2026-11-23 · 以下价格为历史参考区间，实际以各官网实时页面为准；均不含推广返佣链接。</p></div></details></div>
+        <div id="setup-onboarding-drawer" hidden><details class="inner" id="panel-onboarding-guide" name="setup-ssh-help"><summary>还没有服务器或想看选型与可选域名？</summary><div class="guide-body small muted"><ul class="guide-list"><li><a href="https://www.oracle.com/cloud/free/" target="_blank" rel="noopener noreferrer">Oracle Cloud Always Free</a>：永久免费额度（需外币信用卡验证，以官方为准）；arm64 机型需对应 arm64 镜像；注意官方闲置回收规则。</li><li><a href="https://university.aliyun.com/" target="_blank" rel="noopener noreferrer">阿里云高校「云工开物」</a>：约 0–10 元/月（学生/青年开发者补贴，以官方为准）；购买或开通前核实海外地域（如美西/新加坡/日本）是否在活动范围内。</li><li><a href="https://www.tencentcloud.com/products/lighthouse" target="_blank" rel="noopener noreferrer">腾讯云轻量应用服务器（Lighthouse）</a>：约 99–138 元/年大促区间（以官方为准）；优先美西（硅谷/洛杉矶）或新加坡；支持本机工具只读 API 自动发现。</li><li><a href="https://www.racknerd.com/" target="_blank" rel="noopener noreferrer">RackNerd</a>：约 7 元/月起年付区间（以官方为准）；高性价比海外年付 KVM，建议优先选美西机房。</li><li><a href="https://linux.do/" target="_blank" rel="noopener noreferrer">LINUX DO 社区促销板块</a>：实时低价特惠情报；可用于比对各云厂商近期真实特惠活动与避坑反馈。</li></ul><p><b>系统与端口：</b>空白 Ubuntu 22.04+ 或 Debian 12+（x86_64 / arm64，支持 root 或云商默认免密 sudo 账号如 ubuntu，且有公网 IPv4）；放行 SSH 端口（默认 22）、80/TCP（自动申请 HTTPS 证书必需：默认 sslip.io 与自定义域名均需放行）、8443/TCP（管理后台与订阅分发）、443/TCP（VLESS Reality 主通道）、443/UDP（Hysteria2 晚高峰高速通道）。</p><p><b>方案参考：</b>单机直连（多数个人首选）：1 台美西/海外节点自带 VLESS Reality（日常稳）与 Hysteria2（晚高峰抗丢包），同一固定出口防跨区风控。 双机中转加速（4K / 跨境办公进阶）：加购 1 台国内轻量服务器（如北京/广州），通过 8443 端口直通海外落地机改善晚高峰丢包。</p><p><b>自定义域名（可选）：</b>默认无需购买域名：系统自动通过免费 sslip.io 签发 HTTPS 管理地址。 可选 <a href="https://www.spaceship.com/" target="_blank" rel="noopener noreferrer">Spaceship</a>（约 $1–$3/首年（以官方为准），可选绑定自有域名时推荐使用，含终身 WHOIS 隐私保护且免实名备案；解析 A 记录指向服务器 IP 后，在管理后台「偏好设置 -&gt; 自定义域名」即可一键绑定。）。</p><p class="guide-footnote">核实日期：2026-12-14 · 以下价格为历史参考区间，实际以各官网实时页面为准；均不含推广返佣链接。</p></div></details></div>
       </div>
       </div>
     </div>
@@ -1573,7 +1573,7 @@ function validatePasswordStrength(password) {
   const score = (variety >= 3 && pwd.length >= 16) ? 4 : (strong ? 3 : 2);
   return { ok: true, code: "", score, level: strong ? "strong" : "fair", reasons: [], message: "" };
 }
-function bindSSHKeyPaste(input, onKeyChange, onBundle) {
+function bindSSHKeyPaste(input     , onKeyChange                       , onBundle                       ) {
   input.addEventListener("paste", (e) => {
     const t = e.clipboardData?.getData("text/plain");
     if (!t) return;
@@ -1647,7 +1647,7 @@ var OwnlineUxTracker = (() => {
     if (typeof window === "undefined" || !/^https?:$/.test(String(window.location?.protocol || "")) || typeof navigator === "undefined" || typeof navigator?.sendBeacon !== "function") return;
     try { const j = JSON.stringify(rec); navigator.sendBeacon("/api/ux/episode", typeof Blob === "function" ? new Blob([j], { type: "application/json" }) : j); } catch (_) {}
   };
-  function startEpisode(episode, opts = {}) {
+  function startEpisode(episode        , opts                      = {}) {
     if (!_first) _first = Math.max(1, Math.round(_perfNow() - _boot));
     if (episode === "connect_device") _pri = true;
     if (_act && _act.episode === episode) { if (opts.default_attempt && _act.default_attempt === "none") _act.default_attempt = opts.default_attempt; if (opts.redline) _act.redline = opts.redline; return _act; }
@@ -1655,16 +1655,16 @@ var OwnlineUxTracker = (() => {
     const hes = (!_ring.length && _first > 0) ? _first : 0;
     return (_act = { episode, surface: opts.surface || _surf(), platform: opts.platform || _detectPlatform(), default_attempt: opts.default_attempt || "none", triggers: [], frictions: hes > 3000 && hes <= 30000 ? ["hesitation_3s"] : [], infra_code: "none", redline: opts.redline || "none", startedAt: _perfNow(), hesitationMs: hes <= 30000 ? hes : 0, clsStart: _cls, netMs: 0, netStart: 0, modeSwitches: 0 });
   }
-  const ensure = (d, o) => _act || startEpisode(d || "ops_workspace", o);
-  const recordTrigger = (t, fb) => _push(ensure(fb || "setup_server").triggers, t);
-  const recordFriction = (f, fb) => _push(ensure(fb || "ops_workspace").frictions, f);
+  const ensure = (d         , o                      ) => _act || startEpisode(d || "ops_workspace", o);
+  const recordTrigger = (t        , fb         ) => _push(ensure(fb || "setup_server").triggers, t);
+  const recordFriction = (f        , fb         ) => _push(ensure(fb || "ops_workspace").frictions, f);
   const noteModeSwitch = () => { const e = ensure("setup_server"); if ((e.modeSwitches = (e.modeSwitches || 0) + 1) >= 3) _push(e.frictions, "mode_thrash"); };
   const setInfra = (c) => { if (_act && c) _act.infra_code = c; };
   const setRedline = (r) => { ensure("redline_confirm", { redline: r }).redline = r || "none"; };
   const beginNetWait = () => { if (_act && !_act.netStart) _act.netStart = _perfNow(); };
-  const endNetWait = (c) => { if (!_act) return; if (_act.netStart) { _act.netMs += Math.max(0, _perfNow() - _act.netStart); _act.netStart = 0; } if (c) _act.infra_code = c; };
+  const endNetWait = (c         ) => { if (!_act) return; if (_act.netStart) { _act.netMs += Math.max(0, _perfNow() - _act.netStart); _act.netStart = 0; } if (c) _act.infra_code = c; };
   const markOpsOpened = () => { const dt = _perfNow() - _boot; _ops += 1; const e = startEpisode("ops_workspace"); if (!_pri && dt >= 0 && dt <= 3000) _push(e.frictions, "fast_pierce_ops"); if (_ops >= 2) _push(e.frictions, "repeat_manual_toggle"); };
-  function finishEpisode(outcome, opts = {}) {
+  function finishEpisode(outcome         , opts                      = {}) {
     if (!_act) { if (!opts.episode) return null; startEpisode(opts.episode, opts); }
     const e = _act; _act = null; if (e.netStart) { e.netMs += Math.max(0, _perfNow() - e.netStart); e.netStart = 0; }
     let out = outcome || "completed"; if (out === "direct_hit" && e.triggers.length > 0) out = "recovered";
@@ -1704,7 +1704,7 @@ var OwnlineInputPin = (() => {
   const markDirty = (el) => { if (!el) return; if (_attr(el)) el.setAttribute("data-user-dirty", "true"); else el.__ownlineUserDirty = true; };
   const clearDirty = (el) => { if (!el) return; if (_attr(el)) el.removeAttribute("data-user-dirty"); else el.__ownlineUserDirty = false; };
   const isDirty = (el) => !el ? false : (_attr(el) ? el.getAttribute("data-user-dirty") === "true" : Boolean(el.__ownlineUserDirty));
-  const canSystemWrite = (el, doc) => { const d = doc || (typeof document !== "undefined" ? document : null); return Boolean(el) && !(d && d.activeElement === el) && !isDirty(el); };
+  const canSystemWrite = (el     , doc      ) => { const d = doc || (typeof document !== "undefined" ? document : null); return Boolean(el) && !(d && d.activeElement === el) && !isDirty(el); };
   const writeIfClean = (el, v, doc) => canSystemWrite(el, doc) ? ((el.value = v), true) : false;
   function init(root) {
     const doc = root || (typeof document !== "undefined" ? document : null);
@@ -1759,7 +1759,7 @@ var OwnlineScrollPin = (() => {
   const shouldPreserve = (el) => Boolean(el && (isInCooldown(el) || (Number(el.scrollTop) || 0) > 0));
   const _apply = (el, top) => { if (!el) return; _sup = { el, top, at: _perfNow() }; el.scrollTop = top; };
   function attach(el) { if (typeof el?.addEventListener !== "function" || _att?.has(el)) return; _att?.add(el); const fn = () => markUserScroll(el); ["scroll", "wheel", "touchmove"].forEach((ev) => el.addEventListener(ev, fn, { passive: true })); }
-  function preserve(el, renderFn, opts) {
+  function preserve(el     , renderFn            , opts                      ) {
     if (!el) { renderFn?.(); return; }
     attach(el); const prev = Number(el.scrollTop) || 0, locked = isInCooldown(el), near = isNearBottom(el);
     renderFn?.();
@@ -1770,7 +1770,7 @@ var OwnlineScrollPin = (() => {
   if (typeof window !== "undefined" && window) window.OwnlineScrollPin = api;
   return api;
 })();
-function sanitizeAiPromptText(rawText, extraSecrets, opts) {
+function sanitizeAiPromptText(rawText        , extraSecrets      , opts                      )         {
   let text = String(rawText || ""); if (!text) return "";
   let cands = Array.isArray(extraSecrets) ? extraSecrets.filter(Boolean).map(String) : [];
   if (typeof document !== "undefined" && document) {
@@ -1783,7 +1783,7 @@ function sanitizeAiPromptText(rawText, extraSecrets, opts) {
   if (opts?.ensureGuard && !/(?:请勿|严禁|切勿|禁止|不要|never|do not)[\s\S]{0,60}(?:密码|私钥|密钥|明文|凭据|secret|password|private key)/i.test(text)) text += "\n安全红线：严禁在对话窗口索要、发送或回显任何密码、私钥、SecretKey 或明文凭据。";
   return text;
 }
-function compileOwnlineAiBrief(kind, opts = {}) {
+function compileOwnlineAiBrief(kind        , opts                      = {})         {
   const platform = opts.platform || _detectPlatform(), surface = opts.surface || (typeof document !== "undefined" && typeof document.getElementById === "function" && document.getElementById("experience-preview") ? "local_setup" : "dashboard");
   const stages = {
     missing_host: ["缺少服务器公网 IPv4", "我准备搭建 OwnLine（Ubuntu 22.04+ 或 Debian 12+，带公网 IPv4）。请先确认我是否已有服务器，并一步步带我在云控制台找到公网 IPv4 地址。"],
@@ -1799,7 +1799,7 @@ function compileOwnlineAiBrief(kind, opts = {}) {
 }
 if (typeof window !== "undefined" && window) Object.assign(window, { sanitizeAiPromptText, compileOwnlineAiBrief, parseServerBundle, validatePasswordStrength });
 
-  var I18N = {
+  var I18N           = {
     en: {
       nav_ops: "Manage & Billing",
       btn_back_connect: "Back",
@@ -2147,7 +2147,7 @@ if (typeof window !== "undefined" && window) Object.assign(window, { sanitizeAiP
     fields.forEach((el) => { if (el) el.value = ""; });
     if (fields[3]) { fields[3].setAttribute("readonly", "readonly"); fields[3].placeholder = zh ? (STATE.currentUsername ? `保持当前用户名 (${STATE.currentUsername})` : "如不修改请留空") : (STATE.currentUsername ? `Keep current (${STATE.currentUsername})` : "Leave empty to keep current"); }
     const st = byId("settings-status"); if (st) { st.textContent = ""; st.style.color = ""; }
-    [["pwd-strength-wrap", true], ["pwd-match-text", true], ["settings-cred-form", false], ["account-success-card", true]].forEach(([id, h]) => { const el = byId(id); if (el) { el.hidden = h; el.style.display = h ? "none" : ""; } });
+    ([["pwd-strength-wrap", true], ["pwd-match-text", true], ["settings-cred-form", false], ["account-success-card", true]]                       ).forEach(([id, h]) => { const el = byId(id); if (el) { el.hidden = h; el.style.display = h ? "none" : ""; } });
     if (byId("settings-btn-save")) byId("settings-btn-save").disabled = false;
     byId("account-user-details")?.removeAttribute("open");
     setTimeout(() => fields.forEach((el) => { if (el && !el.matches(":focus")) el.value = ""; }), 60);
@@ -2162,7 +2162,7 @@ if (typeof window !== "undefined" && window) Object.assign(window, { sanitizeAiP
     const wrap = document.getElementById("pwd-strength-wrap"); if (!wrap) return;
     wrap.hidden = !val; wrap.style.display = val ? "" : "none"; if (!val) return;
     const pwRes = typeof validatePasswordStrength === "function" ? validatePasswordStrength(val) : null;
-    const sc = (val.length >= 12) + (val.length >= 16) + (/[a-z]/.test(val) && /[A-Z]/.test(val)) + /\d/.test(val) + /[^a-zA-Z0-9]/.test(val);
+    const sc = Number(val.length >= 12) + Number(val.length >= 16) + Number(/[a-z]/.test(val) && /[A-Z]/.test(val)) + Number(/\d/.test(val)) + Number(/[^a-zA-Z0-9]/.test(val));
     const lv = pwRes && !pwRes.ok ? 1 : (sc <= 1 ? 1 : sc === 2 ? 2 : sc <= 4 ? 3 : 4), col = ["var(--red)", "var(--amber)", "#3b82f6", "var(--green)"][lv - 1];
     for (let i = 1; i <= 4; i++) { const seg = document.getElementById("pwd-seg-" + i); if (seg) seg.style.backgroundColor = i <= lv ? col : "var(--line)"; }
     const txt = document.getElementById("pwd-strength-text");
@@ -2202,14 +2202,14 @@ if (typeof window !== "undefined" && window) Object.assign(window, { sanitizeAiP
       const data = await res.json(); if (!res.ok || !data.ok) return err(data.error || (zh ? "保存失败，请检查输入" : "Failed to update credentials"));
       const nextU = data.username || (chgUser ? user : curUser); updateUserInfo(nextU);
       if (byId("account-success-user")) byId("account-success-user").textContent = nextU;
-      [["settings-cred-form", true], ["account-success-card", false]].forEach(([id, h]) => { const el = byId(id); if (el) { el.hidden = h; el.style.display = h ? "none" : ""; } });
+      ([["settings-cred-form", true], ["account-success-card", false]]                       ).forEach(([id, h]) => { const el = byId(id); if (el) { el.hidden = h; el.style.display = h ? "none" : ""; } });
       setTimeout(() => window.location.reload(), 2200);
     } catch (_) { err(zh ? "网络错误或无法确认结果，请尝试使用新凭据登录" : "Error updating credentials. Please try logging in with new credentials."); }
     finally { if (btnEl) btnEl.disabled = false; }
   };
   Object.assign(window, { fetchUserInfo, openSettingsDialog, openAccountDialog, togglePasswordVisibility, updatePasswordStrength, checkPasswordMatch });
-  var STATE = { cloudMode: "other", otherAuthMode: "password", tcServers: [], tcPickedIndex: -1, csrfToken: "", token: null, logLevel: "ALL", allLogs: [], logStatus: "loading" };
-  var NODES = [], STATUS = {}, BASE_SUB_URL = "", otherPrivateKey = "", otherCheckController = null, pendingNodeInstall = null;
+  var STATE                      = { cloudMode: "other", otherAuthMode: "password", tcServers: [], tcPickedIndex: -1, csrfToken: "", token: null, logLevel: "ALL", allLogs: [], logStatus: "loading" };
+  var NODES        = [], STATUS                      = {}, BASE_SUB_URL = "", otherPrivateKey = "", otherCheckController      = null, pendingNodeInstall      = null;
 
   const _el = (id) => document.getElementById(id), _show = (el, on, disp = "block") => { if (el) { el.hidden = !on; if (el.style) el.style.display = on ? disp : "none"; } }, _ux = () => (typeof OwnlineUxTracker !== "undefined" && OwnlineUxTracker) ? OwnlineUxTracker : null;
   function setOtherCheckBusy(busy) {
@@ -2376,7 +2376,7 @@ if (typeof window !== "undefined" && window) Object.assign(window, { sanitizeAiP
       if (!password && !otherPrivateKey) { fieldError("other-credential", zh ? "请输入服务器密码，或粘贴完整的 SSH 私钥。" : "Enter the server password or paste the complete SSH private key."); return renderMissingGuide("missing_pwd"); }
       if (!otherPrivateKey && hasSSHPrivateKeyHeader(password)) return fieldError("other-credential", zh ? "请粘贴完整的 SSH 私钥。" : "Paste the complete SSH private key.");
       hideMissingGuide();
-      const body = { host, username: spec.username, ssh_port: spec.port, auto_user: !spec.explicitUser, password, private_key: otherPrivateKey, passphrase: otherPrivateKey ? passphrase : "" };
+      const body                      = { host, username: spec.username, ssh_port: spec.port, auto_user: !spec.explicitUser, password, private_key: otherPrivateKey, passphrase: otherPrivateKey ? passphrase : "" };
       otherCheckController = new AbortController(); const controller = otherCheckController;
       setOtherCheckBusy(true); show(resultBox, false); setNote("正在只读检测服务器连接...");
       const requestCheck = async () => { ux()?.beginNetWait(); try { return (await fetch(typeof safeUrl === "function" ? safeUrl("/api/node/check") : "/api/node/check", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: controller.signal })).json(); } finally { ux()?.endNetWait(); } };
@@ -2467,7 +2467,7 @@ if (typeof window !== "undefined" && window) Object.assign(window, { sanitizeAiP
     const wxTip = document.getElementById("wx-tip"); if (wxTip) { wxTip.hidden = !isWx; if (wxTip.style) wxTip.style.display = isWx ? "block" : "none"; }
     if (typeof STATE !== "undefined" && STATE) { STATE.clientOs = os; STATE.isInAppWebview = isWx; }
     const apple = os === "ios" || os === "mac", isIos = os === "ios", flSup = os === "mac" || os === "android" || os === "win" || os === "linux";
-    const vis = (id, on, ord) => { const el = document.getElementById(id); if (!el) return null; el.hidden = !on; el.style.display = on ? "" : "none"; if (ord !== undefined) el.style.order = ord; return el; };
+    const vis = (id        , on         , ord         ) => { const el = document.getElementById(id); if (!el) return null; el.hidden = !on; el.style.display = on ? "" : "none"; if (ord !== undefined) el.style.order = ord; return el; };
     const sr = vis("btn-sr", apple), cl = document.getElementById("btn-clash"), pSr = document.getElementById("pill-sr"), pCl = document.getElementById("pill-clash");
     if (sr) sr.className = isIos ? "btn action-btn apple-client-row primary" : "btn action-btn apple-client-row";
     if (cl) cl.className = isIos ? "btn action-btn apple-client-row" : "btn action-btn apple-client-row primary";
@@ -2482,7 +2482,7 @@ if (typeof window !== "undefined" && window) Object.assign(window, { sanitizeAiP
     if (db) db.textContent = dev; if (ht) ht.textContent = zh ? `在 ${dev} 上连接` : `Connect on ${dev}`;
   }
   const _setAssistCards = (k0) => ["sr", "clash", "flclash"].forEach((k) => { const el = document.getElementById("assist-" + k), s = Boolean(k0 && k === k0); if (el) { el.hidden = !s; el.style.display = s ? "block" : "none"; } });
-  function openClientHub(k) { detectClient(); _setAssistCards(k); const d = document.getElementById("client-hub-dialog"); if (d) { if (typeof d.showModal === "function") { if (!d.open) d.showModal(); } else d.setAttribute("open", ""); } }
+  function openClientHub(k         ) { detectClient(); _setAssistCards(k); const d = document.getElementById("client-hub-dialog"); if (d) { if (typeof d.showModal === "function") { if (!d.open) d.showModal(); } else d.setAttribute("open", ""); } }
   function connectPrimary() {
     if (typeof NODES !== "undefined" && Array.isArray(NODES) && !NODES.length) { if (typeof window !== "undefined") (window.ownlineTriggerActionSetup ? window.ownlineTriggerActionSetup("connect") : window.switchScene?.("setup")); return; }
     detectClient();
@@ -2559,13 +2559,13 @@ if (typeof window !== "undefined" && window) Object.assign(window, { sanitizeAiP
   if (typeof window !== "undefined") Object.assign(window, { ownlineOpenClientHub: openClientHub, ownlineConnectPrimary: connectPrimary, ownlineToggleAppleId: toggleAppleId });
 
   const _ssEl = (id) => typeof document !== "undefined" ? document.getElementById?.(id) : null, _ssZh = () => typeof isZh === "function" ? isZh() : true, _ssT = (z, e) => _ssZh() ? z : e, _ssState = () => (typeof STATE !== "undefined" && STATE) ? STATE : null;
-  const _ssUx = (fn, arg) => { if (typeof OwnlineUxTracker !== "undefined" && OwnlineUxTracker?.[fn]) OwnlineUxTracker[fn](arg); };
+  const _ssUx = (fn        , arg      ) => { if (typeof OwnlineUxTracker !== "undefined" && OwnlineUxTracker?.[fn]) OwnlineUxTracker[fn](arg); };
   const _ssCanWrite = (el) => typeof OwnlineInputPin !== "undefined" && OwnlineInputPin ? OwnlineInputPin.canSystemWrite(el, document) : (document.activeElement !== el);
   const _ssText = (id, txt) => { const el = _ssEl(id); if (el && el.textContent !== txt) el.textContent = txt; return el; };
   const _ssHide = (id, hide) => { const el = _ssEl(id); if (el && el.hidden !== hide) el.hidden = hide; return el; };
   function _ssTick(id, pct, min, max, title) { const el = _ssEl(id); if (!el) return; if (typeof pct === "number" && pct > 0 && pct <= max) { el.hidden = false; el.style.left = Math.max(min, Math.min(98, pct)) + "%"; el.title = title; } else el.hidden = true; }
-  function jsonRequest(path, options = { cache: "no-store" }) { if (!options.credentials) options.credentials = "same-origin"; return fetch(safeUrl(path), options).then((r) => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); }); }
-  function setVisible(el, show, disp) { if (!el) return; const h = !show, d = show ? (disp || "") : "none"; if (el.hidden !== h) el.hidden = h; if (el.style && el.style.display !== d) el.style.display = d; }
+  function jsonRequest(path        , options              = { cache: "no-store" }) { if (!options.credentials) options.credentials = "same-origin"; return fetch(safeUrl(path), options).then((r) => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); }); }
+  function setVisible(el     , show         , disp         ) { if (!el) return; const h = !show, d = show ? (disp || "") : "none"; if (el.hidden !== h) el.hidden = h; if (el.style && el.style.display !== d) el.style.display = d; }
   function syncDashboardStateMachine() {
     const byId = (id) => typeof document !== "undefined" ? document.getElementById?.(id) : null, tr = (z, e) => (typeof isZh === "function" ? isZh() : true) ? z : e;
     const card = byId("card-serving"), it = byId("install-task"), run = Boolean(it && !it.hidden && (!it.style || it.style.display !== "none")), mut = run || Boolean(typeof window !== "undefined" && (window.isTogglingHy2 || window.isRelayMutating));
@@ -2838,7 +2838,7 @@ if (typeof window !== "undefined" && window) Object.assign(window, { sanitizeAiP
     wrap.classList?.add("is-visible"); if (_toastTimer) clearTimeout(_toastTimer); _toastTimer = setTimeout(() => wrap?.classList?.remove("is-visible"), 2000);
   }
   if (typeof window !== "undefined") Object.assign(window, { ownlineCloseDialog: closeSheetDialog, toast });
-  function mountSheet(content, resolve, initialSel) {
+  function mountSheet(content        , resolve                    , initialSel         ) {
     const prev = document.activeElement, w = Object.assign(document.createElement("dialog"), { className: "sheet", innerHTML: `<div class="sheet-inner">${content}</div>` });
     document.body.appendChild(w); let done = false;
     const close = (val) => {
@@ -2851,7 +2851,7 @@ if (typeof window !== "undefined" && window) Object.assign(window, { sanitizeAiP
     w.showModal(); requestAnimationFrame(() => w.querySelector(initialSel || ".sbtn.ok,.sbtn.danger,.sbtn")?.focus());
     return close;
   }
-  function dialog(o = {}) {
+  function dialog(o                      = {}) {
     return new Promise((res) => {
       const msg = esc(o.message || "").replace(/\n/g, "<br>");
       const close = mountSheet(`<h2>${esc(o.title || "")}</h2>${msg ? `<p>${msg}</p>` : ""}<div class="sheetbtns">${o.cancelText === null ? "" : `<button type="button" class="sbtn cancel">${esc(o.cancelText || "取消")}</button>`}<button type="button" class="sbtn ${o.danger ? "danger" : "ok"}">${esc(o.confirmText || "确定")}</button></div>`, res);
@@ -2864,7 +2864,7 @@ if (typeof window !== "undefined" && window) Object.assign(window, { sanitizeAiP
       const a = document.querySelector("dialog.sheet[open]"); a?.querySelectorAll(".sbtn[data-i]").forEach((b) => b.addEventListener("click", () => close(parseInt(b.getAttribute("data-i"), 10)))); a?.querySelector(".sbtn.cancel")?.addEventListener("click", () => close(-1));
     });
   }
-  function formSheet(title, fields, confirmText) {
+  function formSheet(title        , fields       , confirmText         ) {
     return new Promise((res) => {
       const close = mountSheet(`<h2>${esc(title)}</h2>${fields.map((f, i) => `<div class="field"><label for="sf${i}">${esc(f.label)}</label><input id="sf${i}" type="${f.type || "text"}" value="${esc(f.value === undefined ? "" : String(f.value))}" placeholder="${esc(f.ph || "")}"></div>`).join("")}<div class="sheetbtns sheet-actions-spaced"><button type="button" class="sbtn cancel">取消</button><button type="button" class="sbtn ok">${esc(confirmText || "保存")}</button></div>`, res, "#sf0");
       const a = document.querySelector("dialog.sheet[open]"), save = () => close(fields.map((_, i) => document.getElementById("sf" + i).value.trim()));
@@ -2932,7 +2932,7 @@ if (typeof window !== "undefined" && window) Object.assign(window, { sanitizeAiP
     return { host, st, isBad, expBadge, hasHy2, isHy2Active, isDomestic, isBondedRelay, targetText, qInfo, ms, isCongested, isReverseJoin, isWindowsFrozen, canRemoteMutate };
   }
   if (typeof window !== "undefined") window.deriveNodeState = deriveNodeState;
-  function renderNodes(nodes, status, quota) {
+  function renderNodes(nodes        , status                      , quota      ) {
     var box = document.getElementById("nodes"); if (!box) return;
     var zh = typeof isZh === "function" ? isZh() : true;
     if (!nodes?.length) {
@@ -3048,18 +3048,18 @@ if (typeof window !== "undefined" && window) Object.assign(window, { sanitizeAiP
   }
   const _zh = () => typeof isZh === "function" ? isZh() : true, _byId = (id) => document.getElementById(id);
   const _postJson = (url, body) => jsonRequest(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  const _errDlg = (title, err, ok) => dialog({ title, message: err?.message || String(err || "未知错误"), cancelText: null, confirmText: ok || "确定" });
-  const _nodeUx = (m, a, b) => { if (typeof OwnlineUxTracker !== "undefined" && OwnlineUxTracker) OwnlineUxTracker[m](a, b); };
-  const _postAction = (url, body, errTitle, okToast, okBtn, fb) => _postJson(url, body).then((d) => { if (!d.ok) return _errDlg(errTitle, d.error || fb, okBtn); if (okToast && typeof toast === "function") toast(okToast); refreshState(); }).catch((e) => _errDlg(errTitle, e, okBtn));
+  const _errDlg = (title        , err      , ok         ) => dialog({ title, message: err?.message || String(err || "未知错误"), cancelText: null, confirmText: ok || "确定" });
+  const _nodeUx = (m        , a      , b      ) => { if (typeof OwnlineUxTracker !== "undefined" && OwnlineUxTracker) OwnlineUxTracker[m](a, b); };
+  const _postAction = (url        , body     , errTitle        , okToast         , okBtn         , fb         ) => _postJson(url, body).then((d) => { if (!d.ok) return _errDlg(errTitle, d.error || fb, okBtn); if (okToast && typeof toast === "function") toast(okToast); refreshState(); }).catch((e) => _errDlg(errTitle, e, okBtn));
   const notifyInlineOrDialog = (title, message) => typeof dialog === "function" ? dialog({ title, message, cancelText: null, confirmText: "确定" }) : (typeof alert === "function" && alert(message || title), Promise.resolve());
   function nodeMenu(i) {
     if (typeof closeAllNodePopovers === "function") closeAllNodePopovers();
     var n = NODES[i], st = STATUS[n.name], zh = typeof isZh === "function" ? isZh() : true, cap = n.capability || null, isRJ = n.source === "reverse_join" || cap?.mode === "reverse_join", isWin = n.os === "windows" || n.ssh_user === "Administrator" || cap?.mode === "windows_frozen", canMut = cap ? (cap.controllable === true) : (n.source !== "external" && !isRJ && !isWin && !n.cleanup_pending);
-    var items = [{ label: zh ? "设置到期提醒" : "Set Expiration Notice", id: "lifecycle" }];
+    var items                                                    = [{ label: zh ? "设置到期提醒" : "Set Expiration Notice", id: "lifecycle" }];
     if (canMut) items.push({ label: zh ? "重置密钥（断开所有设备）" : "Reset Key (Disconnect All Devices)", id: "rotate" });
     items.push({ label: n.cleanup_pending ? (zh ? "彻底删除节点" : "Delete Permanently") : (zh ? "删除节点" : "Delete Node"), id: "del", danger: true });
     var ms = st?.cn_ms ?? st?.ms ?? null, summary = n.source === "external" ? (zh ? "外部订阅节点" : "External Subscription Node") : isRJ ? (zh ? "免密反向接入（仅观测与订阅，本机运维）" : "Reverse Join (Observe-Only, Local Ops)") : isWin ? (zh ? "Windows 节点（受控分支已冻结）" : "Windows Node (Remote Control Frozen)") : st?.ok === false ? ((zh ? "服务异常 · " : "Offline · ") + ((zh ? { port: "端口阻断", proxy: "代理转发不通", tls: "安全握手失败", landing: "无法连接落地", role_mismatch: "出口仍为国内" } : { port: "Port Blocked", proxy: "Proxy Egress Failed", tls: "TLS Failed", landing: "Landing Unreachable", role_mismatch: "Domestic Egress" })[String(st.reason || "")] || (zh ? "连接不通" : "Unreachable"))) : st?.cn_ok === false ? (zh ? "国内直连不通" : "Unreachable from China") : st?.ok ? (ms != null ? (zh ? `在线 · 延迟 ${ms}ms` : `Online · ${ms}ms`) : (zh ? "在线" : "Online")) : (zh ? "未验证" : "Unverified");
-    choose(n.name, `${n.host || n.ip}${zh ? " · 端口 " : " · Port "}${n.port || 443}\n${summary}`, items).then((k) => { var act = items[k]?.id; if (act === "lifecycle") setNodeLifecycle(i); else if (act === "rotate") rotateKey(i); else if (act === "del") delNode(i); });
+    choose(n.name, `${n.host || n.ip}${zh ? " · 端口 " : " · Port "}${n.port || 443}\n${summary}`, items).then((k     ) => { var act = items[k]?.id; if (act === "lifecycle") setNodeLifecycle(i); else if (act === "rotate") rotateKey(i); else if (act === "del") delNode(i); });
   }
   function drillRelaySwitch(i) {
     var n = NODES[i]; if (!n || n.role !== "relay") return;
@@ -3099,7 +3099,7 @@ if (typeof window !== "undefined" && window) Object.assign(window, { sanitizeAiP
     if (typeof closeAllNodePopovers === "function") closeAllNodePopovers();
     var n = NODES[i]; if (!n) return;
     var zh = _zh(), cur = n.isp || null, curDesc = cur ? `<div class="isp-active-card"><div class="isp-active-head"><b>${zh ? "当前住宅出口：" : "Active Residential Egress:"}</b><span class="isp-proto-tag">${esc(cur.type || "socks").toUpperCase()}</span></div><code class="isp-active-uri">${esc(`${cur.type || "socks"}://${cur.username ? cur.username + "@" : ""}${cur.server}:${cur.server_port}`)}</code></div>` : "";
-    var content = `<div class="isp-sheet-head"><h2 class="isp-sheet-title">${zh ? `住宅 IP 出口 · "${esc(n.name)}"` : `Residential IP · "${esc(n.name)}"`}</h2><div class="isp-badge-row"><span class="isp-adapt-badge">已深度适配 Webshare</span><span class="small muted">${zh ? "自动识别协议并验证链式出网" : "Auto-detects protocol & verifies chained egress"}</span></div><div class="isp-rule-callout"><b>防泄漏与分流建议：</b>Clash/Mihomo 订阅已内置防 DNS 泄漏与分流规则，保持<b>「规则模式」</b>（Rule）即可锁定 AI 走住宅 IP、国内应用直连；Shadowrocket 请额外导入托管防泄漏规则配置并启用「配置」路由。</div></div>${curDesc}<div class="isp-field-block"><div class="isp-field-head"><label for="isp-smart-input">${zh ? "静态住宅代理串" : "Proxy Connection String"}</label><a href="https://www.webshare.io" target="_blank" rel="noopener noreferrer" class="isp-ext-link">${zh ? "前往 Webshare（选择「Static Residential」静态住宅）" : "Get Webshare (choose Static Residential)"}</a></div><textarea id="isp-smart-input" class="isp-smart-textarea" rows="3" placeholder="ip:port:user:pass&#10;socks5://user:pass@ip:port 或 curl 命令"></textarea><div id="isp-parse-chip" class="isp-parse-chip" hidden></div></div><div id="isp-err" class="small isp-err-msg" hidden></div><div class="sheetbtns sheetbtns-row"><button type="button" class="sbtn cancel">${zh ? "取消" : "Cancel"}</button>${cur ? `<button type="button" class="sbtn danger" id="isp-unbind-btn">${zh ? "解绑（恢复机房直连）" : "Unmount"}</button>` : ""}<button type="button" class="sbtn ok" id="isp-save-btn">${zh ? "保存" : "Save"}</button></div>`;
+    var content = `<div class="isp-sheet-head"><h2 class="isp-sheet-title">${zh ? `住宅 IP 出口 · "${esc(n.name)}"` : `Residential IP · "${esc(n.name)}"`}</h2><div class="isp-badge-row"><span class="isp-adapt-badge">已深度适配 Webshare</span><span class="small muted">${zh ? "自动识别协议并验证链式出网" : "Auto-detects protocol & verifies chained egress"}</span></div><div class="isp-rule-callout"><b>防泄漏与分流建议：</b>Clash/Mihomo 订阅已内置防 DNS 泄漏与分流规则，保持<b>「规则模式」</b>（Rule）即可锁定 AI 走住宅 IP、国内应用直连；Shadowrocket 请额外导入托管防泄漏规则配置并启用「配置」路由。<br><b>Webshare 选配：</b>推荐约 $13/年（1 IP · 50 次换 IP · 250 GB/月），服务商选 <code>AS20012</code>，用 <a href="https://ippure.com/" target="_blank" rel="noopener noreferrer">ippure.com</a> 测纯净度低于 5%。</div></div>${curDesc}<div class="isp-field-block"><div class="isp-field-head"><label for="isp-smart-input">${zh ? "静态住宅代理串" : "Proxy Connection String"}</label><a href="https://www.webshare.io" target="_blank" rel="noopener noreferrer" class="isp-ext-link">${zh ? "前往 Webshare（选择「Static Residential」静态住宅）" : "Get Webshare (choose Static Residential)"}</a></div><textarea id="isp-smart-input" class="isp-smart-textarea" rows="3" placeholder="ip:port:user:pass&#10;socks5://user:pass@ip:port 或 curl 命令"></textarea><div id="isp-parse-chip" class="isp-parse-chip" hidden></div></div><div id="isp-err" class="small isp-err-msg" hidden></div><div class="sheetbtns sheetbtns-row"><button type="button" class="sbtn cancel">${zh ? "取消" : "Cancel"}</button>${cur ? `<button type="button" class="sbtn danger" id="isp-unbind-btn">${zh ? "解绑（恢复机房直连）" : "Unmount"}</button>` : ""}<button type="button" class="sbtn ok" id="isp-save-btn">${zh ? "保存" : "Save"}</button></div>`;
     new Promise((resolve) => {
       var close = mountSheet(content, resolve, "#isp-smart-input"), active = document.querySelector("dialog.sheet[open]"); if (!active) return;
       var q = (s) => active.querySelector(s), smart = q("#isp-smart-input"), chip = q("#isp-parse-chip"), errDiv = q("#isp-err"), showErr = (m) => { if (errDiv) { errDiv.textContent = m; errDiv.hidden = false; } };
@@ -3115,10 +3115,10 @@ if (typeof window !== "undefined" && window) Object.assign(window, { sanitizeAiP
         var val = (smart?.value || "").trim(); if (!val) return showErr(zh ? "请粘贴静态住宅代理连接串" : "Please paste a residential proxy connection string");
         var p = parseWebshareProxy(val); if (!p?.server || !p.server_port) return showErr(zh ? "格式无法识别，请使用 ip:port:user:pass 或 socks5://user:pass@ip:port" : "Unrecognized format; use ip:port:user:pass or socks5://user:pass@ip:port");
         if (!isValidProxyHost(p.server)) return showErr(zh ? "服务器地址格式无效，请输入合法的 IP 地址或域名" : "Invalid proxy server address");
-        var pNum = parseInt(p.server_port, 10); if (isNaN(pNum) || pNum < 1 || pNum > 65535) return showErr(zh ? "端口必须是 1 到 65535 之间的整数" : "Port must be between 1 and 65535");
+        var pNum = parseInt(String(p.server_port), 10); if (isNaN(pNum) || pNum < 1 || pNum > 65535) return showErr(zh ? "端口必须是 1 到 65535 之间的整数" : "Port must be between 1 and 65535");
         close({ isp: { type: p.type === "http" ? "http" : "socks", server: p.server, server_port: pNum, ...(p.username ? { username: p.username } : {}), ...(p.password ? { password: p.password } : {}) } });
       });
-    }).then((res) => {
+    }).then((res     ) => {
       if (!res) return;
       if (location.protocol === "file:") { if (res === "unbind") delete n.isp; else n.isp = res.isp; renderNodes(NODES, STATUS); if (typeof toast === "function") toast(res === "unbind" ? "已恢复机房原生直连（演示模式）" : "静态住宅 IP 出口已生效（演示模式）"); return; }
       var okText = zh ? "确定" : "OK";
@@ -3217,7 +3217,7 @@ if (typeof window !== "undefined" && window) Object.assign(window, { sanitizeAiP
   }
   var _autoHealedHy2Hosts = {}, _autoPairedRelayHosts = {}, isTogglingHy2 = false;
   if (typeof window !== "undefined") window.isTogglingHy2 = false;
-  function toggleHy2(name, host, enable, opts) {
+  function toggleHy2(name        , host        , enable         , opts                      ) {
     if (isTogglingHy2) return;
     var silent = Boolean(opts?.silent), zh = typeof isZh === "function" ? isZh() : true, actText = enable ? (zh ? "开启" : "Enable") : (zh ? "关闭" : "Disable"), shouldRefreshState = false;
     isTogglingHy2 = true; if (typeof window !== "undefined") window.isTogglingHy2 = true;
@@ -3226,7 +3226,7 @@ if (typeof window !== "undefined" && window) Object.assign(window, { sanitizeAiP
     jsonRequest("/api/hy2/toggle", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, host, enabled: enable }) }).then((res) => { if (!res?.ok) showMsg(actText + (zh ? " HY2 失败" : " HY2 Failed"), res?.error || "未知错误"); shouldRefreshState = true; }).catch((err) => {
       var errMsg = err?.message ? String(err.message) : String(err || "");
       if (!(!err || err.name === "TypeError" || /Failed to fetch|NetworkError|network|abort/i.test(errMsg))) { showMsg(zh ? "请求失败" : "Request Failed", (zh ? "请求失败：" : "Request failed: ") + errMsg); shouldRefreshState = true; return; }
-      return new Promise((res) => setTimeout(() => jsonRequest("/api/nodes").then((nodes) => {
+      return new Promise      ((res) => setTimeout(() => jsonRequest("/api/nodes").then((nodes) => {
         var match = (n) => (host && (n.host === host || n.ip === host)) || (name && (n.name === name || n.name === name + "-HY2")), target = (nodes || []).find(match), hy2Target = (nodes || []).find((n) => n.type === "hysteria2" && match(n));
         var actual = hy2Target ? (hy2Target.enabled !== false) : (target ? (target.hy2_enabled === true) : false);
         if (actual !== enable) showMsg(zh ? "操作未确认" : "Unconfirmed", actText + (zh ? " HY2 失败：网络连接瞬断且未确认生效" : " HY2 failed: Network interrupted and unconfirmed"));
@@ -3292,9 +3292,9 @@ if (typeof window !== "undefined" && window) Object.assign(window, { sanitizeAiP
     if (advSpan) advSpan.textContent = zh ? "正在测试端口、握手与真实出网..." : "Testing port, handshake, and egress...";
     _postJson("/api/verify", { name }).then((d) => { var r = d.result || {}; if (r.health !== "ok") { reset(); if (advSpan) advSpan.textContent = r.detail || (zh ? "仍未通过出网校验，请检查服务与端口。" : "Still failing egress check."); } if (typeof refreshState === "function") refreshState(); }).catch((e) => { reset(); if (advSpan) advSpan.textContent = (zh ? "检测请求异常：" : "Check failed: ") + String(e?.message || e); });
   }
-  function refreshPing(btn) {
+  function refreshPing(btn      ) {
     btn?.classList.add("refreshing"); var zh = _zh(), done = () => btn?.classList.remove("refreshing");
-    if (location.protocol === "file:") return setTimeout(() => { [["香港 · HK01", 20, 12], ["日本 · JP01", 55, 15], ["新加坡 · SG01", 70, 20], ["美西 · US01", 135, 25]].forEach(([k, b, r]) => { if (STATUS[k]) STATUS[k].cn_ms = Math.floor(b + Math.random() * r); }); paintStatus(); done(); }, 500);
+    if (location.protocol === "file:") return setTimeout(() => { ([["香港 · HK01", 20, 12], ["日本 · JP01", 55, 15], ["新加坡 · SG01", 70, 20], ["美西 · US01", 135, 25]]                              ).forEach(([k, b, r]) => { if (STATUS[k]) STATUS[k].cn_ms = Math.floor(b + Math.random() * r); }); paintStatus(); done(); }, 500);
     (NODES || []).forEach((_, i) => { var s = _byId("s" + i), ex = s?.querySelector(".ping-pill"); if (ex) { ex.className = "ping-pill probing"; ex.textContent = zh ? "测速中..." : "Testing..."; } else if (s) s.innerHTML = `<span class="ping-pill probing">${zh ? "测速中..." : "Testing..."}</span>`; });
     (typeof ownlineProbeLocalPing === "function" ? ownlineProbeLocalPing : (typeof window !== "undefined" ? window.ownlineProbeLocalPing : null))?.(true);
     _postJson("/api/ping", { ts: Date.now() }).then((r) => { if (r?.status) STATUS = r.status; paintStatus(); done(); }).catch(() => jsonRequest("/api/status.json?_t=" + Date.now()).then((st) => { STATUS = st || {}; paintStatus(); done(); }).catch(done));
@@ -3775,7 +3775,7 @@ if (typeof window !== "undefined" && window) Object.assign(window, { sanitizeAiP
       form.addEventListener("input", (e) => { if (e.target?.getAttribute?.("aria-invalid") === "true") { e.target.removeAttribute("aria-invalid"); e.target.removeAttribute("aria-describedby"); setDisp("feedback-status", "none"); } });
     }
     const msgEl = $("feedback-message"), contactEl = $("feedback-contact");
-    [["ownline_draft_fb_msg", msgEl], ["ownline_draft_fb_contact", contactEl]].forEach(([k, el]) => {
+    ([["ownline_draft_fb_msg", msgEl], ["ownline_draft_fb_contact", contactEl]]                                  ).forEach(([k, el]) => {
       if (!el) return;
       try { const s = sessionStorage.getItem(k); if (s) el.value = s; if (!el.dataset?.draftBound && typeof el.addEventListener === "function") { if (el.dataset) el.dataset.draftBound = "1"; el.addEventListener("input", () => { try { sessionStorage.setItem(k, el.value); } catch (_) {} }); } } catch (_) {}
     });

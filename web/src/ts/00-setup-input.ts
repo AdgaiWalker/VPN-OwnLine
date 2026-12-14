@@ -170,7 +170,7 @@ function validatePasswordStrength(password) {
   const score = (variety >= 3 && pwd.length >= 16) ? 4 : (strong ? 3 : 2);
   return { ok: true, code: "", score, level: strong ? "strong" : "fair", reasons: [], message: "" };
 }
-function bindSSHKeyPaste(input, onKeyChange, onBundle) {
+function bindSSHKeyPaste(input: any, onKeyChange: (key: string) => void, onBundle?: (bundle: any) => any) {
   input.addEventListener("paste", (e) => {
     const t = e.clipboardData?.getData("text/plain");
     if (!t) return;
@@ -244,7 +244,7 @@ var OwnlineUxTracker = (() => {
     if (typeof window === "undefined" || !/^https?:$/.test(String(window.location?.protocol || "")) || typeof navigator === "undefined" || typeof navigator?.sendBeacon !== "function") return;
     try { const j = JSON.stringify(rec); navigator.sendBeacon("/api/ux/episode", typeof Blob === "function" ? new Blob([j], { type: "application/json" }) : j); } catch (_) {}
   };
-  function startEpisode(episode, opts = {}) {
+  function startEpisode(episode: string, opts: Record<string, any> = {}) {
     if (!_first) _first = Math.max(1, Math.round(_perfNow() - _boot));
     if (episode === "connect_device") _pri = true;
     if (_act && _act.episode === episode) { if (opts.default_attempt && _act.default_attempt === "none") _act.default_attempt = opts.default_attempt; if (opts.redline) _act.redline = opts.redline; return _act; }
@@ -252,16 +252,16 @@ var OwnlineUxTracker = (() => {
     const hes = (!_ring.length && _first > 0) ? _first : 0;
     return (_act = { episode, surface: opts.surface || _surf(), platform: opts.platform || _detectPlatform(), default_attempt: opts.default_attempt || "none", triggers: [], frictions: hes > 3000 && hes <= 30000 ? ["hesitation_3s"] : [], infra_code: "none", redline: opts.redline || "none", startedAt: _perfNow(), hesitationMs: hes <= 30000 ? hes : 0, clsStart: _cls, netMs: 0, netStart: 0, modeSwitches: 0 });
   }
-  const ensure = (d, o) => _act || startEpisode(d || "ops_workspace", o);
-  const recordTrigger = (t, fb) => _push(ensure(fb || "setup_server").triggers, t);
-  const recordFriction = (f, fb) => _push(ensure(fb || "ops_workspace").frictions, f);
+  const ensure = (d?: string, o?: Record<string, any>) => _act || startEpisode(d || "ops_workspace", o);
+  const recordTrigger = (t: string, fb?: string) => _push(ensure(fb || "setup_server").triggers, t);
+  const recordFriction = (f: string, fb?: string) => _push(ensure(fb || "ops_workspace").frictions, f);
   const noteModeSwitch = () => { const e = ensure("setup_server"); if ((e.modeSwitches = (e.modeSwitches || 0) + 1) >= 3) _push(e.frictions, "mode_thrash"); };
   const setInfra = (c) => { if (_act && c) _act.infra_code = c; };
   const setRedline = (r) => { ensure("redline_confirm", { redline: r }).redline = r || "none"; };
   const beginNetWait = () => { if (_act && !_act.netStart) _act.netStart = _perfNow(); };
-  const endNetWait = (c) => { if (!_act) return; if (_act.netStart) { _act.netMs += Math.max(0, _perfNow() - _act.netStart); _act.netStart = 0; } if (c) _act.infra_code = c; };
+  const endNetWait = (c?: string) => { if (!_act) return; if (_act.netStart) { _act.netMs += Math.max(0, _perfNow() - _act.netStart); _act.netStart = 0; } if (c) _act.infra_code = c; };
   const markOpsOpened = () => { const dt = _perfNow() - _boot; _ops += 1; const e = startEpisode("ops_workspace"); if (!_pri && dt >= 0 && dt <= 3000) _push(e.frictions, "fast_pierce_ops"); if (_ops >= 2) _push(e.frictions, "repeat_manual_toggle"); };
-  function finishEpisode(outcome, opts = {}) {
+  function finishEpisode(outcome?: string, opts: Record<string, any> = {}) {
     if (!_act) { if (!opts.episode) return null; startEpisode(opts.episode, opts); }
     const e = _act; _act = null; if (e.netStart) { e.netMs += Math.max(0, _perfNow() - e.netStart); e.netStart = 0; }
     let out = outcome || "completed"; if (out === "direct_hit" && e.triggers.length > 0) out = "recovered";
@@ -301,7 +301,7 @@ var OwnlineInputPin = (() => {
   const markDirty = (el) => { if (!el) return; if (_attr(el)) el.setAttribute("data-user-dirty", "true"); else el.__ownlineUserDirty = true; };
   const clearDirty = (el) => { if (!el) return; if (_attr(el)) el.removeAttribute("data-user-dirty"); else el.__ownlineUserDirty = false; };
   const isDirty = (el) => !el ? false : (_attr(el) ? el.getAttribute("data-user-dirty") === "true" : Boolean(el.__ownlineUserDirty));
-  const canSystemWrite = (el, doc) => { const d = doc || (typeof document !== "undefined" ? document : null); return Boolean(el) && !(d && d.activeElement === el) && !isDirty(el); };
+  const canSystemWrite = (el: any, doc?: any) => { const d = doc || (typeof document !== "undefined" ? document : null); return Boolean(el) && !(d && d.activeElement === el) && !isDirty(el); };
   const writeIfClean = (el, v, doc) => canSystemWrite(el, doc) ? ((el.value = v), true) : false;
   function init(root) {
     const doc = root || (typeof document !== "undefined" ? document : null);
@@ -356,7 +356,7 @@ var OwnlineScrollPin = (() => {
   const shouldPreserve = (el) => Boolean(el && (isInCooldown(el) || (Number(el.scrollTop) || 0) > 0));
   const _apply = (el, top) => { if (!el) return; _sup = { el, top, at: _perfNow() }; el.scrollTop = top; };
   function attach(el) { if (typeof el?.addEventListener !== "function" || _att?.has(el)) return; _att?.add(el); const fn = () => markUserScroll(el); ["scroll", "wheel", "touchmove"].forEach((ev) => el.addEventListener(ev, fn, { passive: true })); }
-  function preserve(el, renderFn, opts) {
+  function preserve(el: any, renderFn: () => void, opts?: Record<string, any>) {
     if (!el) { renderFn?.(); return; }
     attach(el); const prev = Number(el.scrollTop) || 0, locked = isInCooldown(el), near = isNearBottom(el);
     renderFn?.();
@@ -367,7 +367,7 @@ var OwnlineScrollPin = (() => {
   if (typeof window !== "undefined" && window) window.OwnlineScrollPin = api;
   return api;
 })();
-function sanitizeAiPromptText(rawText, extraSecrets, opts) {
+function sanitizeAiPromptText(rawText: string, extraSecrets?: any, opts?: Record<string, any>): string {
   let text = String(rawText || ""); if (!text) return "";
   let cands = Array.isArray(extraSecrets) ? extraSecrets.filter(Boolean).map(String) : [];
   if (typeof document !== "undefined" && document) {
@@ -380,7 +380,7 @@ function sanitizeAiPromptText(rawText, extraSecrets, opts) {
   if (opts?.ensureGuard && !/(?:请勿|严禁|切勿|禁止|不要|never|do not)[\s\S]{0,60}(?:密码|私钥|密钥|明文|凭据|secret|password|private key)/i.test(text)) text += "\n安全红线：严禁在对话窗口索要、发送或回显任何密码、私钥、SecretKey 或明文凭据。";
   return text;
 }
-function compileOwnlineAiBrief(kind, opts = {}) {
+function compileOwnlineAiBrief(kind: string, opts: Record<string, any> = {}): string {
   const platform = opts.platform || _detectPlatform(), surface = opts.surface || (typeof document !== "undefined" && typeof document.getElementById === "function" && document.getElementById("experience-preview") ? "local_setup" : "dashboard");
   const stages = {
     missing_host: ["缺少服务器公网 IPv4", "我准备搭建 OwnLine（Ubuntu 22.04+ 或 Debian 12+，带公网 IPv4）。请先确认我是否已有服务器，并一步步带我在云控制台找到公网 IPv4 地址。"],

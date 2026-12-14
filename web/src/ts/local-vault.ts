@@ -27,7 +27,7 @@
     $('vault-handle-out').textContent = handle || ''; $('vault-summary-out').textContent = formatSummary(slot, summary);
     $('vault-done').hidden = false; $('vault-done-title').focus(); setStatus('');
   }
-  async function api(path, body) {
+  async function api(path: string, body?: any) {
     const resp = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : { cache: 'no-store' });
     const data = await resp.json();
     if (!resp.ok) { const err = new Error(data.message || '操作未完成。'); err.data = data; throw err; }

@@ -3,7 +3,7 @@
     const wxTip = document.getElementById("wx-tip"); if (wxTip) { wxTip.hidden = !isWx; if (wxTip.style) wxTip.style.display = isWx ? "block" : "none"; }
     if (typeof STATE !== "undefined" && STATE) { STATE.clientOs = os; STATE.isInAppWebview = isWx; }
     const apple = os === "ios" || os === "mac", isIos = os === "ios", flSup = os === "mac" || os === "android" || os === "win" || os === "linux";
-    const vis = (id, on, ord) => { const el = document.getElementById(id); if (!el) return null; el.hidden = !on; el.style.display = on ? "" : "none"; if (ord !== undefined) el.style.order = ord; return el; };
+    const vis = (id: string, on: boolean, ord?: string) => { const el = document.getElementById(id); if (!el) return null; el.hidden = !on; el.style.display = on ? "" : "none"; if (ord !== undefined) el.style.order = ord; return el; };
     const sr = vis("btn-sr", apple), cl = document.getElementById("btn-clash"), pSr = document.getElementById("pill-sr"), pCl = document.getElementById("pill-clash");
     if (sr) sr.className = isIos ? "btn action-btn apple-client-row primary" : "btn action-btn apple-client-row";
     if (cl) cl.className = isIos ? "btn action-btn apple-client-row" : "btn action-btn apple-client-row primary";
@@ -18,7 +18,7 @@
     if (db) db.textContent = dev; if (ht) ht.textContent = zh ? `在 ${dev} 上连接` : `Connect on ${dev}`;
   }
   const _setAssistCards = (k0) => ["sr", "clash", "flclash"].forEach((k) => { const el = document.getElementById("assist-" + k), s = Boolean(k0 && k === k0); if (el) { el.hidden = !s; el.style.display = s ? "block" : "none"; } });
-  function openClientHub(k) { detectClient(); _setAssistCards(k); const d = document.getElementById("client-hub-dialog"); if (d) { if (typeof d.showModal === "function") { if (!d.open) d.showModal(); } else d.setAttribute("open", ""); } }
+  function openClientHub(k?: string) { detectClient(); _setAssistCards(k); const d = document.getElementById("client-hub-dialog"); if (d) { if (typeof d.showModal === "function") { if (!d.open) d.showModal(); } else d.setAttribute("open", ""); } }
   function connectPrimary() {
     if (typeof NODES !== "undefined" && Array.isArray(NODES) && !NODES.length) { if (typeof window !== "undefined") (window.ownlineTriggerActionSetup ? window.ownlineTriggerActionSetup("connect") : window.switchScene?.("setup")); return; }
     detectClient();

@@ -1,3 +1,4 @@
+const { readView, readStyle, readTsJs, listViews, listStyles } = require('./_web_src');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -27,7 +28,7 @@ function makeElement(tagAttrs = '') {
 }
 
 async function runVaultHarness(search = '?req=vr_fixture', responses = {}) {
-  const html = fs.readFileSync('web/src/html/local-vault.html', 'utf8');
+  const html = readView('local-vault.html');
   const elements = {};
   for (const m of html.matchAll(/<[^>]+id="([^"]+)"([^>]*)>/g)) {
     elements[m[1]] = makeElement(m[0]);
@@ -55,7 +56,7 @@ async function runVaultHarness(search = '?req=vr_fixture', responses = {}) {
   };
   vm.createContext(context);
   for (const file of ['00-setup-input.js', 'local-vault.js']) {
-    vm.runInContext(fs.readFileSync('web/src/js/' + file, 'utf8'), context);
+    vm.runInContext(readTsJs(file), context);
   }
   await new Promise(r => setImmediate(r));
   await new Promise(r => setImmediate(r));
@@ -146,8 +147,8 @@ test('local-vault: webshare_isp slot shows only isp input and cancel clears fiel
 
 test('local setup & vault HTML templates contain zero emojis', () => {
   const emojiRe = /\p{Extended_Pictographic}/u;
-  for (const file of ['web/src/html/local-setup.html', 'web/src/html/local-vault.html']) {
-    const content = fs.readFileSync(file, 'utf8');
+  for (const file of ['local-setup.html', 'local-vault.html']) {
+    const content = readView(file);
     assert.equal(emojiRe.test(content), false, `${file} must not contain emojis`);
   }
 });

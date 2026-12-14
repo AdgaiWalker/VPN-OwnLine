@@ -1,4 +1,4 @@
-  var I18N = {
+  var I18N: I18nDict = {
     en: {
       nav_ops: "Manage & Billing",
       btn_back_connect: "Back",

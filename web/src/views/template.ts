@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+export const html: string = `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -24,3 +24,4 @@
 </script>
 </body>
 </html>
+`;

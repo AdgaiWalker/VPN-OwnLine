@@ -1,3 +1,4 @@
+const { readView, readStyle, readTsJs, listViews, listStyles } = require('./_web_src');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -36,7 +37,7 @@ test('hygiene gate: zero decorative inline styles across HTML templates and zero
   ]);
 
   for (const rel of htmlFiles) {
-    const content = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    const content = rel.startsWith('web/src/html/') ? readView(path.basename(rel)) : fs.readFileSync(path.join(ROOT, rel), 'utf8');
     const matches = content.match(/style="[^"]+"/g) || [];
     for (const m of matches) {
       assert.ok(
@@ -61,7 +62,7 @@ test('motion & touch gate: discrete durations <= 240ms, intrinsic details animat
   ];
 
   for (const rel of cssFiles) {
-    const css = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    const css = readStyle(path.basename(rel));
     assert.equal(/transition:\s*all\b/.test(css), false, `${rel} must not use transition: all`);
     assert.equal(/transition(?:-property)?:\s*[^;]*\b(height|width|margin|padding|top|left)\b/.test(css), false, `${rel} must not animate layout-thrashing box properties`);
     const msMatches = [...css.matchAll(/transition[^;]*?(\d+(?:\.\d+)?)(ms|s)\b/g)];
@@ -318,8 +319,8 @@ test('accessibility & color-scheme gate: WCAG AA >= 4.5:1 across all light/dark 
     return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
   }
 
-  const varsCss = fs.readFileSync(path.join(ROOT, 'web/src/css/01-variables.css'), 'utf8');
-  const setupCss = fs.readFileSync(path.join(ROOT, 'web/src/css/local-setup.css'), 'utf8');
+  const varsCss = readStyle('01-variables.css');
+  const setupCss = readStyle('local-setup.css');
 
   // Verify all 4 surfaces declare color-scheme: light dark, forced-colors: active, and prefers-reduced-motion: reduce
   for (const [name, src] of [
@@ -369,8 +370,8 @@ test('experience-first & anti-card canvas gate: flat ready dashboard, collapsed 
   assert.ok(indexHtml.includes('ownlineToggleOpsWorkspace'), 'ops workspace toggle helper must stay registered');
 
   // 2. Anti-card canvas: outer containers must remain borderless & shadowless
-  const compCss = fs.readFileSync(path.join(ROOT, 'web/src/css/03-components.css'), 'utf8');
-  const setupCss = fs.readFileSync(path.join(ROOT, 'web/src/css/local-setup.css'), 'utf8');
+  const compCss = readStyle('03-components.css');
+  const setupCss = readStyle('local-setup.css');
   assert.match(compCss, /\.hero-stage-card\s*\{[\s\S]*?background:\s*transparent;[\s\S]*?border:\s*0;[\s\S]*?box-shadow:\s*none;/);
   assert.match(compCss, /\.setup-stage-card\s*\{[\s\S]*?background:\s*transparent;[\s\S]*?border:\s*0;[\s\S]*?box-shadow:\s*none;/);
   assert.match(setupCss, /\.stage-card\s*\{[\s\S]*?background:\s*transparent;[\s\S]*?border:\s*0;[\s\S]*?box-shadow:\s*none;/);
@@ -395,13 +396,13 @@ test('experience-first & anti-card canvas gate: flat ready dashboard, collapsed 
   assert.match(indexHtml, /<div id="tc-missing-guide" class="missing-item-guide" hidden/, 'dashboard tc-missing-guide must stay hidden at rest');
   assert.match(indexHtml, /<div id="setup-onboarding-drawer"[^>]*\bhidden\b/, 'dashboard server guide drawer must stay hidden until action-triggered');
 
-  const egressJs = fs.readFileSync(path.join(ROOT, 'web/src/js/04-client-egress.js'), 'utf8');
+  const egressJs = readTsJs('04-client-egress.js');
   assert.match(egressJs, /var targetKey = os === "ios" \? "sr" : "clash";/, 'connectPrimary must attempt direct OS client launch before opening fallback sheet');
   assert.match(egressJs, /window\.addEventListener\("blur", onBlur/, 'connectPrimary must cancel fallback sheet when OS scheme dialog blurs window');
 });
 
 test('episode telemetry gate: zero resting beacons, net_ms subtraction, recovery promotion, friction flags, and pagehide flush', () => {
-  const setupInputJs = fs.readFileSync(path.join(ROOT, 'web/src/js/00-setup-input.js'), 'utf8');
+  const setupInputJs = readTsJs('00-setup-input.js');
   let fakeClock = 1000;
   const sent = [];
   const docListeners = {};
@@ -472,7 +473,7 @@ test('episode telemetry gate: zero resting beacons, net_ms subtraction, recovery
 });
 
 test('state-compiled AI brief & canary redaction gate: injects runtime state & negative guard while scrubbing 100% of secrets', () => {
-  const setupInputJs = fs.readFileSync(path.join(ROOT, 'web/src/js/00-setup-input.js'), 'utf8');
+  const setupInputJs = readTsJs('00-setup-input.js');
   const canaries = [
     'CANARY_SSH_PASS_998877',
     'AKIDCANARYSECRETKEY999999',
@@ -522,7 +523,7 @@ test('state-compiled AI brief & canary redaction gate: injects runtime state & n
 });
 
 test('human-override dirty-pinning & <200ms inline abort clutch gate', async () => {
-  const setupInputJs = fs.readFileSync(path.join(ROOT, 'web/src/js/00-setup-input.js'), 'utf8');
+  const setupInputJs = readTsJs('00-setup-input.js');
   const docListeners = {};
   const makeEl = (extra = {}) => ({
     hidden: false,
@@ -690,10 +691,10 @@ test('human-override dirty-pinning & <200ms inline abort clutch gate', async () 
 });
 
 test('physics & optical hardening gate: spring/timing ladder coupling, dark inner-bevel popover, tabular-nums, and 7-stop log mask', () => {
-  const varsCss = fs.readFileSync(path.join(ROOT, 'web/src/css/01-variables.css'), 'utf8');
-  const compCss = fs.readFileSync(path.join(ROOT, 'web/src/css/03-components.css'), 'utf8');
-  const nodesCss = fs.readFileSync(path.join(ROOT, 'web/src/css/04-nodes.css'), 'utf8');
-  const setupCss = fs.readFileSync(path.join(ROOT, 'web/src/css/local-setup.css'), 'utf8');
+  const varsCss = readStyle('01-variables.css');
+  const compCss = readStyle('03-components.css');
+  const nodesCss = readStyle('04-nodes.css');
+  const setupCss = readStyle('local-setup.css');
 
   // 1. Full timing ladder, curves, and hairline tokens in both 01-variables.css and local-setup.css
   for (const [name, css] of [['01-variables.css', varsCss], ['local-setup.css', setupCss]]) {
@@ -752,7 +753,7 @@ test('physics & optical hardening gate: spring/timing ladder coupling, dark inne
 });
 
 test('OwnlineImeGuard gate: intercepts composition Enter and <500ms WebKit ghost Enter once without swallowing normal Enter', () => {
-  const setupInputJs = fs.readFileSync(path.join(ROOT, 'web/src/js/00-setup-input.js'), 'utf8');
+  const setupInputJs = readTsJs('00-setup-input.js');
   let fakeClock = 1000;
   const docListeners = {};
   const ctx = vm.createContext({
@@ -815,8 +816,8 @@ test('OwnlineImeGuard gate: intercepts composition Enter and <500ms WebKit ghost
 });
 
 test('OwnlineScrollPin gate: preserves #log-list scrollTop during 150ms cooldown & history inspection with 40px edge tolerance', () => {
-  const setupInputJs = fs.readFileSync(path.join(ROOT, 'web/src/js/00-setup-input.js'), 'utf8');
-  const diagJs = fs.readFileSync(path.join(ROOT, 'web/src/js/10-diagnostics.js'), 'utf8');
+  const setupInputJs = readTsJs('00-setup-input.js');
+  const diagJs = readTsJs('10-diagnostics.js');
   let fakeClock = 5000;
   const boxListeners = {};
   const logBox = {

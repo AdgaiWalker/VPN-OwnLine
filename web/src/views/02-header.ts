@@ -1,4 +1,4 @@
-<div class="page">
+export const html: string = `<div class="page">
   <header class="topbar">
     <a class="brand" href="#" aria-label="OwnLine" onclick="event.preventDefault();if(window.ownlineCloseOpsWorkspace)window.ownlineCloseOpsWorkspace();if(window.switchScene)window.switchScene('dashboard');">
       <div class="evergreen-icon">
@@ -24,3 +24,4 @@
     <div class="wx-tip-head"><svg class="ico text-warn" width="16" height="16" aria-hidden="true"><use href="#i-alert"/></svg><span>微信或应用内浏览器</span></div>
     请点击右上角 <b>···</b> 并选择 <b>在浏览器中打开</b> 以便正常导入。
   </div>
+`;

@@ -1,10 +1,11 @@
+const { readView, readStyle, readTsJs, listViews, listStyles } = require('./_web_src');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
 function setup(server, fetchImpl = null) {
-  const src = fs.readFileSync('web/src/js/09-tencent.js', 'utf8');
+  const src = readTsJs('09-tencent.js');
   const ids = [
     'btn-tc-read', 'tc-sid', 'tc-skey', 'tc-read-status', 'tc-credential-fields',
     'tc-srv-section', 'tc-srvlist', 'tc-warn', 'tc-active-panel',

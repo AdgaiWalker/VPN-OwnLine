@@ -11,5 +11,7 @@ ui/** linguist-vendored=true
 web/index.html linguist-generated=true
 web/local-setup.html linguist-generated=true
 web/local-vault.html linguist-generated=true
+web/change-password.html linguist-generated=true
+web/backup-crypto.js linguist-generated=true
 go/internal/assets/embedded/* linguist-generated=true
 go/internal/assets/embedded/** linguist-generated=true

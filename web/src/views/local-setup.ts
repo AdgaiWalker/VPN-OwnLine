@@ -1,4 +1,4 @@
-<!doctype html>
+export const html: string = `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111827'/%3E%3Cpath d='M9 11.5C6.5 11.5 4.8 13.4 4.8 16C4.8 18.6 6.5 20.5 9 20.5C12.8 20.5 15.6 16 16 16C16.4 16 19.2 20.5 23 20.5C25.5 20.5 27.2 18.6 27.2 16C27.2 13.4 25.5 11.5 23 11.5C19.2 11.5 16.4 16 16 16C15.6 16 12.8 11.5 9 11.5Z' fill='none' stroke='%23fff' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"><title>OwnLine</title><style>/* {{STYLE}} */</style></head>
 <body>
 <svg class="svg-sprite" width="0" height="0" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -148,3 +148,4 @@
   <div class="footer-left"><button id="check-update" class="text-button" type="button" hidden><svg class="ico" aria-hidden="true"><use href="#i-refresh"/></svg><span>检查更新</span></button><span id="update-status" class="field-note" role="status" hidden></span></div>
   <button id="quit" class="text-button" type="button" title="安装并保存密码后点击此项关闭本机服务并清空内存凭据" hidden>关闭本地服务</button>
 </footer></main><script>/* {{SCRIPT}} */</script></body></html>
+`;

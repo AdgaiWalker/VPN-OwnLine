@@ -1,3 +1,4 @@
+const { readView, readStyle, readTsJs, listViews, listStyles } = require('./_web_src');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -22,7 +23,7 @@ test('add-server defaults to zero-CLI Direct SSH form while keeping terminal joi
 });
 
 test('reverse join ui: i18n dictionary contains honest keys in both zh and en', () => {
-  const i18nSrc = fs.readFileSync(path.join(__dirname, '../web/src/js/01-i18n.js'), 'utf8');
+  const i18nSrc = readTsJs('01-i18n.js');
   assert(i18nSrc.includes('tab_ssh_direct: "Direct SSH"'), 'en tab_ssh_direct missing');
   assert(i18nSrc.includes('tab_ssh_direct: "直接填写"'), 'zh tab_ssh_direct missing');
   assert(i18nSrc.includes('tab_reverse_join: "Terminal Join"'), 'en tab_reverse_join missing');

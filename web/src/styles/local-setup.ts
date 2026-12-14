@@ -1,4 +1,4 @@
-:root {
+export const css: string = `:root {
   color-scheme: light dark; interpolate-size: allow-keywords;
   --frame-margin-x: clamp(20px, 16vw, 260px); --frame-margin-y: clamp(28px, 5svh, 64px); --section-gap: clamp(28px, 4svh, 44px);
   --paper: #fbfbfa; --canvas-bg: linear-gradient(180deg, #fbfbfa 0%, #fbfbfa 100%); --surface: #ffffff; --soft: #f3f3ef; --ink: #111315; --muted: #525866; --subtle: #596273;
@@ -179,3 +179,4 @@ footer:has(#quit[hidden]) { display: none; }
 
 @media (pointer: coarse) { :is(.pw-toggle, button.text-button, summary) { min-inline-size: 44px; min-block-size: 44px; } }
 @media (max-width: 480px) { .row label { flex-basis: 100%; } .actions { flex-direction: column; } .actions :is(button, .primary-link) { inline-size: 100%; } }
+`;

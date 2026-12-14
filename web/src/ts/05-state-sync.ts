@@ -1,11 +1,11 @@
   const _ssEl = (id) => typeof document !== "undefined" ? document.getElementById?.(id) : null, _ssZh = () => typeof isZh === "function" ? isZh() : true, _ssT = (z, e) => _ssZh() ? z : e, _ssState = () => (typeof STATE !== "undefined" && STATE) ? STATE : null;
-  const _ssUx = (fn, arg) => { if (typeof OwnlineUxTracker !== "undefined" && OwnlineUxTracker?.[fn]) OwnlineUxTracker[fn](arg); };
+  const _ssUx = (fn: string, arg?: any) => { if (typeof OwnlineUxTracker !== "undefined" && OwnlineUxTracker?.[fn]) OwnlineUxTracker[fn](arg); };
   const _ssCanWrite = (el) => typeof OwnlineInputPin !== "undefined" && OwnlineInputPin ? OwnlineInputPin.canSystemWrite(el, document) : (document.activeElement !== el);
   const _ssText = (id, txt) => { const el = _ssEl(id); if (el && el.textContent !== txt) el.textContent = txt; return el; };
   const _ssHide = (id, hide) => { const el = _ssEl(id); if (el && el.hidden !== hide) el.hidden = hide; return el; };
   function _ssTick(id, pct, min, max, title) { const el = _ssEl(id); if (!el) return; if (typeof pct === "number" && pct > 0 && pct <= max) { el.hidden = false; el.style.left = Math.max(min, Math.min(98, pct)) + "%"; el.title = title; } else el.hidden = true; }
-  function jsonRequest(path, options = { cache: "no-store" }) { if (!options.credentials) options.credentials = "same-origin"; return fetch(safeUrl(path), options).then((r) => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); }); }
-  function setVisible(el, show, disp) { if (!el) return; const h = !show, d = show ? (disp || "") : "none"; if (el.hidden !== h) el.hidden = h; if (el.style && el.style.display !== d) el.style.display = d; }
+  function jsonRequest(path: string, options: RequestInit = { cache: "no-store" }) { if (!options.credentials) options.credentials = "same-origin"; return fetch(safeUrl(path), options).then((r) => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); }); }
+  function setVisible(el: any, show: boolean, disp?: string) { if (!el) return; const h = !show, d = show ? (disp || "") : "none"; if (el.hidden !== h) el.hidden = h; if (el.style && el.style.display !== d) el.style.display = d; }
   function syncDashboardStateMachine() {
     const byId = (id) => typeof document !== "undefined" ? document.getElementById?.(id) : null, tr = (z, e) => (typeof isZh === "function" ? isZh() : true) ? z : e;
     const card = byId("card-serving"), it = byId("install-task"), run = Boolean(it && !it.hidden && (!it.style || it.style.display !== "none")), mut = run || Boolean(typeof window !== "undefined" && (window.isTogglingHy2 || window.isRelayMutating));

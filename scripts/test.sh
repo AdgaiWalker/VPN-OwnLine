@@ -30,6 +30,9 @@ FAST_UT = (
 
 jobs = [(1, f, [py, "-c", FAST_UT, f], "py") for f in PY_TESTS]
 if os.path.isfile("scripts/build_web.py"): jobs.append((2, "web/src -> web/index.html", [py, "scripts/build_web.py", "--check"], "one"))
+TSC_BIN = os.path.join(root, "ui", "node_modules", ".pnpm", "typescript@5.9.3", "node_modules", "typescript", "bin", "tsc")
+if not os.path.isfile(TSC_BIN): TSC_BIN = shutil.which("tsc") or ""
+if TSC_BIN and os.path.isfile("web/tsconfig.json"): jobs.append((2, "tsc --noEmit -p web/tsconfig.json", [TSC_BIN, "--noEmit", "-p", "web/tsconfig.json"], "one"))
 if os.path.isfile("scripts/sync_contracts.py"): jobs.append((2, "contracts -> go/ui/web sync", [py, "scripts/sync_contracts.py", "--check"], "one"))
 if os.path.isfile("scripts/sync_embed.py"): jobs.append((2, "web/deploy -> go embed sync", [py, "scripts/sync_embed.py", "--check"], "one"))
 if os.path.isfile("scripts/zero_drift.py") and os.path.isfile("zero-drift.toml"): jobs.append((2, "zero-drift -> links/state/adr", [py, "scripts/zero_drift.py", "check"], "one"))
@@ -50,7 +53,7 @@ def _prio(j):
 
 def _run(j):
     st, lbl, cmd, mode = j
-    env = dict(os.environ, GOPROXY="off") if mode == "go" else None
+    env = dict(os.environ, GOPROXY="off") if mode == "go" else (dict(os.environ, NODE_NO_WARNINGS="1") if mode == "js" else None)
     p = subprocess.run(cmd, cwd=(os.path.join(root, "go") if mode == "go" else None), env=env, capture_output=True, text=True)
     out = (p.stdout or "") + ("\n" + p.stderr if p.stderr else "")
     n = 1 if (p.returncode == 0 and mode == "one") else 0

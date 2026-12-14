@@ -1,3 +1,4 @@
+const { readView, readStyle, readTsJs, listViews, listStyles } = require('./_web_src');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -38,7 +39,7 @@ test('ssh ai prompt: HTML elements, onboarding brief, and optional SKILL.md inte
 });
 
 test('ssh ai prompt: i18n dictionary contains required keys in both zh and en', () => {
-  const i18nSrc = fs.readFileSync(path.join(__dirname, '../web/src/js/01-i18n.js'), 'utf8');
+  const i18nSrc = readTsJs('01-i18n.js');
   assert(i18nSrc.includes('ssh_need_assist: "Need autonomous onboarding with local Agent?"'), 'en ssh_need_assist key missing');
   assert(i18nSrc.includes('ssh_copy_ai_prompt: "Copy Agent Task Brief"'), 'en ssh_copy_ai_prompt key missing');
   assert(i18nSrc.includes('ssh_need_assist: "借助本地 Agent 全自动装配？"'), 'zh ssh_need_assist key missing');
@@ -76,8 +77,8 @@ test('ssh ai prompt: setupAiPrompt binds copy handler for ssh prompt button', as
   };
   vm.createContext(sandbox);
 
-  const connSrc = fs.readFileSync(path.join(__dirname, '../web/src/js/03-connection.js'), 'utf8');
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../web/src/js/00-setup-input.js'), 'utf8'), sandbox);
+  const connSrc = readTsJs('03-connection.js');
+  vm.runInContext(readTsJs('00-setup-input.js'), sandbox);
   vm.runInContext(connSrc + '; if (typeof setupAiPrompt === "function") setupAiPrompt();', sandbox);
 
   assert.equal(typeof mockBtn.onclick, 'function', 'onclick handler should be attached');

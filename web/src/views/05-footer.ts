@@ -1,4 +1,4 @@
-  <footer class="site-footer">
+export const html: string = `  <footer class="site-footer">
     <div class="footer-brand"><span class="footer-brand-name">Evergreen</span><span class="footer-brand-sub">OwnLine</span><span id="footer-version-tag" class="footer-version-tag">v1.0.3</span></div>
   </footer>
 </div>
@@ -167,3 +167,4 @@
     </div>
   </div>
 </dialog>
+`;

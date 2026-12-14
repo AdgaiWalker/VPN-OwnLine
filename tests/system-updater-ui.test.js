@@ -1,3 +1,4 @@
+const { readView, readStyle, readTsJs, listViews, listStyles } = require('./_web_src');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -33,7 +34,7 @@ test('system updater ui: function signatures and updater methods exist in client
 });
 
 test('updater waits for the specific job result before claiming success', async () => {
-  const source = fs.readFileSync(path.join(__dirname, '../web/src/js/10b-updater.js'), 'utf8');
+  const source = readTsJs('10b-updater.js');
   for (const terminal of ['failed', 'succeeded']) {
     const timers = [];
     const nodes = new Map();

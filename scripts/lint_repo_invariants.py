@@ -195,7 +195,7 @@ def check_zero_emojis(root: Path, ctx: _RepoCtx | None = None) -> list[dict[str,
     c, errors = _ctx(root, ctx), []
     cands = (
         c.files("server", (".py",))
-        + c.files("web/src", (".js", ".css", ".html"))
+        + c.files("web/src", (".ts", ".js", ".css", ".html"))
         + c.files("scripts", (".py",), shallow=True)
         + c.files("deploy", (".sh", ".py"))
         + [s for s in ("AGENTS.md", "GLOSSARY.md") if c.exists(s)]
@@ -251,7 +251,9 @@ def _extract_go_routes(txt: str) -> set[str]:
 
 def check_dual_http_prefix_parity(root: Path, ctx: _RepoCtx | None = None) -> list[dict[str, str]]:
     c = _ctx(root, ctx)
-    if not (c.exists("go/internal/httpapi/server.go") and c.exists("go/internal/localsetup/server.go") and (c.root / "web/src/js").is_dir()):
+    src_sub = "web/src/ts" if (c.root / "web/src/ts").is_dir() else "web/src/js"
+    src_ext = (".ts",) if src_sub == "web/src/ts" else (".js",)
+    if not (c.exists("go/internal/httpapi/server.go") and c.exists("go/internal/localsetup/server.go") and (c.root / src_sub).is_dir()):
         return []
     errors = []
     server_txt = c.text("go/internal/httpapi/server.go")
@@ -260,10 +262,10 @@ def check_dual_http_prefix_parity(root: Path, ctx: _RepoCtx | None = None) -> li
     admin_routes = _extract_go_routes(server_txt)
     local_routes = _extract_go_routes(c.text("go/internal/localsetup/server.go"))
     api_re = _rx(r"/api/[a-zA-Z0-9_./-]+")
-    for rel in c.files("web/src/js", (".js",), shallow=True):
-        if b"/api/" not in c.raw(rel):
+    for rel in c.files(src_sub, src_ext, shallow=True):
+        if rel.endswith(".d.ts") or b"/api/" not in c.raw(rel):
             continue
-        is_local = rel.endswith(("local-setup.js", "local-vault.js"))
+        is_local = rel.endswith(("local-setup.ts", "local-vault.ts", "local-setup.js", "local-vault.js"))
         for ep in sorted(set(api_re.findall(c.text(rel)))):
             if is_local and ep not in local_routes:
                 errors.append(_err("dual_http_prefix_parity", rel, f"{rel} calls {ep}, which is not handled in go/internal/localsetup/server.go"))
@@ -317,7 +319,7 @@ def check_provenance_guard(root: Path, ctx: _RepoCtx | None = None) -> list[dict
 
 def check_credentials_and_crypto(root: Path, ctx: _RepoCtx | None = None) -> list[dict[str, str]]:
     c, errors = _ctx(root, ctx), []
-    for rel in c.files("web/src/js", (".js",), shallow=True):
+    for rel in c.files("web/src/ts", (".ts",), shallow=True) + c.files("web/src/js", (".js",), shallow=True):
         if b"Storage.setItem" in c.raw(rel) and _rx(r"""(?:localStorage|sessionStorage)\.setItem\(\s*["'][^"']*(?:password|passwd|passphrase|secret|private_key|sub_token)[^"']*["']""", re.I).search(c.text(rel)):
             errors.append(_err("credentials_and_crypto", rel, f"{rel} stores secret material in localStorage/sessionStorage"))
     for rel in c.files("go", (".go",)) + c.files("scripts", (".py",), shallow=True) + c.files("deploy", (".sh",)):
@@ -371,7 +373,7 @@ def check_ethical_redlines(root: Path, ctx: _RepoCtx | None = None) -> list[dict
         (r"Intl\.DateTimeFormat\s*=", "Intl.DateTimeFormat override"),
         (r"navigator\.(?:language|languages)\s*=", "navigator.language mutation"),
     )
-    exts = (".py", ".go", ".js", ".sh", ".ps1", ".html", ".css")
+    exts = (".py", ".go", ".js", ".ts", ".sh", ".ps1", ".html", ".css")
     for rel in c.all_files():
         if not rel.startswith(("go/", "deploy/", "scripts/", "web/src/", "server/")) or not rel.endswith(exts) or _is_test_file(rel) or rel in ("scripts/lint_repo_invariants.py", "scripts/lint_go_invariants.py"):
             continue
@@ -457,7 +459,8 @@ def check_function_size_guard(root: Path, ctx: _RepoCtx | None = None) -> list[d
 
 
 def check_i18n_key_parity(root: Path, ctx: _RepoCtx | None = None) -> list[dict[str, str]]:
-    c, rel = _ctx(root, ctx), "web/src/js/01-i18n.js"
+    c = _ctx(root, ctx)
+    rel = "web/src/ts/01-i18n.ts" if c.exists("web/src/ts/01-i18n.ts") else "web/src/js/01-i18n.js"
     if not c.exists(rel):
         return []
     m = re.search(r"\n\s{4}en:\s*\{([\s\S]*?)\n\s{4}\},\s*\n\s{4}zh:\s*\{([\s\S]*?)\n\s{4}\}\s*\n\s{2}\};", c.text(rel))
@@ -471,7 +474,8 @@ def check_i18n_key_parity(root: Path, ctx: _RepoCtx | None = None) -> list[dict[
         errors.append(_err("i18n_key_parity", rel, f"Keys in en missing from zh: {', '.join(only_en[:10])}"))
     if only_zh := sorted(zh_k - en_k):
         errors.append(_err("i18n_key_parity", rel, f"Keys in zh missing from en: {', '.join(only_zh[:10])}"))
-    for hrel in c.files("web/src/html", (".html",), shallow=True):
+    view_files = c.files("web/src/views", (".ts",), shallow=True) or c.files("web/src/html", (".html",), shallow=True)
+    for hrel in view_files:
         errors.extend(
             _err("i18n_key_parity", hrel, f"{hrel} references data-i18n={k!r} missing from en/zh i18n dictionary")
             for k in sorted(set(re.findall(r'data-i18n="([^"]+)"', c.text(hrel))))

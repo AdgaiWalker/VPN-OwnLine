@@ -1,3 +1,4 @@
+const { readView, readStyle, readTsJs, listViews, listStyles } = require('./_web_src');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -46,7 +47,7 @@ async function harness(job = running, responses = {}, copy = async () => {}) {
       return {ok:true,json:async()=>path==='/api/status'?current:{}};
     }};
   vm.createContext(context);
-  for (const file of ['00-setup-input.js','local-setup.js']) vm.runInContext(fs.readFileSync('web/src/js/'+file,'utf8'),context);
+  for (const file of ['00-setup-input.js','local-setup.js']) vm.runInContext(readTsJs(file),context);
   const settle=()=>new Promise(r=>setImmediate(r));await settle();
   return {elements,calls,timers,settle,setJob(value){current=value;fail=hang=false;},setFailure(){fail=true;},setHang(){hang=true;},
     holdNextStatus(){hold=true;},releaseStatus(ok=true){release(ok);},

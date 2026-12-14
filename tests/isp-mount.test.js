@@ -84,6 +84,9 @@ test('window.ownlineMountIsp is registered in index.html', () => {
 test('mountIsp dialog contains Webshare recommendation link', () => {
   assert.match(html, /https:\/\/www\.webshare\.io/);
   assert.match(html, /选择「Static Residential」/);
+  assert.match(html, /AS20012/);
+  assert.match(html, /5%/);
+  assert.match(html, /https:\/\/ippure\.com\//);
 });
 
 test('mountIsp dialog uses single smart paste input without manual protocol/field clutter', () => {

@@ -1,4 +1,5 @@
 'use strict';
+const { readView, readStyle, readTsJs, listViews, listStyles } = require('./_web_src');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -8,9 +9,6 @@ const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '..');
 const WEB_DIR = path.join(ROOT, 'web');
-const SRC_JS = path.join(WEB_DIR, 'src', 'js');
-const SRC_HTML = path.join(WEB_DIR, 'src', 'html');
-const SRC_CSS = path.join(WEB_DIR, 'src', 'css');
 
 const INDEX_HTML = fs.readFileSync(path.join(WEB_DIR, 'index.html'), 'utf8');
 const LOCAL_SETUP_HTML = fs.readFileSync(path.join(WEB_DIR, 'local-setup.html'), 'utf8');
@@ -122,13 +120,13 @@ function extractFunction(src, name) {
   assert.fail(`unbalanced braces extracting ${name}`);
 }
 
-const jsSetupInput = fs.readFileSync(path.join(SRC_JS, '00-setup-input.js'), 'utf8');
-const jsConnection = fs.readFileSync(path.join(SRC_JS, '03-connection.js'), 'utf8');
-const jsClientEgress = fs.readFileSync(path.join(SRC_JS, '04-client-egress.js'), 'utf8');
-const jsStateSync = fs.readFileSync(path.join(SRC_JS, '05-state-sync.js'), 'utf8');
-const jsNodes = fs.readFileSync(path.join(SRC_JS, '07-nodes.js'), 'utf8');
-const jsLocalPing = fs.readFileSync(path.join(SRC_JS, '07b-local-ping.js'), 'utf8');
-const jsI18n = fs.readFileSync(path.join(SRC_JS, '01-i18n.js'), 'utf8');
+const jsSetupInput = readTsJs('00-setup-input.js');
+const jsConnection = readTsJs('03-connection.js');
+const jsClientEgress = readTsJs('04-client-egress.js');
+const jsStateSync = readTsJs('05-state-sync.js');
+const jsNodes = readTsJs('07-nodes.js');
+const jsLocalPing = readTsJs('07b-local-ping.js');
+const jsI18n = readTsJs('01-i18n.js');
 
 // ---------------------------------------------------------------------------
 // 1. Setup Input Parsing & SSH Key Detection (b7c732a, fa9032c, 53a0644)
@@ -510,7 +508,7 @@ test('contract [0b8fcbc, 76bc85d, fa9032c, 092750c]: UI declutter, no dead paste
   assert.match(INDEX_HTML, /openQrModal|copyQrSubUrl/);
 
   // SSH credential input must not be permanently locked with disabled attribute
-  const modalsHtml = fs.readFileSync(path.join(SRC_HTML, '04-modals.html'), 'utf8');
+  const modalsHtml = readView('04-modals.html');
   const sshPassInput = modalsHtml.match(/<input[^>]*id="[^"]*(?:ssh|pass|cred)[^"]*"[^>]*>/gi) || [];
   for (const tag of sshPassInput) {
     assert.equal(/\sdisabled(?:\s|>|=)/.test(tag), false, `SSH input should not be disabled: ${tag}`);
@@ -518,10 +516,8 @@ test('contract [0b8fcbc, 76bc85d, fa9032c, 092750c]: UI declutter, no dead paste
 });
 
 test('contract [5f4045a, 82266bf, dbc7854, df2dbcc, 807269e]: autofill hardening, CSS tokens, dark contrast, reduced motion, change-password', () => {
-  const allCss = fs
-    .readdirSync(SRC_CSS)
-    .filter((f) => f.endsWith('.css'))
-    .map((f) => fs.readFileSync(path.join(SRC_CSS, f), 'utf8'))
+  const allCss = listStyles()
+    .map((f) => readStyle(f))
     .join('\n');
 
   // --warn variable (807269e)
@@ -556,10 +552,10 @@ test('prop [dbc7854]: 100% i18n key parity between en, zh, and all HTML data-i18
   assert.deepEqual(missingInEn, [], `i18n keys missing in en: ${missingInEn.join(', ')}`);
 
   // Every data-i18n key in web/src/html/*.html must exist in en & zh
-  const htmlFiles = fs.readdirSync(SRC_HTML).filter((f) => f.endsWith('.html') && !f.startsWith('local-'));
+  const htmlFiles = listViews().filter((f) => !f.startsWith('local-') && f !== 'template.ts' && f !== 'change-password.ts');
   const htmlKeys = [];
   for (const f of htmlFiles) {
-    const content = fs.readFileSync(path.join(SRC_HTML, f), 'utf8');
+    const content = readView(f);
     for (const m of content.matchAll(/data-i18n="([a-zA-Z0-9_]+)"/g)) {
       htmlKeys.push(m[1]);
     }

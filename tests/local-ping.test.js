@@ -1,3 +1,4 @@
+const { readView, readStyle, readTsJs, listViews, listStyles } = require('./_web_src');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -39,7 +40,7 @@ test('local ping logic: device probe measures RTT against gateway /api/ping', as
   };
   vm.createContext(sandbox);
 
-  const localPingSrc = fs.readFileSync(path.join(__dirname, '../web/src/js/07b-local-ping.js'), 'utf8');
+  const localPingSrc = readTsJs('07b-local-ping.js');
   vm.runInContext(localPingSrc, sandbox);
 
   assert.equal(typeof sandbox.window.ownlineProbeLocalPing, 'function');
@@ -72,7 +73,7 @@ test('local ping logic: gateway unreachable marks status as bad and updates pill
   };
   vm.createContext(sandbox);
 
-  const localPingSrc = fs.readFileSync(path.join(__dirname, '../web/src/js/07b-local-ping.js'), 'utf8');
+  const localPingSrc = readTsJs('07b-local-ping.js');
   vm.runInContext(localPingSrc, sandbox);
 
   const res = await sandbox.window.ownlineProbeLocalPing();

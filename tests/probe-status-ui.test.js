@@ -1,3 +1,4 @@
+const { readView, readStyle, readTsJs, listViews, listStyles } = require('./_web_src');
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
@@ -5,7 +6,7 @@ const vm=require('node:vm');
 
 function paint(nodes,status){
   const elements={};
-  const source=fs.readFileSync('web/src/js/07-nodes.js','utf8');
+  const source=readTsJs('07-nodes.js');
   const context={NODES:nodes,STATUS:status,isZh:()=>true,esc:String,
     document:{getElementById(id){return elements[id]??=( {textContent:'',className:''} );}}};
   vm.createContext(context);vm.runInContext(source.slice(0,source.indexOf('  function deriveNodeState')),context);
