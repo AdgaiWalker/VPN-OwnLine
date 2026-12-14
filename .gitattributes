@@ -1,11 +1,16 @@
 # GitHub Linguist classification: showcase production Go + Web runtime,
-# while keeping dev scripts, test suites, vendored deps, generated HTML, and frozen prototypes out of the repo language bar.
-go/vendor/** linguist-vendored
-scripts/** linguist-vendored
-tests/** linguist-vendored
-ui/** linguist-vendored
-desktop/** linguist-vendored
-web/index.html linguist-generated
-web/local-setup.html linguist-generated
-web/local-vault.html linguist-generated
-go/internal/assets/embedded/** linguist-generated
+# while keeping dev scripts, test suites, vendored deps, generated HTML, and non-production previews out of the repo language bar.
+go/vendor/* linguist-vendored=true
+go/vendor/** linguist-vendored=true
+scripts/* linguist-vendored=true
+scripts/** linguist-vendored=true
+tests/* linguist-vendored=true
+tests/** linguist-vendored=true
+ui/* linguist-vendored=true
+ui/** linguist-vendored=true
+web/index.html linguist-generated=true
+web/local-setup.html linguist-generated=true
+web/local-vault.html linguist-generated=true
+web/assets/icons/preview.html linguist-documentation=true
+go/internal/assets/embedded/* linguist-generated=true
+go/internal/assets/embedded/** linguist-generated=true

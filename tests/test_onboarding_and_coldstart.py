@@ -129,6 +129,7 @@ class ReleaseAndCiHygieneTests(unittest.TestCase):
             "server",
             "deploy/release.py",
             "requirements.lock",
+            "requirements.in",
             "ownline.py",
             "启动安装.command",
             "启动安装.bat",
