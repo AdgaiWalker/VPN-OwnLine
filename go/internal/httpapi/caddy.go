@@ -95,3 +95,105 @@ func updateCaddyCredentials(ctx context.Context, dataDir, caddyPath, currentPass
 	}
 	return targetUser, nil
 }
+
+// RenderCanonicalCaddyfile renders the hardened OwnLine Caddyfile for IP or custom-domain deployments.
+func RenderCanonicalCaddyfile(domain, passHash, setupJob string, tlsInternal bool) string {
+	tlsLine := ""
+	if tlsInternal {
+		tlsLine = "\ttls internal\n"
+	}
+	return fmt.Sprintf(`# ownline-setup-job:%s
+# ownline-managed-password-v1
+{
+	auto_https disable_redirects
+	servers {
+		protocols h1 h2
+	}
+}
+
+(app) {
+	header -Server
+	header X-Content-Type-Options "nosniff"
+	header X-Frame-Options "DENY"
+	header Referrer-Policy "no-referrer"
+	handle_errors {
+		header -Server
+	}
+
+	redir /p / 308
+	redir /p/* / 308
+
+	handle /s/* {
+		reverse_proxy 127.0.0.1:8099
+	}
+
+	handle /join/* {
+		reverse_proxy 127.0.0.1:8099
+	}
+
+	@blocked path /sub*
+	handle @blocked {
+		respond 404
+	}
+
+	handle /change-password {
+		basic_auth {
+			admin %s
+		}
+		root * /opt/web
+		rewrite * /change-password.html
+		file_server
+	}
+
+	handle /api/password/* {
+		basic_auth {
+			admin %s
+		}
+		reverse_proxy 127.0.0.1:8099
+	}
+
+	handle_path /api/* {
+		basic_auth {
+			admin %s
+		}
+		forward_auth 127.0.0.1:8099 {
+			uri /password-gate
+		}
+		reverse_proxy 127.0.0.1:8099
+	}
+
+	@sensitive path /tc.json /nodes.json /retired-nodes-*.json
+	handle @sensitive {
+		respond 404
+	}
+
+	@pubjson path /status.json /servers.json /usage.json /quota.json
+	handle @pubjson {
+		basic_auth {
+			admin %s
+		}
+		forward_auth 127.0.0.1:8099 {
+			uri /password-gate
+		}
+		header Cache-Control "no-store"
+		reverse_proxy 127.0.0.1:8099
+	}
+
+	handle {
+		basic_auth {
+			admin %s
+		}
+		forward_auth 127.0.0.1:8099 {
+			uri /password-gate
+		}
+		header Cache-Control "no-store"
+		root * /opt/web
+		file_server
+	}
+}
+
+https://%s:8443 {
+%s	import app
+}
+`, setupJob, passHash, passHash, passHash, passHash, passHash, domain, tlsLine)
+}

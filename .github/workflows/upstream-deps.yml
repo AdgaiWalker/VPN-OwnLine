@@ -58,13 +58,19 @@ jobs:
           HAS_UPDATES=$(python3 -c 'import json; print("true" if json.load(open("/tmp/upstream.json")).get("has_updates") else "false")')
           echo "has_updates=$HAS_UPDATES" >> "$GITHUB_OUTPUT"
 
-      - name: Validate all OwnLine render shapes & fail-closed leak check with real binaries
+      - name: Build static Go ownlined for real-binary compatibility verification
+        run: |
+          (cd go && CGO_ENABLED=0 GOPROXY=off go build -mod=vendor -trimpath -buildvcs=false -o /tmp/ownlined ./cmd/ownlined)
+          /tmp/ownlined --self-check
+
+      - name: Validate all OwnLine Go render shapes & fail-closed leak check with real binaries
         run: |
           /tmp/upstream-bins/sing-box version
           /tmp/upstream-bins/caddy version
           python3 scripts/verify_upstream_compat.py \
             --singbox /tmp/upstream-bins/sing-box \
             --caddy /tmp/upstream-bins/caddy \
+            --ownlined /tmp/ownlined \
             --json
 
       - name: Apply verified updates and open PR if newer versions exist

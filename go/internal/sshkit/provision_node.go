@@ -1,0 +1,247 @@
+package sshkit
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"path"
+	"strings"
+	"time"
+
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/contracts"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/provenance"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/render"
+)
+
+// ProvisionNodeRequest configures pure-Go remote managed-node installation over SSH.
+type ProvisionNodeRequest struct {
+	Target          Target
+	Creds           Credentials
+	Name            string
+	Port            int
+	Role            string // "exit" | "relay" | "auto"
+	SNI             string
+	UUID            string
+	RealityPrivKey  string
+	RealityPubKey   string
+	ShortID         string
+	HY2Password     string
+	HY2ObfsPassword string
+	MasterSecret    []byte
+	Landing         *core.LandingTarget
+	ISP             *core.ISPConfig
+	DryRun          bool
+	DownloadOptions DownloadOptions
+}
+
+// ProvisionNodeResult returns the newly created managed node records.
+type ProvisionNodeResult struct {
+	OK           bool        `json:"ok"`
+	DryRun       bool        `json:"dry_run,omitempty"`
+	Architecture string      `json:"arch"`
+	Role         string      `json:"role"`
+	Nodes        []core.Node `json:"nodes"`
+}
+
+func randomHexBytes(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// ProvisionRemoteNode installs sing-box on a remote Linux node using pure-Go SSH,
+// strict TOFU, zero-Python POSIX preflight, official SHA256 verification, and HMAC provenance.
+func ProvisionRemoteNode(ctx context.Context, req ProvisionNodeRequest) (ProvisionNodeResult, error) {
+	norm, err := NormalizeTarget(req.Target)
+	if err != nil {
+		return ProvisionNodeResult{}, err
+	}
+	if strings.TrimSpace(req.Name) == "" {
+		return ProvisionNodeResult{}, &Problem{Code: "INVALID_NODE", Message: "node name is required", Status: 400}
+	}
+	port := req.Port
+	if port <= 0 {
+		port = 443
+	}
+	sni := strings.TrimSpace(req.SNI)
+	if sni == "" {
+		sni = "www.apple.com"
+	}
+	role := strings.ToLower(strings.TrimSpace(req.Role))
+	if role == "" || role == "auto" {
+		role = "exit"
+	}
+	if role != "exit" && role != "relay" {
+		return ProvisionNodeResult{}, &Problem{Code: "INVALID_ROLE", Message: "role must be exit, relay, or auto", Status: 400}
+	}
+
+	useSudo := norm.Username != "root"
+	cli, err := DialSSH(ctx, norm, req.Creds)
+	if err != nil {
+		return ProvisionNodeResult{}, err
+	}
+	defer cli.Close()
+
+	pfRes, err := cli.Run(ctx, wrapSudo(PosixPreflightScript, useSudo), nil, nil)
+	if err != nil || pfRes.ExitCode != 0 {
+		return ProvisionNodeResult{}, &Problem{Code: "PREFLIGHT_FAILED", Message: "remote preflight failed", Status: 500}
+	}
+	pfInfo, err := ParsePosixPreflight(pfRes.Stdout)
+	if err != nil {
+		return ProvisionNodeResult{}, &Problem{Code: "PREFLIGHT_PARSE_FAILED", Message: err.Error(), Status: 500}
+	}
+	goArch := normalizeGoArch(pfInfo.Architecture)
+
+	if req.DryRun {
+		return ProvisionNodeResult{OK: true, DryRun: true, Architecture: goArch, Role: role}, nil
+	}
+
+	lockRes, err := cli.Run(ctx, wrapSudo("mkdir /run/ownline-node-install.lock", useSudo), nil, nil)
+	if err != nil || lockRes.ExitCode != 0 {
+		return ProvisionNodeResult{}, &Problem{Code: "LOCK_BUSY", Message: "another node install is already running on target", Status: 409}
+	}
+	defer func() {
+		_, _ = cli.Run(context.Background(), wrapSudo("rmdir /run/ownline-node-install.lock 2>/dev/null || true", useSudo), nil, nil)
+	}()
+
+	deps, err := contracts.LoadDependencies()
+	if err != nil {
+		return ProvisionNodeResult{}, err
+	}
+	sbSpec, ok := deps.Components["sing-box"]
+	if !ok {
+		return ProvisionNodeResult{}, fmt.Errorf("sing-box missing from dependencies contract")
+	}
+	expectedSHA := sbSpec.Checksums[goArch]
+	dlURL := strings.ReplaceAll(strings.ReplaceAll(sbSpec.URLTemplate, "{version}", sbSpec.Version), "{arch}", goArch)
+	remoteArchive := fmt.Sprintf("/tmp/ownline-sb-%s.tar.gz", randomHexBytes(6))
+
+	// Pull verified sing-box on target (or push via host fallback if direct GitHub fails).
+	pullCmd := fmt.Sprintf("curl -fsSL --connect-timeout 8 --max-time 60 -o %s %s && [ \"$(sha256sum %s | awk '{print $1}')\" = %s ]",
+		ShellQuote(remoteArchive), ShellQuote(dlURL), ShellQuote(remoteArchive), ShellQuote(expectedSHA))
+	if r, rerr := cli.Run(ctx, wrapSudo(pullCmd, useSudo), nil, nil); rerr != nil || r.ExitCode != 0 {
+		if req.DownloadOptions.AllowCustomHost || dlURL != "" {
+			pkgBytes, derr := OfficialDownload(ctx, dlURL, expectedSHA, sbSpec.HashAlgorithm, req.DownloadOptions)
+			if derr != nil {
+				return ProvisionNodeResult{}, &Problem{Code: "DOWNLOAD_FAILED", Message: "unable to fetch verified sing-box", Status: 502}
+			}
+			if _, uerr := cli.UploadVerified(ctx, remoteArchive, pkgBytes); uerr != nil {
+				return ProvisionNodeResult{}, &Problem{Code: "UPLOAD_FAILED", Message: "unable to upload sing-box archive", Status: 500}
+			}
+		}
+	}
+
+	uuidVal := strings.TrimSpace(req.UUID)
+	if uuidVal == "" {
+		uuidVal = fmt.Sprintf("%s-%s-4%s-8%s-%s", randomHexBytes(4), randomHexBytes(2), randomHexBytes(2)[:3], randomHexBytes(2)[:3], randomHexBytes(6))
+	}
+	sid := strings.TrimSpace(req.ShortID)
+	if sid == "" {
+		sid = randomHexBytes(4)
+	}
+	hy2Pass := strings.TrimSpace(req.HY2Password)
+	if hy2Pass == "" {
+		hy2Pass = randomHexBytes(16)
+	}
+	hy2Obfs := strings.TrimSpace(req.HY2ObfsPassword)
+	if hy2Obfs == "" {
+		hy2Obfs = randomHexBytes(16)
+	}
+
+	vlessNode := core.Node{
+		Name:       req.Name,
+		Host:       norm.Address,
+		Port:       port,
+		SSHPort:    norm.Port,
+		SSHUser:    norm.Username,
+		Role:       role,
+		Type:       "vless",
+		Source:     "builtin",
+		Enabled:    true,
+		UUID:       uuidVal,
+		PrivateKey: req.RealityPrivKey,
+		PublicKey:  req.RealityPubKey,
+		ShortID:    sid,
+		SNI:        sni,
+		Landing:    req.Landing,
+		ISP:        req.ISP,
+	}
+	nodesToRender := []core.Node{vlessNode}
+	var certB64, keyB64 string
+	if role == "exit" {
+		certPEM, keyPEM, cerr := core.GenerateSelfSignedCertPEM(sni)
+		if cerr != nil {
+			return ProvisionNodeResult{}, cerr
+		}
+		certB64 = base64.StdEncoding.EncodeToString(certPEM)
+		keyB64 = base64.StdEncoding.EncodeToString(keyPEM)
+		hy2Node := core.Node{
+			Name:         req.Name + "-HY2",
+			Host:         norm.Address,
+			Port:         port,
+			SSHPort:      norm.Port,
+			SSHUser:      norm.Username,
+			Role:         "exit",
+			Type:         "hysteria2",
+			Source:       "builtin",
+			Enabled:      true,
+			Password:     hy2Pass,
+			ObfsPassword: hy2Obfs,
+			SNI:          sni,
+			CertPath:     "/opt/sing-box/hy2.crt",
+			KeyPath:      "/opt/sing-box/hy2.key",
+		}
+		nodesToRender = append(nodesToRender, hy2Node)
+	}
+
+	cfgBytes, err := render.RenderSingBoxConfig(nodesToRender, render.SingBoxOptions{ISP: req.ISP})
+	if err != nil {
+		return ProvisionNodeResult{}, fmt.Errorf("render sing-box config: %w", err)
+	}
+	cfgB64 := base64.StdEncoding.EncodeToString(cfgBytes)
+
+	var provB64 string
+	if len(req.MasterSecret) > 0 {
+		man := provenance.SignProvenance(norm.Address, provenance.ComputeConfigSHA256(cfgBytes), req.MasterSecret, time.Now().Unix(), "ownlined")
+		manBytes, _ := json.Marshal(man)
+		provB64 = base64.StdEncoding.EncodeToString(manBytes)
+	}
+
+	installScript := fmt.Sprintf(`set -eu
+mkdir -p /opt/sing-box /etc/sing-box
+tar xzf %s -C /opt/sing-box --strip-components=1 && rm -f %s
+getent group sing-box >/dev/null || groupadd --system sing-box
+getent passwd sing-box >/dev/null || useradd --system --gid sing-box --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin sing-box
+chmod 755 /opt/sing-box /opt/sing-box/sing-box
+printf '%%s' %s | base64 -d > /opt/sing-box/config.json
+chown root:sing-box /opt/sing-box/config.json && chmod 640 /opt/sing-box/config.json
+`, ShellQuote(remoteArchive), ShellQuote(remoteArchive), ShellQuote(cfgB64))
+	if certB64 != "" && keyB64 != "" {
+		installScript += fmt.Sprintf(`printf '%%s' %s | base64 -d > /opt/sing-box/hy2.crt
+printf '%%s' %s | base64 -d > /opt/sing-box/hy2.key
+chown root:sing-box /opt/sing-box/hy2.key /opt/sing-box/hy2.crt && chmod 640 /opt/sing-box/hy2.key && chmod 644 /opt/sing-box/hy2.crt
+`, ShellQuote(certB64), ShellQuote(keyB64))
+	}
+	if provB64 != "" {
+		installScript += fmt.Sprintf("printf '%%s' %s | base64 -d > /etc/sing-box/.evergreen-provenance.json && chmod 600 /etc/sing-box/.evergreen-provenance.json\n", ShellQuote(provB64))
+	}
+	installScript += "/opt/sing-box/sing-box check -c /opt/sing-box/config.json && systemctl daemon-reload && systemctl enable --now sing-box && echo PROVISION_OK\n"
+
+	outRes, err := cli.Run(ctx, wrapSudo(installScript, useSudo), nil, nil)
+	if err != nil || outRes.ExitCode != 0 || !strings.Contains(outRes.Stdout, "PROVISION_OK") {
+		_ = path.Base(remoteArchive)
+		return ProvisionNodeResult{}, &Problem{Code: "PROVISION_FAILED", Message: "remote sing-box provisioning failed", Status: 500}
+	}
+
+	// Never return private key in stored nodes.json records.
+	for i := range nodesToRender {
+		nodesToRender[i].PrivateKey = ""
+		nodesToRender[i].ProvenanceID = norm.Address
+		nodesToRender[i].Health = "unknown"
+	}
+	return ProvisionNodeResult{OK: true, Architecture: goArch, Role: role, Nodes: nodesToRender}, nil
+}

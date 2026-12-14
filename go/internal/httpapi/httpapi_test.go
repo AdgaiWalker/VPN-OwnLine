@@ -107,11 +107,16 @@ func TestExpandedControlPlaneEndpoints(t *testing.T) {
 		}
 	}
 
-	// POST /addnode returns honest 501 NOT_IMPLEMENTED (remote provisioning is P2).
+	// POST /addnode validates missing SSH credentials (400) and supports dry_run (200).
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/addnode", strings.NewReader(`{"name":"us-1","host":"203.0.113.10","port":443,"role":"exit","type":"vless"}`)))
-	if rec.Code != http.StatusNotImplemented {
-		t.Fatalf("POST /api/addnode expected 501, got %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("POST /api/addnode without creds expected 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/addnode", strings.NewReader(`{"name":"us-1","host":"203.0.113.10","port":443,"role":"exit","dry_run":true}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/addnode dry_run expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
 
 	// Seed node via NodeManager and verify POST /editnode metadata update.

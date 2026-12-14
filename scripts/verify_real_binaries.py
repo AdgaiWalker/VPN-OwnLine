@@ -397,7 +397,8 @@ def run_suite_2():
     pw_hash = run_cmd(["/usr/local/bin/caddy", "hash-password"], input_text="phase4-secret\n").stdout.strip()
     Path("/etc/caddy/Caddyfile").write_text(tmpl.replace("$SETUP_JOB", "phase4").replace("$PASS_HASH", pw_hash).replace("${DOMAIN}", "localhost").replace("$TLS_DIRECTIVE", "tls internal") + "\n")
     assert run_cmd(["/usr/local/bin/caddy", "validate", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"], check=False).returncode == 0
-    ap, cp = start_proc(["python3", "/opt/web/admin.py"], "/tmp/suite2-admin.log"), None
+    ap_cmd = ["/opt/web/ownlined", "--listen", "127.0.0.1:8099", "--data-dir", "/opt/web-data", "--no-scheduler"] if (os.environ.get("OWNLINE_PHASE4_ENGINE") == "go" and os.path.isfile("/opt/web/ownlined")) else ["python3", "/opt/web/admin.py"]
+    ap, cp = start_proc(ap_cmd, "/tmp/suite2-admin.log"), None
     try:
         wait_tcp("127.0.0.1", 8099); ch = Path("/tmp/suite2-caddy-home"); ch.mkdir(exist_ok=True)
         cp = start_proc(["/usr/local/bin/caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"], "/tmp/suite2-caddy.log", env=dict(os.environ, HOME=str(ch)))
@@ -618,7 +619,7 @@ def _run_lab_docker(image: str, preamble: str, script: str, marker: str, extra_a
     return 0, report
 
 
-def _build_bundle() -> bytes:
+def _build_bundle(ownlined_bin: str | None = None) -> bytes:
     buf, filt = io.BytesIO(), (lambda ti: None if "__pycache__" in ti.name or ti.name.endswith(".pyc") else ti)
     with tarfile.open(fileobj=buf, mode="w:gz") as tf:
         for p in sorted((ROOT / "server").glob("*.py")): tf.add(p, arcname=p.relative_to(ROOT / "server"))
@@ -627,14 +628,16 @@ def _build_bundle() -> bytes:
         for h in ("index.html", "change-password.html"):
             if (p := ROOT / "web" / h).exists(): tf.add(p, arcname=h)
         tf.add(ROOT / "deploy" / "install.sh", arcname="install.sh"); tf.add(ROOT / "deploy", arcname="deploy", filter=filt)
+        if ownlined_bin and Path(ownlined_bin).is_file():
+            tf.add(ownlined_bin, arcname="ownlined")
     return buf.getvalue()
 
 
 def main() -> int:
     p = argparse.ArgumentParser(description="Run Phase 4 real-binary Docker chaos lab verification.")
-    p.add_argument("--image", default="ownline-phase4-lab:latest"); p.add_argument("--suite", default="all", choices=("all", "suite6_dns_antileak_e2e", "suite7_hot_upgrade_host_sync")); p.add_argument("--json", action="store_true")
+    p.add_argument("--image", default="ownline-phase4-lab:latest"); p.add_argument("--suite", default="all", choices=("all", "suite6_dns_antileak_e2e", "suite7_hot_upgrade_host_sync")); p.add_argument("--engine", default="go", choices=("go", "python")); p.add_argument("--ownlined", default=None); p.add_argument("--json", action="store_true")
     a = p.parse_args()
-    pre = f"import base64, os, pathlib\nos.environ['OWNLINE_PHASE4_SUITE'] = {a.suite!r}\npathlib.Path('/tmp/ownline-src.tgz').write_bytes(base64.b64decode({base64.b64encode(_build_bundle()).decode('ascii')!r}))\n"
+    pre = f"import base64, os, pathlib\nos.environ['OWNLINE_PHASE4_SUITE'] = {a.suite!r}\nos.environ['OWNLINE_PHASE4_ENGINE'] = {a.engine!r}\npathlib.Path('/tmp/ownline-src.tgz').write_bytes(base64.b64decode({base64.b64encode(_build_bundle(a.ownlined)).decode('ascii')!r}))\n"
     rc, report = _run_lab_docker(a.image, pre, _CONTAINER_SCRIPT, "PHASE4_REPORT_JSON:", ("--pull=never", "--cap-add", "NET_RAW"))
     if rc != 0 or not report: return rc or 1
     if a.json: print(json.dumps(report, ensure_ascii=False, indent=2)); return 0

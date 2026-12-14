@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -20,9 +23,26 @@ import (
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/render"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/scheduler"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/upgrader"
 )
 
 const Version = "v1.0.0"
+
+func defaultDataDir(flagVal string) string {
+	if strings.TrimSpace(flagVal) != "" {
+		return strings.TrimSpace(flagVal)
+	}
+	if v := strings.TrimSpace(os.Getenv("LADDER_DATA")); v != "" {
+		return v
+	}
+	return "/opt/web-data"
+}
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
 
 func runSelfCheck() (map[string]any, error) {
 	if _, err := contracts.LoadOnboarding(); err != nil {
@@ -59,22 +79,146 @@ func runSeed(args []string) int {
 	domain := fs.String("domain", "", "panel domain")
 	subPort := fs.Int("sub-port", 8443, "subscription port")
 	reqInit := fs.Bool("require-initial-password", false, "create .initial-password-required marker")
+	readToken := fs.Bool("read-token", false, "print existing sub_token from settings.json and exit")
+	full := fs.Bool("full", false, "idempotently generate local exit sing-box config, nodes.json, and HMAC provenance")
+	singBoxBin := fs.String("singbox-bin", "/opt/sing-box/sing-box", "sing-box binary path")
+	singBoxDir := fs.String("singbox-dir", "/opt/sing-box", "sing-box config directory")
+	provPath := fs.String("provenance-path", "/etc/sing-box/.evergreen-provenance.json", "provenance manifest path")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	dir := *dataDir
-	if dir == "" {
-		dir = os.Getenv("LADDER_DATA")
+	dir := defaultDataDir(*dataDir)
+	ss := core.NewSettingsStore(dir)
+	if *readToken {
+		m, err := ss.LoadSettings()
+		if err == nil {
+			if tok, ok := m["sub_token"].(string); ok {
+				fmt.Println(strings.TrimSpace(tok))
+			}
+		}
+		return 0
 	}
-	if dir == "" {
-		dir = "/opt/web-data"
-	}
-	if _, err := provenance.LoadMasterSecret(dir, true); err != nil {
+	sec, err := provenance.LoadMasterSecret(dir, true)
+	if err != nil {
 		_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": err.Error()})
 		return 1
 	}
-	ss := core.NewSettingsStore(dir)
 	nm := core.NewNodeManager(dir)
+	if *full {
+		ip := strings.TrimSpace(*pubIP)
+		if ip == "" {
+			_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": "--pub-ip required for --full"})
+			return 1
+		}
+		cfgPath := filepath.Join(*singBoxDir, "config.json")
+		nodesPath := nm.NodesPath()
+		_, cfgErr := os.Stat(cfgPath)
+		_, nodesErr := os.Stat(nodesPath)
+		if cfgErr == nil && nodesErr == nil {
+			rawCfg, rerr := os.ReadFile(cfgPath)
+			rawMan, merr := os.ReadFile(*provPath)
+			if rerr != nil || merr != nil {
+				_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": "existing config or provenance unreadable"})
+				return 1
+			}
+			var man provenance.Manifest
+			if err := json.Unmarshal(rawMan, &man); err != nil {
+				_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": "invalid existing provenance manifest"})
+				return 1
+			}
+			ok, reason := provenance.VerifyProvenance(man, sec)
+			if !ok || man.NodeID != ip || man.ConfigSHA256 != provenance.ComputeConfigSHA256(rawCfg) {
+				_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": "existing provenance mismatch: " + reason})
+				return 1
+			}
+			_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"ok": true, "preserved": true})
+			return 0
+		}
+		uidOut, err := exec.Command(*singBoxBin, "generate", "uuid").Output()
+		if err != nil {
+			_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": "sing-box generate uuid failed"})
+			return 1
+		}
+		kpOut, err := exec.Command(*singBoxBin, "generate", "reality-keypair").Output()
+		if err != nil {
+			_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": "sing-box generate reality-keypair failed"})
+			return 1
+		}
+		var privKey, pubKey string
+		for _, ln := range strings.Split(string(kpOut), "\n") {
+			if k, v, ok := strings.Cut(ln, ":"); ok {
+				switch strings.TrimSpace(k) {
+				case "PrivateKey":
+					privKey = strings.TrimSpace(v)
+				case "PublicKey":
+					pubKey = strings.TrimSpace(v)
+				}
+			}
+		}
+		if privKey == "" || pubKey == "" {
+			_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": "empty reality keypair"})
+			return 1
+		}
+		certPEM, keyPEM, err := core.GenerateSelfSignedCertPEM("www.apple.com")
+		if err != nil {
+			_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": err.Error()})
+			return 1
+		}
+		_ = os.MkdirAll(*singBoxDir, 0o755)
+		crtPath := filepath.Join(*singBoxDir, "hy2.crt")
+		keyPath := filepath.Join(*singBoxDir, "hy2.key")
+		if err := store.AtomicWriteFile(crtPath, certPEM, 0o644); err != nil {
+			_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": err.Error()})
+			return 1
+		}
+		if err := store.AtomicWriteFile(keyPath, keyPEM, 0o600); err != nil {
+			_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": err.Error()})
+			return 1
+		}
+		uid := strings.TrimSpace(string(uidOut))
+		sid, pw, obfs := randomHex(4), randomHex(16), randomHex(16)
+		vless := core.Node{
+			Name: "主控-出口", Host: ip, Port: 443, SNI: "www.apple.com", Role: "exit", Type: "vless",
+			Source: "builtin", Local: true, Enabled: true, QuotaControlManaged: true, Health: "unknown",
+			UUID: uid, PrivateKey: privKey, PublicKey: pubKey, ShortID: sid, ProvenanceID: ip,
+		}
+		hy2 := core.Node{
+			Name: "主控-出口-HY2", Host: ip, Port: 443, SNI: "www.apple.com", Role: "exit", Type: "hysteria2",
+			Source: "builtin", Local: true, Enabled: true, QuotaControlManaged: true, Health: "unknown",
+			Password: pw, ObfsPassword: obfs, CertPath: crtPath, KeyPath: keyPath, ProvenanceID: ip,
+		}
+		cfgBytes, err := render.RenderSingBoxConfig([]core.Node{vless, hy2}, render.SingBoxOptions{})
+		if err != nil {
+			_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": err.Error()})
+			return 1
+		}
+		staged := cfgPath + ".staged.json"
+		if err := store.AtomicWriteFile(staged, cfgBytes, 0o600); err != nil {
+			_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": err.Error()})
+			return 1
+		}
+		if out, err := exec.Command(*singBoxBin, "check", "-c", staged).CombinedOutput(); err != nil {
+			_ = os.Remove(staged)
+			_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": "sing-box check failed: " + strings.TrimSpace(string(out))})
+			return 1
+		}
+		if err := os.Rename(staged, cfgPath); err != nil {
+			_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": err.Error()})
+			return 1
+		}
+		vless.PrivateKey = ""
+		if err := nm.SaveAll([]core.Node{vless, hy2}); err != nil {
+			_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": err.Error()})
+			return 1
+		}
+		man := provenance.SignProvenance(ip, provenance.ComputeConfigSHA256(cfgBytes), sec, time.Now().Unix(), "ownlined")
+		manBytes, _ := json.MarshalIndent(man, "", "  ")
+		_ = os.MkdirAll(filepath.Dir(*provPath), 0o755)
+		if err := store.AtomicWriteFile(*provPath, manBytes, 0o600); err != nil {
+			_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": err.Error()})
+			return 1
+		}
+	}
 	res, err := ss.Seed(nm, core.SeedOptions{
 		PubIP:           strings.TrimSpace(*pubIP),
 		Domain:          strings.TrimSpace(*domain),
@@ -93,11 +237,24 @@ func runInit(args []string) int {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	targetFile := fs.String("write-file", "", "atomic file path to write from stdin")
 	modeVal := fs.Uint("mode", 0o640, "file mode (octal)")
+	touchInitialPw := fs.Bool("touch-initial-pw", false, "atomically create .initial-password-required (0600)")
+	dataDir := fs.String("data-dir", "", "data directory")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	if *touchInitialPw {
+		dir := defaultDataDir(*dataDir)
+		_ = os.MkdirAll(dir, 0o700)
+		marker := filepath.Join(dir, ".initial-password-required")
+		if err := store.AtomicWriteFile(marker, []byte("1\n"), 0o600); err != nil {
+			_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": err.Error()})
+			return 1
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"ok": true, "path": marker})
+		return 0
+	}
 	if strings.TrimSpace(*targetFile) == "" {
-		_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": "--write-file required"})
+		_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": "--write-file or --touch-initial-pw required"})
 		return 1
 	}
 	data, err := os.ReadFile("/dev/stdin")
@@ -114,6 +271,100 @@ func runInit(args []string) int {
 		return 1
 	}
 	_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"ok": true, "path": abs, "bytes": len(data)})
+	return 0
+}
+
+func runUpgrade(args []string) int {
+	fs := flag.NewFlagSet("upgrade", flag.ContinueOnError)
+	prepareVer := fs.String("prepare", "", "target release version or latest")
+	recoverFlag := fs.Bool("recover", false, "run 20s recovery check and rollback if unhealthy")
+	webDir := fs.String("web-dir", "/opt/web", "web install directory")
+	dataDir := fs.String("data-dir", "", "data directory")
+	statusFile := fs.String("status-file", "", "optional JSON status output file")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	opts := upgrader.UpgradeOptions{
+		TargetVersion: *prepareVer,
+		WebDir:        *webDir,
+		DataDir:       defaultDataDir(*dataDir),
+		StatusFile:    *statusFile,
+	}
+	var res upgrader.UpgradeResult
+	var err error
+	if *recoverFlag {
+		res, err = upgrader.RecoverRelease(context.Background(), opts)
+	} else {
+		res, err = upgrader.UpgradeRelease(context.Background(), opts)
+	}
+	if err != nil {
+		_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": err.Error(), "result": res})
+		return 1
+	}
+	_ = json.NewEncoder(os.Stdout).Encode(res)
+	return 0
+}
+
+func runUpgradeKernel(args []string) int {
+	fs := flag.NewFlagSet("upgrade-kernel", flag.ContinueOnError)
+	comp := fs.String("component", "", "component to upgrade: sing-box or caddy")
+	dryRun := fs.Bool("dry-run", false, "validate candidate binary without mutating live service")
+	dataDir := fs.String("data-dir", "", "data directory")
+	statusFile := fs.String("status-file", "", "optional JSON status output file")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	res, err := upgrader.UpgradeKernel(context.Background(), upgrader.KernelOptions{
+		Component:  *comp,
+		DryRun:     *dryRun,
+		DataDir:    defaultDataDir(*dataDir),
+		StatusFile: *statusFile,
+	})
+	if err != nil {
+		_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": err.Error()})
+		return 1
+	}
+	_ = json.NewEncoder(os.Stdout).Encode(res)
+	return 0
+}
+
+func runUninstall(args []string) int {
+	fs := flag.NewFlagSet("uninstall", flag.ContinueOnError)
+	purge := fs.Bool("purge", false, "remove config and data directories")
+	dryRun := fs.Bool("dry-run", false, "verify ownership without mutating services")
+	rootDir := fs.String("root", "/", "filesystem root")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	res, err := upgrader.Uninstall(context.Background(), upgrader.UninstallOptions{
+		Root:   *rootDir,
+		Purge:  *purge,
+		DryRun: *dryRun,
+	})
+	if err != nil {
+		_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": err.Error()})
+		return 1
+	}
+	_ = json.NewEncoder(os.Stdout).Encode(res)
+	return 0
+}
+
+func runVerifyStartSingBox(args []string) int {
+	fs := flag.NewFlagSet("verify-start-singbox", flag.ContinueOnError)
+	dataDir := fs.String("data-dir", "", "data directory")
+	quotaFlag := fs.String("quota-flag", "/var/lib/ownline/quota-paused", "quota pause flag path")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if _, err := os.Stat(*quotaFlag); err == nil {
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"ok": true, "skipped": "quota_paused"})
+		return 0
+	}
+	if err := provenance.VerifyLocalAndRunSystemctl(context.Background(), defaultDataDir(*dataDir), "start", "sing-box"); err != nil {
+		_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": err.Error()})
+		return 1
+	}
+	_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"ok": true, "started": "sing-box"})
 	return 0
 }
 
@@ -143,6 +394,15 @@ func runRenderCompat(outDir string) error {
 		Password: "hy2-compat-password", ObfsPassword: "hy2-compat-obfs", SNI: "www.apple.com",
 		CertPath: crtPath, KeyPath: keyPath,
 	}
+	relay := core.Node{
+		Name: "compat-relay", Host: "203.0.113.20", Port: 18444, Role: "relay", Type: "vless", Enabled: true,
+		UUID: "22222222-2222-4222-8222-222222222222", PrivateKey: "cGFzc3dvcmQtc2VjcmV0LWtleS0xMjM0NTY3ODkwMTI",
+		PublicKey: "cHVibGljLWtleS1mb3ItdGVzdC0xMjM0NTY3ODkwMTI", ShortID: "ef123456", SNI: "www.apple.com",
+		Landing: &core.LandingTarget{
+			Host: "203.0.113.10", Port: 1443, UUID: "11111111-1111-4111-8111-111111111111",
+			PBK: "cHVibGljLWtleS1mb3ItdGVzdC0xMjM0NTY3ODkwMTI", SID: "abcd1234", SNI: "www.apple.com",
+		},
+	}
 	ispSocks := &core.ISPConfig{Type: "socks", Server: "127.0.0.1", ServerPort: 11080, Username: "u", Password: "p"}
 	ispHTTP := &core.ISPConfig{Type: "http", Server: "127.0.0.1", ServerPort: 13128, Username: "u", Password: "p"}
 	cases := []struct {
@@ -155,6 +415,7 @@ func runRenderCompat(outDir string) error {
 		{"go-isp-socks-fail-closed.json", []core.Node{vless}, render.SingBoxOptions{ISP: ispSocks, FailClosedISP: true}},
 		{"go-isp-http-fail-closed.json", []core.Node{vless}, render.SingBoxOptions{ISP: ispHTTP, FailClosedISP: true}},
 		{"go-isp-ai-only.json", []core.Node{vless}, render.SingBoxOptions{ISP: ispSocks, AIOnlyISP: true}},
+		{"go-relay-chain.json", []core.Node{relay}, render.SingBoxOptions{}},
 	}
 	for _, tc := range cases {
 		cfg, err := render.RenderSingBoxConfig(tc.nodes, tc.opts)
@@ -164,6 +425,28 @@ func runRenderCompat(outDir string) error {
 		if err := os.WriteFile(filepath.Join(outDir, tc.name), cfg, 0o600); err != nil {
 			return err
 		}
+	}
+
+	bcryptHash := "$2a$14$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
+	if err := os.WriteFile(filepath.Join(outDir, "Caddyfile.ip-internal-tls"), []byte(httpapi.RenderCanonicalCaddyfile("198.51.100.1", bcryptHash, "compattest", true)), 0o600); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(outDir, "Caddyfile.custom-domain"), []byte(httpapi.RenderCanonicalCaddyfile("panel.example.com", bcryptHash, "compattest", false)), 0o600); err != nil {
+		return err
+	}
+	clashYAML, err := render.RenderClashYAML([]core.Node{vless, hy2, relay})
+	if err != nil {
+		return fmt.Errorf("go-clash.yaml: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(outDir, "go-clash.yaml"), clashYAML, 0o600); err != nil {
+		return err
+	}
+	srConf, err := render.RenderShadowrocketConf([]core.Node{vless, hy2, relay})
+	if err != nil {
+		return fmt.Errorf("go-shadowrocket.conf: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(outDir, "go-shadowrocket.conf"), srConf, 0o600); err != nil {
+		return err
 	}
 	return nil
 }
@@ -175,6 +458,14 @@ func main() {
 			os.Exit(runSeed(os.Args[2:]))
 		case "init":
 			os.Exit(runInit(os.Args[2:]))
+		case "upgrade":
+			os.Exit(runUpgrade(os.Args[2:]))
+		case "upgrade-kernel":
+			os.Exit(runUpgradeKernel(os.Args[2:]))
+		case "uninstall":
+			os.Exit(runUninstall(os.Args[2:]))
+		case "verify-start-singbox":
+			os.Exit(runVerifyStartSingBox(os.Args[2:]))
 		}
 	}
 
@@ -182,7 +473,7 @@ func main() {
 	dataDir := flag.String("data-dir", "", "data directory (defaults to LADDER_DATA or /opt/web-data)")
 	showVersion := flag.Bool("version", false, "print version JSON and exit")
 	selfCheck := flag.Bool("self-check", false, "verify embedded contracts and exit")
-	renderCompatDir := flag.String("render-compat-dir", "", "render Go sing-box compat configs into dir and exit")
+	renderCompatDir := flag.String("render-compat-dir", "", "render Go sing-box/caddy/sub compat configs into dir and exit")
 	noScheduler := flag.Bool("no-scheduler", false, "disable built-in periodic schedulers")
 	flag.Parse()
 
@@ -208,13 +499,7 @@ func main() {
 		return
 	}
 
-	dir := *dataDir
-	if dir == "" {
-		dir = os.Getenv("LADDER_DATA")
-	}
-	if dir == "" {
-		dir = "/opt/web-data"
-	}
+	dir := defaultDataDir(*dataDir)
 
 	schedCtx, schedCancel := context.WithCancel(context.Background())
 	var sched *scheduler.Scheduler

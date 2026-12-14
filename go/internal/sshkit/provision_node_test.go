@@ -1,0 +1,59 @@
+package sshkit
+
+import (
+	"context"
+	"net"
+	"strings"
+	"testing"
+)
+
+func TestProvisionRemoteNodePureGoSSH(t *testing.T) {
+	var sawLock, sawUnlock, sawProvision bool
+	srv := startFakeSSHServer(t, "test-pass", func(cmd string, stdin []byte) (int, string, string) {
+		switch {
+		case strings.Contains(cmd, "ARCH=$(uname -m"):
+			return 0, "OS_ID=ubuntu\nOS_VER=24.04\nARCH=x86_64\nIS_ROOT=1\nSUDO_OK=1\nMID=0123456789abcdef0123456789abcdef\nSYSTEMD=1\nFREE_KB=4096000\nEXIST_SB=0\nEXIST_CTL=0\nSB_SVC=inactive\nCD_SVC=inactive\nAD_SVC=inactive\n", ""
+		case strings.Contains(cmd, "mkdir /run/ownline-node-install.lock"):
+			sawLock = true
+			return 0, "", ""
+		case strings.Contains(cmd, "rmdir /run/ownline-node-install.lock"):
+			sawUnlock = true
+			return 0, "", ""
+		case strings.Contains(cmd, "curl -fsSL"):
+			return 0, "", ""
+		case strings.Contains(cmd, "PROVISION_OK"):
+			sawProvision = true
+			return 0, "PROVISION_OK\n", ""
+		default:
+			return 0, "", ""
+		}
+	})
+	defer func() { _ = srv.ln.Close(); srv.wg.Wait() }()
+	addr := srv.ln.Addr().(*net.TCPAddr)
+
+	res, err := ProvisionRemoteNode(context.Background(), ProvisionNodeRequest{
+		Target: Target{
+			Host:        addr.IP.String(),
+			Address:     addr.IP.String(),
+			Port:        addr.Port,
+			Username:    "root",
+			Fingerprint: srv.fingerprint,
+		},
+		Creds:          Credentials{Password: "test-pass"},
+		Name:           "tokyo-1",
+		Port:           443,
+		Role:           "exit",
+		RealityPrivKey: "cGFzc3dvcmQtc2VjcmV0LWtleS0xMjM0NTY3ODkwMTI",
+		RealityPubKey:  "cHVibGljLWtleS1mb3ItdGVzdC0xMjM0NTY3ODkwMTI",
+		MasterSecret:   []byte("0123456789abcdef0123456789abcdef"),
+	})
+	if err != nil {
+		t.Fatalf("ProvisionRemoteNode failed: %v", err)
+	}
+	if !res.OK || len(res.Nodes) != 2 || !sawLock || !sawUnlock || !sawProvision {
+		t.Fatalf("unexpected result: %+v lock=%v unlock=%v prov=%v", res, sawLock, sawUnlock, sawProvision)
+	}
+	if res.Nodes[0].PrivateKey != "" {
+		t.Fatal("private key must not be returned in node records")
+	}
+}

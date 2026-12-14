@@ -23,6 +23,8 @@ import (
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/contracts"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/guard"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/provenance"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/sshkit"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
 )
 
@@ -699,12 +701,110 @@ func hasControlChars(s string) bool {
 	return false
 }
 
-func (s *Server) handlePostAddNode(w http.ResponseWriter, _ map[string]any) {
-	writeJSON(w, http.StatusNotImplemented, map[string]any{
-		"ok":    false,
-		"code":  "NOT_IMPLEMENTED",
-		"error": "remote node provisioning via /addnode is not yet enabled in ownlined",
+func (s *Server) handlePostAddNode(w http.ResponseWriter, r *http.Request, body map[string]any) {
+	name := stringField(body, "name")
+	host := stringField(body, "host")
+	if host == "" {
+		host = stringField(body, "ip")
+	}
+	if name == "" || host == "" || len(name) > 128 || hasControlChars(name) || hasControlChars(host) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"ok":    false,
+			"code":  "INVALID_NODE",
+			"error": "valid name and host are required",
+		})
+		return
+	}
+	port := 443
+	if p, ok := intFromAny(body["port"], 443); ok && p >= 1 && p <= 65535 {
+		port = p
+	}
+	role := strings.ToLower(stringField(body, "role"))
+	if role == "" {
+		role = "auto"
+	}
+	dryRun, _ := body["dry_run"].(bool)
+	sshUser := stringField(body, "user")
+	if sshUser == "" {
+		sshUser = stringField(body, "ssh_user")
+	}
+	if sshUser == "" {
+		sshUser = "root"
+	}
+	sshPort := 22
+	if sp, ok := intFromAny(body["ssh_port"], 22); ok && sp >= 1 && sp <= 65535 {
+		sshPort = sp
+	}
+	pass, _ := body["password"].(string)
+	privKey, _ := body["private_key"].(string)
+	passphrase, _ := body["passphrase"].(string)
+	fp := stringField(body, "fingerprint")
+
+	if dryRun && pass == "" && privKey == "" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"dry_run": true,
+			"name":    name,
+			"host":    host,
+			"port":    port,
+			"role":    role,
+		})
+		return
+	}
+	if pass == "" && privKey == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"ok":    false,
+			"code":  "MISSING_SSH_CREDENTIALS",
+			"error": "remote node provisioning requires SSH password or key",
+		})
+		return
+	}
+	secret, _ := provenance.LoadMasterSecret(s.dataDir, true)
+	res, err := sshkit.ProvisionRemoteNode(r.Context(), sshkit.ProvisionNodeRequest{
+		Target: sshkit.Target{
+			Host:        host,
+			Address:     host,
+			Port:        sshPort,
+			Username:    sshUser,
+			Fingerprint: fp,
+		},
+		Creds: sshkit.Credentials{
+			Password:   pass,
+			PrivateKey: privKey,
+			Passphrase: passphrase,
+		},
+		Name:         name,
+		Port:         port,
+		Role:         role,
+		SNI:          stringField(body, "sni"),
+		MasterSecret: secret,
+		DryRun:       dryRun,
 	})
+	if err != nil {
+		status := http.StatusInternalServerError
+		code := "PROVISION_FAILED"
+		var prob *sshkit.Problem
+		if errors.As(err, &prob) {
+			if prob.Status > 0 {
+				status = prob.Status
+			}
+			if prob.Code != "" {
+				code = prob.Code
+			}
+		}
+		writeJSON(w, status, map[string]any{"ok": false, "code": code, "error": err.Error()})
+		return
+	}
+	if !dryRun {
+		for _, n := range res.Nodes {
+			if err := s.nodes.Upsert(n); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "failed to persist provisioned node"})
+				return
+			}
+		}
+		s.invalidateSubCache()
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func stringField(m map[string]any, key string) string {
@@ -1086,7 +1186,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 			return
 		case "/addnode":
-			s.handlePostAddNode(w, body)
+			s.handlePostAddNode(w, r, body)
 			return
 		case "/editnode":
 			s.handlePostEditNode(w, body)

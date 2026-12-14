@@ -93,6 +93,34 @@ class UpstreamDepsTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "sing-box check failed"):
                 verify_upstream_compat.verify_binaries(str(sb), str(cd), live_leak=False)
 
+    def test_verify_upstream_compat_go_ownlined_mode(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            sb = root / "sing-box"
+            sb.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            sb.chmod(0o755)
+            cd = root / "caddy"
+            cd.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            cd.chmod(0o755)
+            ownlined = root / "ownlined"
+            ownlined.write_text(
+                "#!/bin/sh\n"
+                "OUT=\"$2\"\n"
+                "mkdir -p \"$OUT\"\n"
+                "for f in go-direct-vless.json go-vless-hy2.json go-isp-socks-fail-closed.json go-isp-http-fail-closed.json go-isp-ai-only.json go-relay-chain.json; do echo '{}' > \"$OUT/$f\"; done\n"
+                "echo ':8443 {}' > \"$OUT/Caddyfile.ip-internal-tls\"\n"
+                "echo ':8443 {}' > \"$OUT/Caddyfile.custom-domain\"\n"
+                "printf 'proxies:\\nproxy-groups:\\nrules:\\n' > \"$OUT/go-clash.yaml\"\n"
+                "printf '[General]\\nudp-policy-not-supported-behaviour = REJECT\\nFINAL,PROXY,dns-failed\\n' > \"$OUT/go-shadowrocket.conf\"\n",
+                encoding="utf-8",
+            )
+            ownlined.chmod(0o755)
+            res = verify_upstream_compat.verify_binaries(str(sb), str(cd), live_leak=False, ownlined_bin=str(ownlined))
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["engine"], "go")
+            self.assertEqual(len(res["singbox_checked"]), 6)
+            self.assertEqual(len(res["caddy_checked"]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

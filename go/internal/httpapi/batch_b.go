@@ -313,19 +313,35 @@ func (s *Server) handlePostSystemUpgrade(w http.ResponseWriter, r *http.Request,
 		"job_id":         jobID,
 	})
 
-	releaseScript := filepath.Join(s.webDir(), "deploy", "release.py")
-	if _, err := os.Stat(releaseScript); err != nil {
-		releaseScript = "/opt/ownline-upgrade/release.py"
-	}
+	ownlinedBin := filepath.Join(s.webDir(), "ownlined")
 	unitName := "ownline-upgrade-" + jobID
-	cmd := exec.CommandContext(r.Context(), "systemd-run",
-		"--unit="+unitName,
-		"--property=WorkingDirectory="+s.webDir(),
-		"--setenv=LADDER_DATA="+s.dataDir,
-		"--setenv=OWNLINE_UPGRADE_JOB_ID="+jobID,
-		"--setenv=OWNLINE_UPGRADE_STATUS_DIR="+statusDir,
-		"/usr/bin/python3", releaseScript, "--prepare", targetVer,
-	)
+	var cmdArgs []string
+	if _, err := os.Stat(ownlinedBin); err == nil {
+		cmdArgs = []string{
+			"--unit=" + unitName,
+			"--property=WorkingDirectory=" + s.webDir(),
+			"--setenv=LADDER_DATA=" + s.dataDir,
+			"--setenv=OWNLINE_UPGRADE_JOB_ID=" + jobID,
+			"--setenv=OWNLINE_UPGRADE_STATUS_DIR=" + statusDir,
+			ownlinedBin, "upgrade", "--prepare", targetVer,
+			"--web-dir", s.webDir(), "--data-dir", s.dataDir,
+			"--status-file", filepath.Join(statusDir, jobID+".json"),
+		}
+	} else {
+		releaseScript := filepath.Join(s.webDir(), "deploy", "release.py")
+		if _, err := os.Stat(releaseScript); err != nil {
+			releaseScript = "/opt/ownline-upgrade/release.py"
+		}
+		cmdArgs = []string{
+			"--unit=" + unitName,
+			"--property=WorkingDirectory=" + s.webDir(),
+			"--setenv=LADDER_DATA=" + s.dataDir,
+			"--setenv=OWNLINE_UPGRADE_JOB_ID=" + jobID,
+			"--setenv=OWNLINE_UPGRADE_STATUS_DIR=" + statusDir,
+			"/usr/bin/python3", releaseScript, "--prepare", targetVer,
+		}
+	}
+	cmd := exec.CommandContext(r.Context(), "systemd-run", cmdArgs...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "failed to launch upgrade unit: " + strings.TrimSpace(string(out))})
 		return
@@ -360,16 +376,30 @@ func (s *Server) handlePostSystemUpgradeKernel(w http.ResponseWriter, r *http.Re
 		"job_id":    jobID,
 	})
 
-	helper := filepath.Join(s.webDir(), "deploy", "kernel_upgrade.py")
-	if _, err := os.Stat(helper); err != nil {
-		helper = "/opt/ownline-upgrade/kernel_upgrade.py"
-	}
-	args := []string{
-		"--unit=ownline-kernel-upgrade-" + jobID,
-		"--setenv=LADDER_DATA=" + s.dataDir,
-		"--setenv=OWNLINE_UPGRADE_JOB_ID=" + jobID,
-		"--setenv=OWNLINE_UPGRADE_STATUS_DIR=" + statusDir,
-		"/usr/bin/python3", helper, comp,
+	ownlinedBin := filepath.Join(s.webDir(), "ownlined")
+	var args []string
+	if _, err := os.Stat(ownlinedBin); err == nil {
+		args = []string{
+			"--unit=ownline-kernel-upgrade-" + jobID,
+			"--setenv=LADDER_DATA=" + s.dataDir,
+			"--setenv=OWNLINE_UPGRADE_JOB_ID=" + jobID,
+			"--setenv=OWNLINE_UPGRADE_STATUS_DIR=" + statusDir,
+			ownlinedBin, "upgrade-kernel", "--component", comp,
+			"--data-dir", s.dataDir,
+			"--status-file", filepath.Join(statusDir, jobID+".json"),
+		}
+	} else {
+		helper := filepath.Join(s.webDir(), "deploy", "kernel_upgrade.py")
+		if _, err := os.Stat(helper); err != nil {
+			helper = "/opt/ownline-upgrade/kernel_upgrade.py"
+		}
+		args = []string{
+			"--unit=ownline-kernel-upgrade-" + jobID,
+			"--setenv=LADDER_DATA=" + s.dataDir,
+			"--setenv=OWNLINE_UPGRADE_JOB_ID=" + jobID,
+			"--setenv=OWNLINE_UPGRADE_STATUS_DIR=" + statusDir,
+			"/usr/bin/python3", helper, "--component", comp,
+		}
 	}
 	if dryRun {
 		args = append(args, "--dry-run")
