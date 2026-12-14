@@ -11,6 +11,28 @@ import (
 	"time"
 )
 
+func preflightWithTOFU(t *testing.T, ctx context.Context, host, pass string) (fp, mid, arch string) {
+	t.Helper()
+	// Step 1: First contact without fingerprint must return HOST_KEY_UNVERIFIED with the server's SHA256 fingerprint.
+	_, err := CheckController(ctx, Target{Host: host, Port: 22, Username: "root"}, Credentials{Password: pass}, false)
+	var prob *Problem
+	if err == nil || !errors.As(err, &prob) || prob.Fingerprint == "" {
+		t.Fatalf("expected TOFU HOST_KEY_UNVERIFIED with fingerprint on first contact, got: %v", err)
+	}
+	fp = prob.Fingerprint
+	// Step 2: Re-run CheckController pinned to the verified TOFU fingerprint over tc netem.
+	chk, err := CheckController(ctx, Target{Host: host, Port: 22, Username: "root", Fingerprint: fp}, Credentials{Password: pass}, false)
+	if err != nil {
+		t.Fatalf("CheckController with pinned TOFU fingerprint over netem failed: %v", err)
+	}
+	mid, _ = chk["machine_id"].(string)
+	arch, _ = chk["arch"].(string)
+	if mid == "" || arch == "" {
+		t.Fatalf("missing machine_id or arch in preflight result: %+v", chk)
+	}
+	return fp, mid, arch
+}
+
 func TestE2EBlankZeroPythonNetemAndFallbackRelay(t *testing.T) {
 	host1 := strings.TrimSpace(os.Getenv("E2E_HOST1"))
 	host2 := strings.TrimSpace(os.Getenv("E2E_HOST2"))
@@ -27,17 +49,8 @@ func TestE2EBlankZeroPythonNetemAndFallbackRelay(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 
-	// 1. Zero-Python preflight over tc netem (delay 250ms, loss 15%) + TOFU fingerprint capture.
-	chk, err := CheckController(ctx, Target{Host: host1, Port: 22, Username: "root"}, Credentials{Password: pass}, false)
-	if err != nil {
-		t.Fatalf("CheckController over netem failed: %v", err)
-	}
-	fp, _ := chk["fingerprint"].(string)
-	mid, _ := chk["machine_id"].(string)
-	arch, _ := chk["arch"].(string)
-	if fp == "" || mid == "" {
-		t.Fatalf("missing fingerprint or machine_id in preflight result: %+v", chk)
-	}
+	// 1. Strict TOFU capture + zero-Python preflight over tc netem (delay 250ms, loss 15%).
+	fp, mid, arch := preflightWithTOFU(t, ctx, host1, pass)
 	t.Logf("Preflight OK over tc netem: arch=%s fp=%s mid=%s", arch, fp, mid)
 
 	// 2. Verify strict TOFU rejects tampered host key with 409 TARGET_CHANGED.
@@ -70,13 +83,7 @@ func TestE2EBlankZeroPythonNetemAndFallbackRelay(t *testing.T) {
 
 	// 4. Mid-flight disconnect & idempotent re-entry on Container 2.
 	if host2 != "" {
-		chk2, err := CheckController(ctx, Target{Host: host2, Port: 22, Username: "root"}, Credentials{Password: pass}, false)
-		if err != nil {
-			t.Fatalf("CheckController host2 failed: %v", err)
-		}
-		fp2, _ := chk2["fingerprint"].(string)
-		mid2, _ := chk2["machine_id"].(string)
-		arch2, _ := chk2["arch"].(string)
+		fp2, mid2, arch2 := preflightWithTOFU(t, ctx, host2, pass)
 
 		// Abort mid-flight right after upload/preflight to simulate sudden network drop.
 		abortCtx, abortCancel := context.WithCancel(ctx)
@@ -99,7 +106,6 @@ func TestE2EBlankZeroPythonNetemAndFallbackRelay(t *testing.T) {
 			t.Logf("Simulated mid-flight disconnect cleanly returned: %v", abortErr)
 		}
 
-		// Clean any partial target state only if lock remained; defer cleanup should have released lock.
 		res2, err2 := InstallController(ctx, InstallRequest{
 			Target:         Target{Host: host2, Port: 22, Username: "root", Fingerprint: fp2},
 			Creds:          Credentials{Password: pass},
