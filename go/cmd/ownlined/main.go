@@ -77,6 +77,7 @@ func runSeed(args []string) int {
 	dataDir := fs.String("data-dir", "", "data directory")
 	pubIP := fs.String("pub-ip", "", "public IP")
 	domain := fs.String("domain", "", "panel domain")
+	subToken := fs.String("sub-token", "", "optional initial subscription token")
 	subPort := fs.Int("sub-port", 8443, "subscription port")
 	reqInit := fs.Bool("require-initial-password", false, "create .initial-password-required marker")
 	readToken := fs.Bool("read-token", false, "print existing sub_token from settings.json and exit")
@@ -222,6 +223,7 @@ func runSeed(args []string) int {
 	res, err := ss.Seed(nm, core.SeedOptions{
 		PubIP:           strings.TrimSpace(*pubIP),
 		Domain:          strings.TrimSpace(*domain),
+		SubToken:        strings.TrimSpace(*subToken),
 		SubPort:         *subPort,
 		RequireInitPass: *reqInit,
 	})

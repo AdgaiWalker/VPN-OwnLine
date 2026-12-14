@@ -95,6 +95,7 @@ func (s *SettingsStore) SaveQuotaThreshold(threshold int) error {
 type SeedOptions struct {
 	PubIP           string
 	Domain          string
+	SubToken        string
 	SubPort         int
 	RequireInitPass bool
 	Node            *Node
@@ -109,6 +110,9 @@ func (s *SettingsStore) Seed(nm *NodeManager, opts SeedOptions) (map[string]any,
 	settings, err := s.UpdateSettings(func(cur map[string]any) (map[string]any, error) {
 		if existing, ok := cur["sub_token"].(string); ok && strings.TrimSpace(existing) != "" {
 			subTok = strings.TrimSpace(existing)
+		} else if strings.TrimSpace(opts.SubToken) != "" {
+			subTok = strings.TrimSpace(opts.SubToken)
+			cur["sub_token"] = subTok
 		} else {
 			buf := make([]byte, 32)
 			if _, rerr := rand.Read(buf); rerr != nil {

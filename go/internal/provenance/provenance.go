@@ -282,7 +282,7 @@ echo "UPGRADED_OK $VER"
 
 // VerifyLocalAndRunSystemctl verifies local HMAC provenance before restarting or reloading sing-box/caddy.
 func VerifyLocalAndRunSystemctl(ctx context.Context, dataDir, action, service string) error {
-	if action != "restart" && action != "reload" && action != "stop" {
+	if action != "start" && action != "restart" && action != "reload" && action != "stop" {
 		return errors.New("unsupported systemctl action")
 	}
 	if service != "sing-box" && service != "caddy" {

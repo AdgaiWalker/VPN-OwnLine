@@ -183,7 +183,7 @@ ok "公网 IP: $PUB_IP | 域名: $DOMAIN"
 progress config
 say "5/10 生成并校验本机出口节点配置"
 if [ "$DRY_RUN" = 0 ]; then
-  /opt/web/ownlined seed --full --pub-ip "$PUB_IP" --domain "$DOMAIN" --data-dir /opt/web-data --singbox-bin /opt/sing-box/sing-box --singbox-dir /opt/sing-box --provenance-path /etc/sing-box/.evergreen-provenance.json >/dev/null || die "节点配置或归属签名初始化失败"
+  /opt/web/ownlined seed --full --pub-ip "$PUB_IP" --domain "$DOMAIN" --sub-token "${SETUP_TOKEN:-}" --data-dir /opt/web-data --singbox-bin /opt/sing-box/sing-box --singbox-dir /opt/sing-box --provenance-path /etc/sing-box/.evergreen-provenance.json >/dev/null || die "节点配置或归属签名初始化失败"
   getent group sing-box >/dev/null || groupadd --system sing-box
   getent passwd sing-box >/dev/null || useradd --system --gid sing-box --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin sing-box
   touch /var/log/sing-box.log && chown sing-box:sing-box /var/log/sing-box.log && chmod 640 /var/log/sing-box.log

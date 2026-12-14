@@ -26,7 +26,7 @@ func preflightWithTOFU(t *testing.T, ctx context.Context, host, pass string) (fp
 		t.Fatalf("CheckController with pinned TOFU fingerprint over netem failed: %v", err)
 	}
 	mid, _ = chk["machine_id"].(string)
-	arch, _ = chk["arch"].(string)
+	arch, _ = chk["architecture"].(string)
 	if mid == "" || arch == "" {
 		t.Fatalf("missing machine_id or arch in preflight result: %+v", chk)
 	}
