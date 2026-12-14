@@ -541,3 +541,35 @@ release.upgrade_release('v0.6.1', web, fetch=fetch, restart=lambda: None, probe=
         payload = json.loads((status_dir / f"{job_id}.json").read_text(encoding="utf-8"))
         self.assertEqual(payload["status"], "succeeded")
         self.assertFalse(payload["recovered"])
+
+    def test_sync_host_config_retires_four_legacy_timers_when_ownlined_present_and_restores_on_rollback(self):
+        units = self.root / "systemd-retire"
+        units.mkdir()
+        for u in deployment_release.LEGACY_TIMER_UNITS:
+            (units / u).write_text(f"[Unit]\nDescription={u}\n", encoding="utf-8")
+        src = self.root / "ownlined-src"
+        src.mkdir()
+        (src / "ownlined").write_bytes(b"#!/bin/sh\n")
+        cmds = []
+
+        def fake_runner(cmd, **kwargs):
+            cmds.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        res = deployment_release.sync_host_config(
+            src,
+            unit_dir=units,
+            caddyfile=self.root / "missing-caddy",
+            runner=fake_runner,
+            ensure_accounts=False,
+        )
+        self.assertTrue(res["changed"])
+        self.assertEqual(len(res["timers_retired"]), 8)
+        for u in deployment_release.LEGACY_TIMER_UNITS:
+            self.assertFalse((units / u).exists(), f"{u} should be removed")
+        self.assertIn(["systemctl", "disable", "--now", "probe.timer"], cmds)
+        self.assertIn(["systemctl", "daemon-reload"], cmds)
+
+        self.assertTrue(res["rollback"]())
+        for u in deployment_release.LEGACY_TIMER_UNITS:
+            self.assertTrue((units / u).exists(), f"{u} should be restored on rollback")

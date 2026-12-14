@@ -42,6 +42,45 @@ func WithFileLock(path string, fn func(abs string) error) error {
 	return withLock(path, fn)
 }
 
+// AtomicWriteFile writes raw bytes atomically via temp file + fsync + rename with the requested permissions.
+func AtomicWriteFile(path string, data []byte, perm os.FileMode) error {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(abs), "."+filepath.Base(abs)+"-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	_ = os.Chmod(tmpName, perm)
+	if err := os.Rename(tmpName, abs); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
 func withLock(path string, fn func(abs string) error) error {
 	abs, err := filepath.Abs(path)
 	if err != nil {

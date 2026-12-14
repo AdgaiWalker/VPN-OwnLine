@@ -3,7 +3,9 @@ package core
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"strings"
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
 )
@@ -12,6 +14,7 @@ var (
 	ErrConfirmationRequired = errors.New("confirmation required")
 	ErrNodeNotFound         = errors.New("node not found")
 	ErrInvalidNode          = errors.New("invalid node")
+	ErrNodeExists           = errors.New("node already exists")
 )
 
 type ISPConfig struct {
@@ -43,11 +46,22 @@ type nodeAlias struct {
 	ExitIP              string         `json:"exit_ip,omitempty"`
 	Port                int            `json:"port"`
 	Role                string         `json:"role"`
-	Type                string         `json:"type"`
+	Type                string         `json:"type,omitempty"`
 	ExitCountry         string         `json:"exit_country,omitempty"`
+	Country             string         `json:"country,omitempty"`
+	RegionType          string         `json:"region_type,omitempty"`
 	Health              string         `json:"health,omitempty"`
-	Enabled             bool           `json:"enabled"`
+	HealthDetail        string         `json:"health_detail,omitempty"`
+	Status              string         `json:"status,omitempty"`
+	Enabled             *bool          `json:"enabled,omitempty"`
 	CleanupPending      bool           `json:"cleanup_pending,omitempty"`
+	GroupID             string         `json:"group_id,omitempty"`
+	Local               bool           `json:"local,omitempty"`
+	OS                  string         `json:"os,omitempty"`
+	SSHUser             string         `json:"ssh_user,omitempty"`
+	SSHPort             int            `json:"ssh_port,omitempty"`
+	Network             string         `json:"network,omitempty"`
+	Flow                string         `json:"flow,omitempty"`
 	UUID                string         `json:"uuid,omitempty"`
 	PublicKey           string         `json:"pbk,omitempty"`
 	PrivateKey          string         `json:"private_key,omitempty"`
@@ -59,20 +73,30 @@ type nodeAlias struct {
 	DownMbps            int            `json:"down_mbps,omitempty"`
 	CertPath            string         `json:"cert_path,omitempty"`
 	KeyPath             string         `json:"key_path,omitempty"`
+	HY2Enabled          bool           `json:"hy2_enabled,omitempty"`
+	WARPEnabled         bool           `json:"warp_enabled,omitempty"`
+	WARP                map[string]any `json:"warp,omitempty"`
 	ISP                 *ISPConfig     `json:"isp,omitempty"`
 	Landing             *LandingTarget `json:"landing,omitempty"`
 	LandingPolicy       map[string]any `json:"landing_policy,omitempty"`
 	QuotaControlManaged bool           `json:"quota_control_managed,omitempty"`
+	ProvenanceID        string         `json:"provenance_id,omitempty"`
+	ControlSecret       string         `json:"control_secret,omitempty"`
 	Source              string         `json:"source,omitempty"`
+	JoinedAt            int64          `json:"joined_at,omitempty"`
 	ResetDay            any            `json:"reset_day,omitempty"`
 }
 
 var knownNodeKeys = map[string]struct{}{
 	"name": {}, "display_name": {}, "host": {}, "ip": {}, "exit_ip": {}, "port": {},
-	"role": {}, "type": {}, "exit_country": {}, "health": {}, "enabled": {}, "cleanup_pending": {},
-	"uuid": {}, "pbk": {}, "private_key": {}, "sid": {}, "sni": {}, "password": {},
-	"obfs_password": {}, "up_mbps": {}, "down_mbps": {}, "cert_path": {}, "key_path": {},
-	"isp": {}, "landing": {}, "landing_policy": {}, "quota_control_managed": {}, "source": {}, "reset_day": {},
+	"role": {}, "type": {}, "exit_country": {}, "country": {}, "region_type": {},
+	"health": {}, "health_detail": {}, "status": {}, "enabled": {}, "cleanup_pending": {},
+	"group_id": {}, "local": {}, "os": {}, "ssh_user": {}, "ssh_port": {},
+	"network": {}, "flow": {}, "uuid": {}, "pbk": {}, "private_key": {}, "sid": {}, "sni": {},
+	"password": {}, "obfs_password": {}, "up_mbps": {}, "down_mbps": {},
+	"cert_path": {}, "key_path": {}, "hy2_enabled": {}, "warp_enabled": {}, "warp": {},
+	"isp": {}, "landing": {}, "landing_policy": {}, "quota_control_managed": {},
+	"provenance_id": {}, "control_secret": {}, "source": {}, "joined_at": {}, "reset_day": {},
 }
 
 // Node preserves any unknown/legacy Python JSON fields in Extra for lossless rollback compatibility.
@@ -84,11 +108,22 @@ type Node struct {
 	ExitIP              string                     `json:"exit_ip,omitempty"`
 	Port                int                        `json:"port"`
 	Role                string                     `json:"role"`
-	Type                string                     `json:"type"`
+	Type                string                     `json:"type,omitempty"`
 	ExitCountry         string                     `json:"exit_country,omitempty"`
+	Country             string                     `json:"country,omitempty"`
+	RegionType          string                     `json:"region_type,omitempty"`
 	Health              string                     `json:"health,omitempty"`
+	HealthDetail        string                     `json:"health_detail,omitempty"`
+	Status              string                     `json:"status,omitempty"`
 	Enabled             bool                       `json:"enabled"`
 	CleanupPending      bool                       `json:"cleanup_pending,omitempty"`
+	GroupID             string                     `json:"group_id,omitempty"`
+	Local               bool                       `json:"local,omitempty"`
+	OS                  string                     `json:"os,omitempty"`
+	SSHUser             string                     `json:"ssh_user,omitempty"`
+	SSHPort             int                        `json:"ssh_port,omitempty"`
+	Network             string                     `json:"network,omitempty"`
+	Flow                string                     `json:"flow,omitempty"`
 	UUID                string                     `json:"uuid,omitempty"`
 	PublicKey           string                     `json:"pbk,omitempty"`
 	PrivateKey          string                     `json:"private_key,omitempty"`
@@ -100,11 +135,17 @@ type Node struct {
 	DownMbps            int                        `json:"down_mbps,omitempty"`
 	CertPath            string                     `json:"cert_path,omitempty"`
 	KeyPath             string                     `json:"key_path,omitempty"`
+	HY2Enabled          bool                       `json:"hy2_enabled,omitempty"`
+	WARPEnabled         bool                       `json:"warp_enabled,omitempty"`
+	WARP                map[string]any             `json:"warp,omitempty"`
 	ISP                 *ISPConfig                 `json:"isp,omitempty"`
 	Landing             *LandingTarget             `json:"landing,omitempty"`
 	LandingPolicy       map[string]any             `json:"landing_policy,omitempty"`
 	QuotaControlManaged bool                       `json:"quota_control_managed,omitempty"`
+	ProvenanceID        string                     `json:"provenance_id,omitempty"`
+	ControlSecret       string                     `json:"control_secret,omitempty"`
 	Source              string                     `json:"source,omitempty"`
+	JoinedAt            int64                      `json:"joined_at,omitempty"`
 	ResetDay            any                        `json:"reset_day,omitempty"`
 	Extra               map[string]json.RawMessage `json:"-"`
 }
@@ -114,15 +155,23 @@ func (n *Node) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &a); err != nil {
 		return err
 	}
+	enabled := true
+	if a.Enabled != nil {
+		enabled = *a.Enabled
+	}
 	*n = Node{
 		Name: a.Name, DisplayName: a.DisplayName, Host: a.Host, IP: a.IP, ExitIP: a.ExitIP,
-		Port: a.Port, Role: a.Role, Type: a.Type, ExitCountry: a.ExitCountry, Health: a.Health,
-		Enabled: a.Enabled, CleanupPending: a.CleanupPending, UUID: a.UUID, PublicKey: a.PublicKey,
-		PrivateKey: a.PrivateKey, ShortID: a.ShortID, SNI: a.SNI, Password: a.Password,
-		ObfsPassword: a.ObfsPassword, UpMbps: a.UpMbps, DownMbps: a.DownMbps,
-		CertPath: a.CertPath, KeyPath: a.KeyPath, ISP: a.ISP, Landing: a.Landing,
-		LandingPolicy: a.LandingPolicy, QuotaControlManaged: a.QuotaControlManaged,
-		Source: a.Source, ResetDay: a.ResetDay,
+		Port: a.Port, Role: a.Role, Type: a.Type, ExitCountry: a.ExitCountry, Country: a.Country,
+		RegionType: a.RegionType, Health: a.Health, HealthDetail: a.HealthDetail, Status: a.Status,
+		Enabled: enabled, CleanupPending: a.CleanupPending, GroupID: a.GroupID, Local: a.Local,
+		OS: a.OS, SSHUser: a.SSHUser, SSHPort: a.SSHPort, Network: a.Network, Flow: a.Flow,
+		UUID: a.UUID, PublicKey: a.PublicKey, PrivateKey: a.PrivateKey, ShortID: a.ShortID,
+		SNI: a.SNI, Password: a.Password, ObfsPassword: a.ObfsPassword,
+		UpMbps: a.UpMbps, DownMbps: a.DownMbps, CertPath: a.CertPath, KeyPath: a.KeyPath,
+		HY2Enabled: a.HY2Enabled, WARPEnabled: a.WARPEnabled, WARP: a.WARP,
+		ISP: a.ISP, Landing: a.Landing, LandingPolicy: a.LandingPolicy,
+		QuotaControlManaged: a.QuotaControlManaged, ProvenanceID: a.ProvenanceID,
+		ControlSecret: a.ControlSecret, Source: a.Source, JoinedAt: a.JoinedAt, ResetDay: a.ResetDay,
 	}
 	var rawMap map[string]json.RawMessage
 	if err := json.Unmarshal(data, &rawMap); err != nil {
@@ -142,15 +191,20 @@ func (n *Node) UnmarshalJSON(data []byte) error {
 }
 
 func (n Node) MarshalJSON() ([]byte, error) {
+	en := n.Enabled
 	a := nodeAlias{
 		Name: n.Name, DisplayName: n.DisplayName, Host: n.Host, IP: n.IP, ExitIP: n.ExitIP,
-		Port: n.Port, Role: n.Role, Type: n.Type, ExitCountry: n.ExitCountry, Health: n.Health,
-		Enabled: n.Enabled, CleanupPending: n.CleanupPending, UUID: n.UUID, PublicKey: n.PublicKey,
-		PrivateKey: n.PrivateKey, ShortID: n.ShortID, SNI: n.SNI, Password: n.Password,
-		ObfsPassword: n.ObfsPassword, UpMbps: n.UpMbps, DownMbps: n.DownMbps,
-		CertPath: n.CertPath, KeyPath: n.KeyPath, ISP: n.ISP, Landing: n.Landing,
-		LandingPolicy: n.LandingPolicy, QuotaControlManaged: n.QuotaControlManaged,
-		Source: n.Source, ResetDay: n.ResetDay,
+		Port: n.Port, Role: n.Role, Type: n.Type, ExitCountry: n.ExitCountry, Country: n.Country,
+		RegionType: n.RegionType, Health: n.Health, HealthDetail: n.HealthDetail, Status: n.Status,
+		Enabled: &en, CleanupPending: n.CleanupPending, GroupID: n.GroupID, Local: n.Local,
+		OS: n.OS, SSHUser: n.SSHUser, SSHPort: n.SSHPort, Network: n.Network, Flow: n.Flow,
+		UUID: n.UUID, PublicKey: n.PublicKey, PrivateKey: n.PrivateKey, ShortID: n.ShortID,
+		SNI: n.SNI, Password: n.Password, ObfsPassword: n.ObfsPassword,
+		UpMbps: n.UpMbps, DownMbps: n.DownMbps, CertPath: n.CertPath, KeyPath: n.KeyPath,
+		HY2Enabled: n.HY2Enabled, WARPEnabled: n.WARPEnabled, WARP: n.WARP,
+		ISP: n.ISP, Landing: n.Landing, LandingPolicy: n.LandingPolicy,
+		QuotaControlManaged: n.QuotaControlManaged, ProvenanceID: n.ProvenanceID,
+		ControlSecret: n.ControlSecret, Source: n.Source, JoinedAt: n.JoinedAt, ResetDay: n.ResetDay,
 	}
 	baseBytes, err := json.Marshal(a)
 	if err != nil {
@@ -179,6 +233,10 @@ func NewNodeManager(dataDir string) *NodeManager {
 	return &NodeManager{nodesPath: filepath.Join(dataDir, "nodes.json")}
 }
 
+func (m *NodeManager) NodesPath() string {
+	return m.nodesPath
+}
+
 func (m *NodeManager) List() ([]Node, error) {
 	return store.LoadJSON(m.nodesPath, []Node{})
 }
@@ -194,6 +252,32 @@ func (m *NodeManager) Get(name string) (Node, bool, error) {
 		}
 	}
 	return Node{}, false, nil
+}
+
+func (m *NodeManager) SaveAll(nodes []Node) error {
+	if nodes == nil {
+		nodes = []Node{}
+	}
+	return store.DumpJSON(m.nodesPath, nodes)
+}
+
+func (m *NodeManager) Update(fn func([]Node) ([]Node, error)) ([]Node, error) {
+	return store.UpdateJSON(m.nodesPath, []Node{}, fn)
+}
+
+func (m *NodeManager) Add(node Node) error {
+	if strings.TrimSpace(node.Name) == "" || strings.TrimSpace(node.Host) == "" {
+		return ErrInvalidNode
+	}
+	_, err := store.UpdateJSON(m.nodesPath, []Node{}, func(cur []Node) ([]Node, error) {
+		for _, existing := range cur {
+			if existing.Name == node.Name {
+				return cur, ErrNodeExists
+			}
+		}
+		return append(cur, node), nil
+	})
+	return err
 }
 
 func (m *NodeManager) Upsert(node Node) error {
@@ -273,4 +357,190 @@ func (m *NodeManager) Remove(name string, cleanupConfirmed bool) error {
 		return next, nil
 	})
 	return err
+}
+
+func toLandingTarget(n Node) *LandingTarget {
+	port := n.Port
+	if port <= 0 {
+		port = 443
+	}
+	sni := n.SNI
+	if sni == "" {
+		sni = "www.apple.com"
+	}
+	return &LandingTarget{
+		Name:    n.Name,
+		Host:    n.Host,
+		Port:    port,
+		UUID:    n.UUID,
+		PBK:     n.PublicKey,
+		SID:     n.ShortID,
+		SNI:     sni,
+		Country: n.ExitCountry,
+	}
+}
+
+func isExitCandidate(n Node) bool {
+	if n.Type == "hysteria2" || n.Role == "relay" || n.Role == "standalone" {
+		return false
+	}
+	if strings.EqualFold(n.ExitCountry, "CN") || strings.EqualFold(n.Country, "CN") {
+		return false
+	}
+	return n.Enabled && !n.CleanupPending && n.Host != ""
+}
+
+func (m *NodeManager) BindRelay(name, target, fallback string) (map[string]any, error) {
+	if strings.TrimSpace(target) == "" {
+		return nil, fmt.Errorf("%w: missing relay target", ErrInvalidNode)
+	}
+	var out map[string]any
+	_, err := store.UpdateJSON(m.nodesPath, []Node{}, func(cur []Node) ([]Node, error) {
+		relayIdx := -1
+		targetIdx := -1
+		fbIdx := -1
+		for i := range cur {
+			if (name != "" && cur[i].Name == name) || (name == "" && cur[i].Role == "relay") {
+				if relayIdx < 0 {
+					relayIdx = i
+				}
+			}
+			if cur[i].Name == target || cur[i].Host == target {
+				targetIdx = i
+			}
+			if fallback != "" && (cur[i].Name == fallback || cur[i].Host == fallback) {
+				fbIdx = i
+			}
+		}
+		if relayIdx < 0 || targetIdx < 0 {
+			return cur, ErrNodeNotFound
+		}
+		if relayIdx == targetIdx {
+			return cur, fmt.Errorf("%w: relay cannot bind to itself", ErrInvalidNode)
+		}
+		lt := toLandingTarget(cur[targetIdx])
+		cur[relayIdx].Role = "relay"
+		cur[relayIdx].Landing = lt
+		lp := map[string]any{
+			"primary":       map[string]any{"name": lt.Name, "host": lt.Host, "port": lt.Port},
+			"active_target": lt.Host,
+		}
+		if fbIdx >= 0 && fbIdx != targetIdx && fbIdx != relayIdx {
+			fb := toLandingTarget(cur[fbIdx])
+			lp["fallback"] = map[string]any{"name": fb.Name, "host": fb.Host, "port": fb.Port}
+		}
+		cur[relayIdx].LandingPolicy = lp
+		out = map[string]any{
+			"ok":            true,
+			"node":          cur[relayIdx].Name,
+			"active_target": lt.Host,
+			"landing":       lt,
+		}
+		return cur, nil
+	})
+	return out, err
+}
+
+func (m *NodeManager) SwitchRelay(name, target string) (map[string]any, error) {
+	return m.BindRelay(name, target, "")
+}
+
+func (m *NodeManager) UnbindRelay(name string) (map[string]any, error) {
+	var out map[string]any
+	_, err := store.UpdateJSON(m.nodesPath, []Node{}, func(cur []Node) ([]Node, error) {
+		relayIdx := -1
+		for i := range cur {
+			if (name != "" && cur[i].Name == name) || (name == "" && cur[i].Role == "relay") {
+				relayIdx = i
+				break
+			}
+		}
+		if relayIdx < 0 {
+			return cur, ErrNodeNotFound
+		}
+		cur[relayIdx].Landing = nil
+		cur[relayIdx].LandingPolicy = nil
+		out = map[string]any{"ok": true, "node": cur[relayIdx].Name, "unbound": true}
+		return cur, nil
+	})
+	return out, err
+}
+
+func (m *NodeManager) AutoPairRelay() (map[string]any, error) {
+	var out map[string]any
+	_, err := store.UpdateJSON(m.nodesPath, []Node{}, func(cur []Node) ([]Node, error) {
+		relayIdx := -1
+		exits := make([]int, 0)
+		for i := range cur {
+			if cur[i].Role == "relay" && relayIdx < 0 {
+				relayIdx = i
+			} else if isExitCandidate(cur[i]) {
+				exits = append(exits, i)
+			}
+		}
+		if relayIdx < 0 || len(exits) == 0 {
+			out = map[string]any{"ok": true, "paired": false, "message": "no relay and exit pair available"}
+			return cur, nil
+		}
+		pri := toLandingTarget(cur[exits[0]])
+		cur[relayIdx].Landing = pri
+		lp := map[string]any{
+			"primary":       map[string]any{"name": pri.Name, "host": pri.Host, "port": pri.Port},
+			"active_target": pri.Host,
+		}
+		if len(exits) > 1 {
+			fb := toLandingTarget(cur[exits[1]])
+			lp["fallback"] = map[string]any{"name": fb.Name, "host": fb.Host, "port": fb.Port}
+		}
+		cur[relayIdx].LandingPolicy = lp
+		out = map[string]any{
+			"ok":            true,
+			"paired":        true,
+			"node":          cur[relayIdx].Name,
+			"active_target": pri.Host,
+		}
+		return cur, nil
+	})
+	return out, err
+}
+
+func (m *NodeManager) ToggleWARP(name string, enabled bool) (map[string]any, error) {
+	updated, err := m.Edit(name, func(n *Node) error {
+		n.WARPEnabled = enabled
+		if n.WARP == nil {
+			n.WARP = map[string]any{}
+		}
+		n.WARP["enabled"] = enabled
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true, "node": updated.Name, "warp_enabled": enabled}, nil
+}
+
+func (m *NodeManager) ToggleHY2(name, host string, enabled bool) (map[string]any, error) {
+	var out map[string]any
+	_, err := store.UpdateJSON(m.nodesPath, []Node{}, func(cur []Node) ([]Node, error) {
+		idx := -1
+		for i := range cur {
+			if (name != "" && cur[i].Name == name) || (name == "" && host != "" && cur[i].Host == host && cur[i].Type != "hysteria2") {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return cur, ErrNodeNotFound
+		}
+		cur[idx].HY2Enabled = enabled
+		hyName := cur[idx].Name + "-HY2"
+		for i := range cur {
+			if cur[i].Name == hyName || (cur[i].Host == cur[idx].Host && cur[i].Type == "hysteria2") {
+				cur[i].Enabled = enabled
+			}
+		}
+		out = map[string]any{"ok": true, "node": cur[idx].Name, "hy2_enabled": enabled}
+		return cur, nil
+	})
+	return out, err
 }

@@ -147,6 +147,136 @@ class BlackBoxHTTPContractTests(unittest.TestCase):
                     self.assertEqual(hdrs.get("location"), "/change-password")
                     st, _, _ = _req(host, port, "GET", "/api/nodes")
                     self.assertEqual(st, 403)
+                    st, _, raw = _req(host, port, "GET", "/api/user")
+                    self.assertEqual(st, 200, f"{target} /api/user should be exempt under initial password marker")
+                    self.assertTrue(json.loads(raw.decode("utf-8")).get("ok"))
+                    st, _, _ = _req(host, port, "POST", "/api/rotate", "{}")
+                    self.assertEqual(st, 403, f"{target} POST /api/rotate must be blocked under initial password marker")
+
+    def test_m3_batch_abc_subscriptions_join_and_27_field_nodes_parity(self):
+        sub_tok = "a1b2c3d4e5f60718293a4b5c6d7e8f90" * 2
+        # Realistic 27-field walker-sv layout: VLESS omits "enabled" (must default True) + companion HY2 sharing group_id
+        seed_nodes = [
+            {
+                "name": "US-SV-1",
+                "host": "203.0.113.10",
+                "port": 443,
+                "role": "exit",
+                "group_id": "grp-sv-01",
+                "local": True,
+                "hy2_enabled": True,
+                "warp_enabled": False,
+                "uuid": "11111111-1111-4111-8111-111111111111",
+                "pbk": "testPublicKeyBase64Value",
+                "sid": "abcd1234",
+                "sni": "www.apple.com",
+                "exit_ip": "203.0.113.10",
+                "exit_country": "US",
+                "health": "ok",
+                "health_detail": "ok",
+                "provenance_id": "203.0.113.10",
+                "quota_control_managed": True,
+                "source": "managed",
+                "ssh_user": "root",
+            },
+            {
+                "name": "US-SV-1-HY2",
+                "host": "203.0.113.10",
+                "port": 443,
+                "role": "exit",
+                "type": "hysteria2",
+                "group_id": "grp-sv-01",
+                "local": True,
+                "enabled": True,
+                "password": "hy2-password-demo",
+                "obfs_password": "hy2-obfs-demo",
+                "sni": "www.apple.com",
+                "exit_ip": "203.0.113.10",
+                "exit_country": "US",
+                "health": "ok",
+            },
+        ]
+        for target in active_targets():
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as td:
+                data_dir = Path(td)
+                (data_dir / "nodes.json").write_text(json.dumps(seed_nodes), encoding="utf-8")
+                (data_dir / "settings.json").write_text(json.dumps({"domain": "v.example.com", "sub_token": sub_tok, "sub_port": 8443}), encoding="utf-8")
+                (data_dir / "usage.json").write_text(json.dumps({"_ts": "2026-12-14T00:00:00Z", "203.0.113.10": {"used": 12.5, "total": 1000.0}}), encoding="utf-8")
+                (data_dir / "servers.json").write_text(json.dumps({"servers": [{"ip": "203.0.113.10", "region": "硅谷"}]}), encoding="utf-8")
+                (data_dir / "quota.json").write_text(json.dumps({"ok": True}), encoding="utf-8")
+                (data_dir / "traffic_stats.json").write_text(json.dumps({"ok": True}), encoding="utf-8")
+
+                with ControlPlaneProcess(target, data_dir) as (host, port):
+                    # 1. Subscriptions (/s/<token>, clash, shadowrocket) + invalid token 404
+                    st, _, _ = _req(host, port, "GET", "/s/deadbeef")
+                    self.assertEqual(st, 404, f"{target} bad sub token must be 404")
+
+                    st, hdrs, raw = _req(host, port, "GET", f"/s/{sub_tok}")
+                    self.assertEqual(st, 200, f"{target} /s/<tok>")
+                    self.assertTrue(len(raw.strip()) > 20, f"{target} empty v2ray sub (omitted enabled bug?)")
+
+                    st, _, raw = _req(host, port, "GET", f"/s/{sub_tok}/clash")
+                    self.assertEqual(st, 200, f"{target} /s/<tok>/clash")
+                    text = raw.decode("utf-8")
+                    self.assertIn("proxies:", text, f"{target} clash missing proxies")
+                    self.assertIn("US-SV-1", text, f"{target} clash missing VLESS node with omitted enabled")
+
+                    st, _, raw = _req(host, port, "GET", f"/s/{sub_tok}/shadowrocket")
+                    self.assertEqual(st, 200, f"{target} /s/<tok>/shadowrocket")
+                    self.assertIn("[General]", raw.decode("utf-8"), f"{target} shadowrocket missing [General]")
+
+                    # 2. Batch A read-only routes
+                    for path in ("/api/servers.json", "/api/quota.json", "/api/usage.json", "/api/traffic_stats.json", "/api/traffic/stats", "/api/logs", "/api/feedback/summary", "/api/feedback/analysis", "/api/reconcile/status", "/api/system/dependencies"):
+                        st, _, raw = _req(host, port, "GET", path)
+                        self.assertEqual(st, 200, f"{target} GET {path}: {raw[:120]}")
+
+                    st, hdrs, raw = _req(host, port, "GET", "/api/qr")
+                    if target == "go":
+                        self.assertEqual(st, 200, f"{target} GET /api/qr must work without qrencode")
+                        self.assertTrue(raw.startswith(b"\x89PNG"), f"{target} /api/qr must return PNG")
+                    else:
+                        self.assertIn(st, (200, 404), f"{target} GET /api/qr")
+                        if st == 200:
+                            self.assertTrue(raw.startswith(b"\x89PNG"), f"{target} /api/qr must return PNG")
+
+                    # 3. Batch B writes: /rotate (dry_run + real), /quota/settings, /quota/reconcile, /render
+                    st, _, raw = _req(host, port, "POST", "/api/rotate", json.dumps({"dry_run": True}))
+                    self.assertEqual(st, 200, f"{target} rotate dry_run")
+                    self.assertTrue(json.loads(raw)["dry_run"])
+
+                    st, _, raw = _req(host, port, "POST", "/api/rotate", "{}")
+                    self.assertEqual(st, 200, f"{target} rotate live")
+                    self.assertIn("/s/", json.loads(raw)["url"])
+
+                    st, _, raw = _req(host, port, "POST", "/api/quota/settings", json.dumps({"threshold": 80}))
+                    self.assertEqual(st, 200, f"{target} quota/settings")
+                    self.assertEqual(json.loads(raw)["threshold"], 80)
+
+                    st, _, raw = _req(host, port, "POST", "/api/quota/reconcile", json.dumps({"official_gb": 15.0}))
+                    self.assertEqual(st, 200, f"{target} quota/reconcile")
+                    self.assertTrue(json.loads(raw)["ok"])
+
+                    st, _, raw = _req(host, port, "POST", "/api/render", "{}")
+                    self.assertEqual(st, 200, f"{target} render")
+
+                    # 4. Batch C: join token -> GET /join/<tok> -> POST /join/register (one-time consume)
+                    st, _, raw = _req(host, port, "POST", "/api/node/join-token", json.dumps({"name": "JP-Join-1", "role": "exit"}))
+                    self.assertEqual(st, 200, f"{target} join-token: {raw}")
+                    jtok = json.loads(raw)["token"]
+                    self.assertEqual(len(jtok), 64)
+
+                    st, _, raw = _req(host, port, "GET", f"/join/{jtok}")
+                    self.assertEqual(st, 200, f"{target} GET /join/<tok>")
+                    self.assertIn("#!/usr/bin/env bash", raw.decode("utf-8"))
+
+                    st, _, raw = _req(host, port, "POST", "/join/register", json.dumps({
+                        "token": jtok, "host": "198.51.100.77", "port": 443,
+                        "uuid": "22222222-2222-4222-8222-222222222222", "pbk": "pbk2", "sid": "1234abcd",
+                    }))
+                    self.assertEqual(st, 200, f"{target} POST /join/register: {raw}")
+                    # Replay must fail with 403
+                    st, _, _ = _req(host, port, "POST", "/join/register", json.dumps({"token": jtok, "host": "198.51.100.77"}))
+                    self.assertEqual(st, 403, f"{target} join token replay must return 403")
 
 
 if __name__ == "__main__":

@@ -1,10 +1,14 @@
 package render
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
+	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/contracts"
@@ -802,4 +806,58 @@ func RenderShadowrocketConf(nodes []core.Node) ([]byte, error) {
 		"",
 	)
 	return []byte(strings.Join(lines, "\n")), nil
+}
+
+// NodeURI formats a single renderable node as a standard vless:// or hysteria2:// URI.
+func NodeURI(n core.Node) string {
+	if !isRenderableNode(n) {
+		return ""
+	}
+	host := bareHost(n.Host)
+	hostPort := net.JoinHostPort(host, strconv.Itoa(n.Port))
+	name := url.QueryEscape(displayName(n))
+	sni := stripControlChars(n.SNI)
+	if sni == "" {
+		sni = "www.apple.com"
+	}
+	if strings.EqualFold(n.Type, "hysteria2") {
+		pw := url.User(stripControlChars(n.Password)).String()
+		q := url.Values{}
+		q.Set("sni", sni)
+		q.Set("insecure", "1")
+		if obfs := stripControlChars(n.ObfsPassword); obfs != "" {
+			q.Set("obfs", "salamander")
+			q.Set("obfs-password", obfs)
+		}
+		return fmt.Sprintf("hysteria2://%s@%s?%s#%s", pw, hostPort, q.Encode(), name)
+	}
+	q := url.Values{}
+	q.Set("encryption", "none")
+	q.Set("flow", "xtls-rprx-vision")
+	q.Set("security", "reality")
+	q.Set("sni", sni)
+	q.Set("fp", "chrome")
+	if pbk := stripControlChars(n.PublicKey); pbk != "" {
+		q.Set("pbk", pbk)
+	}
+	if sid := stripControlChars(n.ShortID); sid != "" {
+		q.Set("sid", sid)
+	}
+	q.Set("type", "tcp")
+	uid := url.PathEscape(stripControlChars(n.UUID))
+	return fmt.Sprintf("vless://%s@%s?%s#%s", uid, hostPort, q.Encode(), name)
+}
+
+// RenderV2RayBase64 renders all renderable nodes as a base64-encoded newline-separated URI list.
+func RenderV2RayBase64(nodes []core.Node) string {
+	uris := make([]string, 0, len(nodes))
+	for _, n := range nodes {
+		if u := NodeURI(n); u != "" {
+			uris = append(uris, u)
+		}
+	}
+	if len(uris) == 0 {
+		return ""
+	}
+	return base64.StdEncoding.EncodeToString([]byte(strings.Join(uris, "\n")))
 }

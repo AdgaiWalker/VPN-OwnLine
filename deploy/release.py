@@ -273,8 +273,16 @@ def _ensure_service_accounts(runner, *, need_singbox, need_caddy, singbox_dir, s
             if cd_uid >= 0 and cd_gid >= 0: _chown_quiet(dp, cd_uid, cd_gid)
             os.chmod(dp, 0o700)
 
-def _apply_systemd_sync(runner, units_set, caddy_changed, quota_paused, *, check):
-    if units_set: runner(["systemctl", "daemon-reload"], check=check, capture_output=True, timeout=30)
+LEGACY_TIMER_UNITS = (
+    "probe.timer", "probe.service",
+    "usage-refresh.timer", "usage-refresh.service",
+    "ipcheck.timer", "ipcheck.service",
+    "backup-remote.timer", "backup-remote.service",
+)
+
+
+def _apply_systemd_sync(runner, units_set, caddy_changed, quota_paused, *, check, retired_timers=()):
+    if units_set or retired_timers: runner(["systemctl", "daemon-reload"], check=check, capture_output=True, timeout=30)
     if "caddy.service" in units_set: runner(["systemctl", "restart", "caddy"], check=check, capture_output=True, timeout=30)
     elif caddy_changed: runner(["systemctl", "reload", "caddy"], check=check, capture_output=True, timeout=30)
     if "sing-box.service" in units_set:
@@ -293,6 +301,7 @@ def sync_host_config(source_dir="/opt/web", *, unit_dir="/etc/systemd/system", c
         desired_units[name] = raw.encode("utf-8")
         dst = units_path / name
         if (dst.read_bytes() if dst.is_file() else None) != desired_units[name]: changed_units[name] = desired_units[name]
+    retire_units = [u for u in LEGACY_TIMER_UNITS if (source / "ownlined").is_file() and (units_path / u).is_file()]
     caddyfile_changed, caddyfile_skipped_custom, desired_caddy_bytes = False, False, None
     if caddy_path.is_file() and not caddy_path.is_symlink():
         raw_caddy = caddy_path.read_text(encoding="utf-8")
@@ -301,8 +310,8 @@ def sync_host_config(source_dir="/opt/web", *, unit_dir="/etc/systemd/system", c
         else:
             if cand != raw_caddy.encode("utf-8"): caddyfile_changed, desired_caddy_bytes = True, cand
     quota_paused = Path(quota_pause_flag).exists()
-    if not changed_units and not caddyfile_changed:
-        return {"changed": False, "units_updated": [], "caddyfile_updated": False, "caddyfile_skipped_custom": caddyfile_skipped_custom, "quota_paused": quota_paused, "rollback": lambda: False}
+    if not changed_units and not caddyfile_changed and not retire_units:
+        return {"changed": False, "units_updated": [], "timers_retired": [], "caddyfile_updated": False, "caddyfile_skipped_custom": caddyfile_skipped_custom, "quota_paused": quota_paused, "rollback": lambda: False}
     if ensure_accounts:
         _ensure_service_accounts(runner, need_singbox="sing-box.service" in desired_units, need_caddy="caddy.service" in desired_units or caddyfile_changed, singbox_dir=singbox_dir, singbox_log=singbox_log, caddy_lib_dir=caddy_lib_dir)
     if caddyfile_changed and desired_caddy_bytes is not None:
@@ -318,28 +327,38 @@ def sync_host_config(source_dir="/opt/web", *, unit_dir="/etc/systemd/system", c
         if chk.returncode != 0: raise RuntimeError("sing-box config incompatible with upgraded unit: " + (chk.stderr or chk.stdout or "")[:200])
     _snap = lambda p: (p.read_bytes(), stat.S_IMODE(p.stat().st_mode), p.stat().st_uid, p.stat().st_gid)
     unit_backups = {n: (_snap(units_path / n) if (units_path / n).is_file() else None) for n in changed_units}
+    retired_backups = {u: _snap(units_path / u) for u in retire_units}
     caddy_backup = _snap(caddy_path) if caddyfile_changed else None
     def rollback():
-        if not unit_backups and caddy_backup is None: return False
+        if not unit_backups and not retired_backups and caddy_backup is None: return False
         for n, snap in unit_backups.items():
             if snap is None: (units_path / n).unlink(missing_ok=True)
             else: _atomic_file_write(units_path / n, *snap)
+        for u, snap in retired_backups.items():
+            _atomic_file_write(units_path / u, *snap)
         if caddy_backup is not None: _atomic_file_write(caddy_path, *caddy_backup)
-        _apply_systemd_sync(runner, unit_backups, caddy_backup is not None, Path(quota_pause_flag).exists(), check=False)
+        _apply_systemd_sync(runner, unit_backups, caddy_backup is not None, Path(quota_pause_flag).exists(), check=False, retired_timers=tuple(retired_backups))
+        for u in retired_backups:
+            if u.endswith(".timer"):
+                runner(["systemctl", "enable", "--now", u], check=False, capture_output=True, timeout=30)
         return True
     try:
         units_path.mkdir(parents=True, exist_ok=True)
         for n, data in changed_units.items(): _atomic_file_write(units_path / n, data, 0o644)
+        for u in retire_units:
+            if u.endswith(".timer"):
+                runner(["systemctl", "disable", "--now", u], check=False, capture_output=True, timeout=30)
+            (units_path / u).unlink(missing_ok=True)
         if caddyfile_changed and desired_caddy_bytes is not None:
             _, cd_gid = _lookup_ugid("caddy", "caddy")
             if cd_gid >= 0: _atomic_file_write(caddy_path, desired_caddy_bytes, 0o640, 0, cd_gid)
             else: _atomic_file_write(caddy_path, desired_caddy_bytes, 0o644)
-        _apply_systemd_sync(runner, changed_units, caddyfile_changed, quota_paused, check=True)
+        _apply_systemd_sync(runner, changed_units, caddyfile_changed, quota_paused, check=True, retired_timers=tuple(retire_units))
     except BaseException:
         try: rollback()
         except BaseException: pass
         raise
-    return {"changed": True, "units_updated": sorted(changed_units), "caddyfile_updated": caddyfile_changed, "caddyfile_skipped_custom": caddyfile_skipped_custom, "quota_paused": quota_paused, "rollback": rollback}
+    return {"changed": True, "units_updated": sorted(changed_units), "timers_retired": sorted(retire_units), "caddyfile_updated": caddyfile_changed, "caddyfile_skipped_custom": caddyfile_skipped_custom, "quota_paused": quota_paused, "rollback": rollback}
 
 def authorize_restart(data_dir=None, cfg_path="/opt/sing-box/config.json", manifest_path=None, provenance_module=None):
     prov, directory = provenance_module or _provenance_module(), Path(data_dir or os.environ.get("LADDER_DATA", "/opt/web-data"))

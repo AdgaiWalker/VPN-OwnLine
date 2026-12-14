@@ -105,7 +105,7 @@ class ControlPlaneProcess:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         env = dict(os.environ, LADDER_DATA=str(self.data_dir))
         if self.target == "go":
-            cmd = [str(_ensure_go_bin("ownlined")), "--listen", f"127.0.0.1:{self.port}", "--data-dir", str(self.data_dir)]
+            cmd = [str(_ensure_go_bin("ownlined")), "--listen", f"127.0.0.1:{self.port}", "--data-dir", str(self.data_dir), "--no-scheduler"]
         else:
             launcher = (
                 "import sys; sys.path.insert(0, sys.argv[1]); import admin; "

@@ -1,7 +1,9 @@
 package core
 
 import (
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"os"
 	"path/filepath"
@@ -36,29 +38,58 @@ func TestNodeManagerCRUDAndConfirmationRedline(t *testing.T) {
 	}
 }
 
-func TestNodeManagerPreservesUnknownLegacyPythonFields(t *testing.T) {
+func TestNodeManagerPreservesUnknownLegacyPythonFieldsAndDefaultEnabledTrue(t *testing.T) {
 	dir := t.TempDir()
-	seed := `[{
-		"name": "legacy-us",
-		"host": "203.0.113.55",
-		"port": 443,
-		"role": "exit",
-		"type": "vless",
-		"enabled": true,
-		"control_secret": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-		"provenance_id": "legacy-us-prov",
-		"ssh_user": "ubuntu",
-		"ssh_port": 2222,
-		"os": "linux",
-		"warp": {"enabled": true, "server_port": 40000},
-		"hy2": {"enabled": true, "port": 443}
-	}]`
+	// Exact shape of live walker-sv VLESS node (omits "enabled"!) + companion HY2 node sharing group_id
+	seed := `[
+		{
+			"name": "legacy-us",
+			"host": "203.0.113.55",
+			"port": 443,
+			"role": "exit",
+			"group_id": "grp-sv-1",
+			"local": true,
+			"hy2_enabled": true,
+			"warp_enabled": false,
+			"control_secret": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			"provenance_id": "legacy-us-prov",
+			"ssh_user": "ubuntu",
+			"ssh_port": 2222,
+			"os": "linux",
+			"warp": {"enabled": false, "server_port": 40000},
+			"hy2": {"enabled": true, "port": 443},
+			"custom_future_field": "preserve-me"
+		},
+		{
+			"name": "legacy-us-HY2",
+			"host": "203.0.113.55",
+			"port": 443,
+			"role": "exit",
+			"type": "hysteria2",
+			"group_id": "grp-sv-1",
+			"local": true,
+			"enabled": true,
+			"password": "hy2-pass-value",
+			"obfs_password": "hy2-obfs-value"
+		}
+	]`
 	nodesPath := filepath.Join(dir, "nodes.json")
 	if err := os.WriteFile(nodesPath, []byte(seed), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	nm := NewNodeManager(dir)
+	loaded, err := nm.List()
+	if err != nil || len(loaded) != 2 {
+		t.Fatalf("List failed: len=%d err=%v", len(loaded), err)
+	}
+	if !loaded[0].Enabled {
+		t.Fatalf("omitted enabled field MUST default to true for live Python nodes.json compatibility")
+	}
+	if loaded[0].GroupID != "grp-sv-1" || !loaded[0].Local {
+		t.Fatalf("expected group_id and local preserved, got %+v", loaded[0])
+	}
+
 	if _, err := nm.Edit("legacy-us", func(n *Node) error {
 		n.DisplayName = "US West Updated"
 		return nil
@@ -77,16 +108,69 @@ func TestNodeManagerPreservesUnknownLegacyPythonFields(t *testing.T) {
 	if err := json.Unmarshal(raw, &persisted); err != nil {
 		t.Fatal(err)
 	}
-	if len(persisted) != 2 {
-		t.Fatalf("expected 2 nodes, got %d", len(persisted))
+	if len(persisted) != 3 {
+		t.Fatalf("expected 3 nodes, got %d", len(persisted))
 	}
 	first := persisted[0]
-	for _, key := range []string{"control_secret", "provenance_id", "ssh_user", "ssh_port", "os", "warp", "hy2"} {
+	for _, key := range []string{"control_secret", "provenance_id", "ssh_user", "ssh_port", "os", "warp", "hy2", "group_id", "custom_future_field"} {
 		if _, ok := first[key]; !ok {
 			t.Fatalf("legacy field %q was dropped on round-trip: %+v", key, first)
 		}
 	}
 	if first["display_name"] != "US West Updated" {
 		t.Fatalf("expected updated display_name, got %v", first["display_name"])
+	}
+}
+
+func TestRelayBindSwitchUnbindAutoPairAndSettingsSeed(t *testing.T) {
+	dir := t.TempDir()
+	nm := NewNodeManager(dir)
+	ss := NewSettingsStore(dir)
+
+	if err := nm.Add(Node{Name: "cn-relay", Host: "198.51.100.1", Port: 8443, Role: "relay", Type: "vless", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := nm.Add(Node{Name: "us-exit-1", Host: "203.0.113.10", Port: 443, Role: "exit", Type: "vless", UUID: "u1", PublicKey: "p1", ShortID: "s1", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := nm.Add(Node{Name: "jp-exit-2", Host: "203.0.113.20", Port: 443, Role: "exit", Type: "vless", UUID: "u2", PublicKey: "p2", ShortID: "s2", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	ap, err := nm.AutoPairRelay()
+	if err != nil || ap["paired"] != true || ap["active_target"] != "203.0.113.10" {
+		t.Fatalf("AutoPairRelay unexpected: %+v err=%v", ap, err)
+	}
+	sw, err := nm.SwitchRelay("cn-relay", "jp-exit-2")
+	if err != nil || sw["active_target"] != "203.0.113.20" {
+		t.Fatalf("SwitchRelay unexpected: %+v err=%v", sw, err)
+	}
+	ub, err := nm.UnbindRelay("cn-relay")
+	if err != nil || ub["unbound"] != true {
+		t.Fatalf("UnbindRelay unexpected: %+v err=%v", ub, err)
+	}
+
+	seeded, err := ss.Seed(nm, SeedOptions{PubIP: "203.0.113.10", Domain: "v.example.com", SubPort: 8443, RequireInitPass: true})
+	if err != nil || seeded["ok"] != true {
+		t.Fatalf("Seed failed: %+v err=%v", seeded, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".initial-password-required")); err != nil {
+		t.Fatalf("expected .initial-password-required marker: %v", err)
+	}
+
+	certPEM, keyPEM, err := GenerateSelfSignedCertPEM("www.apple.com")
+	if err != nil {
+		t.Fatalf("GenerateSelfSignedCertPEM failed: %v", err)
+	}
+	blk, _ := pem.Decode(certPEM)
+	if blk == nil {
+		t.Fatal("failed to decode cert PEM")
+	}
+	cert, err := x509.ParseCertificate(blk.Bytes)
+	if err != nil || cert.Subject.CommonName != "www.apple.com" {
+		t.Fatalf("unexpected cert: %v", err)
+	}
+	if len(keyPEM) < 1000 {
+		t.Fatalf("expected >= 2048-bit RSA key PEM, got %d bytes", len(keyPEM))
 	}
 }

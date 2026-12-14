@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/contracts"
@@ -58,14 +59,35 @@ var (
 )
 
 type Server struct {
-	dataDir string
-	nodes   *core.NodeManager
+	dataDir       string
+	nodes         *core.NodeManager
+	settings      *core.SettingsStore
+	publicRL      *rateLimiter
+	passwordRL    *rateLimiter
+	passwordMu    sync.Mutex
+	subCacheMu    sync.RWMutex
+	subCache      map[string][]byte
+	updateCacheMu sync.Mutex
+	updateCache   map[string]any
+	updateCacheAt time.Time
+	joinTokens    *joinTokenStore
+	ticketsMu     sync.Mutex
+	tickets       map[string]checkedTicket
+	jobsMu        sync.Mutex
+	jobs          map[string]*nodeJob
 }
 
 func NewServer(dataDir string) *Server {
 	return &Server{
-		dataDir: dataDir,
-		nodes:   core.NewNodeManager(dataDir),
+		dataDir:    dataDir,
+		nodes:      core.NewNodeManager(dataDir),
+		settings:   core.NewSettingsStore(dataDir),
+		publicRL:   newRateLimiter(60, 60*time.Second),
+		passwordRL: newRateLimiter(5, 300*time.Second),
+		subCache:   make(map[string][]byte),
+		joinTokens: newJoinTokenStore(),
+		tickets:    make(map[string]checkedTicket),
+		jobs:       make(map[string]*nodeJob),
 	}
 }
 
@@ -152,21 +174,12 @@ func randomHexID(nBytes int) string {
 }
 
 func (s *Server) loadSettings() map[string]any {
-	m, _ := store.LoadJSON(filepath.Join(s.dataDir, "settings.json"), map[string]any{})
-	if m == nil {
-		return map[string]any{}
-	}
+	m, _ := s.settings.LoadSettings()
 	return m
 }
 
 func (s *Server) quotaThreshold() int {
-	m, _ := store.LoadJSON(filepath.Join(s.dataDir, "quota_settings.json"), map[string]any{})
-	if raw, ok := m["threshold"]; ok {
-		if f, ok := raw.(float64); ok && f >= 1 && f <= 100 && f == math.Trunc(f) {
-			return int(f)
-		}
-	}
-	return 85
+	return s.settings.LoadQuotaThreshold()
 }
 
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
@@ -192,7 +205,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		"tencent_discovery":        true,
 		"tencent_configured":       tcErr == nil,
 		"backup_restore_supported": true,
-		"node_check_supported":     false,
+		"node_check_supported":     true,
 	})
 }
 
@@ -452,7 +465,7 @@ func (s *Server) handleGetSystemVersion(w http.ResponseWriter) {
 		"ok":         true,
 		"version":    CurrentVersion,
 		"commit":     "release",
-		"release_id": "",
+		"release_id": s.readReleaseID(),
 		"app":        "Evergreen · OwnLine",
 		"os":         runtime.GOOS,
 		"arch":       runtime.GOARCH,
@@ -769,6 +782,7 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, body map[string]any) 
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	rawPath := strings.TrimRight(r.URL.Path, "/")
 	norm := NormalizeAPIPath(r.URL.Path)
 
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
@@ -790,6 +804,17 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			w.WriteHeader(http.StatusNoContent)
 			return
+		case "/user":
+			s.handleGetUser(w, r)
+			return
+		}
+		if strings.HasPrefix(rawPath, "/join/") {
+			s.handleGetJoinScript(w, r)
+			return
+		}
+		if strings.HasPrefix(rawPath, "/s/") || rawPath == "/sub" {
+			s.handleGetSubscription(w, r)
+			return
 		}
 
 		if s.initialPasswordRequired() {
@@ -798,22 +823,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 
 		switch norm {
-		case "/status.json":
-			snapPath := filepath.Join(s.dataDir, "status.json")
-			if _, err := os.Stat(snapPath); os.IsNotExist(err) {
-				writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "status snapshot not generated yet"})
-				return
-			}
-			snap, _ := store.LoadJSON(snapPath, map[string]any{})
-			writeJSON(w, http.StatusOK, snap)
+		case "/status.json", "/servers.json", "/usage.json", "/quota.json", "/traffic_stats.json":
+			s.handleGetSnapshotJSON(w, norm[1:])
 			return
 		case "/nodes", "":
-			nodes, err := s.nodes.List()
-			if err != nil {
-				writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
-				return
-			}
-			writeJSON(w, http.StatusOK, nodes)
+			s.handleGetNodesEnriched(w)
 			return
 		case "/settings":
 			s.handleGetSettings(w, r)
@@ -830,6 +844,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "/system/dependencies":
 			s.handleGetSystemDependencies(w)
 			return
+		case "/system/upgrade-status":
+			s.handleGetUpgradeStatus(w, r)
+			return
+		case "/system/check_update":
+			s.handleGetCheckUpdate(w, r)
+			return
 		case "/probe/vantage":
 			s.handleGetProbeVantage(w)
 			return
@@ -839,8 +859,32 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "/feedback":
 			s.handleGetFeedback(w)
 			return
+		case "/feedback/summary", "/feedback/analysis":
+			s.handleGetFeedbackAnalysis(w)
+			return
 		case "/backup":
-			s.handleGetBackup(w)
+			s.handleGetBackupWithLinks(w)
+			return
+		case "/qr":
+			s.handleGetQR(w, r)
+			return
+		case "/traffic/stats":
+			s.handleGetTrafficStats(w)
+			return
+		case "/logs":
+			s.handleGetLogs(w, r)
+			return
+		case "/syslogs":
+			s.handleGetSyslogs(w, r)
+			return
+		case "/reconcile/status":
+			s.handleGetReconcileStatus(w, r)
+			return
+		case "/job":
+			s.handleGetJob(w, r, false)
+			return
+		case "/node/job":
+			s.handleGetJob(w, r, true)
 			return
 		case "/errors":
 			cat, err := contracts.LoadErrors()
@@ -890,7 +934,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "cross-site request rejected"})
 			return
 		}
-		if s.initialPasswordRequired() && norm != "/password/change" && norm != "/credentials/change" {
+		if s.initialPasswordRequired() && norm != "/password/change" && norm != "/credentials/change" && norm != "/node/join" && norm != "/join/register" {
 			writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "initial password change required"})
 			return
 		}
@@ -899,6 +943,111 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		switch norm {
+		case "/password/change", "/credentials/change":
+			s.handlePostPasswordChange(w, r, body)
+			return
+		case "/domain/change":
+			s.handlePostDomainChange(w, r, body)
+			return
+		case "/rotate":
+			s.handlePostRotate(w, r, body)
+			return
+		case "/quota/settings":
+			s.handlePostQuotaSettings(w, body)
+			return
+		case "/quota/reconcile":
+			s.handlePostQuotaReconcile(w, body)
+			return
+		case "/reconcile/apply":
+			s.handlePostReconcileApply(w, body)
+			return
+		case "/restore":
+			s.handlePostRestore(w, body)
+			return
+		case "/render":
+			s.invalidateSubCache()
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+			return
+		case "/verify":
+			s.handlePostVerify(w, body)
+			return
+		case "/repair":
+			s.handlePostRepair(w, body)
+			return
+		case "/ping":
+			s.handlePostPing(w)
+			return
+		case "/probe/vantage":
+			s.handlePostProbeVantage(w, body)
+			return
+		case "/node/check":
+			s.handlePostNodeCheck(w, r, body)
+			return
+		case "/tencent/instances":
+			s.handlePostTencentInstances(w, r, body)
+			return
+		case "/node/join-token":
+			s.handlePostJoinToken(w, r, body)
+			return
+		case "/node/join", "/join/register":
+			s.handlePostNodeJoin(w, r, body)
+			return
+		case "/relay/switch":
+			res, err := s.nodes.SwitchRelay(stringField(body, "name"), stringField(body, "target"))
+			if err != nil {
+				mapNodeMgrErr(w, err)
+				return
+			}
+			s.invalidateSubCache()
+			writeJSON(w, http.StatusOK, res)
+			return
+		case "/relay/bind":
+			res, err := s.nodes.BindRelay(stringField(body, "name"), stringField(body, "target"), stringField(body, "fallback"))
+			if err != nil {
+				mapNodeMgrErr(w, err)
+				return
+			}
+			s.invalidateSubCache()
+			writeJSON(w, http.StatusOK, res)
+			return
+		case "/relay/unbind":
+			res, err := s.nodes.UnbindRelay(stringField(body, "name"))
+			if err != nil {
+				mapNodeMgrErr(w, err)
+				return
+			}
+			s.invalidateSubCache()
+			writeJSON(w, http.StatusOK, res)
+			return
+		case "/relay/auto-pair", "/api/relay/auto-pair":
+			res, err := s.nodes.AutoPairRelay()
+			if err != nil {
+				mapNodeMgrErr(w, err)
+				return
+			}
+			s.invalidateSubCache()
+			writeJSON(w, http.StatusOK, res)
+			return
+		case "/hy2/toggle":
+			enabled, _ := body["enabled"].(bool)
+			res, err := s.nodes.ToggleHY2(stringField(body, "name"), stringField(body, "host"), enabled)
+			if err != nil {
+				mapNodeMgrErr(w, err)
+				return
+			}
+			s.invalidateSubCache()
+			writeJSON(w, http.StatusOK, res)
+			return
+		case "/warp/toggle", "/node/warp/toggle":
+			enabled, _ := body["enabled"].(bool)
+			res, err := s.nodes.ToggleWARP(stringField(body, "name"), enabled)
+			if err != nil {
+				mapNodeMgrErr(w, err)
+				return
+			}
+			s.invalidateSubCache()
+			writeJSON(w, http.StatusOK, res)
+			return
 		case "/resetpw":
 			dryRun, _ := body["dry_run"].(bool)
 			confirm, _ := body["confirm"].(bool)
@@ -910,7 +1059,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				})
 				return
 			}
-			writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "error": "provider reset not enabled in scaffold"})
+			if dryRun {
+				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "dry_run": true, "would": "reset cloud instance password and reboot"})
+				return
+			}
+			writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "error": "cloud provider reset requires provider credentials"})
 			return
 		case "/removenode", "/delnode":
 			name, _ := body["name"].(string)
@@ -929,6 +1082,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, code, map[string]any{"ok": false, "code": errCode, "error": err.Error()})
 				return
 			}
+			s.invalidateSubCache()
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 			return
 		case "/addnode":
@@ -943,14 +1097,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "/ux/episode":
 			s.handlePostUXEpisode(w, body)
 			return
+		case "/system/upgrade":
+			s.handlePostSystemUpgrade(w, r, body)
+			return
 		case "/system/upgrade-kernel":
-			comp, _ := body["component"].(string)
-			comp = strings.TrimSpace(strings.ToLower(comp))
-			if comp != "sing-box" && comp != "caddy" {
-				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "component must be sing-box or caddy"})
-				return
-			}
-			writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "component": comp, "error": "kernel upgrade execution pending M3 cutover"})
+			s.handlePostSystemUpgradeKernel(w, r, body)
 			return
 		default:
 			writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "not found"})

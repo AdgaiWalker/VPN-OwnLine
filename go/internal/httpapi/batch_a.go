@@ -1,0 +1,447 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"math"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/render"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
+)
+
+var (
+	basicAuthUserRe = regexp.MustCompile(`basic_auth\s*\{[^}]*?([A-Za-z0-9_.-]{1,64})\s+\$2[aby]?\$`)
+	upgradeJobIDRe  = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	allowedSyslog   = map[string]bool{"sing-box": true, "caddy": true, "admin": true}
+)
+
+func (s *Server) handleGetUser(w http.ResponseWriter, r *http.Request) {
+	user := ""
+	auth := r.Header.Get("Authorization")
+	if strings.HasPrefix(auth, "Basic ") {
+		if dec, err := base64.StdEncoding.DecodeString(strings.TrimSpace(auth[6:])); err == nil {
+			if idx := strings.IndexByte(string(dec), ':'); idx > 0 {
+				user = string(dec[:idx])
+			}
+		}
+	}
+	if user == "" {
+		if raw, err := os.ReadFile(s.caddyfilePath()); err == nil {
+			if m := basicAuthUserRe.FindSubmatch(raw); len(m) == 2 {
+				user = string(m[1])
+			}
+		}
+	}
+	if user == "" {
+		user = "admin"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "username": user})
+}
+
+func (s *Server) handleGetSnapshotJSON(w http.ResponseWriter, filename string) {
+	snapPath := filepath.Join(s.dataDir, filename)
+	if _, err := os.Stat(snapPath); os.IsNotExist(err) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "status snapshot not generated yet"})
+		return
+	}
+	raw, err := os.ReadFile(snapPath)
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "snapshot unavailable"})
+		return
+	}
+	var check any
+	if err := json.Unmarshal(raw, &check); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "snapshot invalid"})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	setSecurityHeaders(w)
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
+}
+
+func (s *Server) handleGetNodesEnriched(w http.ResponseWriter) {
+	nodes, err := s.nodes.List()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	statusMap, _ := store.LoadJSON(filepath.Join(s.dataDir, "status.json"), map[string]any{})
+	usageMap, _ := store.LoadJSON(filepath.Join(s.dataDir, "usage.json"), map[string]any{})
+	ipHealthMap, _ := store.LoadJSON(filepath.Join(s.dataDir, "iphealth.json"), map[string]any{})
+
+	out := make([]map[string]any, 0, len(nodes))
+	for _, n := range nodes {
+		raw, err := json.Marshal(n)
+		if err != nil {
+			continue
+		}
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			continue
+		}
+		if ipInfo, ok := ipHealthMap[n.ExitIP].(map[string]any); ok && n.ExitIP != "" {
+			m["iphealth"] = ipInfo
+		} else if ipInfo, ok := ipHealthMap[n.Host].(map[string]any); ok {
+			m["iphealth"] = ipInfo
+		}
+		if m["reset_day"] == nil {
+			if u, ok := usageMap[n.Host].(map[string]any); ok && u["reset_day"] != nil {
+				m["reset_day"] = u["reset_day"]
+			}
+		}
+		st, _ := statusMap[n.Name].(map[string]any)
+		stOK := true
+		if st != nil {
+			if v, exists := st["ok"].(bool); exists {
+				stOK = v
+			}
+		}
+		level := "ok"
+		if !stOK || (n.Health != "" && n.Health != "ok" && n.Health != "unknown") {
+			level = "warn"
+		}
+		m["advice"] = map[string]any{"level": level, "actions": []any{}}
+		lcState := "active"
+		if n.CleanupPending {
+			lcState = "cleanup_pending"
+		} else if !n.Enabled {
+			lcState = "disabled"
+		}
+		m["lifecycle"] = map[string]any{"state": lcState, "in_subscription": n.Enabled && !n.CleanupPending}
+		m["capability"] = map[string]any{"managed": n.Source != "external", "local": n.Local}
+		out = append(out, m)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) computeTrafficStats() map[string]any {
+	usage, _ := store.LoadJSON(filepath.Join(s.dataDir, "usage.json"), map[string]any{})
+	nodes, _ := s.nodes.List()
+	threshold := s.quotaThreshold()
+
+	byNode := map[string]any{}
+	var totalThisMonth float64
+	seen := map[string]bool{}
+	for _, n := range nodes {
+		if n.Host == "" || seen[n.Host] {
+			continue
+		}
+		seen[n.Host] = true
+		rawU, _ := usage[n.Host].(map[string]any)
+		var usedGB, totalGB float64
+		var pct any
+		if rawU != nil {
+			if u, ok := rawU["used"].(float64); ok && !math.IsNaN(u) && u >= 0 {
+				usedGB = math.Round(u*100) / 100
+				totalThisMonth += usedGB
+			}
+			if t, ok := rawU["total"].(float64); ok && !math.IsNaN(t) && t > 0 {
+				totalGB = math.Round(t*100) / 100
+				pct = math.Round((usedGB/totalGB)*1000) / 10
+			}
+		}
+		byNode[n.Host] = map[string]any{
+			"name":     n.Name,
+			"host":     n.Host,
+			"used_gb":  usedGB,
+			"total_gb": totalGB,
+			"percent":  pct,
+		}
+	}
+	return map[string]any{
+		"ok":                    true,
+		"breaker_threshold_pct": threshold,
+		"nodes":                 byNode,
+		"total": map[string]any{
+			"this_month_gb": math.Round(totalThisMonth*100) / 100,
+			"today_gb":      0.0,
+		},
+	}
+}
+
+func (s *Server) handleGetTrafficStats(w http.ResponseWriter) {
+	writeJSON(w, http.StatusOK, s.computeTrafficStats())
+}
+
+func (s *Server) handleGetLogs(w http.ResponseWriter, r *http.Request) {
+	limit := 100
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 && n <= 1000 {
+			limit = n
+		}
+	}
+	levelFilter := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("level")))
+	srcFilter := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("src")))
+	if levelFilter == "" {
+		levelFilter = "ALL"
+	}
+	if srcFilter == "" {
+		srcFilter = "ALL"
+	}
+	raw, err := os.ReadFile(filepath.Join(s.dataDir, "events.log"))
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "logs": []any{}})
+		return
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	logs := make([]map[string]any, 0, len(lines))
+	for _, ln := range lines {
+		ln = strings.TrimSpace(ln)
+		if ln == "" {
+			continue
+		}
+		entry := map[string]any{"raw": ln, "level": "INFO", "src": "SYSTEM", "msg": ln}
+		if strings.HasPrefix(ln, "{") {
+			var parsed map[string]any
+			if json.Unmarshal([]byte(ln), &parsed) == nil {
+				entry = parsed
+			}
+		}
+		lvl := strings.ToUpper(stringField(entry, "level"))
+		src := strings.ToUpper(stringField(entry, "src"))
+		if levelFilter != "ALL" && lvl != levelFilter {
+			continue
+		}
+		if srcFilter != "ALL" && src != srcFilter {
+			continue
+		}
+		logs = append(logs, entry)
+	}
+	if len(logs) > limit {
+		logs = logs[len(logs)-limit:]
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "logs": logs})
+}
+
+func (s *Server) handleGetSyslogs(w http.ResponseWriter, r *http.Request) {
+	svc := strings.TrimSpace(r.URL.Query().Get("service"))
+	if svc == "" {
+		svc = "sing-box"
+	}
+	if !allowedSyslog[svc] {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "unsupported service"})
+		return
+	}
+	lines := 50
+	if raw := r.URL.Query().Get("lines"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 && n <= 500 {
+			lines = n
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	out, err := exec.CommandContext(ctx, "journalctl", "-u", svc, "-n", strconv.Itoa(lines), "--no-pager").CombinedOutput()
+	cancel()
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "service": svc, "lines": []string{}, "detail": strings.TrimSpace(string(out))})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"service": svc,
+		"lines":   strings.Split(strings.TrimRight(string(out), "\n"), "\n"),
+	})
+}
+
+func (s *Server) handleGetFeedbackAnalysis(w http.ResponseWriter) {
+	fb := readBoundedJSONL(filepath.Join(s.dataDir, "feedback.jsonl"), 200)
+	eps := readBoundedJSONL(filepath.Join(s.dataDir, "ux_episodes.jsonl"), 200)
+	nodes, _ := s.nodes.List()
+	byType := map[string]int{}
+	for _, item := range fb {
+		t := stringField(item, "type")
+		if t == "" {
+			t = "general"
+		}
+		byType[t]++
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":             true,
+		"feedback_count": len(fb),
+		"episode_count":  len(eps),
+		"node_count":     len(nodes),
+		"by_type":        byType,
+		"prescriptions":  []any{},
+	})
+}
+
+func (s *Server) handleGetReconcileStatus(w http.ResponseWriter, r *http.Request) {
+	targetName := strings.TrimSpace(r.URL.Query().Get("name"))
+	nodes, _ := s.nodes.List()
+	items := make([]map[string]any, 0, len(nodes))
+	inSync, drifted, unmanaged := 0, 0, 0
+	for _, n := range nodes {
+		if targetName != "" && n.Name != targetName {
+			continue
+		}
+		st := "in_sync"
+		if n.Source == "external" {
+			st = "unmanaged"
+			unmanaged++
+		} else if n.Health != "" && n.Health != "ok" && n.Health != "unknown" {
+			st = "drifted"
+			drifted++
+		} else {
+			inSync++
+		}
+		items = append(items, map[string]any{
+			"name":   n.Name,
+			"host":   n.Host,
+			"role":   n.Role,
+			"status": st,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":    true,
+		"nodes": items,
+		"summary": map[string]any{
+			"total":     len(items),
+			"in_sync":   inSync,
+			"drifted":   drifted,
+			"unmanaged": unmanaged,
+		},
+	})
+}
+
+func (s *Server) handleGetUpgradeStatus(w http.ResponseWriter, r *http.Request) {
+	jid := strings.TrimSpace(r.URL.Query().Get("id"))
+	if !upgradeJobIDRe.MatchString(jid) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "upgrade job not found"})
+		return
+	}
+	p := filepath.Join(s.dataDir, ".upgrade-jobs", jid+".json")
+	if _, err := os.Stat(p); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "upgrade job not found"})
+		return
+	}
+	data, err := store.LoadJSON(p, map[string]any{})
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "upgrade job unreadable"})
+		return
+	}
+	writeJSON(w, http.StatusOK, data)
+}
+
+func (s *Server) handleGetCheckUpdate(w http.ResponseWriter, r *http.Request) {
+	force := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("force")))
+	isForce := force == "1" || force == "true" || force == "yes"
+
+	s.updateCacheMu.Lock()
+	if !isForce && s.updateCache != nil && time.Since(s.updateCacheAt) < 15*time.Minute {
+		cached := s.updateCache
+		s.updateCacheMu.Unlock()
+		writeJSON(w, http.StatusOK, cached)
+		return
+	}
+	s.updateCacheMu.Unlock()
+
+	res := map[string]any{
+		"ok":              true,
+		"current_version": CurrentVersion,
+		"latest_version":  CurrentVersion,
+		"has_update":      false,
+		"release_notes":   "",
+	}
+	client := &http.Client{Timeout: 6 * time.Second}
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, "https://api.github.com/repos/AdgaiWalker/VPN-OwnLine/releases/latest", nil)
+	if err == nil {
+		req.Header.Set("User-Agent", "OwnLine-Updater")
+		req.Header.Set("Accept", "application/vnd.github+json")
+		if resp, derr := client.Do(req); derr == nil {
+			defer resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				var rel struct {
+					TagName string `json:"tag_name"`
+					Body    string `json:"body"`
+					HTMLURL string `json:"html_url"`
+				}
+				if json.NewDecoder(resp.Body).Decode(&rel) == nil && rel.TagName != "" {
+					res["latest_version"] = rel.TagName
+					res["has_update"] = rel.TagName != CurrentVersion
+					res["release_notes"] = rel.Body
+					res["release_url"] = rel.HTMLURL
+				}
+			}
+		}
+	}
+	s.updateCacheMu.Lock()
+	s.updateCache = res
+	s.updateCacheAt = time.Now()
+	s.updateCacheMu.Unlock()
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleGetBackupWithLinks(w http.ResponseWriter) {
+	nodes, err := s.nodes.List()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	links := make([]string, 0, len(nodes))
+	for _, n := range nodes {
+		if u := render.NodeURI(n); u != "" {
+			links = append(links, u)
+		}
+	}
+	payload := map[string]any{
+		"ok":          true,
+		"exported_at": time.Now().UTC().Format(time.RFC3339),
+		"node_count":  len(nodes),
+		"nodes":       nodes,
+		"sub_token":   s.getSubToken(),
+		"links":       links,
+	}
+	w.Header().Set("Content-Disposition", `attachment; filename="ladder-nodes-backup.json"`)
+	writeJSON(w, http.StatusOK, payload)
+}
+
+func (s *Server) readReleaseID() string {
+	for _, dir := range []string{s.webDir(), "/opt/web"} {
+		if dir == "" {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, ".release.json"))
+		if err != nil {
+			continue
+		}
+		var stamp map[string]any
+		if json.Unmarshal(raw, &stamp) == nil {
+			if rid, ok := stamp["release_id"].(string); ok && rid != "" {
+				return rid
+			}
+		}
+	}
+	return ""
+}
+
+func (s *Server) webDir() string {
+	if d := strings.TrimSpace(os.Getenv("OWNLINE_WEB_DIR")); d != "" {
+		return d
+	}
+	if exe, err := os.Executable(); err == nil {
+		dir := filepath.Dir(exe)
+		if _, err := os.Stat(filepath.Join(dir, ".release.json")); err == nil {
+			return dir
+		}
+	}
+	return "/opt/web"
+}
+
+func (s *Server) caddyfilePath() string {
+	if p := strings.TrimSpace(os.Getenv("LADDER_CADDYFILE")); p != "" {
+		return p
+	}
+	return "/etc/caddy/Caddyfile"
+}
+
+var _ = core.Node{}

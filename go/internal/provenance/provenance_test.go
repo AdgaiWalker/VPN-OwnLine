@@ -3,10 +3,13 @@ package provenance
 import (
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -47,5 +50,31 @@ func TestLoadMasterSecretModeCheck(t *testing.T) {
 		if _, err := LoadMasterSecret(dir, false); err == nil {
 			t.Fatalf("expected error on 0644 master_secret")
 		}
+	}
+}
+
+func TestVerifyTargetPOSIXAndRemoteKernelUpgradeScript(t *testing.T) {
+	secret, _ := hex.DecodeString("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	cfg := []byte(`{"log":{"level":"info"}}`)
+	m := SignProvenance("203.0.113.44", ComputeConfigSHA256(cfg), secret, 1700000000, "walker-master-01")
+	mBytes, _ := json.Marshal(m)
+
+	var seenCmd string
+	snap, err := VerifyTargetPOSIX("203.0.113.44", secret, "/opt/sing-box/config.json", ProvenancePathLinux, func(cmd string) (string, int, error) {
+		seenCmd = cmd
+		return base64.StdEncoding.EncodeToString(cfg) + "\n" + base64.StdEncoding.EncodeToString(mBytes) + "\n", 0, nil
+	})
+	if err != nil {
+		t.Fatalf("VerifyTargetPOSIX failed: %v", err)
+	}
+	if strings.Contains(seenCmd, "python") {
+		t.Fatalf("VerifyTargetPOSIX must not require python on target: %s", seenCmd)
+	}
+	script, err := RemoteKernelUpgradeScript(snap, true)
+	if err != nil {
+		t.Fatalf("RemoteKernelUpgradeScript failed: %v", err)
+	}
+	if !strings.Contains(script, "flock -x") || !strings.Contains(script, "check -c") || !strings.Contains(script, "ROLLBACK_TRIGGERED") {
+		t.Fatalf("unexpected upgrade script: %s", script)
 	}
 }

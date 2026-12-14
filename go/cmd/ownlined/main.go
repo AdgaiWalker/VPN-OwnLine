@@ -8,11 +8,17 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/contracts"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/httpapi"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/provenance"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/scheduler"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
 )
 
 const Version = "v0.9.9"
@@ -45,11 +51,86 @@ func runSelfCheck() (map[string]any, error) {
 	}, nil
 }
 
+func runSeed(args []string) int {
+	fs := flag.NewFlagSet("seed", flag.ContinueOnError)
+	dataDir := fs.String("data-dir", "", "data directory")
+	pubIP := fs.String("pub-ip", "", "public IP")
+	domain := fs.String("domain", "", "panel domain")
+	subPort := fs.Int("sub-port", 8443, "subscription port")
+	reqInit := fs.Bool("require-initial-password", false, "create .initial-password-required marker")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	dir := *dataDir
+	if dir == "" {
+		dir = os.Getenv("LADDER_DATA")
+	}
+	if dir == "" {
+		dir = "/opt/web-data"
+	}
+	if _, err := provenance.LoadMasterSecret(dir, true); err != nil {
+		_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": err.Error()})
+		return 1
+	}
+	ss := core.NewSettingsStore(dir)
+	nm := core.NewNodeManager(dir)
+	res, err := ss.Seed(nm, core.SeedOptions{
+		PubIP:           strings.TrimSpace(*pubIP),
+		Domain:          strings.TrimSpace(*domain),
+		SubPort:         *subPort,
+		RequireInitPass: *reqInit,
+	})
+	if err != nil {
+		_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": err.Error()})
+		return 1
+	}
+	_ = json.NewEncoder(os.Stdout).Encode(res)
+	return 0
+}
+
+func runInit(args []string) int {
+	fs := flag.NewFlagSet("init", flag.ContinueOnError)
+	targetFile := fs.String("write-file", "", "atomic file path to write from stdin")
+	modeVal := fs.Uint("mode", 0o640, "file mode (octal)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if strings.TrimSpace(*targetFile) == "" {
+		_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": "--write-file required"})
+		return 1
+	}
+	data, err := os.ReadFile("/dev/stdin")
+	if err != nil {
+		_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": err.Error()})
+		return 1
+	}
+	abs, err := filepath.Abs(*targetFile)
+	if err != nil {
+		return 1
+	}
+	if err := store.AtomicWriteFile(abs, data, os.FileMode(*modeVal)); err != nil {
+		_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": err.Error()})
+		return 1
+	}
+	_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"ok": true, "path": abs, "bytes": len(data)})
+	return 0
+}
+
 func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "seed":
+			os.Exit(runSeed(os.Args[2:]))
+		case "init":
+			os.Exit(runInit(os.Args[2:]))
+		}
+	}
+
 	listen := flag.String("listen", "127.0.0.1:8099", "listen address")
 	dataDir := flag.String("data-dir", "", "data directory (defaults to LADDER_DATA or /opt/web-data)")
 	showVersion := flag.Bool("version", false, "print version JSON and exit")
 	selfCheck := flag.Bool("self-check", false, "verify embedded contracts and exit")
+	noScheduler := flag.Bool("no-scheduler", false, "disable built-in periodic schedulers")
 	flag.Parse()
 
 	if *showVersion {
@@ -74,6 +155,13 @@ func main() {
 		dir = "/opt/web-data"
 	}
 
+	schedCtx, schedCancel := context.WithCancel(context.Background())
+	var sched *scheduler.Scheduler
+	if !*noScheduler && os.Getenv("OWNLINE_NO_SCHEDULER") != "1" {
+		sched = scheduler.New(scheduler.Options{DataDir: dir})
+		sched.Start(schedCtx)
+	}
+
 	srv := &http.Server{
 		Addr:              *listen,
 		Handler:           httpapi.NewServer(dir),
@@ -92,11 +180,19 @@ func main() {
 
 	select {
 	case err := <-errCh:
+		schedCancel()
+		if sched != nil {
+			sched.Wait()
+		}
 		fmt.Fprintf(os.Stderr, "ownlined listen failed: %v\n", err)
 		os.Exit(1)
 	case <-sigCh:
+		schedCancel()
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(ctx)
+		if sched != nil {
+			sched.Wait()
+		}
 	}
 }
