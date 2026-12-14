@@ -1,6 +1,8 @@
 package core
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -534,10 +536,36 @@ func (m *NodeManager) ToggleHY2(name, host string, enabled bool) (map[string]any
 		}
 		cur[idx].HY2Enabled = enabled
 		hyName := cur[idx].Name + "-HY2"
+		foundHY := false
 		for i := range cur {
 			if cur[i].Name == hyName || (cur[i].Host == cur[idx].Host && cur[i].Type == "hysteria2") {
 				cur[i].Enabled = enabled
+				foundHY = true
 			}
+		}
+		if enabled && !foundHY {
+			base := cur[idx]
+			pwBuf := make([]byte, 12)
+			obfsBuf := make([]byte, 12)
+			_, _ = rand.Read(pwBuf)
+			_, _ = rand.Read(obfsBuf)
+			cur = append(cur, Node{
+				Name:                hyName,
+				Host:                base.Host,
+				IP:                  base.IP,
+				ExitIP:              base.ExitIP,
+				Port:                base.Port,
+				Role:                base.Role,
+				Type:                "hysteria2",
+				SNI:                 base.SNI,
+				Enabled:             true,
+				Local:               base.Local,
+				GroupID:             base.GroupID,
+				ProvenanceID:        base.ProvenanceID,
+				Password:            hex.EncodeToString(pwBuf),
+				ObfsPassword:        hex.EncodeToString(obfsBuf),
+				QuotaControlManaged: base.QuotaControlManaged,
+			})
 		}
 		out = map[string]any{"ok": true, "node": cur[idx].Name, "hy2_enabled": enabled}
 		return cur, nil

@@ -1,6 +1,9 @@
 package upgrader
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -233,9 +237,17 @@ func defaultProbeRuntime(ctx context.Context, expectedVersion, expectedReleaseID
 	return false
 }
 
-func armRecoveryTimer(ctx context.Context, runner CommandRunner, ownlinedPath string) {
-	svc := fmt.Sprintf("[Unit]\nDescription=OwnLine Upgrade Recovery\n[Service]\nType=oneshot\nExecStart=%s upgrade --recover\n", ownlinedPath)
-	tmr := "[Unit]\nDescription=OwnLine 20s Upgrade Recovery Timer\n[Timer]\nOnActiveSec=20s\nAccuracySec=1s\nUnit=ownline-upgrade-recovery.service\n"
+func buildRecoveryUnitText(recoveryBin, webDir, dataDir string) (svc, tmr string) {
+	svc = fmt.Sprintf(
+		"[Unit]\nDescription=OwnLine Upgrade Recovery\n[Service]\nType=oneshot\nExecStart=%s upgrade --recover --web-dir %s --data-dir %s\n",
+		recoveryBin, webDir, dataDir,
+	)
+	tmr = "[Unit]\nDescription=OwnLine 20s Upgrade Recovery Timer\n[Timer]\nOnActiveSec=20s\nAccuracySec=1s\nUnit=ownline-upgrade-recovery.service\n"
+	return svc, tmr
+}
+
+func armRecoveryTimer(ctx context.Context, runner CommandRunner, recoveryBin, webDir, dataDir string) {
+	svc, tmr := buildRecoveryUnitText(recoveryBin, webDir, dataDir)
 	_ = store.AtomicWriteFile("/etc/systemd/system/ownline-upgrade-recovery.service", []byte(svc), 0o644)
 	_ = store.AtomicWriteFile("/etc/systemd/system/ownline-upgrade-recovery.timer", []byte(tmr), 0o644)
 	_, _ = runner(ctx, "systemctl", "daemon-reload")
@@ -247,6 +259,126 @@ func disarmRecoveryTimer(ctx context.Context, runner CommandRunner) {
 	_ = os.Remove("/etc/systemd/system/ownline-upgrade-recovery.timer")
 	_ = os.Remove("/etc/systemd/system/ownline-upgrade-recovery.service")
 	_, _ = runner(ctx, "systemctl", "daemon-reload")
+	_, _ = runner(ctx, "systemctl", "reset-failed", "ownline-upgrade-recovery.timer", "ownline-upgrade-recovery.service")
+}
+
+var allowedStaticWebFiles = map[string]string{
+	"web/index.html":           "index.html",
+	"web/change-password.html": "change-password.html",
+	"web/backup-crypto.js":     "backup-crypto.js",
+	"web/icon.png":             "icon.png",
+	"deploy/upgrade.sh":        "deploy/upgrade.sh",
+}
+
+func extractStaticWebBundle(archive []byte, stageDir string) (int, error) {
+	if err := os.RemoveAll(stageDir); err != nil {
+		return 0, err
+	}
+	if err := os.MkdirAll(stageDir, 0o755); err != nil {
+		return 0, err
+	}
+	gz, err := gzip.NewReader(bytes.NewReader(archive))
+	if err != nil {
+		return 0, fmt.Errorf("open web bundle gzip: %w", err)
+	}
+	defer gz.Close()
+
+	tr := tar.NewReader(gz)
+	count := 0
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return count, fmt.Errorf("read web bundle tar: %w", err)
+		}
+		clean := path.Clean(strings.TrimPrefix(hdr.Name, "./"))
+		if strings.HasPrefix(clean, "/") || strings.HasPrefix(clean, "..") || clean == "." {
+			return count, fmt.Errorf("unsafe web bundle path: %s", hdr.Name)
+		}
+		var relDst string
+		if mapped, ok := allowedStaticWebFiles[clean]; ok {
+			relDst = mapped
+		} else if strings.HasPrefix(clean, "web/assets/") && !strings.HasSuffix(clean, "/preview.html") {
+			relDst = strings.TrimPrefix(clean, "web/")
+		} else {
+			continue
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+		raw, err := io.ReadAll(io.LimitReader(tr, 20*1024*1024))
+		if err != nil {
+			return count, err
+		}
+		mode := os.FileMode(0o644)
+		if strings.HasSuffix(relDst, ".sh") {
+			mode = 0o755
+		}
+		dst := filepath.Join(stageDir, filepath.FromSlash(relDst))
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return count, err
+		}
+		if err := store.AtomicWriteFile(dst, raw, mode); err != nil {
+			return count, err
+		}
+		count++
+	}
+	return count, nil
+}
+
+func copyDirTree(srcDir, dstDir string) error {
+	return filepath.Walk(srcDir, func(p string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(srcDir, p)
+		if err != nil || rel == "." {
+			return err
+		}
+		dst := filepath.Join(dstDir, rel)
+		if info.IsDir() {
+			return os.MkdirAll(dst, 0o755)
+		}
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		return store.AtomicWriteFile(dst, raw, info.Mode().Perm())
+	})
+}
+
+func backupStaticWebFiles(webDir, backupDir string) error {
+	_ = os.RemoveAll(backupDir)
+	if err := os.MkdirAll(backupDir, 0o755); err != nil {
+		return err
+	}
+	for _, rel := range []string{"index.html", "change-password.html", "backup-crypto.js", "icon.png", "deploy/upgrade.sh"} {
+		src := filepath.Join(webDir, filepath.FromSlash(rel))
+		if raw, err := os.ReadFile(src); err == nil {
+			dst := filepath.Join(backupDir, filepath.FromSlash(rel))
+			_ = os.MkdirAll(filepath.Dir(dst), 0o755)
+			mode := os.FileMode(0o644)
+			if strings.HasSuffix(rel, ".sh") {
+				mode = 0o755
+			}
+			_ = store.AtomicWriteFile(dst, raw, mode)
+		}
+	}
+	assetsSrc := filepath.Join(webDir, "assets")
+	if st, err := os.Stat(assetsSrc); err == nil && st.IsDir() {
+		_ = copyDirTree(assetsSrc, filepath.Join(backupDir, "assets"))
+	}
+	return nil
+}
+
+func restoreStaticWebFiles(backupDir, webDir string) {
+	if st, err := os.Stat(backupDir); err != nil || !st.IsDir() {
+		return
+	}
+	_ = copyDirTree(backupDir, webDir)
+	_ = os.RemoveAll(backupDir)
 }
 
 // UpgradeRelease performs a verified, transactional ownlined upgrade with self-check and automatic rollback.
@@ -339,12 +471,44 @@ func UpgradeRelease(ctx context.Context, opts UpgradeOptions) (UpgradeResult, er
 		}
 	}
 
+	// Optional but standard on GitHub Releases: download and verify static web bundle vpn-ownline-<target>.tar.gz.
+	bundleName := fmt.Sprintf("vpn-ownline-%s.tar.gz", target)
+	webStageDir := filepath.Join(opts.WebDir, ".web-next")
+	webBackupDir := filepath.Join(opts.WebDir, ".web-prev")
+	hasWebStage := false
+	defer os.RemoveAll(webStageDir)
+	if bundleSHA := sums[bundleName]; bundleSHA != "" {
+		bundleURL := fmt.Sprintf("https://github.com/%s/releases/download/%s/%s", opts.Repository, target, bundleName)
+		if opts.BaseDownloadURL != "" {
+			bundleURL = fmt.Sprintf("%s/%s/%s", strings.TrimRight(opts.BaseDownloadURL, "/"), target, bundleName)
+		}
+		bundleBytes, berr := sshkit.OfficialDownload(ctx, bundleURL, bundleSHA, "sha256", sshkit.DownloadOptions{
+			Client:          opts.HTTPClient,
+			AllowCustomHost: opts.AllowCustomHost,
+			MaxAttempts:     3,
+			BaseBackoff:     200 * time.Millisecond,
+		})
+		if berr != nil {
+			writeUpgradeStatus(opts.StatusFile, map[string]any{"ok": false, "status": "failed", "error": berr.Error()})
+			return UpgradeResult{}, fmt.Errorf("download %s: %w", bundleName, berr)
+		}
+		if n, xerr := extractStaticWebBundle(bundleBytes, webStageDir); xerr != nil {
+			writeUpgradeStatus(opts.StatusFile, map[string]any{"ok": false, "status": "failed", "error": xerr.Error()})
+			return UpgradeResult{}, fmt.Errorf("extract %s: %w", bundleName, xerr)
+		} else if n > 0 {
+			hasWebStage = true
+		}
+	}
+
 	hadPrev := false
 	if existing, err := os.ReadFile(liveBin); err == nil && len(existing) > 0 {
 		if err := store.AtomicWriteFile(prevBin, existing, 0o755); err != nil {
 			return UpgradeResult{}, err
 		}
 		hadPrev = true
+	}
+	if hasWebStage {
+		_ = backupStaticWebFiles(opts.WebDir, webBackupDir)
 	}
 
 	h := sha256.Sum256(binBytes)
@@ -357,15 +521,24 @@ func UpgradeRelease(ctx context.Context, opts UpgradeOptions) (UpgradeResult, er
 		"release_id":     releaseID,
 		"web_dir":        opts.WebDir,
 		"had_prev":       hadPrev,
+		"has_web_prev":   hasWebStage,
 		"ts":             time.Now().UTC().Format(time.RFC3339),
 	})
 
 	if !opts.SkipRecoveryArm {
-		armRecoveryTimer(ctx, opts.Runner, liveBin)
+		// Point recovery timer at the known-good previous binary (.ownlined.prev) whenever available.
+		recoveryBin := liveBin
+		if hadPrev {
+			recoveryBin = prevBin
+		}
+		armRecoveryTimer(ctx, opts.Runner, recoveryBin, opts.WebDir, opts.DataDir)
 	}
 
 	if err := os.Rename(nextBin, liveBin); err != nil {
 		return UpgradeResult{}, err
+	}
+	if hasWebStage {
+		_ = copyDirTree(webStageDir, opts.WebDir)
 	}
 	_ = store.DumpJSON(stampPath, map[string]any{
 		"version":    target,
@@ -385,6 +558,11 @@ func UpgradeRelease(ctx context.Context, opts UpgradeOptions) (UpgradeResult, er
 			if len(oldStamp) > 0 {
 				_ = store.AtomicWriteFile(stampPath, oldStamp, 0o644)
 			}
+		}
+		if hasWebStage {
+			restoreStaticWebFiles(webBackupDir, opts.WebDir)
+		}
+		if hadPrev || hasWebStage {
 			_, _ = opts.Runner(ctx, "systemctl", "restart", "admin.service")
 		}
 		if !opts.SkipRecoveryArm {
@@ -399,13 +577,14 @@ func UpgradeRelease(ctx context.Context, opts UpgradeOptions) (UpgradeResult, er
 	if !opts.SkipRecoveryArm {
 		disarmRecoveryTimer(ctx, opts.Runner)
 	}
+	_ = os.RemoveAll(webBackupDir)
 	_ = os.Remove(opts.JournalPath)
 	res := UpgradeResult{OK: true, Status: "succeeded", Version: target, ReleaseID: releaseID, Recovered: false, Asset: assetName}
 	writeUpgradeStatus(opts.StatusFile, map[string]any{"ok": true, "status": "succeeded", "recovered": false, "version": target, "release_id": releaseID})
 	return res, nil
 }
 
-// RecoverRelease rolls back to .ownlined.prev if an upgrade journal exists and runtime probe fails.
+// RecoverRelease rolls back to .ownlined.prev (and .web-prev if present) if an upgrade journal exists and runtime probe fails.
 func RecoverRelease(ctx context.Context, opts UpgradeOptions) (UpgradeResult, error) {
 	opts.defaults()
 	journal, err := store.LoadJSON(opts.JournalPath, map[string]any{})
@@ -419,6 +598,7 @@ func RecoverRelease(ctx context.Context, opts UpgradeOptions) (UpgradeResult, er
 		probeFn = defaultProbeRuntime
 	}
 	if probeFn(ctx, target, releaseID) {
+		_ = os.RemoveAll(filepath.Join(opts.WebDir, ".web-prev"))
 		_ = os.Remove(opts.JournalPath)
 		return UpgradeResult{OK: true, Status: "healthy", Version: target, ReleaseID: releaseID}, nil
 	}
@@ -430,6 +610,7 @@ func RecoverRelease(ctx context.Context, opts UpgradeOptions) (UpgradeResult, er
 	if err := os.Rename(prevBin, liveBin); err != nil {
 		return UpgradeResult{OK: false, Status: "rollback_failed"}, err
 	}
+	restoreStaticWebFiles(filepath.Join(opts.WebDir, ".web-prev"), opts.WebDir)
 	_, _ = opts.Runner(ctx, "systemctl", "restart", "admin.service")
 	_ = os.Remove(opts.JournalPath)
 	return UpgradeResult{OK: true, Status: "recovered", Version: target, ReleaseID: releaseID, Recovered: true}, nil

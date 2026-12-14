@@ -247,3 +247,126 @@ func TestUninstallRequiresProvenanceAndSupportsDryRun(t *testing.T) {
 		t.Fatalf("expected provenance error on tampered config, got %v", err)
 	}
 }
+
+
+func makeMultiTarGz(t *testing.T, files map[string][]byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for name, body := range files {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestUpgradeReleaseWebBundleSyncAndRollbackAndRecoveryTimer(t *testing.T) {
+	svc, tmr := buildRecoveryUnitText("/opt/web/.ownlined.prev", "/opt/web", "/opt/web-data")
+	if !strings.Contains(svc, "ExecStart=/opt/web/.ownlined.prev upgrade --recover --web-dir /opt/web --data-dir /opt/web-data") {
+		t.Fatalf("recovery service must execute .ownlined.prev: %s", svc)
+	}
+	if !strings.Contains(tmr, "OnActiveSec=20s") {
+		t.Fatalf("recovery timer missing 20s timeout: %s", tmr)
+	}
+
+	newBin := []byte("#!/bin/sh\necho '{\"ok\":true,\"version\":\"v1.0.3\"}'\n")
+	binSum := sha256.Sum256(newBin)
+	bundle := makeMultiTarGz(t, map[string][]byte{
+		"web/index.html":            []byte("<html>v1.0.3</html>"),
+		"web/assets/icons/logo.svg": []byte("<svg>v1.0.3</svg>"),
+		"deploy/upgrade.sh":         []byte("#!/usr/bin/env bash\nexec /opt/web/ownlined upgrade --prepare latest\n"),
+	})
+	bundleSum := sha256.Sum256(bundle)
+	sumsBody := fmt.Sprintf("%s  ownlined-linux-amd64\n%s  vpn-ownline-v1.0.3.tar.gz\n",
+		hex.EncodeToString(binSum[:]), hex.EncodeToString(bundleSum[:]))
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1.0.3/SHA256SUMS.txt":
+			_, _ = w.Write([]byte(sumsBody))
+		case "/v1.0.3/ownlined-linux-amd64":
+			_, _ = w.Write(newBin)
+		case "/v1.0.3/vpn-ownline-v1.0.3.tar.gz":
+			_, _ = w.Write(bundle)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	td := t.TempDir()
+	webDir := filepath.Join(td, "web")
+	dataDir := filepath.Join(td, "data")
+	_ = os.MkdirAll(webDir, 0o755)
+	_ = os.MkdirAll(dataDir, 0o700)
+	_ = os.WriteFile(filepath.Join(webDir, "ownlined"), []byte("OLD-BIN"), 0o755)
+	_ = os.WriteFile(filepath.Join(webDir, "index.html"), []byte("<html>v1.0.2</html>"), 0o644)
+
+	// Probe fails -> BOTH binary AND index.html must roll back.
+	_, err := UpgradeRelease(context.Background(), UpgradeOptions{
+		TargetVersion:   "v1.0.3",
+		WebDir:          webDir,
+		DataDir:         dataDir,
+		Arch:            "amd64",
+		JournalPath:     filepath.Join(td, "journal.json"),
+		StatusFile:      filepath.Join(td, "status.json"),
+		BaseDownloadURL: srv.URL,
+		AllowCustomHost: true,
+		SkipRecoveryArm: true,
+		Authorize:       func(context.Context) error { return nil },
+		Runner: func(_ context.Context, name string, args ...string) ([]byte, error) {
+			if len(args) > 0 && args[0] == "--self-check" {
+				return []byte(`{"ok":true,"version":"v1.0.3"}`), nil
+			}
+			return []byte("ok"), nil
+		},
+		ProbeFn: func(context.Context, string, string) bool { return false },
+	})
+	if err == nil {
+		t.Fatal("expected rollback error")
+	}
+	if got, _ := os.ReadFile(filepath.Join(webDir, "index.html")); string(got) != "<html>v1.0.2</html>" {
+		t.Fatalf("expected index.html rolled back to v1.0.2, got %q", string(got))
+	}
+
+	// Probe succeeds -> BOTH binary AND index.html + assets updated.
+	res, err := UpgradeRelease(context.Background(), UpgradeOptions{
+		TargetVersion:   "v1.0.3",
+		WebDir:          webDir,
+		DataDir:         dataDir,
+		Arch:            "amd64",
+		JournalPath:     filepath.Join(td, "journal.json"),
+		StatusFile:      filepath.Join(td, "status.json"),
+		BaseDownloadURL: srv.URL,
+		AllowCustomHost: true,
+		SkipRecoveryArm: true,
+		Authorize:       func(context.Context) error { return nil },
+		Runner: func(_ context.Context, name string, args ...string) ([]byte, error) {
+			if len(args) > 0 && args[0] == "--self-check" {
+				return []byte(`{"ok":true,"version":"v1.0.3"}`), nil
+			}
+			return []byte("ok"), nil
+		},
+		ProbeFn: func(context.Context, string, string) bool { return true },
+	})
+	if err != nil || !res.OK {
+		t.Fatalf("expected upgrade success, res=%+v err=%v", res, err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(webDir, "index.html")); string(got) != "<html>v1.0.3</html>" {
+		t.Fatalf("expected index.html updated to v1.0.3, got %q", string(got))
+	}
+	if got, _ := os.ReadFile(filepath.Join(webDir, "assets", "icons", "logo.svg")); string(got) != "<svg>v1.0.3</svg>" {
+		t.Fatalf("expected assets updated, got %q", string(got))
+	}
+}

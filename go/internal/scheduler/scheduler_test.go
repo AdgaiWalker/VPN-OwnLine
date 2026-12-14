@@ -2,9 +2,13 @@ package scheduler
 
 import (
 	"context"
+	"encoding/json"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,16 +38,14 @@ func TestSchedulerFourWorkersAndGracefulCancel(t *testing.T) {
 	if err := nm.Add(core.Node{Name: "loopback-node", Host: "127.0.0.1", Port: port, Role: "exit", Type: "vless", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.DumpJSON(filepath.Join(dir, "usage.json"), map[string]any{"127.0.0.1": map[string]any{"used": 1.2, "total": 100.0}}); err != nil {
-		t.Fatal(err)
-	}
 
 	sched := New(Options{
-		DataDir:      dir,
-		ProbeEvery:   20 * time.Millisecond,
-		UsageEvery:   20 * time.Millisecond,
-		IPCheckEvery: 20 * time.Millisecond,
-		BackupEvery:  20 * time.Millisecond,
+		DataDir:           dir,
+		ProbeEvery:        20 * time.Millisecond,
+		UsageEvery:        20 * time.Millisecond,
+		IPCheckEvery:      20 * time.Millisecond,
+		BackupEvery:       20 * time.Millisecond,
+		DisableInitialRun: true,
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	sched.Start(ctx)
@@ -51,7 +53,7 @@ func TestSchedulerFourWorkersAndGracefulCancel(t *testing.T) {
 	cancel()
 	sched.Wait()
 
-	for _, name := range []string{"status.json", "traffic_stats.json", "iphealth.json", "alert_state.json"} {
+	for _, name := range []string{"status.json", "alert_state.json"} {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
 			t.Fatalf("expected scheduler to write %s: %v", name, err)
 		}
@@ -63,5 +65,214 @@ func TestSchedulerFourWorkersAndGracefulCancel(t *testing.T) {
 	row, ok := st["loopback-node"].(map[string]any)
 	if !ok || row["ok"] != true {
 		t.Fatalf("expected loopback-node ok=true in status.json, got %+v", st)
+	}
+}
+
+func TestUsageRefreshRealTencentAndQuotaBreakerAndNoFakeTSOnError(t *testing.T) {
+	failMode := false
+	usedBytes := int64(180 * 1073741824) // 180 / 512 GB = 35.1%
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failMode {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		action := r.Header.Get("X-TC-Action")
+		switch action {
+		case "DescribeRegions":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Response": map[string]any{
+					"RegionSet": []map[string]any{{"Region": "na-siliconvalley", "RegionState": "AVAILABLE"}},
+				},
+			})
+		case "DescribeInstances":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Response": map[string]any{
+					"TotalCount": 1,
+					"InstanceSet": []map[string]any{{
+						"InstanceId":       "lhins-test1",
+						"InstanceName":     "sv-box",
+						"InstanceState":    "RUNNING",
+						"PublicAddresses":  []string{"198.51.100.10"},
+					}},
+				},
+			})
+		case "DescribeInstancesTrafficPackages":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Response": map[string]any{
+					"InstanceTrafficPackageSet": []map[string]any{{
+						"InstanceId": "lhins-test1",
+						"TrafficPackageSet": []map[string]any{{
+							"TrafficUsed":         usedBytes,
+							"TrafficPackageTotal": int64(512 * 1073741824),
+							"TrafficOverflow":     int64(0),
+							"StartTime":           "2026-11-23T00:00:00Z",
+							"EndTime":             "2026-12-23T00:00:00Z",
+						}},
+					}},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	sentinel := filepath.Join(dir, "quota-paused")
+	nm := core.NewNodeManager(dir)
+	_ = nm.Add(core.Node{Name: "sv", Host: "198.51.100.10", Port: 443, Role: "exit", Type: "vless", Local: true, Enabled: true, QuotaControlManaged: true})
+	_ = store.DumpJSON(filepath.Join(dir, "tc.json"), map[string]any{"secret_id": "AKIDTEST", "secret_key": "SECRETKEYTEST"})
+	_ = store.DumpJSON(filepath.Join(dir, "quota_settings.json"), map[string]any{"threshold": 90})
+
+	var actions []string
+	sched := New(Options{
+		DataDir:           dir,
+		QuotaSentinelPath: sentinel,
+		TencentEndpoint:   srv.URL,
+		HTTPClient:        srv.Client(),
+		ControlServiceFn: func(_ context.Context, action string) error {
+			actions = append(actions, action)
+			return nil
+		},
+	})
+
+	// 1. Healthy cloud refresh -> writes real usage.json + servers.json + traffic_stats.json
+	sched.RunUsageRefreshOnce(context.Background())
+	u, err := store.LoadJSON(filepath.Join(dir, "usage.json"), map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u["_ts"] == nil {
+		t.Fatalf("expected _ts in usage.json, got %+v", u)
+	}
+	entry, ok := u["198.51.100.10"].(map[string]any)
+	if !ok || entry["used"] != 180.0 || entry["total"] != 512.0 {
+		t.Fatalf("unexpected usage entry: %+v", u)
+	}
+	ts, _ := store.LoadJSON(filepath.Join(dir, "traffic_stats.json"), map[string]any{})
+	if ts["ok"] != true || ts["breaker_threshold_pct"] != 90.0 {
+		t.Fatalf("unexpected traffic_stats.json schema: %+v", ts)
+	}
+
+	// 2. Cloud API failure -> must NOT fabricate a newer _ts!
+	oldTS := u["_ts"].(string)
+	failMode = true
+	time.Sleep(1100 * time.Millisecond)
+	sched.RunUsageRefreshOnce(context.Background())
+	uAfterFail, _ := store.LoadJSON(filepath.Join(dir, "usage.json"), map[string]any{})
+	if uAfterFail["_ts"] != oldTS {
+		t.Fatalf("usage.json _ts must not be faked on cloud API failure: old=%s new=%v", oldTS, uAfterFail["_ts"])
+	}
+
+	// 3. Trip quota breaker (480 / 512 GB = 93.75% >= 90%) -> creates sentinel & stops sing-box
+	failMode = false
+	usedBytes = int64(480 * 1073741824)
+	sched.RunUsageRefreshOnce(context.Background())
+	if _, err := os.Stat(sentinel); err != nil {
+		t.Fatalf("expected quota sentinel created when tripped: %v", err)
+	}
+	if len(actions) != 1 || actions[0] != "stop" {
+		t.Fatalf("expected stop action on quota trip, got %v", actions)
+	}
+}
+
+func TestIPCheckRealLookupAndNoFakeTSOnError(t *testing.T) {
+	failMode := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failMode {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status":  "success",
+			"country": "United States",
+			"city":    "Mesa",
+			"as":      "AS20012 Interworks",
+			"org":     "Interworks",
+			"hosting": false,
+			"proxy":   false,
+			"mobile":  false,
+		})
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	nm := core.NewNodeManager(dir)
+	_ = nm.Add(core.Node{Name: "sv", Host: "198.51.100.10", ExitIP: "168.158.185.30", Port: 443, Role: "exit", Type: "vless", Enabled: true})
+
+	sched := New(Options{
+		DataDir:         dir,
+		IPCheckEndpoint: srv.URL + "/json/%s",
+		HTTPClient:      srv.Client(),
+	})
+
+	// Failure first -> must NOT create fake iphealth.json
+	failMode = true
+	sched.RunIPCheckOnce(context.Background())
+	if _, err := os.Stat(filepath.Join(dir, "iphealth.json")); err == nil {
+		t.Fatalf("iphealth.json must not be created when lookup fails")
+	}
+
+	// Success -> writes real lookup + _ts
+	failMode = false
+	sched.RunIPCheckOnce(context.Background())
+	ih, err := store.LoadJSON(filepath.Join(dir, "iphealth.json"), map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, ok := ih["168.158.185.30"].(map[string]any)
+	if !ok || row["asn"] != "AS20012" || ih["_ts"] == nil {
+		t.Fatalf("unexpected iphealth.json: %+v", ih)
+	}
+}
+
+func TestBackupWritesRealFileAndRotates(t *testing.T) {
+	dir := t.TempDir()
+	bdir := filepath.Join(dir, ".backups")
+	_ = os.MkdirAll(bdir, 0o700)
+	for i := 1; i <= 9; i++ {
+		_ = os.WriteFile(filepath.Join(bdir, "backup-2026010"+string(rune('0'+i))+".json"), []byte("{}"), 0o600)
+	}
+	nm := core.NewNodeManager(dir)
+	_ = nm.Add(core.Node{Name: "sv", Host: "198.51.100.10", Port: 443, Role: "exit", Type: "vless", Enabled: true})
+
+	sched := New(Options{DataDir: dir})
+	sched.RunBackupOnce(context.Background())
+
+	entries, err := os.ReadDir(bdir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jsonCount := 0
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".json") {
+			jsonCount++
+		}
+	}
+	if jsonCount != 7 {
+		t.Fatalf("expected backup rotation to keep 7 .json files, got %d", jsonCount)
+	}
+	alertState, _ := store.LoadJSON(filepath.Join(dir, "alert_state.json"), map[string]any{})
+	if f, _ := alertState["last_backup_file"].(string); !strings.HasPrefix(f, "backup-") {
+		t.Fatalf("expected last_backup_file in alert_state.json, got %+v", alertState)
+	}
+}
+
+func TestProbeNodeHandlesUDPForHysteria2(t *testing.T) {
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+	port := pc.LocalAddr().(*net.UDPAddr).Port
+
+	ok, _, reason := ProbeNode(context.Background(), core.Node{
+		Name: "hy2-udp",
+		Host: "127.0.0.1",
+		Port: port,
+		Type: "hysteria2",
+	})
+	if !ok {
+		t.Fatalf("expected UDP HY2 listener to probe ok, got reason=%q", reason)
 	}
 }

@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,7 +22,41 @@ var (
 	validDomainRe    = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$`)
 	caddyBasicAuthRe = regexp.MustCompile(`(?s)(basic_auth\s*\{[^}]*?)([A-Za-z0-9_.-]{1,64})\s+(\$2[aby]\$\d+\$[./A-Za-z0-9]{53})`)
 	caddySiteRe      = regexp.MustCompile(`(?m)^https://([^\s:{]+)(:\d+)?\s*\{`)
+	caddyTLSIntRe    = regexp.MustCompile(`(?m)^[ \t]*tls\s+internal[ \t]*\r?\n`)
+
+	bcryptCost    = 14
+	reloadCaddyFn = defaultReloadCaddy
 )
+
+func defaultReloadCaddy(ctx context.Context, dataDir string) error {
+	if os.Getenv("LADDER_SKIP_SYSTEMCTL") == "1" {
+		return nil
+	}
+	if _, err := exec.LookPath("systemctl"); err != nil {
+		return nil
+	}
+	if _, err := os.Stat("/etc/systemd/system/caddy.service"); err != nil {
+		if _, err2 := os.Stat("/lib/systemd/system/caddy.service"); err2 != nil {
+			return nil
+		}
+	}
+	return provenance.VerifyLocalAndRunSystemctl(ctx, dataDir, "reload", "caddy")
+}
+
+func chownRootGroup(path, groupName string) {
+	if os.Geteuid() != 0 {
+		return
+	}
+	grp, err := user.LookupGroup(groupName)
+	if err != nil {
+		return
+	}
+	gid, err := strconv.Atoi(grp.Gid)
+	if err != nil {
+		return
+	}
+	_ = os.Chown(path, 0, gid)
+}
 
 func inspectCaddyCredentials(cfg string) (domain, user, hash string, ok bool) {
 	if sm := caddySiteRe.FindStringSubmatch(cfg); len(sm) >= 2 {
@@ -34,6 +70,9 @@ func inspectCaddyCredentials(cfg string) (domain, user, hash string, ok bool) {
 
 func validateAndReloadCaddy(ctx context.Context, dataDir, caddyPath string, desired []byte) error {
 	dir := filepath.Dir(caddyPath)
+	prevBytes, hadPrevErr := os.ReadFile(caddyPath)
+	hadPrev := hadPrevErr == nil
+
 	tmp, err := os.CreateTemp(dir, ".ownline-caddy-*")
 	if err != nil {
 		return err
@@ -57,7 +96,15 @@ func validateAndReloadCaddy(ctx context.Context, dataDir, caddyPath string, desi
 	if err := store.AtomicWriteFile(caddyPath, desired, 0o640); err != nil {
 		return err
 	}
-	_ = provenance.VerifyLocalAndRunSystemctl(ctx, dataDir, "reload", "caddy")
+	chownRootGroup(caddyPath, "caddy")
+
+	if err := reloadCaddyFn(ctx, dataDir); err != nil {
+		if hadPrev {
+			_ = store.AtomicWriteFile(caddyPath, prevBytes, 0o640)
+			chownRootGroup(caddyPath, "caddy")
+		}
+		return fmt.Errorf("caddy reload failed (rolled back): %w", err)
+	}
 	return nil
 }
 
@@ -85,15 +132,43 @@ func updateCaddyCredentials(ctx context.Context, dataDir, caddyPath, currentPass
 	if newPass != "" {
 		pwToHash = newPass
 	}
-	hashed, err := bcrypt.GenerateFromPassword([]byte(pwToHash), bcrypt.DefaultCost)
+	hashed, err := bcrypt.GenerateFromPassword([]byte(pwToHash), bcryptCost)
 	if err != nil {
 		return "", err
 	}
-	updated := caddyBasicAuthRe.ReplaceAllString(cfg, "${1}"+targetUser+" "+string(hashed))
+	hashLiteral := string(hashed)
+	// Use ReplaceAllStringFunc so '$' characters in the bcrypt hash are NEVER expanded as regex group refs.
+	updated := caddyBasicAuthRe.ReplaceAllStringFunc(cfg, func(match string) string {
+		sub := caddyBasicAuthRe.FindStringSubmatch(match)
+		if len(sub) != 4 {
+			return match
+		}
+		return sub[1] + targetUser + " " + hashLiteral
+	})
 	if err := validateAndReloadCaddy(ctx, dataDir, caddyPath, []byte(updated)); err != nil {
 		return "", err
 	}
 	return targetUser, nil
+}
+
+func rewriteCaddyDomain(raw, domain string, forceTLSInternal bool) string {
+	updated := caddySiteRe.ReplaceAllStringFunc(raw, func(match string) string {
+		sub := caddySiteRe.FindStringSubmatch(match)
+		if len(sub) != 3 {
+			return match
+		}
+		return "https://" + domain + sub[2] + " {"
+	})
+	if forceTLSInternal {
+		if !caddyTLSIntRe.MatchString(updated) {
+			updated = caddySiteRe.ReplaceAllStringFunc(updated, func(match string) string {
+				return match + "\n\ttls internal"
+			})
+		}
+	} else {
+		updated = caddyTLSIntRe.ReplaceAllString(updated, "")
+	}
+	return updated
 }
 
 // RenderCanonicalCaddyfile renders the hardened OwnLine Caddyfile for IP or custom-domain deployments.

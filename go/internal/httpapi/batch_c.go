@@ -1,15 +1,16 @@
 package httpapi
 
 import (
-	"fmt"
-	"net"
+	"context"
 	"net/http"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
 
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/providers"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/scheduler"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/sshkit"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
 )
@@ -156,17 +157,16 @@ func (s *Server) handlePostPing(w http.ResponseWriter) {
 	status := map[string]any{
 		"_ts": time.Now().UTC().Format(time.RFC3339),
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
 	for _, n := range nodes {
 		if n.Name == "" || n.Host == "" || n.Port <= 0 {
 			continue
 		}
-		start := time.Now()
-		conn, err := net.DialTimeout("tcp", net.JoinHostPort(n.Host, fmt.Sprintf("%d", n.Port)), 2*time.Second)
-		ms := time.Since(start).Milliseconds()
-		if err != nil {
-			status[n.Name] = map[string]any{"ok": false, "reason": "port"}
+		ok, ms, reason := scheduler.ProbeNode(ctx, n)
+		if !ok {
+			status[n.Name] = map[string]any{"ok": false, "reason": reason}
 		} else {
-			_ = conn.Close()
 			status[n.Name] = map[string]any{"ok": true, "ms": ms}
 		}
 	}
@@ -198,7 +198,7 @@ func (s *Server) handlePostProbeVantage(w http.ResponseWriter, body map[string]a
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "vantage": picked})
 }
 
-func (s *Server) handlePostRepair(w http.ResponseWriter, body map[string]any) {
+func (s *Server) handlePostRepair(w http.ResponseWriter, r *http.Request, body map[string]any) {
 	name := stringField(body, "name")
 	allBad, _ := body["all_bad"].(bool)
 	if !allBad && name == "" {
@@ -215,13 +215,63 @@ func (s *Server) handlePostRepair(w http.ResponseWriter, body map[string]any) {
 		} else if n.Name != name {
 			continue
 		}
+		before := n.Health
+		if !n.Local || n.Source == "external" {
+			results = append(results, map[string]any{
+				"name":            n.Name,
+				"ok":              false,
+				"before":          before,
+				"after":           before,
+				"requires_manual": true,
+				"detail":          "remote or external node repair requires interactive SSH session",
+			})
+			continue
+		}
+		cfgPath := filepath.Join(s.singBoxDirPath(), "config.json")
+		if cerr := singBoxCheckFn(r.Context(), s.singBoxDirPath(), cfgPath); cerr != nil {
+			results = append(results, map[string]any{
+				"name":            n.Name,
+				"ok":              false,
+				"before":          before,
+				"after":           "config_error",
+				"requires_manual": true,
+				"detail":          cerr.Error(),
+			})
+			continue
+		}
+		if rerr := restartSingBoxFn(r.Context(), s.dataDir); rerr != nil {
+			results = append(results, map[string]any{
+				"name":            n.Name,
+				"ok":              false,
+				"before":          before,
+				"after":           "restart_failed",
+				"requires_manual": true,
+				"detail":          rerr.Error(),
+			})
+			continue
+		}
+		okNow, _, reason := scheduler.ProbeNode(r.Context(), n)
+		after := "ok"
+		detail := "restarted sing-box and verified reachable"
+		if !okNow {
+			after = reason
+			if after == "" {
+				after = "port"
+			}
+			detail = "sing-box restarted but probe still unreachable"
+		}
+		_, _ = s.nodes.Edit(n.Name, func(cur *core.Node) error {
+			cur.Health = after
+			cur.HealthDetail = detail
+			return nil
+		})
 		results = append(results, map[string]any{
 			"name":            n.Name,
-			"ok":              n.Health == "ok",
-			"before":          n.Health,
-			"after":           n.Health,
-			"requires_manual": n.Health != "ok",
-			"detail":          "checked via ownlined repair",
+			"ok":              okNow,
+			"before":          before,
+			"after":           after,
+			"requires_manual": !okNow,
+			"detail":          detail,
 		})
 	}
 	if !allBad && len(results) == 0 {
@@ -229,8 +279,8 @@ func (s *Server) handlePostRepair(w http.ResponseWriter, body map[string]any) {
 		return
 	}
 	allOK := true
-	for _, r := range results {
-		if ok, _ := r["ok"].(bool); !ok {
+	for _, res := range results {
+		if ok, _ := res["ok"].(bool); !ok {
 			allOK = false
 		}
 	}

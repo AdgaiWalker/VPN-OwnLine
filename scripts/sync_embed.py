@@ -67,7 +67,7 @@ def build_deterministic_payload(root: Path = ROOT) -> bytes:
                 ti.gid = 0
                 ti.uname = ""
                 ti.gname = ""
-                ti.mode = 0o755 if (rel.endswith(".sh") or rel in ("scripts/drift.py",)) else 0o644
+                ti.mode = 0o755 if rel.endswith(".sh") else 0o644
                 tf.addfile(ti, io.BytesIO(data))
     raw = bytearray(buf.getvalue())
     if len(raw) > 9:

@@ -1,0 +1,385 @@
+package httpapi
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/provenance"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/providers"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/render"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
+)
+
+var (
+	singBoxCheckFn   = defaultSingBoxCheck
+	restartSingBoxFn = defaultRestartSingBox
+)
+
+func defaultSingBoxCheck(ctx context.Context, singBoxDir, cfgPath string) error {
+	bin := filepath.Join(singBoxDir, "sing-box")
+	if _, err := os.Stat(bin); err != nil {
+		if p, lerr := exec.LookPath("sing-box"); lerr == nil {
+			bin = p
+		} else {
+			return nil
+		}
+	}
+	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(cctx, bin, "check", "-c", cfgPath).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("sing-box check failed: %s", strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func defaultRestartSingBox(ctx context.Context, dataDir string) error {
+	if os.Getenv("LADDER_SKIP_SYSTEMCTL") == "1" {
+		return nil
+	}
+	if _, err := exec.LookPath("systemctl"); err != nil {
+		return nil
+	}
+	if _, err := os.Stat("/etc/systemd/system/sing-box.service"); err != nil {
+		if _, err2 := os.Stat("/lib/systemd/system/sing-box.service"); err2 != nil {
+			return nil
+		}
+	}
+	return provenance.VerifyLocalAndRunSystemctl(ctx, dataDir, "restart", "sing-box")
+}
+
+func (s *Server) singBoxDirPath() string {
+	if d := strings.TrimSpace(os.Getenv("OWNLINE_SINGBOX_DIR")); d != "" {
+		return d
+	}
+	return "/opt/sing-box"
+}
+
+func (s *Server) provenanceFilePath() string {
+	if p := strings.TrimSpace(os.Getenv("OWNLINE_PROVENANCE_PATH")); p != "" {
+		return p
+	}
+	return provenance.ProvenancePathLinux
+}
+
+func extractLiveRealityPrivateKey(cfgBytes []byte) string {
+	var doc map[string]any
+	if err := json.Unmarshal(cfgBytes, &doc); err != nil {
+		return ""
+	}
+	ibs, _ := doc["inbounds"].([]any)
+	for _, item := range ibs {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		tlsMap, _ := m["tls"].(map[string]any)
+		rl, _ := tlsMap["reality"].(map[string]any)
+		if pk, ok := rl["private_key"].(string); ok && strings.TrimSpace(pk) != "" {
+			return strings.TrimSpace(pk)
+		}
+	}
+	return ""
+}
+
+func (s *Server) renderDesiredLocalSingBoxConfig() ([]byte, []core.Node, error) {
+	allNodes, err := s.nodes.List()
+	if err != nil {
+		return nil, nil, err
+	}
+	var localNodes []core.Node
+	for _, n := range allNodes {
+		if n.Local && n.Enabled {
+			localNodes = append(localNodes, n)
+		}
+	}
+	if len(localNodes) == 0 {
+		return nil, nil, errors.New("no enabled local nodes to render")
+	}
+
+	sbDir := s.singBoxDirPath()
+	liveCfgBytes, _ := os.ReadFile(filepath.Join(sbDir, "config.json"))
+	livePriv := extractLiveRealityPrivateKey(liveCfgBytes)
+
+	var opts render.SingBoxOptions
+	for i := range localNodes {
+		if strings.EqualFold(localNodes[i].Type, "hysteria2") {
+			if localNodes[i].CertPath == "" {
+				localNodes[i].CertPath = filepath.Join(sbDir, "hy2.crt")
+			}
+			if localNodes[i].KeyPath == "" {
+				localNodes[i].KeyPath = filepath.Join(sbDir, "hy2.key")
+			}
+		} else if localNodes[i].PrivateKey == "" && livePriv != "" {
+			localNodes[i].PrivateKey = livePriv
+		}
+		if localNodes[i].ISP != nil && opts.ISP == nil {
+			opts.ISP = localNodes[i].ISP
+		}
+	}
+	rendered, err := render.RenderSingBoxConfig(localNodes, opts)
+	if err != nil {
+		return nil, localNodes, err
+	}
+	return rendered, localNodes, nil
+}
+
+// inspectLocalSingBoxDrift compares the live /opt/sing-box/config.json against desired rendered JSON.
+func (s *Server) inspectLocalSingBoxDrift() (status string, diffKeys []string, err error) {
+	desiredBytes, _, err := s.renderDesiredLocalSingBoxConfig()
+	if err != nil {
+		return "error", nil, err
+	}
+	livePath := filepath.Join(s.singBoxDirPath(), "config.json")
+	liveBytes, rerr := os.ReadFile(livePath)
+	if rerr != nil {
+		return "drifted", []string{"config.json(missing)"}, nil
+	}
+	var liveObj, wantObj map[string]any
+	if json.Unmarshal(liveBytes, &liveObj) != nil || json.Unmarshal(desiredBytes, &wantObj) != nil {
+		return "drifted", []string{"config.json(invalid_json)"}, nil
+	}
+	keys := map[string]bool{}
+	for k := range liveObj {
+		keys[k] = true
+	}
+	for k := range wantObj {
+		keys[k] = true
+	}
+	for k := range keys {
+		lb, _ := json.Marshal(liveObj[k])
+		wb, _ := json.Marshal(wantObj[k])
+		if !bytes.Equal(lb, wb) {
+			diffKeys = append(diffKeys, k)
+		}
+	}
+	sort.Strings(diffKeys)
+	if len(diffKeys) == 0 {
+		return "in_sync", nil, nil
+	}
+	return "drifted", diffKeys, nil
+}
+
+// applyLocalSingBoxConfig renders, validates via sing-box check -c, verifies/updates HMAC provenance,
+// writes 0640 root:sing-box atomically, and restarts sing-box (rolling back on failure).
+func (s *Server) applyLocalSingBoxConfig(ctx context.Context) error {
+	desiredBytes, localNodes, err := s.renderDesiredLocalSingBoxConfig()
+	if err != nil {
+		return err
+	}
+	sbDir := s.singBoxDirPath()
+	if err := os.MkdirAll(sbDir, 0o755); err != nil {
+		return err
+	}
+
+	// Ensure HY2 cert/key exist (RSA >= 2048) if any enabled local node is hysteria2.
+	for _, n := range localNodes {
+		if strings.EqualFold(n.Type, "hysteria2") {
+			crtPath := filepath.Join(sbDir, "hy2.crt")
+			keyPath := filepath.Join(sbDir, "hy2.key")
+			if _, e1 := os.Stat(crtPath); e1 != nil {
+				sni := n.SNI
+				if sni == "" {
+					sni = "www.apple.com"
+				}
+				certPEM, keyPEM, cerr := core.GenerateSelfSignedCertPEM(sni)
+				if cerr != nil {
+					return fmt.Errorf("generate hy2 cert: %w", cerr)
+				}
+				if err := store.AtomicWriteFile(crtPath, certPEM, 0o644); err != nil {
+					return err
+				}
+				if err := store.AtomicWriteFile(keyPath, keyPEM, 0o640); err != nil {
+					return err
+				}
+				chownRootGroup(keyPath, "sing-box")
+			}
+			break
+		}
+	}
+
+	// Stage and validate with real sing-box check -c before touching live config.
+	stagePath := filepath.Join(sbDir, ".config.json.stage")
+	if err := store.AtomicWriteFile(stagePath, desiredBytes, 0o640); err != nil {
+		return err
+	}
+	defer os.Remove(stagePath)
+	if err := singBoxCheckFn(ctx, sbDir, stagePath); err != nil {
+		return err
+	}
+
+	livePath := filepath.Join(sbDir, "config.json")
+	prevCfg, hadPrevCfgErr := os.ReadFile(livePath)
+	hadPrevCfg := hadPrevCfgErr == nil
+
+	provPath := s.provenanceFilePath()
+	prevProv, hadPrevProvErr := os.ReadFile(provPath)
+	hadPrevProv := hadPrevProvErr == nil
+
+	// Verify existing provenance when both master_secret and provenance manifest exist.
+	secret, secErr := provenance.LoadMasterSecret(s.dataDir, false)
+	var existingManifest provenance.Manifest
+	if secErr == nil && hadPrevProv {
+		if json.Unmarshal(prevProv, &existingManifest) == nil {
+			if ok, reason := provenance.VerifyProvenance(existingManifest, secret); !ok {
+				return fmt.Errorf("provenance check failed before config apply: %s", reason)
+			}
+		}
+	}
+
+	if err := store.AtomicWriteFile(livePath, desiredBytes, 0o640); err != nil {
+		return err
+	}
+	chownRootGroup(livePath, "sing-box")
+
+	// Re-sign provenance manifest with new config SHA256 so VerifyLocalAndRunSystemctl passes.
+	if secErr == nil && len(secret) > 0 {
+		nodeID := existingManifest.NodeID
+		if nodeID == "" {
+			for _, n := range localNodes {
+				if n.ProvenanceID != "" {
+					nodeID = n.ProvenanceID
+					break
+				}
+				if n.Host != "" {
+					nodeID = n.Host
+				}
+			}
+		}
+		if nodeID != "" {
+			newManifest := provenance.SignProvenance(nodeID, provenance.ComputeConfigSHA256(desiredBytes), secret, existingManifest.InstalledAt, existingManifest.MasterID)
+			if mb, merr := json.MarshalIndent(newManifest, "", "  "); merr == nil {
+				_ = os.MkdirAll(filepath.Dir(provPath), 0o755)
+				_ = store.AtomicWriteFile(provPath, append(mb, '\n'), 0o600)
+			}
+		}
+	}
+
+	if err := restartSingBoxFn(ctx, s.dataDir); err != nil {
+		// Roll back config and provenance on restart failure.
+		if hadPrevCfg {
+			_ = store.AtomicWriteFile(livePath, prevCfg, 0o640)
+			chownRootGroup(livePath, "sing-box")
+		}
+		if hadPrevProv {
+			_ = store.AtomicWriteFile(provPath, prevProv, 0o600)
+		}
+		_ = restartSingBoxFn(ctx, s.dataDir)
+		return fmt.Errorf("sing-box restart failed (rolled back): %w", err)
+	}
+	return nil
+}
+
+func (s *Server) hasAffectedLocalNode(name, host string) bool {
+	nodes, err := s.nodes.List()
+	if err != nil {
+		return false
+	}
+	for _, n := range nodes {
+		if !n.Local {
+			continue
+		}
+		if name == "" && host == "" {
+			return true
+		}
+		if (name != "" && n.Name == name) || (host != "" && n.Host == host) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) mutateAndSyncSingBox(w http.ResponseWriter, r *http.Request, name, host string, mutate func() (map[string]any, error)) {
+	prevNodes, _ := s.nodes.List()
+	res, err := mutate()
+	if err != nil {
+		mapNodeMgrErr(w, err)
+		return
+	}
+	if s.hasAffectedLocalNode(name, host) {
+		if aerr := s.applyLocalSingBoxConfig(r.Context()); aerr != nil {
+			_ = s.nodes.SaveAll(prevNodes)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{
+				"ok":    false,
+				"error": "sing-box apply failed (nodes.json rolled back): " + aerr.Error(),
+			})
+			return
+		}
+		res["config_sync"] = "applied_local"
+	} else {
+		res["config_sync"] = "remote_manual_required"
+	}
+	s.invalidateSubCache()
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handlePostCloudResetPassword(w http.ResponseWriter, r *http.Request, body map[string]any) {
+	ip := stringField(body, "ip")
+	if ip == "" {
+		ip = stringField(body, "host")
+	}
+	newPass := stringField(body, "password")
+	if newPass == "" {
+		newPass = "OwnLine#" + randomHexID(8)
+	}
+	sid := stringField(body, "secret_id")
+	skey := stringField(body, "secret_key")
+	if sid == "" || skey == "" {
+		tc, _ := store.LoadJSON(filepath.Join(s.dataDir, "tc.json"), map[string]any{})
+		if sid == "" {
+			sid = stringField(tc, "secret_id")
+		}
+		if skey == "" {
+			skey = stringField(tc, "secret_key")
+		}
+	}
+	if sid == "" || skey == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "cloud provider credentials required in request or tc.json"})
+		return
+	}
+	region := stringField(body, "region")
+	instID := stringField(body, "instance_id")
+	if (region == "" || instID == "") && ip != "" {
+		srvDoc, _ := store.LoadJSON(filepath.Join(s.dataDir, "servers.json"), map[string]any{})
+		if list, ok := srvDoc["servers"].([]any); ok {
+			for _, item := range list {
+				m, ok := item.(map[string]any)
+				if ok && stringField(m, "ip") == ip {
+					if region == "" {
+						region = stringField(m, "regionId")
+					}
+					if instID == "" {
+						instID = stringField(m, "id")
+					}
+					break
+				}
+			}
+		}
+	}
+	if region == "" || instID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "target cloud instance_id and region could not be resolved"})
+		return
+	}
+	cli, err := providers.NewTencentClient(sid, skey, providers.TencentOptions{Product: "lighthouse"})
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	defer cli.Close()
+	if err := cli.ResetLighthousePassword(r.Context(), region, instID, newPass); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "instance_id": instID, "region": region, "message": "cloud password reset submitted"})
+}

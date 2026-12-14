@@ -76,13 +76,18 @@ func (s *Server) handlePostDomainChange(w http.ResponseWriter, r *http.Request, 
 		dom = dom[:idx]
 	}
 	dom = strings.TrimRight(strings.TrimSpace(dom), ".")
-	if !validDomainRe.MatchString(dom) {
+	isIPLiteral := net.ParseIP(dom) != nil
+	if !isIPLiteral && !validDomainRe.MatchString(dom) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid domain name"})
 		return
 	}
+	wantTLSInternal := isIPLiteral
+	if v, ok := body["tls_internal"].(bool); ok {
+		wantTLSInternal = v
+	}
 	caddyPath := s.caddyfilePath()
 	if raw, err := os.ReadFile(caddyPath); err == nil {
-		updated := caddySiteRe.ReplaceAllString(string(raw), "https://"+dom+"$2 {")
+		updated := rewriteCaddyDomain(string(raw), dom, wantTLSInternal)
 		if err := validateAndReloadCaddy(r.Context(), s.dataDir, caddyPath, []byte(updated)); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "domain switch failed"})
 			return
@@ -172,7 +177,7 @@ func (s *Server) handlePostQuotaReconcile(w http.ResponseWriter, body map[string
 	})
 }
 
-func (s *Server) handlePostReconcileApply(w http.ResponseWriter, body map[string]any) {
+func (s *Server) handlePostReconcileApply(w http.ResponseWriter, r *http.Request, body map[string]any) {
 	name := stringField(body, "name")
 	if name == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "missing node name"})
@@ -195,11 +200,43 @@ func (s *Server) handlePostReconcileApply(w http.ResponseWriter, body map[string
 	if v, exists := body["dry_run"].(bool); exists {
 		dryRun = v
 	}
+	if !n.Local {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"name":    n.Name,
+			"dry_run": dryRun,
+			"status":  "remote_manual_required",
+			"detail":  "remote node reconcile requires interactive SSH session",
+		})
+		return
+	}
+	st, diffKeys, derr := s.inspectLocalSingBoxDrift()
+	if derr != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "name": n.Name, "status": "error", "error": derr.Error()})
+		return
+	}
+	if dryRun || st == "in_sync" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":         true,
+			"name":       n.Name,
+			"dry_run":    dryRun,
+			"status":     st,
+			"diff_count": len(diffKeys),
+			"diffs":      diffKeys,
+		})
+		return
+	}
+	if err := s.applyLocalSingBoxConfig(r.Context()); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "name": n.Name, "status": "rolled_back", "error": err.Error()})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":      true,
-		"name":    n.Name,
-		"dry_run": dryRun,
-		"status":  "in_sync",
+		"ok":         true,
+		"name":       n.Name,
+		"dry_run":    false,
+		"status":     "converged",
+		"diff_count": len(diffKeys),
+		"diffs":      diffKeys,
 	})
 }
 

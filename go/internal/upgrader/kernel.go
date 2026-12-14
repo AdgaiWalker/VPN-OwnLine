@@ -10,9 +10,11 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/user"
 	"path"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/contracts"
@@ -185,6 +187,13 @@ func UpgradeKernel(ctx context.Context, opts KernelOptions) (KernelResult, error
 	}
 	if err := store.AtomicWriteFile(nextPath, binBytes, 0o755); err != nil {
 		return KernelResult{}, err
+	}
+	if comp == "sing-box" && os.Geteuid() == 0 {
+		if grp, gerr := user.LookupGroup("sing-box"); gerr == nil {
+			if gid, perr := strconv.Atoi(grp.Gid); perr == nil {
+				_ = os.Chown(nextPath, 0, gid)
+			}
+		}
 	}
 	defer os.Remove(nextPath)
 

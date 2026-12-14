@@ -107,11 +107,12 @@ func TestOwnlinedAcceleratedSoak(t *testing.T) {
 
 	schedCtx, schedCancel := context.WithCancel(context.Background())
 	sched := scheduler.New(scheduler.Options{
-		DataDir:      dataDir,
-		ProbeEvery:   50 * time.Millisecond,
-		UsageEvery:   150 * time.Millisecond,
-		IPCheckEvery: 200 * time.Millisecond,
-		BackupEvery:  250 * time.Millisecond,
+		DataDir:           dataDir,
+		ProbeEvery:        50 * time.Millisecond,
+		UsageEvery:        150 * time.Millisecond,
+		IPCheckEvery:      200 * time.Millisecond,
+		BackupEvery:       250 * time.Millisecond,
+		DisableInitialRun: true,
 	})
 	sched.Start(schedCtx)
 

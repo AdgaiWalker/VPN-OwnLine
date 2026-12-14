@@ -30,7 +30,7 @@ import (
 
 const (
 	MaxBodyBytes   = 1_000_000
-	CurrentVersion = "v1.0.2"
+	CurrentVersion = "v1.0.3"
 )
 
 var (
@@ -563,7 +563,7 @@ func (s *Server) handleGetUXSummary(w http.ResponseWriter) {
 
 func (s *Server) handleGetFeedback(w http.ResponseWriter) {
 	items := readBoundedJSONL(filepath.Join(s.dataDir, "feedback.jsonl"), 50)
-	// Return newest first to match Python admin.py behavior.
+	// Return newest first.
 	for i, j := 0, len(items)-1; i < j; i, j = i+1, j-1 {
 		items[i], items[j] = items[j], items[i]
 	}
@@ -1059,7 +1059,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.handlePostQuotaReconcile(w, body)
 			return
 		case "/reconcile/apply":
-			s.handlePostReconcileApply(w, body)
+			s.handlePostReconcileApply(w, r, body)
 			return
 		case "/restore":
 			s.handlePostRestore(w, body)
@@ -1072,7 +1072,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.handlePostVerify(w, body)
 			return
 		case "/repair":
-			s.handlePostRepair(w, body)
+			s.handlePostRepair(w, r, body)
 			return
 		case "/ping":
 			s.handlePostPing(w)
@@ -1093,60 +1093,45 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.handlePostNodeJoin(w, r, body)
 			return
 		case "/relay/switch":
-			res, err := s.nodes.SwitchRelay(stringField(body, "name"), stringField(body, "target"))
-			if err != nil {
-				mapNodeMgrErr(w, err)
-				return
-			}
-			s.invalidateSubCache()
-			writeJSON(w, http.StatusOK, res)
+			name := stringField(body, "name")
+			target := stringField(body, "target")
+			s.mutateAndSyncSingBox(w, r, name, "", func() (map[string]any, error) {
+				return s.nodes.SwitchRelay(name, target)
+			})
 			return
 		case "/relay/bind":
-			res, err := s.nodes.BindRelay(stringField(body, "name"), stringField(body, "target"), stringField(body, "fallback"))
-			if err != nil {
-				mapNodeMgrErr(w, err)
-				return
-			}
-			s.invalidateSubCache()
-			writeJSON(w, http.StatusOK, res)
+			name := stringField(body, "name")
+			target := stringField(body, "target")
+			fallback := stringField(body, "fallback")
+			s.mutateAndSyncSingBox(w, r, name, "", func() (map[string]any, error) {
+				return s.nodes.BindRelay(name, target, fallback)
+			})
 			return
 		case "/relay/unbind":
-			res, err := s.nodes.UnbindRelay(stringField(body, "name"))
-			if err != nil {
-				mapNodeMgrErr(w, err)
-				return
-			}
-			s.invalidateSubCache()
-			writeJSON(w, http.StatusOK, res)
+			name := stringField(body, "name")
+			s.mutateAndSyncSingBox(w, r, name, "", func() (map[string]any, error) {
+				return s.nodes.UnbindRelay(name)
+			})
 			return
 		case "/relay/auto-pair", "/api/relay/auto-pair":
-			res, err := s.nodes.AutoPairRelay()
-			if err != nil {
-				mapNodeMgrErr(w, err)
-				return
-			}
-			s.invalidateSubCache()
-			writeJSON(w, http.StatusOK, res)
+			s.mutateAndSyncSingBox(w, r, "", "", func() (map[string]any, error) {
+				return s.nodes.AutoPairRelay()
+			})
 			return
 		case "/hy2/toggle":
+			name := stringField(body, "name")
+			host := stringField(body, "host")
 			enabled, _ := body["enabled"].(bool)
-			res, err := s.nodes.ToggleHY2(stringField(body, "name"), stringField(body, "host"), enabled)
-			if err != nil {
-				mapNodeMgrErr(w, err)
-				return
-			}
-			s.invalidateSubCache()
-			writeJSON(w, http.StatusOK, res)
+			s.mutateAndSyncSingBox(w, r, name, host, func() (map[string]any, error) {
+				return s.nodes.ToggleHY2(name, host, enabled)
+			})
 			return
 		case "/warp/toggle", "/node/warp/toggle":
+			name := stringField(body, "name")
 			enabled, _ := body["enabled"].(bool)
-			res, err := s.nodes.ToggleWARP(stringField(body, "name"), enabled)
-			if err != nil {
-				mapNodeMgrErr(w, err)
-				return
-			}
-			s.invalidateSubCache()
-			writeJSON(w, http.StatusOK, res)
+			s.mutateAndSyncSingBox(w, r, name, "", func() (map[string]any, error) {
+				return s.nodes.ToggleWARP(name, enabled)
+			})
 			return
 		case "/resetpw":
 			dryRun, _ := body["dry_run"].(bool)
@@ -1163,7 +1148,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "dry_run": true, "would": "reset cloud instance password and reboot"})
 				return
 			}
-			writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "error": "cloud provider reset requires provider credentials"})
+			s.handlePostCloudResetPassword(w, r, body)
 			return
 		case "/removenode", "/delnode":
 			name, _ := body["name"].(string)

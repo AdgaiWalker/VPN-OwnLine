@@ -1,0 +1,194 @@
+package httpapi
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/provenance"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
+)
+
+func TestToggleHY2AppliesSingBoxConfigAndRollsBackOnCheckFailure(t *testing.T) {
+	origCheck := singBoxCheckFn
+	origRestart := restartSingBoxFn
+	t.Cleanup(func() {
+		singBoxCheckFn = origCheck
+		restartSingBoxFn = origRestart
+	})
+
+	dir := t.TempDir()
+	sbDir := filepath.Join(dir, "sing-box")
+	provPath := filepath.Join(dir, "prov.json")
+	t.Setenv("OWNLINE_SINGBOX_DIR", sbDir)
+	t.Setenv("OWNLINE_PROVENANCE_PATH", provPath)
+
+	secret, err := provenance.LoadMasterSecret(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.MkdirAll(sbDir, 0o755)
+	initCfg := []byte(`{"inbounds":[{"type":"vless","tls":{"reality":{"private_key":"cGFzc3dvcmQtc2VjcmV0LWtleS0xMjM0NTY3ODkwMTI"}}}]}`)
+	_ = os.WriteFile(filepath.Join(sbDir, "config.json"), initCfg, 0o640)
+	initManifest := provenance.SignProvenance("sv-local", provenance.ComputeConfigSHA256(initCfg), secret, 1700000000, "master")
+	mb, _ := json.Marshal(initManifest)
+	_ = os.WriteFile(provPath, mb, 0o600)
+
+	nm := core.NewNodeManager(dir)
+	_ = nm.Add(core.Node{
+		Name: "sv", Host: "198.51.100.10", Port: 443, Role: "exit", Type: "vless",
+		UUID: "11111111-1111-4111-8111-111111111111", PublicKey: "PUBKEY", ShortID: "abcd1234", SNI: "www.apple.com",
+		Local: true, Enabled: true, ProvenanceID: "sv-local",
+	})
+
+	srv := NewServer(dir)
+
+	// Case 1: sing-box check fails -> nodes.json must be rolled back (no HY2 node left behind)
+	singBoxCheckFn = func(context.Context, string, string) error { return errors.New("bad sing-box config") }
+	restartSingBoxFn = func(context.Context, string) error { return nil }
+	reqBody, _ := json.Marshal(map[string]any{"name": "sv", "enabled": true})
+	req := httptest.NewRequest(http.MethodPost, "/api/hy2/toggle", bytes.NewReader(reqBody))
+	req.Host = "127.0.0.1:8099"
+	req.Header.Set("Origin", "http://127.0.0.1:8099")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 on check failure, got %d: %s", rec.Code, rec.Body.String())
+	}
+	afterFail, _ := nm.List()
+	if len(afterFail) != 1 {
+		t.Fatalf("expected nodes.json rolled back to 1 node, got %d", len(afterFail))
+	}
+
+	// Case 2: check & restart succeed -> hy2.crt/hy2.key generated, config.json updated with hysteria2, provenance re-signed
+	restarted := 0
+	singBoxCheckFn = func(context.Context, string, string) error { return nil }
+	restartSingBoxFn = func(context.Context, string) error { restarted++; return nil }
+	req2 := httptest.NewRequest(http.MethodPost, "/api/hy2/toggle", bytes.NewReader(reqBody))
+	req2.Host = "127.0.0.1:8099"
+	req2.Header.Set("Origin", "http://127.0.0.1:8099")
+	req2.Header.Set("Content-Type", "application/json")
+	rec2 := httptest.NewRecorder()
+	srv.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("expected 200 on toggle HY2, got %d: %s", rec2.Code, rec2.Body.String())
+	}
+	if restarted != 1 {
+		t.Fatalf("expected sing-box restarted once, got %d", restarted)
+	}
+	cfgAfter, _ := os.ReadFile(filepath.Join(sbDir, "config.json"))
+	if !strings.Contains(string(cfgAfter), `"hysteria2"`) {
+		t.Fatalf("expected hysteria2 inbound in config.json:\n%s", cfgAfter)
+	}
+	if _, err := os.Stat(filepath.Join(sbDir, "hy2.crt")); err != nil {
+		t.Fatalf("expected hy2.crt generated: %v", err)
+	}
+	provRaw, _ := os.ReadFile(provPath)
+	var newMan provenance.Manifest
+	_ = json.Unmarshal(provRaw, &newMan)
+	if ok, reason := provenance.VerifyProvenance(newMan, secret); !ok {
+		t.Fatalf("expected valid re-signed provenance: %s", reason)
+	}
+	if newMan.ConfigSHA256 != provenance.ComputeConfigSHA256(cfgAfter) {
+		t.Fatalf("provenance config_sha256 mismatch")
+	}
+}
+
+func TestReconcileApplyDetectsDriftAndConvergesAndRepairRestarts(t *testing.T) {
+	origCheck := singBoxCheckFn
+	origRestart := restartSingBoxFn
+	t.Cleanup(func() {
+		singBoxCheckFn = origCheck
+		restartSingBoxFn = origRestart
+	})
+	singBoxCheckFn = func(context.Context, string, string) error { return nil }
+	restarts := 0
+	restartSingBoxFn = func(context.Context, string) error { restarts++; return nil }
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	port := ln.Addr().(*net.TCPAddr).Port
+
+	dir := t.TempDir()
+	sbDir := filepath.Join(dir, "sing-box")
+	t.Setenv("OWNLINE_SINGBOX_DIR", sbDir)
+	t.Setenv("OWNLINE_PROVENANCE_PATH", filepath.Join(dir, "prov.json"))
+	_ = os.MkdirAll(sbDir, 0o755)
+	_ = store.AtomicWriteFile(filepath.Join(sbDir, "config.json"), []byte(`{"inbounds":[]}`), 0o640)
+
+	nm := core.NewNodeManager(dir)
+	_ = nm.Add(core.Node{
+		Name: "sv", Host: "127.0.0.1", Port: port, Role: "exit", Type: "vless",
+		UUID: "11111111-1111-4111-8111-111111111111", PrivateKey: "cGFzc3dvcmQtc2VjcmV0LWtleS0xMjM0NTY3ODkwMTI",
+		PublicKey: "PUBKEY", ShortID: "abcd1234", SNI: "www.apple.com",
+		Local: true, Enabled: true, Health: "port",
+	})
+
+	srv := NewServer(dir)
+
+	// 1. dry_run=true -> must detect real drift
+	call := func(path string, payload map[string]any) (int, map[string]any) {
+		b, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(b))
+		req.Host = "127.0.0.1:8099"
+		req.Header.Set("Origin", "http://127.0.0.1:8099")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec.Code, out
+	}
+
+	code, res := call("/api/reconcile/apply", map[string]any{"name": "sv", "dry_run": true})
+	if code != 200 || res["status"] != "drifted" {
+		t.Fatalf("expected drifted on dry_run, got code=%d res=%+v", code, res)
+	}
+
+	// 2. dry_run=false -> must converge and write real config.json
+	code2, res2 := call("/api/reconcile/apply", map[string]any{"name": "sv", "dry_run": false})
+	if code2 != 200 || res2["status"] != "converged" {
+		t.Fatalf("expected converged, got code=%d res=%+v", code2, res2)
+	}
+
+	// 3. Subsequent dry_run=true -> must now report in_sync
+	code3, res3 := call("/api/reconcile/apply", map[string]any{"name": "sv", "dry_run": true})
+	if code3 != 200 || res3["status"] != "in_sync" {
+		t.Fatalf("expected in_sync after convergence, got code=%d res=%+v", code3, res3)
+	}
+
+	// 4. Repair -> must restart sing-box and update node health from "port" -> "ok"
+	code4, res4 := call("/api/repair", map[string]any{"name": "sv"})
+	if code4 != 200 || res4["all_ok"] != true {
+		t.Fatalf("expected repair ok, got code=%d res=%+v", code4, res4)
+	}
+	if restarts < 2 {
+		t.Fatalf("expected sing-box restarted during reconcile + repair, got %d", restarts)
+	}
+	nAfter, _, _ := nm.Get("sv")
+	if nAfter.Health != "ok" {
+		t.Fatalf("expected node health updated to ok, got %q", nAfter.Health)
+	}
+}

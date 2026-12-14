@@ -501,3 +501,105 @@ func (c *TencentClient) ListInstances(ctx context.Context) ([]DiscoveredInstance
 	}
 	return all, nil
 }
+
+
+// DescribeTrafficAndServers queries Tencent Cloud Lighthouse instances and their monthly traffic packages.
+// It returns a usage map keyed by public IP matching usage.json schema and a servers slice matching servers.json.
+func (c *TencentClient) DescribeTrafficAndServers(ctx context.Context) (map[string]map[string]any, []map[string]any, error) {
+	instances, err := c.ListInstances(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	usage := make(map[string]map[string]any)
+	servers := make([]map[string]any, 0, len(instances))
+
+	byRegion := map[string][]DiscoveredInstance{}
+	for _, inst := range instances {
+		servers = append(servers, map[string]any{
+			"name":     inst.Name,
+			"ip":       inst.PublicIP,
+			"id":       inst.ID,
+			"state":    "RUNNING",
+			"region":   inst.Region,
+			"regionId": inst.Region,
+			"provider": "tencent",
+		})
+		if inst.Product == "lighthouse" && inst.ID != "" && inst.Region != "" {
+			byRegion[inst.Region] = append(byRegion[inst.Region], inst)
+		}
+	}
+
+	const bytesPerGB = 1073741824.0
+	for region, list := range byRegion {
+		ids := make([]string, 0, len(list))
+		idToInst := make(map[string]DiscoveredInstance, len(list))
+		for _, inst := range list {
+			ids = append(ids, inst.ID)
+			idToInst[inst.ID] = inst
+		}
+		body, cerr := c.call(ctx, "lighthouse", "DescribeInstancesTrafficPackages", region, map[string]any{
+			"InstanceIds": ids,
+			"Limit":       100,
+		})
+		if cerr != nil {
+			continue
+		}
+		var pkgSet []struct {
+			InstanceID        string `json:"InstanceId"`
+			TrafficPackageSet []struct {
+				TrafficUsed           int64  `json:"TrafficUsed"`
+				TrafficPackageTotal   int64  `json:"TrafficPackageTotal"`
+				TrafficOverflow       int64  `json:"TrafficOverflow"`
+				StartTime             string `json:"StartTime"`
+				EndTime               string `json:"EndTime"`
+				TrafficPackageRemaining int64 `json:"TrafficPackageRemaining"`
+			} `json:"TrafficPackageSet"`
+		}
+		if raw, ok := body["InstanceTrafficPackageSet"]; ok {
+			_ = json.Unmarshal(raw, &pkgSet)
+		}
+		for _, item := range pkgSet {
+			inst, ok := idToInst[item.InstanceID]
+			if !ok || inst.PublicIP == "" || len(item.TrafficPackageSet) == 0 {
+				continue
+			}
+			pkg := item.TrafficPackageSet[0]
+			usedGB := float64(pkg.TrafficUsed) / bytesPerGB
+			totalGB := float64(pkg.TrafficPackageTotal) / bytesPerGB
+			overflowGB := float64(pkg.TrafficOverflow) / bytesPerGB
+			startDate := pkg.StartTime
+			if len(startDate) >= 10 {
+				startDate = startDate[:10]
+			}
+			endDate := pkg.EndTime
+			if len(endDate) >= 10 {
+				endDate = endDate[:10]
+			}
+			usage[inst.PublicIP] = map[string]any{
+				"used":     float64(int64(usedGB*100+0.5)) / 100.0,
+				"total":    float64(int64(totalGB*100+0.5)) / 100.0,
+				"start":    startDate,
+				"end":      endDate,
+				"overflow": float64(int64(overflowGB*100+0.5)) / 100.0,
+				"region":   region,
+				"source":   "cloud_api",
+			}
+		}
+	}
+	return usage, servers, nil
+}
+
+// ResetLighthousePassword resets the login password of a Tencent Cloud Lighthouse instance.
+func (c *TencentClient) ResetLighthousePassword(ctx context.Context, region, instanceID, password string) error {
+	region = strings.TrimSpace(region)
+	instanceID = strings.TrimSpace(instanceID)
+	if !validRegionRe.MatchString(region) || instanceID == "" || strings.TrimSpace(password) == "" {
+		return &ProviderError{Code: ErrTencentAPIFailed, Message: "region, instance_id, and password are required", Status: 400}
+	}
+	_, err := c.call(ctx, "lighthouse", "ResetInstancesPassword", region, map[string]any{
+		"InstanceIds": []string{instanceID},
+		"Password":    password,
+		"UserName":    "root",
+	})
+	return err
+}
