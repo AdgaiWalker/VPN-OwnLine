@@ -150,3 +150,97 @@ jobs:
         if: always()
         run: |
           docker rm -f ownline-e2e-1 ownline-e2e-2 2>/dev/null || true
+
+  e2e-real-systemd-pid1:
+    name: Zero-Python Debian 12 with REAL PID 1 systemd (No Shim)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      - name: Set up Go 1.27
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.27"
+          cache-dependency-path: go/go.mod
+
+      - name: Build Pure-Go Static ownline CLI & ownlined Control Plane
+        run: |
+          mkdir -p /tmp/e2e-bins
+          (cd go && \
+            CGO_ENABLED=0 GOPROXY=off go build -mod=vendor -trimpath -buildvcs=false -ldflags="-s -w" -o /tmp/e2e-bins/ownline ./cmd/ownline && \
+            CGO_ENABLED=0 GOPROXY=off go build -mod=vendor -trimpath -buildvcs=false -ldflags="-s -w" -o /tmp/e2e-bins/ownlined-linux-amd64 ./cmd/ownlined)
+          chmod 755 /tmp/e2e-bins/ownline /tmp/e2e-bins/ownlined-linux-amd64
+          /tmp/e2e-bins/ownlined-linux-amd64 --self-check
+
+      - name: Build Zero-Python Debian 12 Real systemd PID 1 Image
+        run: |
+          mkdir -p /tmp/e2e-systemd
+          cat > /tmp/e2e-systemd/Dockerfile <<'DOCKEREOF'
+          FROM debian:12
+          ENV container=docker
+          RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+              systemd systemd-sysv dbus openssh-server ca-certificates curl openssl \
+              gnupg debian-keyring debian-archive-keyring apt-transport-https openssh-client \
+              iproute2 procps \
+              && rm -rf /var/lib/apt/lists/*
+          RUN mkdir -p /run/sshd \
+              && echo "root:ownline-e2e-pass" | chpasswd \
+              && sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config \
+              && sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config \
+              && printf '0123456789abcdef0123456789abcdef\n' > /etc/machine-id \
+              && systemctl enable ssh
+          STOPSIGNAL SIGRTMIN+3
+          CMD ["/sbin/init"]
+          DOCKEREOF
+          docker build -t ownline-e2e-systemd-zeropy:latest /tmp/e2e-systemd
+
+      - name: Boot Real PID 1 systemd Zero-Python Target & Wait for sshd
+        run: |
+          docker rm -f ownline-systemd-1 2>/dev/null || true
+          docker run -d --name ownline-systemd-1 --privileged --cgroupns=host \
+            --tmpfs /run --tmpfs /run/lock -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
+            ownline-e2e-systemd-zeropy:latest
+          for i in $(seq 1 30); do
+            if docker exec ownline-systemd-1 systemctl is-active --quiet ssh 2>/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          PID1=$(docker exec ownline-systemd-1 ps -p 1 -o comm= | tr -d ' \r\n')
+          echo "PID 1 inside container: $PID1"
+          test "$PID1" = "systemd"
+          docker exec ownline-systemd-1 systemctl is-active ssh
+          docker exec ownline-systemd-1 sh -c '! command -v python3 && ! command -v python'
+          IP1=$(docker inspect -f '{{range.NetworkSettings.Networks}}{{.IPAddress}}{{end}}' ownline-systemd-1)
+          echo "E2E_HOST1=$IP1" >> "$GITHUB_ENV"
+          echo "Real systemd target IP: $IP1"
+
+      - name: Run Pure-Go InstallController Against Real PID 1 systemd Zero-Python Target
+        env:
+          E2E_PASS: "ownline-e2e-pass"
+          E2E_OWNLINED_BIN: "/tmp/e2e-bins/ownlined-linux-amd64"
+        run: |
+          cd go
+          GOPROXY=off go test -mod=vendor -tags=e2e_netem -v -timeout 8m ./internal/sshkit -run TestE2EBlankZeroPythonNetemAndFallbackRelay
+
+      - name: Verify Real PID 1 systemd Units, Zero Legacy Timers, Zero Errors & Go Safe Uninstall Dry-Run
+        run: |
+          docker exec ownline-systemd-1 sh -c '! command -v python3 && ! command -v python'
+          docker exec ownline-systemd-1 systemctl is-active admin caddy sing-box
+          TIMERS=$(docker exec ownline-systemd-1 systemctl list-timers --all --no-pager || true)
+          echo "$TIMERS"
+          ! printf '%s' "$TIMERS" | grep -qE "probe\.timer|usage-refresh\.timer|ipcheck\.timer|backup-remote\.timer"
+          ERRS=$(docker exec ownline-systemd-1 journalctl -u admin -p err --no-pager || true)
+          echo "admin journal errors: $ERRS"
+          ! printf '%s' "$ERRS" | grep -qiE "error|panic|fatal"
+          docker exec ownline-systemd-1 /opt/sing-box/sing-box check -c /opt/sing-box/config.json
+          docker exec ownline-systemd-1 /usr/local/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+          docker exec ownline-systemd-1 sh -c 'TOK=$(/opt/web/ownlined seed --read-token --data-dir /opt/web-data) && curl -fsS "http://127.0.0.1:8099/s/${TOK}" | head -c 120 && echo ""'
+          docker exec ownline-systemd-1 /opt/web/ownlined uninstall --dry-run
+
+      - name: Cleanup Real systemd Container
+        if: always()
+        run: |
+          docker rm -f ownline-systemd-1 2>/dev/null || true

@@ -156,7 +156,7 @@ if [ "$DRY_RUN" = 0 ]; then
   if [ -f "$OWNLINED_PKG" ]; then
     install -m 755 "$OWNLINED_PKG" /opt/web/ownlined
   elif [ ! -x /opt/web/ownlined ]; then
-    OWNLINED_VER="${OWNLINE_RELEASE_VERSION:-v1.0.0}"
+    OWNLINED_VER="${OWNLINE_RELEASE_VERSION:-v1.0.1}"
     OWNLINED_SUMS="/run/ownline-installer/SHA256SUMS.txt"
     install -d -m 700 /run/ownline-installer
     if curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 8 --max-time 30 -o "$OWNLINED_SUMS" "https://github.com/AdgaiWalker/VPN-OwnLine/releases/download/${OWNLINED_VER}/SHA256SUMS.txt"; then
