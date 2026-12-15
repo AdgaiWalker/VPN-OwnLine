@@ -11,7 +11,7 @@
       if (st?.cn_ok === false) { badCount++; setCls(d, "dot bad"); return setTxt(s, zh ? "国内直连不通 · 疑似被墙" : "Blocked in China"); }
       if (st?.ok === true || (!STATUS._unavailable && n.health === "ok")) {
         okCount++; setCls(d, "dot ok");
-        var rawMs = st ? (st.cn_ms ?? st.ms ?? st.cn_latency ?? st.latency ?? null) : null, msNum = rawMs != null ? (Math.round(Number(rawMs)) || 0) : null;
+        var rawMs = st ? (st.cn_ms ?? st.ms ?? st.cn_latency ?? st.latency ?? null) : null, parsedMs = rawMs != null ? Number(rawMs) : NaN, msNum = Number.isFinite(parsedMs) ? Math.round(parsedMs) : null;
         var cls = msNum != null ? (msNum <= 200 ? "fast" : (msNum <= 350 ? "medium" : "slow")) : "fast", pingHtml = `<span class="ping-pill fast">${zh ? "正常" : "OK"}</span>`;
         if (msNum != null) {
           var isSelf = Boolean(st?.self_probe), lbl = msNum + (isSelf ? (zh ? "ms (探针本机)" : "ms (local probe)") : "ms");
@@ -32,7 +32,7 @@
       setCls(pill, pCls); if (pillText.textContent !== pTxt) pillText.textContent = pTxt;
     }
     if (typeof updateContextualAwakening === "function") updateContextualAwakening(NODES, STATUS);
-    if (typeof window !== "undefined" && typeof window.ownlineSyncSceneState === "function") window.ownlineSyncSceneState();
+    if (typeof window !== "undefined" && typeof window.ownlineSyncSceneState === "function" && !(typeof STATE !== "undefined" && STATE?._batchSync)) window.ownlineSyncSceneState();
   }
   function deriveNodeState(n, nodes, status, qMap, zh) {
     var host = n.host || n.ip, list = nodes || [], st = (status && status[n.name]) || {}, cap = n.capability || null, lc = n.lifecycle || {}, expBadge = "";
@@ -43,7 +43,7 @@
     else if (lc.state === "expired") expBadge = `<span class="tag bad">${zh ? "已过期" : "Expired"}</span>`;
     else if (lc.state === "disabled" || n.enabled === false) expBadge = `<span class="tag">${zh ? "已暂停" : "Paused"}</span>`;
     else if (lc.days_left != null && lc.days_left <= 15) expBadge = `<span class="tag warn">${lc.days_left}${zh ? "天到期" : "d left"}</span>`;
-    else if (n.expire_at) { var days = Math.ceil((new Date(n.expire_at).getTime() - Date.now()) / 86400000); expBadge = days <= 0 ? `<span class="tag bad">${zh ? "已过期" : "Expired"}</span>` : (days <= 15 ? `<span class="tag warn">${days}${zh ? "天到期" : "d left"}</span>` : ""); }
+    else if (n.expire_at) { var pm = String(n.expire_at).match(/^(\d{4})-(\d{2})-(\d{2})$/), expTs = pm ? new Date(Number(pm[1]), Number(pm[2]) - 1, Number(pm[3]), 23, 59, 59).getTime() : new Date(n.expire_at).getTime(); if (Number.isFinite(expTs)) { var days = Math.ceil((expTs - Date.now()) / 86400000); expBadge = days <= 0 ? `<span class="tag bad">${zh ? "已过期" : "Expired"}</span>` : (days <= 15 ? `<span class="tag warn">${days}${zh ? "天到期" : "d left"}</span>` : ""); } }
     var hy2Node = list.find((x) => (x.host === host || x.ip === host) && (x.type === "hysteria2" || (x.name && x.name.includes("HY2"))));
     var isDomestic = n.role === "relay" || n.role === "standalone" || n.country === "CN", isOverseasExit = !isDomestic && n.source !== "external";
     var hasHy2 = isOverseasExit || Boolean(host && list.filter((x) => (x.host || x.ip) === host).length > 1) || n.type === "hysteria2" || (n.name && n.name.includes("HY2")) || typeof n.hy2_enabled === "boolean";
@@ -72,31 +72,18 @@
     var hostCount = {}, exitHosts = {}, renderedHosts = {}, htmlParts = [], rowPlans = [];
     nodes.forEach((n) => { var h = n.host || n.ip; if (h) hostCount[h] = (hostCount[h] || 0) + 1; if (h && !(n.role === "relay" || n.role === "standalone" || n.country === "CN") && n.source !== "external" && n.type !== "hysteria2") exitHosts[h] = true; });
     var exitHostCount = Object.keys(exitHosts).length, hasUnboundDom = nodes.some((x) => (x.role === "relay" || x.role === "standalone" || x.country === "CN") && !x.landing?.host);
-    var deriveFn = typeof deriveNodeState === "function" ? deriveNodeState : ((typeof window !== "undefined" && window.deriveNodeState) || null);
-    var localDerive = (n) => {
-      if (typeof deriveFn === "function") return deriveFn(n, nodes, status, qMap, zh);
-      var host = n.host || n.ip, st = (status && status[n.name]) || {}, cap = n.capability || null, lc = n.lifecycle || {}, expBadge = "";
-      var isBad = (n.health && n.health !== "ok" && n.health !== "unknown") || st.ok === false || st.cn_ok === false;
-      var isRJ = n.source === "reverse_join" || cap?.mode === "reverse_join", isWin = n.os === "windows" || n.ssh_user === "Administrator" || cap?.mode === "windows_frozen", canMut = cap ? (cap.controllable === true) : (n.source !== "external" && !isRJ && !isWin && !n.cleanup_pending);
-      if (lc.state === "draining") expBadge = `<span class="tag warn">${esc(lc.badge_text || (zh ? "下线中" : "Draining"))}</span>`;
-      else if (lc.state === "expired") expBadge = `<span class="tag bad">${zh ? "已过期" : "Expired"}</span>`;
-      else if (lc.state === "disabled" || n.enabled === false) expBadge = `<span class="tag">${zh ? "已暂停" : "Paused"}</span>`;
-      else if (lc.days_left != null && lc.days_left <= 15) expBadge = `<span class="tag warn">${lc.days_left}${zh ? "天到期" : "d left"}</span>`;
-      else if (n.expire_at) { var d = Math.ceil((new Date(n.expire_at).getTime() - Date.now()) / 86400000); expBadge = d <= 0 ? `<span class="tag bad">${zh ? "已过期" : "Expired"}</span>` : (d <= 15 ? `<span class="tag warn">${d}${zh ? "天到期" : "d left"}</span>` : ""); }
-      var isDom = n.role === "relay" || n.role === "standalone" || n.country === "CN", isBonded = Boolean(isDom && n.role === "relay" && n.landing?.host);
-      var targetText = isBonded ? (nodes.find((x) => (x.host === n.landing.host || x.ip === n.landing.host) && x.type !== "hysteria2")?.name || n.landing.host) : "";
-      var qInfo = qMap[host] || ((n.used_gb != null || n.total_gb != null) ? { used_gb: n.used_gb, total_gb: n.total_gb, percent: n.percent, status: n.quota_status || "normal", control_supported: n.quota_control_managed === true, reset_day: n.reset_day || null } : null);
-      if (qInfo && !qInfo.reset_day && n.reset_day) qInfo.reset_day = n.reset_day;
-      return { host, st, isBad, expBadge, isDomestic: isDom, isBondedRelay: isBonded, targetText, qInfo, isReverseJoin: isRJ, isWindowsFrozen: isWin, canRemoteMutate: canMut };
-    };
+    var bPct = typeof getQuotaThreshold === "function" ? getQuotaThreshold(qData, typeof STATE !== "undefined" ? STATE : null) : 85, wPct = Math.max(1, bPct - 10);
+    var ico = (id, w = 12, c = "") => `<svg class="ico${c ? " " + c : ""}" width="${w}" height="${w}"><use href="#${id}"/></svg>`;
+    var tag = (t, c = "") => `<span class="tag${c ? " " + c : ""}">${t}</span>`;
+    var deriveFn = typeof deriveNodeState === "function" ? deriveNodeState : ((typeof window !== "undefined" && window.deriveNodeState) || ((n) => { var host = n.host || n.ip, st = (status && status[n.name]) || {}, cap = n.capability || null, isRJ = n.source === "reverse_join" || cap?.mode === "reverse_join", isWin = n.os === "windows" || n.ssh_user === "Administrator" || cap?.mode === "windows_frozen", isDom = n.role === "relay" || n.role === "standalone" || n.country === "CN", isBonded = Boolean(isDom && n.role === "relay" && n.landing?.host); return { host, st, isBad: (n.health && n.health !== "ok" && n.health !== "unknown") || st.ok === false || st.cn_ok === false, expBadge: "", isDomestic: isDom, isBondedRelay: isBonded, targetText: isBonded ? (nodes.find((x) => (x.host === n.landing.host || x.ip === n.landing.host) && x.type !== "hysteria2")?.name || n.landing.host) : "", qInfo: qMap[host] || (n.used_gb != null || n.total_gb != null ? { used_gb: n.used_gb, total_gb: n.total_gb, percent: n.percent, status: n.quota_status || "normal", control_supported: n.quota_control_managed === true, reset_day: n.reset_day || null } : null), isReverseJoin: isRJ, isWindowsFrozen: isWin, canRemoteMutate: cap ? cap.controllable === true : (n.source !== "external" && !isRJ && !isWin && !n.cleanup_pending) }; }));
     nodes.forEach((n, i) => {
-      var m = localDerive(n), host = m.host;
+      var m = deriveFn(n, nodes, status, qMap, zh), host = m.host;
       if (host && hostCount[host] > 1 && renderedHosts[host]) { htmlParts.push(`<span id="d${i}" hidden></span><span id="s${i}" hidden></span>`); rowPlans.push({ key: "__shadow_" + i, idx: i, shadow: true }); return; }
       if (host && hostCount[host] > 1) renderedHosts[host] = true;
       var st = m.st, isBad = m.isBad, isDom = m.isDomestic, isBonded = m.isBondedRelay, canMut = m.canRemoteMutate, relayPill = "", detailLine = "", checking = `<span id="s${i}">${zh ? "检测中..." : "Checking…"}</span>`;
       if (isBonded) {
         if (canMut && exitHostCount > 1) relayPill = `<button type="button" class="btn tiny" onclick="event.stopPropagation();window.ownlineOpenRelayDialogByIndex(${i})" title="${zh ? "切换计费流量所走的海外出口服务器" : "Switch paid overseas egress server"}">${zh ? "更换落地 · " : "Egress · "}${esc(m.targetText)}</button>`;
-        detailLine = `<div class="relay-pipeline"><span class="pipeline-hop">${zh ? "入口 " : "Entry "}<b>${esc(host)}</b></span><span class="pipeline-arrow"><svg class="ico ico-inline" width="10" height="10"><use href="#i-arrow-right"/></svg><span class="sr-only">${zh ? "专线跳板" : "Relay Hop"}</span></span><span class="pipeline-hop">${zh ? "落地 " : "Egress "}<b>${esc(m.targetText)}</b></span><span class="relay-tail">${n.port || 443} · ${checking}</span></div>`;
+        detailLine = `<div class="relay-pipeline"><span class="pipeline-hop">${zh ? "入口 " : "Entry "}<b>${esc(host)}</b></span><span class="pipeline-arrow">${ico("i-arrow-right", 10, "ico-inline")}<span class="sr-only">${zh ? "专线跳板" : "Relay Hop"}</span></span><span class="pipeline-hop">${zh ? "落地 " : "Egress "}<b>${esc(m.targetText)}</b></span><span class="relay-tail">${n.port || 443} · ${checking}</span></div>`;
       } else if (isDom) {
         if (canMut && exitHostCount === 1) {
           var pk = host || n.name, pm = typeof window !== "undefined" ? (window.__ownlineAutoPairedRelays = window.__ownlineAutoPairedRelays || {}) : null;
@@ -108,15 +95,15 @@
       if (n.isp) {
         ispHost = `${esc(n.isp.server)}:${n.isp.server_port || ""}`;
         var ispClick = canMut ? ` class="tag ok tag-clickable" onclick="event.stopPropagation();window.ownlineMountIsp(${i})"` : ' class="tag"', ispTip = canMut ? (zh ? "已挂载静态住宅 IP 出口（点击修改或解绑）" : "Mounted static residential IP egress (click to edit/unmount)") : (zh ? "已挂载静态住宅 IP 出口" : "Mounted static residential IP egress");
-        ispCompactPill = `<span${ispClick} title="${ispTip}"><svg class="ico ico-lead" width="12" height="12"><use href="#i-home"/></svg>${zh ? "住宅 IP" : "Residential IP"}</span>`;
-        ispPill = `<span${ispClick}${canMut ? ` title="${ispTip}"` : ""}><svg class="ico ico-lead" width="13" height="13"><use href="#i-home"/></svg>${zh ? `住宅 IP · ${ispHost}` : `Residential Egress: ${ispHost}`}</span>`;
-      } else if (!isDom && n.role !== "relay" && canMut) ispPill = `<button class="btn tiny" type="button" onclick="event.stopPropagation();window.ownlineMountIsp(${i})" title="${zh ? "挂载第三方付费静态住宅 IP 出口" : "Mount paid static residential IP egress"}"><svg class="ico ico-lead" width="12" height="12"><use href="#i-plus"/></svg>${zh ? "绑定住宅 IP" : "Mount ISP"}</button>`;
+        ispCompactPill = `<span${ispClick} title="${ispTip}">${ico("i-home", 12, "ico-lead")}${zh ? "住宅 IP" : "Residential IP"}</span>`;
+        ispPill = `<span${ispClick}${canMut ? ` title="${ispTip}"` : ""}>${ico("i-home", 13, "ico-lead")}${zh ? `住宅 IP · ${ispHost}` : `Residential Egress: ${ispHost}`}</span>`;
+      } else if (!isDom && n.role !== "relay" && canMut) ispPill = `<button class="btn tiny" type="button" onclick="event.stopPropagation();window.ownlineMountIsp(${i})" title="${zh ? "挂载第三方付费静态住宅 IP 出口" : "Mount paid static residential IP egress"}">${ico("i-plus", 12, "ico-lead")}${zh ? "绑定住宅 IP" : "Mount ISP"}</button>`;
       var qInfo = m.qInfo, quotaRow = "";
       if (qInfo?.total_gb != null && Number(qInfo.total_gb) > 0) {
         var usedN = Number(qInfo.used_gb || 0), totalN = Number(qInfo.total_gb || 0), pctN = qInfo.percent != null ? Number(qInfo.percent) : Math.round((usedN / totalN) * 100);
-        var tripped = pctN >= 85 || qInfo.status === "tripped", warnQ = pctN >= 75 && pctN < 85;
-        var noteBadge = tripped ? `<span class="tag bad tag-inline">${zh ? "已触发保护" : "Protection Tripped"}</span>` : (qInfo.control_supported === false ? `<span class="tag tag-inline">${zh ? "仅告警" : "Alert Only"}</span>` : "");
-        var barHtml = pctN >= 75 ? `<div class="node-quota-bar"><i class="node-quota-fill${tripped ? " is-tripped" : (warnQ ? " is-warn" : "")}" style="--pct:${Math.max(0, Math.min(1, pctN / 100))}"></i></div>` : "";
+        var tripped = pctN >= bPct || qInfo.status === "tripped", warnQ = pctN >= wPct && pctN < bPct;
+        var noteBadge = tripped ? tag(zh ? "已触发保护" : "Protection Tripped", "bad tag-inline") : (qInfo.control_supported === false ? tag(zh ? "仅告警" : "Alert Only", "tag-inline") : "");
+        var barHtml = pctN >= wPct ? `<div class="node-quota-bar"><i class="node-quota-fill${tripped ? " is-tripped" : (warnQ ? " is-warn" : "")}" style="--pct:${Math.max(0, Math.min(1, pctN / 100))}"></i></div>` : "";
         quotaRow = `<div class="node-quota-row">${barHtml}<span class="node-quota-text"><strong>${Math.round(usedN * 10) / 10}</strong> / ${Math.round(totalN)} GB <span class="muted">(${Math.round(pctN)}%)</span>${fmtReset(qInfo, n)}</span>${noteBadge}</div>`;
       } else if (qInfo?.used_gb != null) quotaRow = `<div class="node-quota-row"><span class="node-quota-text">${zh ? "本月已统计：<strong>" : "Monthly Usage: <strong>"}${Math.round(Number(qInfo.used_gb) * 10) / 10} GB</strong>${fmtReset(qInfo, n)} <span class="muted">${zh ? "（未配置流量包上限）" : "(No traffic limit set)"}</span></span></div>`;
       var advHtml = "";
@@ -124,7 +111,7 @@
         var advTitle = "", advReason = "", advCls = "adv error", advBtns = [];
         if (st?.cn_ok === false) {
           advCls = "adv error warn"; advTitle = zh ? "国内直连不通 · 疑似被墙" : "Blocked in China"; advReason = zh ? "国内网络握手受阻，系统已优先启用抗丢包加速通道；若持续阻断可接入国内专线跳板。" : "Handshake from China blocked. Add a domestic relay VPS if blockage persists.";
-          if (canMut && !isDom && hasUnboundDom) advBtns.push(`<button type="button" class="adv-btn primary" onclick="window.ownlineBindDomesticRelayFor('${esc(host)}')"><svg class="ico" width="11" height="11"><use href="#i-plus"/></svg>${zh ? "绑定专线跳板" : "Bind Relay"}</button>`);
+          if (canMut && !isDom && hasUnboundDom) advBtns.push(`<button type="button" class="adv-btn primary" data-host="${esc(host)}" onclick="window.ownlineBindDomesticRelayFor(this.dataset.host)">${ico("i-plus", 11)}${zh ? "绑定专线跳板" : "Bind Relay"}</button>`);
         } else if (st?.reason === "port") { advTitle = zh ? "服务未响应 · 端口阻断" : "Port Blocked"; advReason = zh ? `${n.port || 443} 端口未放行或服务未启动` : `Port ${n.port || 443} unreachable`; advBtns.push(`<button type="button" class="adv-btn" onclick="window.ownlineEditNodeByIndex(${i})">${zh ? "修改端口" : "Edit Port"}</button>`); }
         else if (st?.reason === "tls") { advTitle = zh ? "安全握手失败 · 证书异常" : "TLS Handshake Failed"; advReason = zh ? "端口已通但握手失败" : "TCP reachable, TLS handshake failed"; if (canMut) advBtns.push(`<button type="button" class="adv-btn" onclick="window.ownlineRotateKeyByIndex(${i})">${zh ? "重置密钥" : "Reset Key"}</button>`); }
         else {
@@ -132,13 +119,13 @@
           advTitle = n.advice?.text || (zh ? "连接异常" : "Connection Error"); if (advTitle === "机器活着但代理不通") advTitle = "代理转发异常 · 入口可达";
           advReason = n.advice?.reason || rMap[String(st?.reason || "")] || ""; if (/^自测[：:]/.test(advReason)) advReason = "";
         }
-        if (n.source !== "external") advBtns.push(`<button type="button" class="adv-btn" onclick="window.ownlineRecheckNode('${esc(n.name)}', this)"><svg class="ico" width="11" height="11"><use href="#i-refresh"/></svg>${zh ? "重新检测" : "Recheck"}</button>`);
-        advHtml = `<div class="${advCls}"><div class="adv-text"><div class="adv-title"><svg class="ico" width="13" height="13"><use href="#i-alert"/></svg> ${esc(advTitle)}</div>${advReason ? `<span>${esc(advReason)}</span>` : ""}</div>${advBtns.length ? `<div class="adv-actions">${advBtns.join("")}</div>` : ""}</div>`;
+        if (n.source !== "external") advBtns.push(`<button type="button" class="adv-btn" data-node-name="${esc(n.name)}" onclick="window.ownlineRecheckNode(this.dataset.nodeName, this)">${ico("i-refresh", 11)}${zh ? "重新检测" : "Recheck"}</button>`);
+        advHtml = `<div class="${advCls}"><div class="adv-text"><div class="adv-title">${ico("i-alert", 13)} ${esc(advTitle)}</div>${advReason ? `<span>${esc(advReason)}</span>` : ""}</div>${advBtns.length ? `<div class="adv-actions">${advBtns.join("")}</div>` : ""}</div>`;
       }
-      var statusBadges = (n.isp ? ispCompactPill : "") + (isBonded ? `<span class="tag ${isBad ? "" : "ok"}">${zh ? "专线加速" : "Relay"}</span>` : "");
-      var ispDrawerBtn = canMut ? (!n.isp ? ispPill : `<button class="btn tiny" type="button" onclick="event.stopPropagation();window.ownlineMountIsp(${i})"><svg class="ico ico-lead" width="12" height="12"><use href="#i-home"/></svg>${zh ? `住宅 IP · ${ispHost}` : `Residential Egress: ${ispHost}`}</button>`) : (n.isp ? ispPill : "");
+      var statusBadges = (n.isp ? ispCompactPill : "") + (isBonded ? tag(zh ? "专线加速" : "Relay", isBad ? "" : "ok") : "");
+      var ispDrawerBtn = canMut ? (!n.isp ? ispPill : `<button class="btn tiny" type="button" onclick="event.stopPropagation();window.ownlineMountIsp(${i})">${ico("i-home", 12, "ico-lead")}${zh ? `住宅 IP · ${ispHost}` : `Residential Egress: ${ispHost}`}</button>`) : (n.isp ? ispPill : "");
       var drawerActions = relayPill + ispDrawerBtn + (n.cleanup_pending ? `<button class="btn tiny btn-danger-outline" type="button" onclick="event.stopPropagation();window.ownlineDelNode(${i})">${zh ? "彻底删除" : "Delete Permanently"}</button>` : "");
-      var capBadge = n.source === "external" ? `<span class="tag">${zh ? "外部" : "External"}</span>` : (m.isReverseJoin ? `<span class="tag">${zh ? "免密接入 · 本机运维" : "Reverse Join · Local Ops"}</span>` : (m.isWindowsFrozen ? `<span class="tag">${zh ? "Windows · 已冻结" : "Windows · Frozen"}</span>` : ""));
+      var capBadge = n.source === "external" ? tag(zh ? "外部" : "External") : (m.isReverseJoin ? tag(zh ? "免密接入 · 本机运维" : "Reverse Join · Local Ops") : (m.isWindowsFrozen ? tag(zh ? "Windows · 已冻结" : "Windows · Frozen") : ""));
       var nodeKey = String(host || n.name || i), nmetaInner = `<b>${esc(n.name)}${capBadge}${m.expBadge}${statusBadges}</b><small>${detailLine}</small>${quotaRow}${advHtml}`;
       var drawerInner = (drawerActions ? `<div class="drawer-group">${drawerActions}</div>` : "") + `<button class="btn tiny" type="button" onclick="event.stopPropagation();window.ownlineNodeMenu(${i})">${zh ? "更多选项…" : "More…"}</button>`;
       rowPlans.push({ key: nodeKey, idx: i, shadow: false, nmetaInner, drawerInner });
@@ -168,6 +155,16 @@
     box.innerHTML = htmlParts.join("");
     if (canReconcile) { box.dataset.planKeys = planSig; rowPlans.forEach((p) => { if (p.shadow) return; var r = box.querySelector("#node-row-" + p.idx), d = r?.querySelector("#node-drawer-" + p.idx); if (r?.dataset) r.dataset.metaSig = p.nmetaInner; if (d?.dataset) d.dataset.drawerSig = p.drawerInner; }); }
     if (typeof bindNodePopovers === "function") bindNodePopovers(box);
+    if (box.dataset && !box.dataset.actionsBound && typeof box.addEventListener === "function") {
+      box.dataset.actionsBound = "1";
+      box.addEventListener("click", (e) => {
+        var btn = e?.target?.closest?.("[data-node-action]"); if (!btn) return;
+        e.stopPropagation();
+        var act = btn.getAttribute("data-node-action");
+        if (act === "recheck") recheckNode(btn.getAttribute("data-node-name") || "", btn);
+        else if (act === "bind-relay") bindDomesticRelayFor();
+      });
+    }
     if (canReconcile && (prevOpenKey || prevFocusKey)) rowPlans.forEach((p) => { if (p.shadow) return; if (prevOpenKey && p.key === prevOpenKey) toggleNodeDrawer(p.idx); if (prevFocusKey && p.key === prevFocusKey) box.querySelector(`#node-row-${p.idx} .more`)?.focus?.({ preventScroll: true }); });
     paintStatus();
   }
@@ -197,7 +194,6 @@
     var n = NODES[i], zh = _zh(), lc = n.lifecycle || {};
     formSheet(`${zh ? '设置到期提醒 · "' : 'Expiration Notice · "'}${n.name}"`, [{ label: zh ? "到期日期（如 2026-12-31）" : "Expiration Date (YYYY-MM-DD)", value: lc.expire_at || n.expire_at || "", ph: zh ? "年-月-日（留空为长期有效）" : "YYYY-MM-DD (leave empty for none)" }], zh ? "保存" : "Save").then((v) => { if (!v) return; var exp = v[0].trim(); _postAction("/api/editnode", { name: n.name, expire_at: exp, lifecycle: { expire_at: exp, state: lc.state || "active" } }, zh ? "更新失败" : "Update Failed", zh ? "到期提醒已更新" : "Expiration notice updated", zh ? "确定" : "OK"); });
   }
-  function toggleNode(i) { var n = NODES[i], on = n.enabled === false; _postAction("/api/editnode", { name: n.name, enabled: on }, "操作失败", on ? "节点已恢复" : "节点已暂停"); }
   function isValidProxyHost(host) {
     var s = String(host || "").trim();
     if (!s || s.length > 253 || /[\s\x00-\x1f\x7f\\/@]/.test(s) || s.includes("://")) return false;
@@ -293,14 +289,9 @@
       })).catch(() => add(false, "探活数据不可用", "后台定时探活任务尚未生成数据")),
       jsonRequest("/usage.json").then((u) => { var bad = null, cnt = 0; for (var k in u) { if (k.charAt(0) === "_") continue; cnt++; if (u[k]?.error) bad = k; } add(!bad, cnt ? `腾讯云流量采集（${cnt} 台实例）` : "未关联腾讯云实例", bad ? `${bad} 采集失败` : "未配置云 API 凭据（使用网卡流量统计）"); }).catch(() => add(false, "腾讯云流量快照不可用", "未配置腾讯云 API 凭据或尚未同步")),
     ];
-    var sub = _byId("suburl").textContent.trim();
-    if (sub && sub !== "订阅链接暂不可用") tasks.push(fetch(safeUrl(sub), { cache: "no-store" }).then((r) => add(r.ok, `订阅分发正常（HTTP ${r.status}）`)).catch(() => add(false, "订阅拉取失败", "订阅令牌已撤销或管理端离线")));
+    var sub = BASE_SUB_URL || "";
+    if (sub) tasks.push(fetch(safeUrl(sub), { cache: "no-store" }).then((r) => add(r.ok, `订阅分发正常（HTTP ${r.status}）`)).catch(() => add(false, "订阅拉取失败", "订阅令牌已撤销或管理端离线")));
     Promise.all(tasks).then(() => { var bad = rows.filter((r) => !r.ok).length; box.innerHTML = `<p class="small health-summary ${bad ? "is-bad" : "is-ok"}">${bad ? `检测到 ${bad} 项异常` : "全部服务运行正常"}</p>` + rows.map((r) => `<div class="hitem ${r.ok ? "ok" : "bad"}"><b><svg class="ico ico-lead-md" width="14" height="14"><use href="${r.ok ? "#i-check" : "#i-x"}"/></svg>${esc(r.txt)}</b>${r.ok ? "" : `<i>${esc(r.adv)}</i>`}</div>`).join(""); });
-  }
-  function loadSyslog(srv) {
-    var box = _byId("syslog-box"); if (!box) return;
-    box.style.display = "block"; box.textContent = `正在读取 ${srv} 日志...`;
-    jsonRequest(`/api/syslogs?service=${encodeURIComponent(srv)}&lines=60`).then((d) => { if (!d.ok) { box.textContent = "读取失败：" + (d.error || "未知错误"); return; } box.textContent = d.lines?.length ? d.lines.join("\n") : "（暂无日志输出）"; box.scrollTop = box.scrollHeight; }).catch((e) => { box.textContent = "请求失败：" + String(e); });
   }
   function copyDiagInfo(btn) {
     var orig = btn ? btn.textContent : "", fin = (ok) => { if (!btn) return; btn.textContent = ok ? "已复制诊断" : "复制失败"; btn.disabled = false; setTimeout(() => { btn.textContent = orig; }, ok ? 1600 : 1800); };
@@ -384,8 +375,9 @@
     var cn = cand.node, [msg, btnTxt, oc] = cand.kind === "isp"
       ? [zh ? `<b>${esc(cn.name)}</b> 当前为机房出口，如需固定 AI 住宅环境可按需挂载` : `<b>${esc(cn.name)}</b> uses datacenter IP; mount residential IP if needed`, zh ? "挂载住宅 IP" : "Mount ISP", `window.ownlineMountIsp(${Number(cand.idx)})`]
       : [zh ? `<b>${esc(cn.name)}</b> ${cand.ms != null ? `直连延迟偏高（${Math.round(cand.ms)}ms）` : "跨境直连波动"}，可按需接入国内轻量机作中转专线` : `<b>${esc(cn.name)}</b>: ${cand.ms != null ? `High direct latency (${Math.round(cand.ms)}ms)` : "Unstable direct route"}; add a domestic relay if needed`, zh ? "添加中转专线" : "Add Relay", "if(window.switchScene)window.switchScene('setup')"];
-    var html = `<div class="awakening-capsule" role="region" aria-label="${zh ? "可选网络优化" : "Optional optimization"}"><div class="awakening-content"><span class="awakening-icon"><svg class="ico" width="14" height="14"><use href="#i-zap"/></svg></span><div class="awakening-text">${msg}</div></div><div class="awakening-actions"><button type="button" class="awakening-btn" onclick="${oc}">${btnTxt}</button><button type="button" class="awakening-dismiss" aria-label="${zh ? "忽略" : "Dismiss"}" onclick="window.ownlineDismissAwakening('${esc(cn.name)}')" title="${zh ? "忽略" : "Dismiss"}"><svg class="ico" width="14" height="14"><use href="#i-x"/></svg></button></div></div>`;
+    var html = `<div class="awakening-capsule" role="region" aria-label="${zh ? "可选网络优化" : "Optional optimization"}"><div class="awakening-content"><span class="awakening-icon"><svg class="ico" width="14" height="14"><use href="#i-zap"/></svg></span><div class="awakening-text">${msg}</div></div><div class="awakening-actions"><button type="button" class="awakening-btn" onclick="${oc}">${btnTxt}</button><button type="button" class="awakening-dismiss" aria-label="${zh ? "忽略" : "Dismiss"}" data-dismiss-name="${esc(cn.name)}" onclick="window.ownlineDismissAwakening(this.dataset.dismissName)" title="${zh ? "忽略" : "Dismiss"}"><svg class="ico" width="14" height="14"><use href="#i-x"/></svg></button></div></div>`;
     if (!c.dataset || c.dataset.sig !== html) { c.innerHTML = html; if (c.dataset) c.dataset.sig = html; }
+    if (c.dataset && !c.dataset.dismissBound && typeof c.addEventListener === "function") { c.dataset.dismissBound = "1"; c.addEventListener("click", (e) => { var db = e?.target?.closest?.("[data-dismiss-name]"); if (db) dismissAwakening(db.getAttribute("data-dismiss-name") || ""); }); }
     if (c.hidden) c.hidden = false; if (c.style && c.style.display !== "block") c.style.display = "block";
   }
   function awakenHy2(name, host) { toggleHy2(name, host, true); }
@@ -485,7 +477,7 @@
     if (typeof NODES !== "undefined" && Array.isArray(NODES) && !NODES.length && typeof window !== "undefined" && typeof window.ownlineTriggerActionSetup === "function") return window.ownlineTriggerActionSetup("qr");
     var dlg = _byId("qr-dialog"), img = _byId("qr-code-img"), sub = BASE_SUB_URL, ut = _byId("qr-sub-url-text");
     if (ut) { ut.textContent = sub || ""; ut.hidden = true; }
-    if (img) { var ts = Date.now(); if (sub && location.protocol !== "file:") { img.src = `/api/qr?url=${encodeURIComponent(sub)}&t=${ts}`; img.onerror = () => { img.src = `/qr?url=${encodeURIComponent(sub)}&t=${ts}`; img.onerror = () => { img.src = `qr-sub.png?t=${ts}`; }; }; } else img.src = `qr-sub.png?t=${ts}`; }
+    if (img) { var ts = Date.now(); if (sub && location.protocol !== "file:") { img.src = `/api/qr?url=${encodeURIComponent(sub)}&t=${ts}`; img.onerror = () => { img.src = `/qr?url=${encodeURIComponent(sub)}&t=${ts}`; img.onerror = () => { img.onerror = null; img.src = `qr-sub.png?t=${ts}`; }; }; } else { img.onerror = null; img.src = `qr-sub.png?t=${ts}`; } }
     if (dlg) { if (typeof dlg.showModal === "function") { if (!dlg.open) dlg.showModal(); } else dlg.setAttribute("open", ""); }
   }
   function copyQrSubUrl() {
@@ -516,11 +508,11 @@
     }).catch((e) => _errDlg("网络请求失败", e));
   }
   async function toggleWarp(i) {
-    var nodes = (typeof STATE !== "undefined" && STATE.nodes) ? STATE.nodes : (typeof NODES !== "undefined" ? NODES : []), n = nodes[i]; if (!n) return;
+    var nodes = Array.isArray(NODES) ? NODES : [], n = nodes[i]; if (!n) return;
     var en = !n.warp_enabled, zh = _zh();
     try {
-      var d = await (await fetch(typeof safeUrl === "function" ? safeUrl("/api/node/warp/toggle") : "/api/node/warp/toggle", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: n.name, enabled: en }) })).json();
-      if (d?.ok) { n.warp_enabled = en; renderNodes(); if (typeof refreshState === "function") refreshState(); } else _errDlg(zh ? "WARP 出口切换失败" : "WARP Detour Error", (zh ? "切换 WARP 失败：" : "Failed to toggle WARP: ") + (d?.error || (zh ? "未知错误" : "Unknown error")), zh ? "确定" : "OK");
+      var d = await _postJson("/api/node/warp/toggle", { name: n.name, enabled: en });
+      if (d?.ok) { n.warp_enabled = en; renderNodes(NODES, STATUS, typeof STATE !== "undefined" ? STATE.quota : null); if (typeof refreshState === "function") refreshState(); } else _errDlg(zh ? "WARP 出口切换失败" : "WARP Detour Error", (zh ? "切换 WARP 失败：" : "Failed to toggle WARP: ") + (d?.error || (zh ? "未知错误" : "Unknown error")), zh ? "确定" : "OK");
     } catch (e) { _errDlg(zh ? "网络连接异常" : "Network Error", e, zh ? "确定" : "OK"); }
   }
   async function autoPairRelay(opts) {
@@ -538,6 +530,6 @@
     window.ownlineToggleNodeDrawer = toggleNodeDrawer;
     window.ownlineToggleQuota = toggleQuota;
     Object.assign(window, {
-      NodeController, paintStatus, ownlineAwakenHy2: awakenHy2, ownlineDismissAwakening: dismissAwakening, updateContextualAwakening, ownlineDelNode: delNode, ownlineSetProbeVantage: setProbeVantage, ownlineSetProbeVantageByIndex: (idx) => { var n = NODES[idx]; if (n) setProbeVantage(n.name); }, ownlineNodeMenu: nodeMenu, ownlineRelaySwitch: drillRelaySwitch, ownlineHealth: health, ownlineRotate: rotate, ownlineCopyDiag: copyDiagInfo, ownlineLoadSyslog: loadSyslog, ownlineOpenRelayDialog: openRelayDialog, ownlineOpenRelayDialogByIndex: (idx) => { var n = NODES[idx]; if (n) openRelayDialog(n.name, n.host || n.ip); }, ownlineSubmitRelayBind: submitRelayBind, ownlineUnbindRelay: unbindRelay, ownlineUnbindRelayByIndex: (idx) => { var n = NODES[idx]; if (n) unbindRelay(n.name); }, ownlineToggleHy2: toggleHy2, ownlineToggleHy2ByIndex: (idx, en) => { var n = NODES[idx]; if (n) toggleHy2(n.name, n.host || n.ip, en); }, ownlineEditNodeByIndex: (idx) => { if (typeof editNode === "function") editNode(idx); }, ownlineRotateKeyByIndex: (idx) => { if (typeof rotateKey === "function") rotateKey(idx); }, ownlineBindDomesticRelayFor: bindDomesticRelayFor, ownlineRecheckNode: recheckNode, ownlineRefreshPing: refreshPing, ownlineCloseAllNodePopovers: closeAllNodePopovers, ownlineInitQuotaPopover: initQuotaPopover, ownlineToggleQuotaDetails: toggleQuotaDetails, ownlineOpenQrModal: openQrModal, ownlineToggleWarp: toggleWarp, ownlineAutoPairRelay: autoPairRelay,
+      NodeController, paintStatus, ownlineAwakenHy2: awakenHy2, ownlineDismissAwakening: dismissAwakening, updateContextualAwakening, ownlineDelNode: delNode, ownlineSetProbeVantage: setProbeVantage, ownlineSetProbeVantageByIndex: (idx) => { var n = NODES[idx]; if (n) setProbeVantage(n.name); }, ownlineNodeMenu: nodeMenu, ownlineRelaySwitch: drillRelaySwitch, ownlineHealth: health, ownlineRotate: rotate, ownlineCopyDiag: copyDiagInfo, ownlineOpenRelayDialog: openRelayDialog, ownlineOpenRelayDialogByIndex: (idx) => { var n = NODES[idx]; if (n) openRelayDialog(n.name, n.host || n.ip); }, ownlineSubmitRelayBind: submitRelayBind, ownlineUnbindRelay: unbindRelay, ownlineUnbindRelayByIndex: (idx) => { var n = NODES[idx]; if (n) unbindRelay(n.name); }, ownlineToggleHy2: toggleHy2, ownlineToggleHy2ByIndex: (idx, en) => { var n = NODES[idx]; if (n) toggleHy2(n.name, n.host || n.ip, en); }, ownlineEditNodeByIndex: (idx) => { if (typeof editNode === "function") editNode(idx); }, ownlineRotateKeyByIndex: (idx) => { if (typeof rotateKey === "function") rotateKey(idx); }, ownlineBindDomesticRelayFor: bindDomesticRelayFor, ownlineRecheckNode: recheckNode, ownlineRefreshPing: refreshPing, ownlineCloseAllNodePopovers: closeAllNodePopovers, ownlineInitQuotaPopover: initQuotaPopover, ownlineToggleQuotaDetails: toggleQuotaDetails, ownlineOpenQrModal: openQrModal, ownlineToggleWarp: toggleWarp, ownlineAutoPairRelay: autoPairRelay,
     });
   }

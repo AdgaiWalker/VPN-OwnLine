@@ -11,19 +11,13 @@
       dlg.showModal(); first.focus();
     });
   }
-  function encodeBytes(b) { let s = ""; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode.apply(null, b.subarray(i, i + 8192)); return btoa(s); }
-  function decodeBytes(v) { if (typeof v !== "string" || v.length > 2000000) throw new Error("Invalid backup"); const s = atob(v), b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i); return b; }
-  async function backupKey(password, salt) { return crypto.subtle.deriveKey({ name: "PBKDF2", hash: "SHA-256", salt, iterations: 310000 }, await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveKey"]), { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]); }
   async function encryptBackup(data, password) {
-    const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
-    const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await backupKey(password, salt), new TextEncoder().encode(JSON.stringify(data)));
-    return { format: "ownline-node-backup", version: 1, kdf: "PBKDF2-SHA256", iterations: 310000, cipher: "AES-256-GCM", salt: encodeBytes(salt), iv: encodeBytes(iv), ciphertext: encodeBytes(new Uint8Array(cipher)) };
+    if (typeof OwnlineBackupCrypto !== "undefined" && OwnlineBackupCrypto) return OwnlineBackupCrypto.encrypt(data, password);
+    throw new Error("Backup crypto unavailable");
   }
   async function decryptBackup(data, password) {
-    if (!data || data.format !== "ownline-node-backup" || data.version !== 1 || data.kdf !== "PBKDF2-SHA256" || data.iterations !== 310000 || data.cipher !== "AES-256-GCM") throw new Error("Unsupported backup format");
-    const salt = decodeBytes(data.salt), iv = decodeBytes(data.iv), cipher = decodeBytes(data.ciphertext);
-    if (salt.length !== 16 || iv.length !== 12 || cipher.length < 16) throw new Error("Invalid backup file");
-    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv }, await backupKey(password, salt), cipher)));
+    if (typeof OwnlineBackupCrypto !== "undefined" && OwnlineBackupCrypto) return OwnlineBackupCrypto.decrypt(data, password);
+    throw new Error("Backup crypto unavailable");
   }
   function initBackup() {
     const note = document.getElementById("backup-note"), file = document.getElementById("backup-file"), hasCrypto = () => Boolean(window.isSecureContext && window.crypto?.subtle);

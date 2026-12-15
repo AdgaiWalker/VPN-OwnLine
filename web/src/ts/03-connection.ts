@@ -119,27 +119,20 @@
     ["other-ip", "other-credential", "other-passphrase"].forEach((id) => byId(id)?.addEventListener("input", () => byId(id).removeAttribute("aria-invalid")));
     const hideMissingGuide = () => { const mg = byId("setup-missing-guide"); if (mg) { mg.hidden = true; mg.innerHTML = ""; } };
     function renderMissingGuide(kind) {
-      const mg = byId("setup-missing-guide"); if (!mg) return;
-      const zh = typeof isZh === "function" ? isZh() : true;
-      const cfg = {
-        missing_ip: [zh ? "还没有服务器，或没找到公网 IP？" : "Missing a server or public IP?", zh ? "可查看推荐服务器，或复制提示词发给你的 AI（豆包 / ChatGPT / Claude / Kimi）带你选购并查找公网 IPv4。" : "View recommended servers or copy a prompt for your AI to locate your public IPv4.", "我准备搭建个人加密网络工具 OwnLine，需要准备一台海外云服务器（Ubuntu 22.04+ 或 Debian 12+，带公网 IPv4）。请帮我对比购买渠道，或一步步指引我在云控制台实例详情页找到公网 IPv4 地址。", `<button type="button" class="quiet-inline-link" id="btn-missing-open-guide">${zh ? "查看服务器推荐 →" : "Server Guide →"}</button><button type="button" class="quiet-inline-link" id="btn-missing-switch-tc">${zh ? "从腾讯云读取 →" : "Tencent Cloud →"}</button>`, "missing_host_guide", ""],
-        missing_pwd: [zh ? "缺少登录密码？" : "Missing server password?", zh ? "在云控制台实例页面点击「重置密码」即可设置新密码；也可复制提示词让你的 AI 一步步带你操作。" : "Reset the password in your cloud console, or copy this prompt for your AI.", "我有一台云服务器，需要获取或重置它的 SSH 登录密码以便接入 OwnLine。请一步步指导我在云控制台找到「重置实例密码」并重启生效（请勿让我在聊天窗口发送新密码明文）。", "", "missing_pwd_guide", ""],
-        firewall: [zh ? "端口未连通 · 需要放行云防火墙" : "Port unreachable · Open cloud firewall", zh ? "建议在云后台安全组 / 防火墙放行 22、80/TCP、8443/TCP 与 443(TCP/UDP)。可复制提示词发给你的 AI 代为指导。" : "Allow ports 22, 80/TCP, 8443/TCP, and 443(TCP/UDP) in your cloud firewall.", "我的云服务器无法通过 SSH 连通，或者尚未放行必要端口。请指导我在云厂商控制台的「防火墙 / 安全组」中添加入站放行规则：22/TCP、80/TCP、8443/TCP、443/TCP、443/UDP。", "", "firewall_guide", "ssh_timeout"],
-        auth: [zh ? "密码未通过验证" : "Authentication failed", zh ? "如果忘记了初始密码，可以在云后台重置，或复制提示词发给你的 AI 带你完成重置。" : "Reset your root/ubuntu password in the cloud console, or ask your AI for step-by-step help.", "我的云服务器 SSH 登录提示密码错误。请指导我在云控制台重置实例密码（Ubuntu / Debian），并提醒我如果是 Ubuntu 镜像默认用户名可能是 ubuntu（请勿索要我的密码明文）。", "", "auth_guide", "ssh_auth_failed"],
-      }[kind];
-      if (!cfg) return;
-      const [title, desc, promptText, extraHtml, trig, infra] = cfg;
+      const mg = byId("setup-missing-guide"), g = (typeof OWNLINE_MISSING_GUIDES !== "undefined" ? OWNLINE_MISSING_GUIDES : null)?.[kind]; if (!mg || !g) return;
+      const zh = typeof isZh === "function" ? isZh() : true, [tz, te, dz, de, trig, infra, ex] = g;
+      const extraHtml = ex ? `<button type="button" class="quiet-inline-link" id="btn-missing-open-guide">${zh ? "查看服务器推荐 →" : "Server Guide →"}</button><button type="button" class="quiet-inline-link" id="btn-missing-switch-tc">${zh ? "从腾讯云读取 →" : "Tencent Cloud →"}</button>` : "";
       if (ux()) { if (trig) ux().recordTrigger(trig, "setup_server"); if (infra) ux().setInfra(infra); }
-      mg.innerHTML = `<b>${esc(title)}</b><span>${esc(desc)}</span><div class="missing-item-actions"><button type="button" class="btn tiny" id="btn-missing-copy-ai">${zh ? "复制提示词发给我的 AI" : "Copy Prompt for My AI"}</button>${extraHtml}</div>`;
+      mg.innerHTML = `<b>${esc(zh ? tz : te)}</b><span>${esc(zh ? dz : de)}</span><div class="missing-item-actions"><button type="button" class="btn tiny" id="btn-missing-copy-ai">${zh ? "复制提示词发给我的 AI" : "Copy Prompt for My AI"}</button>${extraHtml}</div>`;
       mg.hidden = false;
       const copyBtn = byId("btn-missing-copy-ai");
       if (copyBtn) copyBtn.onclick = async () => {
         const portSpec = typeof parseSSHAddressSpec === "function" && ipInput ? parseSSHAddressSpec(ipInput.value).port : 22;
-        const ok = typeof copySetupText === "function" ? await copySetupText(typeof compileOwnlineAiBrief === "function" ? compileOwnlineAiBrief(kind, { surface: "dashboard", basePrompt: promptText, sshPort: portSpec }) : promptText) : false;
+        const ok = typeof copySetupText === "function" ? await copySetupText(typeof compileOwnlineAiBrief === "function" ? compileOwnlineAiBrief(kind, { surface: "dashboard", sshPort: portSpec }) : "") : false;
         if (ok) ux()?.recordTrigger("ai_prompt_copied", "setup_server");
         copyBtn.textContent = ok ? (zh ? "已复制" : "Copied") : (zh ? "复制失败" : "Copy failed");
       };
-      if (byId("btn-missing-open-guide")) byId("btn-missing-open-guide").onclick = () => { if (byId("setup-onboarding-drawer")) byId("setup-onboarding-drawer").hidden = false; const g = byId("panel-onboarding-guide"); if (g) { g.open = true; g.scrollIntoView?.({ behavior: "smooth", block: "nearest" }); } };
+      if (byId("btn-missing-open-guide")) byId("btn-missing-open-guide").onclick = () => { if (byId("setup-onboarding-drawer")) byId("setup-onboarding-drawer").hidden = false; const gd = byId("panel-onboarding-guide"); if (gd) { gd.open = true; gd.scrollIntoView?.({ behavior: "smooth", block: "nearest" }); } };
       if (byId("btn-missing-switch-tc")) byId("btn-missing-switch-tc").onclick = () => byId("tab-tc")?.click();
     }
     const invalidateCheck = () => { hideMissingGuide(); show(resultBox, false); show(confirmBox, false); pendingNodeInstall = null; if (!otherCheckController && STATE.nodeCheckAvailable) setNote(""); };
@@ -170,8 +163,8 @@
       try {
         ux()?.startEpisode("setup_server", { default_attempt: STATE.cloudMode === "tc" ? "tencent_api" : "ssh_direct" });
         let data = await requestCheck(); if (controller.signal.aborted) return;
-        if (data.code === "HOST_KEY_CONFIRMATION" && /^SHA256:[A-Za-z0-9+/]{43}$/.test(data.fingerprint || "")) {
-          const vSetup = byId("view-setup"); if (vSetup && vSetup.style.display !== "block") return;
+        if (data.code === "HOST_KEY_CONFIRMATION" && /^SHA256:[A-Za-z0-9+/_-]{43,44}=?$/.test(data.fingerprint || "")) {
+          const vSetup = byId("view-setup"); if (vSetup && vSetup.hidden) return;
           setNote(zh ? "首次连接，请确认并锁定服务器指纹。" : "First connection: confirm and pin host fingerprint.");
           const trusted = await confirmOtherFingerprint(data.fingerprint);
           if (controller.signal.aborted || !trusted) { ux()?.finishEpisode("cancelled", { redline: "ssh_fingerprint", infra_code: "host_key_untrusted" }); return setNote(zh ? "未确认服务器指纹，已停止连接。" : "Host fingerprint not confirmed; connection stopped."); }
@@ -207,6 +200,7 @@
     };
   }
   function initInstallProgress() {
+    if ((initInstallProgress as any)._stop) { (initInstallProgress as any)._stop(); (initInstallProgress as any)._stop = null; }
     const byId = (id) => document.getElementById(id), show = (el, on) => { if (el) { el.hidden = !on; if (el.style) el.style.display = on ? "block" : "none"; } };
     let id = ""; try { id = localStorage.getItem("sb_job") || ""; } catch (_) {}
     if (!/^[a-f0-9]{12}$/.test(id)) return;
@@ -214,6 +208,7 @@
     let timer = null, stopped = false, loading = false;
     const onVis = () => { if (!stopped && typeof document !== "undefined" && document.visibilityState === "visible") { if (timer) clearTimeout(timer); update(); } };
     const cleanupVis = () => { if (typeof document !== "undefined" && typeof document.removeEventListener === "function") document.removeEventListener("visibilitychange", onVis); };
+    (initInstallProgress as any)._stop = () => { stopped = true; cleanupVis(); if (timer) clearTimeout(timer); };
     if (typeof document !== "undefined" && typeof document.addEventListener === "function") document.addEventListener("visibilitychange", onVis);
     show(box, true); if (typeof window !== "undefined" && typeof window.ownlineSyncSceneState === "function") window.ownlineSyncSceneState();
     async function update() {
@@ -230,10 +225,13 @@
         } else if (job.state === "done") {
           cleanupVis(); title.textContent = job.health === "ok" ? "安装与验收已完成" : "安装任务已结束";
           const base = job.health === "ok" ? "节点已通过连通性校验，可在主面板导入订阅。" : "节点尚未确认连通，请检查服务器防火墙与运行状态。";
-          if (job.health === "ok" && job.delivery?.kind === "standalone" && job.delivery.dashboard_url) {
-            const d = job.delivery, sr = d.deep_links?.shadowrocket ? `<a href="${esc(d.deep_links.shadowrocket)}" class="btn tiny primary">一键导入小火箭</a>` : "", cl = d.deep_links?.clash ? `<a href="${esc(d.deep_links.clash)}" class="btn tiny primary">一键导入 Clash</a>` : "";
-            message.textContent = `${base} (专属后台: ${d.dashboard_url})`;
-            message.innerHTML = `${base}<div class="delivery-inline-card"><div><strong>专属后台：</strong><a href="${esc(d.dashboard_url)}" target="_blank" rel="noopener">${esc(d.dashboard_url)}</a></div><div><strong>初始账号：</strong><code>${esc(d.username || "admin")}</code> ｜ <strong>初始密码：</strong><code>${esc(d.temp_password || "已预设")}</code></div>${(sr || cl) ? `<div class="delivery-inline-actions">${sr}${cl}</div>` : ""}</div>`;
+          if (job.health === "ok" && job.delivery?.kind === "standalone" && /^https?:\/\//i.test(String(job.delivery.dashboard_url || ""))) {
+            const d = job.delivery, safeDash = typeof safeUrl === "function" ? safeUrl(d.dashboard_url) : d.dashboard_url;
+            const srUri = /^shadowrocket:\/\//i.test(String(d.deep_links?.shadowrocket || "")) ? d.deep_links.shadowrocket : "";
+            const clUri = /^(?:clash|flclash):\/\//i.test(String(d.deep_links?.clash || "")) ? d.deep_links.clash : "";
+            const sr = srUri ? `<a href="${esc(srUri)}" class="btn tiny primary">一键导入小火箭</a>` : "", cl = clUri ? `<a href="${esc(clUri)}" class="btn tiny primary">一键导入 Clash</a>` : "";
+            message.textContent = `${base} (专属后台: ${safeDash})`;
+            message.innerHTML = `${esc(base)}<div class="delivery-inline-card"><div><strong>专属后台：</strong><a href="${esc(safeDash)}" target="_blank" rel="noopener noreferrer">${esc(safeDash)}</a></div><div><strong>初始账号：</strong><code>${esc(d.username || "admin")}</code> ｜ <strong>初始密码：</strong><code>${esc(d.temp_password || "已预设")}</code></div>${(sr || cl) ? `<div class="delivery-inline-actions">${sr}${cl}</div>` : ""}</div>`;
           } else message.textContent = base;
           dismiss.disabled = false; if (typeof refreshState === "function") refreshState();
         } else if (job.state === "error") {

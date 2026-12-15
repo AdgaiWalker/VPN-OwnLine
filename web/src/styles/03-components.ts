@@ -11,8 +11,6 @@ export const css: string = `/* Buttons, Segmented Controls & L1 Focal Hero */
 .btn-block { width: 100%; }
 .flex-fill { flex: 1; }
 #ssh-connection-fields .other-actions .btn { min-height: 40px; min-width: 96px; }
-.site-footer-links button.footer-link-btn { background: transparent; border: none; box-shadow: none; color: var(--ink-muted); font-size: 12.5px; font-weight: 400; padding: 8px 10px; min-height: 40px; line-height: 1.4; }
-.site-footer-links button.footer-link-btn:hover { background: transparent; color: var(--ink); }
 .seg { display: flex; flex-wrap: wrap; gap: 18px; border-bottom: 1px solid var(--line-light); padding: 0; margin: 4px 0 20px; }
 .segbtn { flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 8px 2px 10px; border: none; border-bottom: 2px solid transparent; margin-bottom: -1px; background: transparent; color: var(--ink-muted); font: 500 13.5px var(--font); cursor: pointer; word-break: keep-all; transition: color var(--dur-micro) var(--ease-standard), border-color var(--dur-micro) var(--ease-standard); }
 .segbtn:hover { color: var(--ink); }
@@ -211,7 +209,6 @@ dialog:is(.sheet, .apple-action-sheet)[open]:where(:not([data-closing]))::backdr
 .apple-client-icon-wrap img { width: 26px; height: 26px; object-fit: contain; }
 .apple-client-meta { flex: 1; min-width: 0; }
 .apple-client-name { display: block; font-size: 15px; font-weight: 600; color: var(--ink); }
-.apple-client-desc { display: block; font-size: 12px; color: var(--ink-muted); margin-top: 1px; }
 .apple-client-action-pill { font-size: 12px; font-weight: 500; padding: 4px 12px; border-radius: 4px; background: var(--paper-card-secondary); color: var(--navy); border: 0; flex: none; }
 .apple-client-action-pill.primary { background: var(--btn-primary-bg); color: var(--accent-fg); }
 .client-assist-card { background: var(--paper-card-secondary); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-top: -2px; }
@@ -357,7 +354,7 @@ details:not([open])::details-content { block-size: 0; }
 .autofix-btn { color: var(--navy); font-weight: 600; }
 :is(#reverse-join-countdown, #feedback-char-count, .install-task-msg, .billing-reconcile-result) { font-variant-numeric: tabular-nums; }
 :is(.btn, .apple-hero-copy, .apple-hero-qr, .icon-btn-round, .more, .btn-ping, .awakening-btn, .adv-btn, .sbtn):active { transform: scale(0.975); transition: transform var(--dur-fast) ease-out; }
-:where(.btn, .apple-hero-copy, .apple-hero-qr, .apple-client-row, .apple-sheet-close, .icon-btn-round, .user-pill-btn, .quiet-nav-btn, .quiet-inline-link, .quota-strip-trigger, .hub-secondary-disclosure > summary, .maintenance-summary):focus-visible { outline: 2px solid var(--navy); outline-offset: 2px; }
+:where(.btn, .apple-hero-copy, .apple-hero-qr, .apple-client-row, .apple-sheet-close, .icon-btn-round, .user-pill-btn, .quiet-inline-link, .quota-strip-trigger, .hub-secondary-disclosure > summary, .maintenance-summary):focus-visible { outline: 2px solid var(--navy); outline-offset: 2px; }
 
 @media (max-width: 600px) {
   .hero-stage-card { padding-block: 36px; }

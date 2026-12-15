@@ -4,7 +4,21 @@
   const _ssText = (id, txt) => { const el = _ssEl(id); if (el && el.textContent !== txt) el.textContent = txt; return el; };
   const _ssHide = (id, hide) => { const el = _ssEl(id); if (el && el.hidden !== hide) el.hidden = hide; return el; };
   function _ssTick(id, pct, min, max, title) { const el = _ssEl(id); if (!el) return; if (typeof pct === "number" && pct > 0 && pct <= max) { el.hidden = false; el.style.left = Math.max(min, Math.min(98, pct)) + "%"; el.title = title; } else el.hidden = true; }
-  function jsonRequest(path: string, options: RequestInit = { cache: "no-store" }) { if (!options.credentials) options.credentials = "same-origin"; return fetch(safeUrl(path), options).then((r) => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); }); }
+  function getQuotaThreshold(quota?: any, st?: any) {
+    const t = quota?.watermarks?.tripped ?? st?.quota?.watermarks?.tripped ?? st?.trafficReport?.total?.runway?.breaker_pct;
+    return typeof t === "number" && Number.isFinite(t) && t >= 1 && t <= 100 ? Math.round(t) : 85;
+  }
+  function jsonRequest(path: string, options: RequestInit = { cache: "no-store" }) {
+    if (!options.credentials) options.credentials = "same-origin";
+    return fetch(safeUrl(path), options).then((r: any) => {
+      const read = typeof r?.text === "function" ? r.text().then((txt) => { if (!txt) return null; try { return JSON.parse(txt); } catch (_) { return null; } }) : r.json();
+      return read.then((data) => {
+        if (!r.ok) { const err: any = new Error(data?.error || data?.message || ("HTTP " + r.status)); err.status = r.status; err.data = data; throw err; }
+        if (data === null) throw new Error("Invalid JSON response (HTTP " + r.status + ")");
+        return data;
+      });
+    });
+  }
   function setVisible(el: any, show: boolean, disp?: string) { if (!el) return; const h = !show, d = show ? (disp || "") : "none"; if (el.hidden !== h) el.hidden = h; if (el.style && el.style.display !== d) el.style.display = d; }
   function syncDashboardStateMachine() {
     const byId = (id) => typeof document !== "undefined" ? document.getElementById?.(id) : null, tr = (z, e) => (typeof isZh === "function" ? isZh() : true) ? z : e;
@@ -33,7 +47,7 @@
   function syncHeroQuotaSummary() {
     const byId = (id) => typeof document !== "undefined" ? document.getElementById?.(id) : null, zh = typeof isZh === "function" ? isZh() : true, tr = (z, e) => zh ? z : e, st = (typeof STATE !== "undefined" && STATE) ? STATE : {};
     const overallPct = typeof st.heroOverallPct === "number" ? st.heroOverallPct : 0, anyTripped = !!st.heroAnyTripped, bn = st.relayBottleneck || null, tot = st.trafficReport?.total || null, rw = tot?.runway || null, cy = tot?.cycle || null, bN = rw?.bottleneck_node || null;
-    const isRB = !!(bn?.is_relay_bottleneck) || !!(bN?.role === "relay" && rw?.topology?.length > 1), bPct = rw?.breaker_pct != null ? Math.round(rw.breaker_pct) : 85, rPct = bN?.used_pct != null ? Number(bN.used_pct) : 0;
+    const isRB = !!(bn?.is_relay_bottleneck) || !!(bN?.role === "relay" && rw?.topology?.length > 1), bPct = typeof getQuotaThreshold === "function" ? getQuotaThreshold(st.quota, st) : (rw?.breaker_pct != null ? Math.round(rw.breaker_pct) : 85), rPct = bN?.used_pct != null ? Number(bN.used_pct) : 0;
     const safeB = rw?.safe_before_breaker_gb != null ? Number(rw.safe_before_breaker_gb) : null, willHit = Boolean(rw?.will_hit_breaker);
     const actRB = isRB && (willHit || rPct >= Math.max(60, bPct - 20) || (safeB != null && safeB <= 50)), tripped = anyTripped || (safeB != null && safeB <= 0) || overallPct >= bPct, hi = overallPct >= Math.max(50, bPct - 10), stale = st.usageFresh === false;
     st.quotaActionableWarn = Boolean(tripped || actRB || willHit || hi);
@@ -66,8 +80,8 @@
     const inlineRw = _ssEl("quota-inline-runway");
     if (inlineRw) {
       const segs = [];
-      if (safeVal != null) segs.push((zh ? "安全可用 " : "Safe ") + `<b>${safeVal} GB</b>`);
-      if (avg7 != null) segs.push((zh ? "近 7 日日均 " : "7d avg ") + `<b>${avg7} GB</b>`);
+      if (safeVal != null) segs.push((zh ? "安全可用 " : "Safe ") + `<b>${esc(String(safeVal))} GB</b>`);
+      if (avg7 != null) segs.push((zh ? "近 7 日日均 " : "7d avg ") + `<b>${esc(String(avg7))} GB</b>`);
       if (dRem != null) segs.push(dRem === 0 ? _ssT("今日重置", "Resets today") : (zh ? `${dRem} 天后重置` : `Resets in ${dRem}d`));
       const html = segs.join(" · ");
       if (inlineRw.dataset?.sig !== html) { inlineRw.innerHTML = html; if (inlineRw.dataset) inlineRw.dataset.sig = html; }
@@ -107,13 +121,13 @@
         topoEl.hidden = false;
         const th = `<div class="quota-topo-title">${_ssT("链路木桶分布", "Path Bottleneck")}</div>` + topo.map((it, idx) => {
           const isB = idx === 0 && rw?.bottleneck_node?.host === it.host, role = it.role === "relay" ? _ssT("中转", "Relay") : _ssT("出口", "Exit"), tag = isB ? `${role} · ${_ssT("瓶颈", "Cap")}` : role;
-          const fc = it.tripped ? "quota-topo-bar tripped" : (it.used_pct >= bLbl - 10 ? "quota-topo-bar warn" : "quota-topo-bar"), tail = isB ? (zh ? ` · 距熔断 ${it.safe_before_breaker_gb}G` : ` · ${it.safe_before_breaker_gb}G safe`) : "";
+          const fc = it.tripped ? "quota-topo-bar tripped" : (it.used_pct >= bLbl - 10 ? "quota-topo-bar warn" : "quota-topo-bar"), tail = isB ? (zh ? ` · 距熔断 ${esc(String(it.safe_before_breaker_gb))}G` : ` · ${esc(String(it.safe_before_breaker_gb))}G safe`) : "";
           return `<div class="quota-topo-row"><span class="quota-topo-name">${esc(it.name)} <span class="quota-topo-role${isB ? " warn" : ""}">${esc(tag)}</span></span><span class="${fc}" aria-hidden="true"><i style="--pct:${Math.max(0, Math.min(1, Number(it.used_pct || 0) / 100))}"></i>${bLbl > 0 && bLbl < 100 ? `<span class="quota-topo-tick" style="left:${bLbl}%"></span>` : ""}</span><span class="quota-topo-stat">${Math.round(Number(it.used_gb || 0) * 10) / 10} / ${Math.round(it.total_gb)} GB <span class="muted">(${Math.round(it.used_pct)}%${tail})</span></span></div>`;
         }).join("");
         if (!topoEl.dataset || topoEl.dataset.topoSig !== th) { topoEl.innerHTML = th; if (topoEl.dataset) topoEl.dataset.topoSig = th; }
       } else { topoEl.hidden = true; if (topoEl.innerHTML) { topoEl.innerHTML = ""; if (topoEl.dataset) topoEl.dataset.topoSig = ""; } }
     }
-    syncHeroQuotaSummary();
+    if (!st?._batchSync) syncHeroQuotaSummary();
   }
   function setQuotaMessage(box, msg) { const h = `<h2 class="quota-heading">服务器流量</h2><div class="small muted">${esc(msg)}</div>`; if (box && (!box.dataset || box.dataset.quotaSig !== h)) { box.innerHTML = h; if (box.dataset) box.dataset.quotaSig = h; } }
   function renderQuotaList(nodes, quota) {
@@ -131,17 +145,19 @@
         const pct = Math.min(100, Math.round((eu / ec) * 100));
         _ssText("quota-hero-used", String(Math.round(eu * 10) / 10)); _ssText("quota-hero-total", Math.round(ec) + " GB"); _ssText("quota-hero-percent", `(${pct}%)`);
         if (!st?.trafficReport?.total?.runway) _ssText("quota-hero-rem", Math.max(0, Math.round((ec - eu) * 100) / 100) + " GB");
+        const bPct = typeof getQuotaThreshold === "function" ? getQuotaThreshold(quota, st) : (quota?.watermarks?.tripped ?? 85), wPct = Math.max(1, bPct - 10);
         const fill = _ssEl("quota-hero-fill");
-        if (fill) { const ps = String(Math.max(0, Math.min(1, pct / 100))), c = pct >= 85 ? "is-tripped" : (pct >= 75 ? "is-warn" : ""); if (fill.dataset?.pct !== ps) { fill.style.setProperty("--pct", ps); if (fill.dataset) fill.dataset.pct = ps; } if (fill.className !== c) fill.className = c; }
-        if (st) { st.heroOverallPct = pct; st.heroAnyTripped = groups.some((g) => g.status === "tripped" || (g.percent && g.percent >= 85)); }
-        syncHeroQuotaSummary(); setVisible(el, true, "block");
+        if (fill) { const ps = String(Math.max(0, Math.min(1, pct / 100))), c = pct >= bPct ? "is-tripped" : (pct >= wPct ? "is-warn" : ""); if (fill.dataset?.pct !== ps) { fill.style.setProperty("--pct", ps); if (fill.dataset) fill.dataset.pct = ps; } if (fill.className !== c) fill.className = c; }
+        if (st) { st.heroOverallPct = pct; st.heroAnyTripped = groups.some((g) => g.status === "tripped" || (g.percent != null && g.percent >= bPct)); }
+        if (!st?._batchSync) syncHeroQuotaSummary(); setVisible(el, true, "block");
       } else setVisible(el, false);
     }
     const hn = nodes || [], rows = groups.map((g) => {
       const rel = hn.find((n) => (n.host || n.ip) === g.ip), valid = g.used_gb != null && g.total_gb != null && Number.isFinite(Number(g.used_gb)) && Number.isFinite(Number(g.total_gb)) && Number(g.total_gb) > 0;
       const usage = valid ? `${Math.round(Number(g.used_gb))} / ${Math.round(Number(g.total_gb))} GB` : (g.used_gb != null ? `已统计 ${Math.round(Number(g.used_gb) * 10) / 10} GB（未设上限）` : "暂无流量统计");
       const pct = Number.isFinite(Number(g.percent)) ? Math.max(0, Math.min(100, Number(g.percent))) : (valid ? Math.round((Number(g.used_gb) / Number(g.total_gb)) * 100) : null);
-      const name = g.name && g.name !== g.ip ? g.name : (rel?.name || g.ip || "服务器"), tone = g.status === "tripped" ? " tripped" : (pct != null && pct >= 80 ? " warn" : ""), barW = pct != null ? pct : 0;
+      const bPct = typeof getQuotaThreshold === "function" ? getQuotaThreshold(quota, st) : (quota?.watermarks?.tripped ?? 85), wPct = Math.max(1, bPct - 10);
+      const name = g.name && g.name !== g.ip ? g.name : (rel?.name || g.ip || "服务器"), tone = g.status === "tripped" || (pct != null && pct >= bPct) ? " tripped" : (pct != null && pct >= wPct ? " warn" : ""), barW = pct != null ? pct : 0;
       return `<div class="quota-table-row"><div class="quota-col-name"><span class="q-dot${tone}"></span><b>${esc(name)}</b>${g.control_supported === false ? ' <span class="tag tag-compact">仅告警</span>' : ""}</div><div class="quota-col-progress"><div class="bar${tone}" role="progressbar" aria-label="${esc(name)} 流量使用进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${barW}"><i style="--pct:${barW / 100}"></i></div></div><div class="quota-col-stat">${esc(usage)}${pct != null ? ` <span class="small muted">(${Math.round(pct)}%)</span>` : ""}</div></div>`;
     }).join("");
     const nh = `<div class="quota-list-head"><h2 class="quota-heading">服务器流量</h2></div><div class="quota-table-head"><span>服务器</span><span>配额进度</span><span class="quota-col-right">已用 / 总额</span></div><div class="quota-table-body">${rows}</div>`;
@@ -149,6 +165,30 @@
   }
   function setAvailability(t, d) { _ssText("unready-title", t); _ssText("unready-note", d); }
   var refreshStateAbortController = null;
+  function _saveSwrSnapshot(nodes, status, quota, traffic) {
+    if (typeof sessionStorage === "undefined" || !Array.isArray(nodes)) return;
+    try {
+      const safeNodes = nodes.map((n) => ({ name: n.name, host: n.host, ip: n.ip, port: n.port, role: n.role, type: n.type, country: n.country, exit_country: n.exit_country, exit_ip: n.exit_ip, enabled: n.enabled, health: n.health, cleanup_pending: n.cleanup_pending, source: n.source, hy2_enabled: n.hy2_enabled, warp_enabled: n.warp_enabled, expire_at: n.expire_at, lifecycle: n.lifecycle, capability: n.capability, reset_day: n.reset_day, used_gb: n.used_gb, total_gb: n.total_gb, percent: n.percent, quota_status: n.quota_status, isp: n.isp ? { type: n.isp.type, server: n.isp.server, server_port: n.isp.server_port } : undefined, landing: n.landing ? { name: n.landing.name, host: n.landing.host } : undefined }));
+      sessionStorage.setItem("ownline_swr_v1", JSON.stringify({ ts: Date.now(), nodes: safeNodes, status: status || {}, quota: quota || null, traffic: traffic || null }));
+    } catch (_) {}
+  }
+  function hydrateSwrSnapshot() {
+    if (typeof sessionStorage === "undefined" || (typeof location !== "undefined" && location.protocol === "file:")) return false;
+    try {
+      const raw = sessionStorage.getItem("ownline_swr_v1"); if (!raw) return false;
+      const snap = JSON.parse(raw); if (!snap || !Array.isArray(snap.nodes) || (Date.now() - (snap.ts || 0)) > 300000) return false;
+      NODES = snap.nodes; if (typeof window !== "undefined") window.NODES = NODES;
+      STATUS = snap.status || {}; STATE.quota = snap.quota || null; STATE._batchSync = true;
+      try {
+        if (snap.quota) renderQuotaList(NODES, snap.quota);
+        if (snap.traffic) renderTrafficBreakdown(snap.traffic);
+        renderNodes(NODES, STATUS, snap.quota);
+        updateServerCountBadges();
+      } finally { STATE._batchSync = false; }
+      syncHeroQuotaSummary();
+      return true;
+    } catch (_) { return false; }
+  }
   function refreshState() {
     if (typeof window !== "undefined" && (window.isTogglingHy2 || window.isRelayMutating)) return;
     const _ssEl = (id) => typeof document !== "undefined" ? document.getElementById?.(id) : null, _ssText = (id, t) => { const e = _ssEl(id); if (e && e.textContent !== t) e.textContent = t; return e; }, _ssHide = (id, h) => { const e = _ssEl(id); if (e && e.hidden !== h) e.hidden = h; return e; }, _ssT = (z, e) => (typeof isZh === "function" ? isZh() : true) ? z : e, _ssCanWrite = (el) => typeof OwnlineInputPin !== "undefined" && OwnlineInputPin?.canSystemWrite ? OwnlineInputPin.canSystemWrite(el) : (typeof document === "undefined" || document.activeElement !== el);
@@ -167,10 +207,22 @@
       STATE.allLogs = [{ ts: "2026-11-02 10:24:11", level: "INFO", source: "SUB", message: "订阅配置已同步更新（共 4 个节点）。" }, { ts: "2026-11-02 09:17:36", level: "INFO", source: "SYS", message: "服务器 HK01 流量统计已更新：20 / 500 GB (4%)。" }, { ts: "2026-11-02 08:03:22", level: "WARN", source: "SYS", message: "本地预览模式未连接管理后端。" }];
       STATE.logStatus = "ready"; renderLogs(); return;
     }
-    Promise.allSettled([jsonRequest("/api/settings", { signal }), jsonRequest("/api/nodes", { signal }), jsonRequest("/api/quota/guard", { signal }), jsonRequest("/api/status.json?_t=" + Date.now(), { signal })]).then((res) => {
+    const fetchState = () => jsonRequest("/api/bootstrap", { signal }).then((b) => {
+      if (b?.ok === true && Array.isArray(b.nodes)) return { settings: b.settings || null, nodes: b.nodes, quota: b.quota?.ok === true ? b.quota : null, statusVal: b.status || { _unavailable: true }, traffic: b.traffic || null, userInfo: b.user || null, pwState: true };
+      throw new Error("bootstrap_fallback");
+    }).catch(() => signal?.aborted ? null : Promise.allSettled([jsonRequest("/api/settings", { signal }), jsonRequest("/api/nodes", { signal }), jsonRequest("/api/quota/guard", { signal }), jsonRequest("/api/status.json?_t=" + Date.now(), { signal })]).then((res) => ({
+      settings: res[0].status === "fulfilled" ? res[0].value : null,
+      nodes: res[1].status === "fulfilled" && Array.isArray(res[1].value) ? res[1].value : null,
+      quota: res[2].status === "fulfilled" && res[2].value?.ok === true ? res[2].value : null,
+      statusVal: res[3].status === "fulfilled" && res[3].value ? res[3].value : { _unavailable: true },
+      traffic: undefined, userInfo: null, pwState: undefined,
+    })));
+    fetchState().then((d) => {
+      if (!d) return;
+      const { settings, nodes, quota, statusVal, traffic, userInfo, pwState } = d;
       if (signal?.aborted || (typeof window !== "undefined" && (window.isTogglingHy2 || window.isRelayMutating))) return;
-      const settings = res[0].status === "fulfilled" ? res[0].value : null, nodes = res[1].status === "fulfilled" && Array.isArray(res[1].value) ? res[1].value : null, quota = res[2].status === "fulfilled" && res[2].value?.ok === true ? res[2].value : null;
-      STATUS = res[3].status === "fulfilled" && res[3].value ? res[3].value : { _unavailable: true };
+      if (userInfo?.username && typeof updateUserInfo === "function") updateUserInfo(userInfo.username);
+      STATUS = statusVal || { _unavailable: true };
       const mh = _ssEl("management-help"), modern = Boolean(settings && Number.isInteger(settings.quota_threshold)), canRestore = settings?.backup_restore_supported === true;
       if (mh) mh.style.display = settings?.ok === true ? "" : "none";
       if (_ssEl("backup-restore")) _ssEl("backup-restore").disabled = !canRestore;
@@ -178,9 +230,9 @@
       if (settings?.ok === true) {
         if (settings.domain) _ssText("current-domain-tag", settings.domain);
         if (settings.version && typeof window !== "undefined") window.ownlineUpdateVersionBadges?.(settings.version);
-        jsonRequest("/api/password/state", { signal }).then((r) => { if (!signal?.aborted && _ssEl("change-password-link")) _ssEl("change-password-link").style.display = r.ok === true ? "" : "none"; }).catch(() => { if (_ssEl("change-password-link")) _ssEl("change-password-link").style.display = "none"; });
+        if (pwState !== undefined) { if (_ssEl("change-password-link")) _ssEl("change-password-link").style.display = pwState ? "" : "none"; }
+        else jsonRequest("/api/password/state", { signal }).then((r) => { if (!signal?.aborted && _ssEl("change-password-link")) _ssEl("change-password-link").style.display = r.ok === true ? "" : "none"; }).catch(() => { if (_ssEl("change-password-link")) _ssEl("change-password-link").style.display = "none"; });
       }
-      jsonRequest("/api/traffic/stats", { signal }).then((ts) => { if (!signal?.aborted) renderTrafficBreakdown(ts); }).catch(() => {});
       STATE.csrfToken = ""; STATE.tencentConfigured = settings?.tencent_configured === true;
       const canDiscover = Boolean(STATE.csrfToken || settings?.tencent_discovery === true || STATE.tencentConfigured);
       STATE.nodeCheckAvailable = settings?.node_check_supported === true; setOtherCheckBusy(!!otherCheckController);
@@ -212,16 +264,22 @@
         if (z) setAvailability("", ""); else if (settings?.ok) setAvailability(_ssT("订阅链接暂不可用", "Subscription link unavailable"), _ssT("请检查服务器管理端配置。", "Please check server management settings.")); else setAvailability(_ssT("未连接到管理后端", "Not connected to management backend"), _ssT("请通过受保护的管理后台地址访问，当前无法校验服务器状态。", "Please access via protected admin portal."));
       }
       const rc = _ssEl("billing-reconcile-card");
-      if (quota) {
-        STATE.quota = quota; const th = quota.watermarks?.tripped, sq = modern && Number.isInteger(th) && th >= 1 && th <= 100;
-        setVisible(qSet, sq, "block"); setVisible(rc, modern, "block");
-        const qi = _ssEl("quota-threshold"); if (sq && qi && _ssCanWrite(qi)) qi.value = th;
-        renderQuotaList(NODES, quota);
-      } else { STATE.quota = null; setVisible(qSet, false); setVisible(rc, false); if (nodes?.length) renderQuotaList(nodes, null); else setQuotaMessage(qBox, "暂无流量统计"); }
-      renderNodes(NODES, STATUS, quota);
-      if (!NODES?.length && typeof paintStatus === "function") paintStatus();
-      if (NODES?.length) { const pr = typeof ownlineProbeLocalPing === "function" ? ownlineProbeLocalPing : (typeof window !== "undefined" ? window.ownlineProbeLocalPing : null); if (typeof pr === "function") setTimeout(() => pr(), 150); }
-      updateServerCountBadges(); syncDashboardStateMachine();
+      STATE._batchSync = true;
+      try {
+        if (quota) {
+          STATE.quota = quota; const th = quota.watermarks?.tripped, sq = modern && Number.isInteger(th) && th >= 1 && th <= 100;
+          setVisible(qSet, sq, "block"); setVisible(rc, modern, "block");
+          const qi = _ssEl("quota-threshold"); if (sq && qi && _ssCanWrite(qi)) qi.value = th;
+          renderQuotaList(NODES, quota);
+        } else { STATE.quota = null; setVisible(qSet, false); setVisible(rc, false); if (nodes?.length) renderQuotaList(nodes, null); else setQuotaMessage(qBox, "暂无流量统计"); }
+        if (traffic) renderTrafficBreakdown(traffic);
+        else if (traffic === undefined) jsonRequest("/api/traffic/stats", { signal }).then((ts) => { if (!signal?.aborted) renderTrafficBreakdown(ts); }).catch(() => {});
+        renderNodes(NODES, STATUS, quota);
+        if (!NODES?.length && typeof paintStatus === "function") paintStatus();
+        updateServerCountBadges();
+      } finally { STATE._batchSync = false; }
+      if (typeof syncHeroQuotaSummary === "function") syncHeroQuotaSummary(); else if (typeof syncDashboardStateMachine === "function") syncDashboardStateMachine();
+      if (nodes && typeof _saveSwrSnapshot === "function") _saveSwrSnapshot(NODES, STATUS, quota, traffic || STATE.trafficReport || null);
     });
   }
   function updateServerCountBadges() {
@@ -230,7 +288,7 @@
     const c = Object.keys(hosts).length || nodes.length;
     _ssText("nodes-count-badge", c ? (zh ? `${c} 台服务器` : `${c} ${c > 1 ? "servers" : "server"}`) : "");
     const sip = _ssEl("serving-node-ip"); if (sip) { setVisible(sip, !c); sip.textContent = c ? "" : _ssT("暂无节点连接", "No nodes connected"); }
-    syncHeroQuotaSummary();
+    if (!_ssState()?._batchSync) syncHeroQuotaSummary();
   }
   if (typeof window !== "undefined") Object.assign(window, { ownlineUpdateServerCountBadges: updateServerCountBadges, ownlineRenderTrafficBreakdown: renderTrafficBreakdown, ownlineRenderQuotaList: renderQuotaList, ownlineRetryState: () => { refreshState(); if (typeof fetchLogs === "function") fetchLogs(); } });
   function initQuotaSettings() {
@@ -248,7 +306,7 @@
       e.preventDefault(); const zh = _ssZh(), oi = _ssEl("billing-official-gb"), ri = _ssEl("billing-reset-day"), rb = _ssEl("billing-reconcile-result"), btn = _ssEl("btn-billing-reconcile"), gb = Number(oi ? oi.value : "");
       if (!Number.isFinite(gb) || gb < 0 || (oi && oi.value.trim() === "")) { if (rb) rb.textContent = _ssT("请输入有效的云控制台已用流量（GB）。", "Enter valid cloud billing GB."); return; }
       if (btn) btn.disabled = true; if (rb) rb.textContent = _ssT("正在核对...", "Reconciling...");
-      fetch(safeUrl("/api/quota/reconcile"), { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ official_gb: gb, ...(ri?.value.trim() ? { official_reset_day: Number(ri.value) } : {}) }) }).then((r) => r.json()).then((d) => {
+      fetch(safeUrl("/api/quota/reconcile"), { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ official_gb: gb, ...(ri?.value.trim() ? { official_reset_day: Number(ri.value) } : {}) }) }).then((r: any) => typeof r.text === "function" ? r.text().then((t) => { try { return t ? JSON.parse(t) : {}; } catch (_) { return {}; } }) : r.json()).then((d) => {
         if (!d?.ok) { if (rb) rb.textContent = d?.error || _ssT("核对未完成。", "Reconcile failed."); return; }
         const v = d.status === "aligned" ? _ssT("已对齐", "Aligned") : (d.status === "minor_drift" ? _ssT("轻微偏差", "Minor drift") : _ssT("差异偏大", "Discrepancy")), det = d.panel_reset_day && d.official_reset_day ? (zh ? `（面板每月 ${d.panel_reset_day} 号 vs 账单每月 ${d.official_reset_day} 号）` : ` (panel ${d.panel_reset_day} vs official ${d.official_reset_day})`) : "";
         const rt = d.reset_day_match === true ? _ssT(" · 重置日一致", " · Reset day matches") : (d.reset_day_match === false ? _ssT(" · 重置日不一致", " · Reset day mismatch") + det : "");

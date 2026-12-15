@@ -70,7 +70,8 @@
     const panel = byId("tc-active-panel"), warnBox = byId("tc-warn"), report = byId("tc-report"), s = STATE.tcServers[idx];
     if (panel) { panel.hidden = false; panel.style.display = "block"; }
     if (s && warnBox) {
-      const isCn = ["北京", "广州", "上海", "南京", "成都", "深圳", "Beijing", "Guangzhou", "Shanghai", "Nanjing", "Chengdu", "Shenzhen"].some((c) => (s.region || "").includes(c));
+      const regStr = `${s.region || ""} ${s.region_name || ""}`.toLowerCase();
+      const isCn = ["ap-beijing", "ap-shanghai", "ap-guangzhou", "ap-nanjing", "ap-chengdu", "ap-chongqing", "ap-shenzhen", "北京", "广州", "上海", "南京", "成都", "重庆", "深圳", "beijing", "guangzhou", "shanghai", "nanjing", "chengdu", "chongqing", "shenzhen"].some((c) => regStr.includes(c));
       warnBox.hidden = !isCn; warnBox.style.display = isCn ? "block" : "none";
       if (isCn) warnBox.textContent = "该实例位于中国大陆境内，系统将自动识别为国内中转入口。"; else warnBox.innerHTML = "";
     }

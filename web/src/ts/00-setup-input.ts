@@ -3,10 +3,10 @@ function _detectPlatform() {
   const ua = typeof navigator !== "undefined" && navigator?.userAgent ? String(navigator.userAgent) : "", touch = (typeof navigator !== "undefined" && navigator?.maxTouchPoints) || 0;
   return /MicroMessenger|QQ\//i.test(ua) ? "webview" : (/iPhone|iPod|iPad/i.test(ua) || (/Macintosh/i.test(ua) && touch > 1)) ? "ios" : /Android/i.test(ua) ? "android" : /Macintosh|Mac OS X/i.test(ua) ? "macos" : /Windows/i.test(ua) ? "windows" : /Linux/i.test(ua) ? "linux" : "unknown";
 }
-function hasSSHPrivateKeyHeader(text) { return /-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----/.test(text); }
+function hasSSHPrivateKeyHeader(text) { return /-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----/.test(text); }
 function isSSHPrivateKeyEncrypted(text) {
   if (!text || !hasSSHPrivateKeyHeader(text)) return false;
-  if (/ENCRYPTED/i.test(text)) return true;
+  if (/-----BEGIN ENCRYPTED PRIVATE KEY-----/.test(text) || /Proc-Type:\s*4,\s*ENCRYPTED/i.test(text) || /DEK-Info:/i.test(text)) return true;
   if (/-----BEGIN OPENSSH PRIVATE KEY-----/.test(text)) {
     const body = String(text).replace(/-----BEGIN OPENSSH PRIVATE KEY-----/, "").replace(/-----END OPENSSH PRIVATE KEY-----[\s\S]*$/, "").replace(/\s+/g, "");
     return body.length > 0 && body.indexOf("b3BlbnNzaC1rZXktdjEAAAAABG5vbmU") !== 0;
@@ -128,18 +128,10 @@ function parseServerBundle(raw) {
   const isBundle = Boolean(host && (labeledHost || matchedFields.length >= 2 || (lines.length >= 2 && (Boolean(password) || Boolean(privateKey) || explicitUser || explicitPort))));
   return { host, username, port, explicitPort, explicitUser, password, privateKey, normalizedAddress, matchedFields, isBundle };
 }
-const _WEAK_PASSWORD_BLOCKLIST = new Set([
-  "123456", "12345678", "123456789", "1234567890", "123456789012", "1234567890123",
-  "012345678901", "111111111111", "000000000000", "password", "password123",
-  "password1234", "password12345", "password123456", "password123!", "passw0rd", "p@ssw0rd",
-  "p@ssword1234", "admin", "admin123", "admin1234", "admin12345", "admin123456",
-  "admin1234567", "administrator", "administrator1", "root", "root12345678", "root123456789",
-  "qwerty", "qwerty123456", "qwertyuiop", "qwertyuiop12", "abc123456789", "abcdef123456",
-  "abcdefghijkl", "qazwsxedc123", "1q2w3e4r5t6y", "zxcvbnm12345", "letmein",
-  "letmein12345", "welcome", "welcome12345", "iloveyou1234", "changeme",
-  "changeme1234", "default12345", "ownline12345", "ownline123456", "test12345678",
-  "ubuntu123456", "debian123456", "centos123456", "server123456",
-]);
+const _PW_RAW: any = /* {{PASSWORD_POLICY}} */null;
+const _PW_POLICY: { min_length: number; min_variety_under_16: number; weak_prefixes: string[]; blocklist: string[] } = _PW_RAW || { min_length: 12, min_variety_under_16: 2, weak_prefixes: [], blocklist: [] };
+const _WEAK_PASSWORD_BLOCKLIST = new Set(_PW_POLICY.blocklist || []);
+const _WEAK_PREFIX_RE = new RegExp(`^(?:${(_PW_POLICY.weak_prefixes || []).join("|")})[0-9!@#$%^&*._-]*$`, "i");
 function _isMonotonicSequence(s) {
   if (s.length < 6) return false;
   let asc = true, desc = true;
@@ -151,13 +143,13 @@ function _isMonotonicSequence(s) {
   return asc || desc;
 }
 function validatePasswordStrength(password) {
-  const pwd = String(password ?? ""), lower = pwd.toLowerCase(), reasons = [];
-  if (pwd.length < 12) reasons.push("min_length");
-  if (_WEAK_PASSWORD_BLOCKLIST.has(lower) || /^(?:password|passw0rd|admin|root|qwerty|letmein|welcome|changeme|ownline|iloveyou|default|test|ubuntu)[0-9!@#$%^&*._-]*$/i.test(lower)) reasons.push("common_weak_password");
+  const pwd = String(password ?? ""), lower = pwd.toLowerCase(), reasons = [], minLen = _PW_POLICY.min_length || 12, minVar = _PW_POLICY.min_variety_under_16 || 2;
+  if (pwd.length < minLen) reasons.push("min_length");
+  if (_WEAK_PASSWORD_BLOCKLIST.has(lower) || _WEAK_PREFIX_RE.test(lower)) reasons.push("common_weak_password");
   if (pwd.length > 0 && /^(.)\1+$/.test(pwd)) reasons.push("repeated_chars");
   if (_isMonotonicSequence(lower)) reasons.push("sequential_chars");
   const variety = [/[a-z]/, /[A-Z]/, /[0-9]/, /[^a-zA-Z0-9]/].filter((r) => r.test(pwd)).length;
-  if (pwd.length >= 12 && variety < 2 && pwd.length < 16) reasons.push("low_variety");
+  if (pwd.length >= minLen && variety < minVar && pwd.length < 16) reasons.push("low_variety");
   if (reasons.length > 0) {
     const msg = reasons.includes("min_length")
       ? "密码长度至少 12 位，建议包含大小写字母与数字。"
@@ -394,4 +386,12 @@ function compileOwnlineAiBrief(kind: string, opts: Record<string, any> = {}): st
   const [label, defBody] = stages[kind] || stages.cloud_general, portNum = Number(opts.sshPort) || 0;
   return sanitizeAiPromptText(`[现场状态：客户端=${platform} · 入口=${surface === "local_setup" ? "本机引导 (8765)" : "管理控制台"} · 卡点=${label}${portNum > 0 && portNum !== 22 ? ` · SSH目标端口=${portNum}` : ""}]\n${String(opts.basePrompt || "").trim() || defBody}\n安全与操控红线：所有密钥与密码仅由我本人在本地页面输入，严禁在对话窗口要求我发送密码、私钥或 SecretKey 明文；若操作受阻请指引我返回本地页面改填或切回手动方式。`, opts.extraSecrets);
 }
-if (typeof window !== "undefined" && window) Object.assign(window, { sanitizeAiPromptText, compileOwnlineAiBrief, parseServerBundle, validatePasswordStrength });
+const OWNLINE_MISSING_GUIDES: Record<string, [string, string, string, string, string, string, boolean]> = {
+  missing_host: ["还没有服务器，或不确定地址填什么？", "Missing a server or public IP?", "可查看高性价比服务器推荐，或复制提示词发给你的 AI（豆包 / ChatGPT / Claude / Kimi）带你选购并找到公网 IPv4。", "View recommended servers or copy a prompt for your AI to locate your public IPv4.", "missing_host_guide", "", true],
+  missing_ip: ["还没有服务器，或没找到公网 IP？", "Missing a server or public IP?", "可查看推荐服务器，或复制提示词发给你的 AI（豆包 / ChatGPT / Claude / Kimi）带你选购并查找公网 IPv4。", "View recommended servers or copy a prompt for your AI to locate your public IPv4.", "missing_host_guide", "", true],
+  missing_pwd: ["缺少服务器登录密码", "Missing server password?", "在云控制台实例页面点击「重置密码」即可设置新密码；也可复制提示词让你的 AI 一步步带你操作。", "Reset the password in your cloud console, or copy this prompt for your AI.", "missing_pwd_guide", "", false],
+  firewall: ["连接未响应 · 云防火墙可能未放行端口", "Port unreachable · Open cloud firewall", "请在云厂商后台安全组 / 防火墙放行 22、80/TCP、8443/TCP 与 443(TCP/UDP)，也可复制提示词让 AI 带你操作。", "Allow ports 22, 80/TCP, 8443/TCP, and 443(TCP/UDP) in your cloud firewall.", "firewall_guide", "ssh_timeout", false],
+  auth: ["密码或密钥未通过验证", "Authentication failed", "如忘记初始密码，可在云控制台重置实例密码并重启生效；也可复制提示词让你的 AI 带你完成。", "Reset your root/ubuntu password in the cloud console, or ask your AI for step-by-step help.", "auth_guide", "ssh_auth_failed", false],
+  tc_subaccount: ["还没有腾讯云只读子账号密钥？", "Missing Tencent Cloud read-only API keys?", "复制提示词发给你的 AI（豆包 / ChatGPT / Claude / Kimi），让它一步步带你在腾讯云建好只读子账号，拿到密钥填回上方即可。", "Copy a prompt for your AI to guide you through creating a read-only Tencent Cloud CAM sub-account.", "tc_subaccount_guide", "", false],
+};
+if (typeof window !== "undefined" && window) Object.assign(window, { sanitizeAiPromptText, compileOwnlineAiBrief, parseServerBundle, validatePasswordStrength, OWNLINE_MISSING_GUIDES });

@@ -18,10 +18,6 @@
         STATE.logStatus = "ready"; renderLogs();
       }).catch(() => { STATE.logStatus = "unavailable"; renderLogs(); });
   }
-  function appendLog(source, msg, level) {
-    STATE.allLogs.unshift({ ts: new Date().toISOString(), level: level || "INFO", source: source || "SYS", message: redactLog(msg || "") });
-    renderLogs();
-  }
   function renderLogs() {
     const box = document.getElementById("log-list"); if (!box) return;
     const sp = typeof OwnlineScrollPin !== "undefined" ? OwnlineScrollPin : null;
@@ -42,7 +38,7 @@
       try { const d = new Date(it.ts); if (!isNaN(d.getTime())) timeStr = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; } catch (_) {}
       const [dotCls, tagCls, tagText] = (it.level === "ERROR" || it.level === "BAD") ? ["log-dot-bad", "log-tag-err", zh ? "错误" : "ERR"]
         : (it.level === "WARN" || it.level === "WARNING") ? ["log-dot-warn", "log-tag-warn", zh ? "告警" : "WARN"] : ["log-dot-ok", "log-tag-info", zh ? "信息" : "INFO"];
-      return `<div class='log-row'><span class='log-time'>${timeStr}</span> <span class='log-msg'><span class='log-dot ${dotCls}'></span> ${esc(it.message)}</span><span class='log-tag-col'><span class='log-tag ${tagCls}'>${tagText}</span></span></div>`;
+      return `<div class='log-row'><span class='log-time'>${esc(timeStr)}</span> <span class='log-msg'><span class='log-dot ${dotCls}'></span> ${esc(it.message)}</span><span class='log-tag-col'><span class='log-tag ${tagCls}'>${tagText}</span></span></div>`;
     }).join("");
     commit(html, true);
   }

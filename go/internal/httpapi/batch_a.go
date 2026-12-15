@@ -25,7 +25,7 @@ var (
 	allowedSyslog   = map[string]bool{"sing-box": true, "caddy": true, "admin": true}
 )
 
-func (s *Server) handleGetUser(w http.ResponseWriter, r *http.Request) {
+func (s *Server) resolveRequestUsername(r *http.Request) string {
 	user := ""
 	auth := r.Header.Get("Authorization")
 	if strings.HasPrefix(auth, "Basic ") {
@@ -45,7 +45,11 @@ func (s *Server) handleGetUser(w http.ResponseWriter, r *http.Request) {
 	if user == "" {
 		user = "admin"
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "username": user})
+	return user
+}
+
+func (s *Server) handleGetUser(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "username": s.resolveRequestUsername(r)})
 }
 
 func (s *Server) handleGetSnapshotJSON(w http.ResponseWriter, filename string) {
@@ -70,11 +74,10 @@ func (s *Server) handleGetSnapshotJSON(w http.ResponseWriter, filename string) {
 	_, _ = w.Write(raw)
 }
 
-func (s *Server) handleGetNodesEnriched(w http.ResponseWriter) {
+func (s *Server) buildNodesEnriched() ([]map[string]any, error) {
 	nodes, err := s.nodes.List()
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
-		return
+		return nil, err
 	}
 	statusMap, _ := store.LoadJSON(filepath.Join(s.dataDir, "status.json"), map[string]any{})
 	usageMap, _ := store.LoadJSON(filepath.Join(s.dataDir, "usage.json"), map[string]any{})
@@ -126,7 +129,38 @@ func (s *Server) handleGetNodesEnriched(w http.ResponseWriter) {
 		m["capability"] = map[string]any{"managed": n.Source != "external", "local": n.Local}
 		out = append(out, m)
 	}
+	return out, nil
+}
+
+func (s *Server) handleGetNodesEnriched(w http.ResponseWriter) {
+	out, err := s.buildNodesEnriched()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleGetBootstrap(w http.ResponseWriter, r *http.Request) {
+	nodes, err := s.buildNodesEnriched()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	statusMap, statusErr := store.LoadJSON(filepath.Join(s.dataDir, "status.json"), map[string]any{})
+	if statusErr != nil || statusMap == nil {
+		statusMap = map[string]any{"_unavailable": true}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":                true,
+		"user":              map[string]any{"ok": true, "username": s.resolveRequestUsername(r)},
+		"password_required": s.initialPasswordRequired(),
+		"settings":          s.buildSettingsPayload(r),
+		"nodes":             nodes,
+		"quota":             s.buildQuotaGuardPayload(),
+		"status":            statusMap,
+		"traffic":           s.computeTrafficStats(),
+	})
 }
 
 func (s *Server) computeTrafficStats() map[string]any {

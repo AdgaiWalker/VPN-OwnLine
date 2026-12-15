@@ -38,6 +38,20 @@
       const g = d.getAttribute("name"); if (g) document.querySelectorAll(`details[name="${g.replace(/"/g, '\\"')}"]`).forEach((o) => { if (o !== d) o.open = false; });
     }, true);
   }
+  function initLiveEvents() {
+    if (typeof EventSource === "undefined" || (typeof location !== "undefined" && location.protocol === "file:")) return;
+    let es = null, deb = null;
+    const connect = () => {
+      if (es || (typeof document !== "undefined" && document.visibilityState === "hidden")) return;
+      try {
+        es = new EventSource(safeUrl("/api/events"));
+        es.addEventListener("refresh", () => { clearTimeout(deb); deb = setTimeout(() => { if (typeof refreshState === "function") refreshState(); }, 400); });
+        es.onerror = () => { try { es.close(); } catch (_) {} es = null; };
+      } catch (_) {}
+    };
+    connect();
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") { if (es) { try { es.close(); } catch (_) {} es = null; } } else connect(); });
+  }
   function init() {
     installClientErrorBuffer(); initDialogLightDismiss(); initExclusiveAccordions();
     if (typeof initSecretToggles === "function") initSecretToggles(document);
@@ -45,11 +59,14 @@
     if (typeof OwnlineInputPin !== "undefined" && OwnlineInputPin && OwnlineInputPin.init) OwnlineInputPin.init(document);
     if (typeof OwnlineImeGuard !== "undefined" && OwnlineImeGuard && OwnlineImeGuard.init) OwnlineImeGuard.init(document);
     if (typeof OwnlineUxTracker !== "undefined" && OwnlineUxTracker && OwnlineUxTracker.initWatchers) OwnlineUxTracker.initWatchers(document);
-    applyLanguage(); initNonSecretDrafts(); fetchUserInfo(); setupInputHighlights();
+    applyLanguage(); initNonSecretDrafts(); setupInputHighlights();
     initSceneRouter(); initCloudParallelSwitch(); initReverseJoin(); setupAiPrompt();
     initInstallCopy(); initOtherConnection(); initInstallProgress(); detectClient();
     initTencentPanel(); initLogFilters(); initQuotaSettings(); window.ownlineInitQuotaPopover?.();
     initBackup(); window.initUpdater?.(); window.initLocalPing?.();
-    refreshState(); fetchLogs();
+    if (typeof hydrateSwrSnapshot === "function") hydrateSwrSnapshot();
+    refreshState();
+    if (document.getElementById("section-logs")?.open) fetchLogs();
+    initLiveEvents();
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init); else init();

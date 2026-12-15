@@ -187,6 +187,7 @@ func RenderCanonicalCaddyfile(domain, passHash, setupJob string, tlsInternal boo
 }
 
 (app) {
+	encode zstd gzip
 	header -Server
 	header X-Content-Type-Options "nosniff"
 	header X-Frame-Options "DENY"
@@ -216,6 +217,7 @@ func RenderCanonicalCaddyfile(domain, passHash, setupJob string, tlsInternal boo
 			admin %s
 		}
 		root * /opt/web
+		header Cache-Control "no-cache, private"
 		rewrite * /change-password.html
 		file_server
 	}
@@ -261,7 +263,7 @@ func RenderCanonicalCaddyfile(domain, passHash, setupJob string, tlsInternal boo
 		forward_auth 127.0.0.1:8099 {
 			uri /password-gate
 		}
-		header Cache-Control "no-store"
+		header Cache-Control "no-cache, private"
 		root * /opt/web
 		file_server
 	}

@@ -16,7 +16,6 @@
     ([["pwd-strength-wrap", true], ["pwd-match-text", true], ["settings-cred-form", false], ["account-success-card", true]] as [string, boolean][]).forEach(([id, h]) => { const el = byId(id); if (el) { el.hidden = h; el.style.display = h ? "none" : ""; } });
     if (byId("settings-btn-save")) byId("settings-btn-save").disabled = false;
     byId("account-user-details")?.removeAttribute("open");
-    setTimeout(() => fields.forEach((el) => { if (el && !el.matches(":focus")) el.value = ""; }), 60);
     fetchUserInfo(); _openDlg("account-dialog");
   }
   function togglePasswordVisibility(id, btn) {
@@ -65,7 +64,8 @@
     if (btnEl) btnEl.disabled = true; if (stEl) { stEl.style.color = "var(--ink-muted)"; stEl.textContent = zh ? "正在保存更改…" : "Saving changes…"; }
     try {
       const res = await fetch("/api/password/change", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ current: cur, ...(chgUser ? { username: user } : {}), ...(chgPass ? { new: p1, confirm: p2 } : {}) }), cache: "no-store" });
-      const data = await res.json(); if (!res.ok || !data.ok) return err(data.error || (zh ? "保存失败，请检查输入" : "Failed to update credentials"));
+      const rawTxt = await res.text(); let data: any = {}; try { data = rawTxt ? JSON.parse(rawTxt) : {}; } catch (_) {}
+      if (!res.ok || !data.ok) return err(data.error || (zh ? `保存失败（HTTP ${res.status}），请检查输入` : `Failed to update credentials (HTTP ${res.status})`));
       const nextU = data.username || (chgUser ? user : curUser); updateUserInfo(nextU);
       if (byId("account-success-user")) byId("account-success-user").textContent = nextU;
       ([["settings-cred-form", true], ["account-success-card", false]] as [string, boolean][]).forEach(([id, h]) => { const el = byId(id); if (el) { el.hidden = h; el.style.display = h ? "none" : ""; } });

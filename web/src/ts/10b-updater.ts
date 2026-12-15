@@ -21,7 +21,8 @@
     const ok = typeof dialog === "function" ? await dialog({ title: t("confirm_upgrade_title"), message: msg, confirmText: t("btn_upgrade_now"), danger: true }) : (typeof window !== "undefined" && typeof window.confirm === "function" ? window.confirm(msg) : true);
     if (!ok) { ux?.finishEpisode("cancelled", { redline: "system_upgrade" }); return; }
     _isUpgrading = true; setDisp("update-action-box", "none"); setDisp("update-progress-box", "block"); if ($("btn-check-update")) $("btn-check-update").disabled = true;
-    fetch("/api/system/upgrade", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target_version: target }) }).then((r) => r.json()).then((res) => {
+    const readJ = (r: any) => typeof r?.text === "function" ? r.text().then((t) => { try { return t ? JSON.parse(t) : {}; } catch (_) { return {}; } }) : r.json();
+    fetch("/api/system/upgrade", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target_version: target }) }).then(readJ).then((res) => {
       if (!res?.ok) { allowRetry(); setDisp("update-progress-box", "none"); setText("update-status-title", zh ? "启动升级失败" : "Upgrade Failed to Start"); setText("update-status-desc", res?.error || (zh ? "请稍后重试" : "Please retry later")); return; }
       ux?.finishEpisode("completed", { redline: "system_upgrade" }); if (!res.job_id) { allowRetry(); setText("update-progress-title", zh ? "无法确认升级状态" : "Upgrade status unavailable"); return; }
       pollForRecovery(0, res.job_id);
@@ -50,7 +51,7 @@
     const domain = String(inp?.value || "").trim().toLowerCase().replace(/^[a-z0-9+.-]+:\/\//, "").replace(/[/?#][\s\S]*$/, "").replace(/:\d+$/, "").replace(/\.+$/, "").trim();
     if (inp && domain) inp.value = domain; if (!domain) return setSt("var(--bad, #dc2626)", zh ? "请输入域名（例如 vpn.example.com）。" : "Please enter a domain.");
     if (btn) btn.disabled = true; setSt("", zh ? "正在校验解析并切换管理域名..." : "Validating DNS & binding domain...");
-    fetch("/api/domain/change", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ domain }) }).then((r) => r.json()).then((res) => {
+    fetch("/api/domain/change", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ domain }) }).then((r: any) => typeof r?.text === "function" ? r.text().then((t) => { try { return t ? JSON.parse(t) : {}; } catch (_) { return {}; } }) : r.json()).then((res) => {
       if (!res?.ok) return setSt("var(--bad, #dc2626)", res?.error || (zh ? "域名绑定未完成。" : "Failed to bind domain."));
       setText("current-domain-tag", res.domain); setSt("var(--ok, #16a34a)", zh ? "已切换至新地址：" : "Switched to: ");
       if (st && res.dashboard_url && /^https:\/\//.test(res.dashboard_url)) st.appendChild(Object.assign(document.createElement("a"), { href: res.dashboard_url, target: "_blank", rel: "noopener noreferrer", textContent: res.dashboard_url }));

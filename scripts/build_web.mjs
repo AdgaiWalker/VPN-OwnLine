@@ -12,6 +12,25 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.dirname(__dirname);
 const SRC_DIR = path.join(ROOT, "web", "src");
 const ONBOARDING_PATH = path.join(SRC_DIR, "data", "onboarding.json");
+const PASSWORD_POLICY_PATH = path.join(ROOT, "contracts", "password-policy.json");
+
+function minifyCss(css) {
+  return css
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/[ \t]*\n[ \t]*/g, "\n")
+    .replace(/\n{2,}/g, "\n")
+    .trim();
+}
+
+function passwordPolicyJson() {
+  const raw = JSON.parse(readUtf8(PASSWORD_POLICY_PATH));
+  return JSON.stringify({
+    min_length: raw.min_length || 12,
+    min_variety_under_16: raw.min_variety_under_16 || 2,
+    weak_prefixes: Array.isArray(raw.weak_prefixes) ? raw.weak_prefixes : [],
+    blocklist: Array.isArray(raw.blocklist) ? raw.blocklist : [],
+  });
+}
 
 function readUtf8(p) {
   return fs.readFileSync(p, "utf8").replaceAll("\r\n", "\n");
@@ -38,7 +57,7 @@ export function loadTsExport(filePath, exportName) {
   const raw = readUtf8(filePath);
   const stripped = stripTypeScriptTypes(raw, { mode: "strip" });
   const rewritten = stripped.replace(
-    new RegExp(`^\\s*export\\s+const\\s+${exportName}\\b`),
+    new RegExp(`^\\s*export\\s+const\\s+${exportName}\\b`, "m"),
     `globalThis.__ownlineOut`,
   );
   const ctx = vm.createContext({ __ownlineOut: undefined });
@@ -51,7 +70,7 @@ export function loadTsExport(filePath, exportName) {
 
 export function stripScriptTs(filePath) {
   const raw = readUtf8(filePath);
-  return stripTypeScriptTypes(raw, { mode: "strip" });
+  return stripTypeScriptTypes(raw, { mode: "strip" }).replaceAll("/* {{PASSWORD_POLICY}} */null", passwordPolicyJson());
 }
 
 function onboardingFragments() {
@@ -90,12 +109,14 @@ function applyFragments(content, fragments) {
 
 function gatherStyles() {
   const dir = path.join(SRC_DIR, "styles");
-  return fs
-    .readdirSync(dir)
-    .filter((f) => f.endsWith(".ts") && !f.startsWith("local-"))
-    .sort()
-    .map((f) => loadTsExport(path.join(dir, f), "css").trimEnd())
-    .join("\n");
+  return minifyCss(
+    fs
+      .readdirSync(dir)
+      .filter((f) => f.endsWith(".ts") && !f.startsWith("local-"))
+      .sort()
+      .map((f) => loadTsExport(path.join(dir, f), "css").trimEnd())
+      .join("\n"),
+  );
 }
 
 function gatherViews() {
@@ -110,12 +131,11 @@ function gatherViews() {
 
 function gatherScripts() {
   const dir = path.join(SRC_DIR, "ts");
-  return fs
+  const files = fs
     .readdirSync(dir)
     .filter((f) => f.endsWith(".ts") && !f.endsWith(".d.ts") && !f.startsWith("local-") && f !== "backup-crypto.ts")
-    .sort()
-    .map((f) => stripScriptTs(path.join(dir, f)).trimEnd())
-    .join("\n\n");
+    .sort();
+  return [stripScriptTs(path.join(dir, "backup-crypto.ts")).trimEnd(), ...files.map((f) => stripScriptTs(path.join(dir, f)).trimEnd())].join("\n\n");
 }
 
 function buildIndex(frags) {
@@ -136,12 +156,17 @@ function buildLocal(viewName, tsName, localCss, frags) {
 
 function main() {
   const frags = onboardingFragments();
-  const localCss = loadTsExport(path.join(SRC_DIR, "styles", "local-setup.ts"), "css");
+  const localCss = minifyCss(loadTsExport(path.join(SRC_DIR, "styles", "local-setup.ts"), "css"));
+  const tokensCss = minifyCss(loadTsExport(path.join(SRC_DIR, "styles", "01-variables.ts"), "css"));
+  const cpRaw = loadTsExport(path.join(SRC_DIR, "views", "change-password.ts"), "html");
+  const cpHtml = cpRaw
+    .replace("/* {{TOKENS}} */", () => tokensCss)
+    .replace("/* {{PASSWORD_POLICY}} */null", () => passwordPolicyJson());
   const outputs = {
     [path.join(ROOT, "web", "index.html")]: buildIndex(frags),
     [path.join(ROOT, "web", "local-setup.html")]: buildLocal("local-setup.ts", "local-setup.ts", localCss, frags),
     [path.join(ROOT, "web", "local-vault.html")]: buildLocal("local-vault.ts", "local-vault.ts", localCss, frags),
-    [path.join(ROOT, "web", "change-password.html")]: loadTsExport(path.join(SRC_DIR, "views", "change-password.ts"), "html"),
+    [path.join(ROOT, "web", "change-password.html")]: cpHtml,
     [path.join(ROOT, "web", "backup-crypto.js")]: stripScriptTs(path.join(SRC_DIR, "ts", "backup-crypto.ts")),
   };
   if (process.argv.includes("--check")) {

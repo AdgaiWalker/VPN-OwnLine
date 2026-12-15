@@ -1,6 +1,8 @@
   var LOCAL_DEVICE_PING = { ms: null, probing: false, lastProbeTime: 0, status: "ok" };
 
-  function probeDeviceLocalLatency() {
+  function probeDeviceLocalLatency(force?: boolean) {
+    if (LOCAL_DEVICE_PING.probing) return Promise.resolve(LOCAL_DEVICE_PING.ms);
+    if (!force && LOCAL_DEVICE_PING.lastProbeTime && (Date.now() - LOCAL_DEVICE_PING.lastProbeTime) < 15000) return Promise.resolve(LOCAL_DEVICE_PING.ms);
     LOCAL_DEVICE_PING.probing = true; updateHeaderLocalPingUI();
     var nowMs = () => (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now();
     var finish = (ms, status) => {

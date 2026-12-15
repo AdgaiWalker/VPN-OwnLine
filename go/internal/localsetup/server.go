@@ -1,7 +1,11 @@
 package localsetup
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -123,6 +127,38 @@ func (s *Server) Close() error {
 	return s.httpSrv.Shutdown(ctx)
 }
 
+func (s *Server) writeHTML(w http.ResponseWriter, r *http.Request, data []byte, setCookie bool) {
+	sum := sha256.Sum256(data)
+	etag := `"` + hex.EncodeToString(sum[:8]) + `"`
+	h := w.Header()
+	h.Set("ETag", etag)
+	h.Set("Vary", "Accept-Encoding")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", CSPHeader)
+	h.Set("Cache-Control", "no-cache, private")
+	if setCookie {
+		h.Set("Set-Cookie", "ownline_setup="+s.Guard.Token+"; HttpOnly; SameSite=Strict; Path=/")
+	}
+	if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	body := data
+	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		var buf bytes.Buffer
+		gz := gzip.NewWriter(&buf)
+		if _, err := gz.Write(data); err == nil && gz.Close() == nil {
+			h.Set("Content-Encoding", "gzip")
+			body = buf.Bytes()
+		}
+	}
+	h.Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(body)
+}
+
 func (s *Server) writeResp(w http.ResponseWriter, status int, data []byte, contentType string, setCookie bool) {
 	h := w.Header()
 	h.Set("Content-Type", contentType)
@@ -163,9 +199,9 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
 	}
 	switch path {
 	case "/":
-		s.writeResp(w, http.StatusOK, assets.LocalSetupHTML(), "text/html; charset=utf-8", true)
+		s.writeHTML(w, r, assets.LocalSetupHTML(), true)
 	case "/vault":
-		s.writeResp(w, http.StatusOK, assets.LocalVaultHTML(), "text/html; charset=utf-8", true)
+		s.writeHTML(w, r, assets.LocalVaultHTML(), true)
 	case "/api/status":
 		s.writeJSON(w, http.StatusOK, s.Session.Status())
 	case "/api/update":

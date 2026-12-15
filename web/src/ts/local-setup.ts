@@ -12,19 +12,12 @@
   const clearSetupFieldErrors = () => [sshForm?.elements?.host, sshCredential, $('tencent-secret-id'), $('tencent-secret-key')].forEach((e) => setFieldValidityState(e, false));
   const hideMissingGuidance = () => { clearSetupFieldErrors(); const b = $('missing-guidance'); if (b) { b.hidden = true; b.replaceChildren(); } };
   const failField = (el: any, msg: string, guide?: string) => { status(msg, 'error'); if (guide) showMissingGuidance(guide); setFieldValidityState(el, true, guide ? ['status', 'missing-guidance'] : ['status']); el.focus(); };
-  const GUIDANCE = {
-    missing_host: ['还没有服务器，或不确定地址填什么？', '可查看高性价比服务器推荐，或复制提示词发给你的 AI（豆包 / ChatGPT / Claude / Kimi）带你选购并找到公网 IPv4。', '我准备搭建个人加密网络工具 OwnLine，目前需要准备一台海外云服务器（Ubuntu 22.04+ 或 Debian 12+，带公网 IPv4）。请根据性价比帮我对比购买渠道，或一步步指引我在云控制台找到已购实例的公网 IPv4 地址。', 'missing_host_guide', '', true],
-    missing_pwd: ['缺少服务器登录密码', '可在云厂商控制台实例详情页点击「重置密码」，或复制提示词让你的 AI 一步步带你完成。', '我有一台云服务器，需要获取或重置它的 SSH 登录密码以便接入 OwnLine。请一步步指导我在云控制台找到「重置实例密码」并重启生效（请勿让我在聊天窗口发送密码明文）。', 'missing_pwd_guide', '', false],
-    firewall: ['连接未响应 · 云防火墙可能未放行端口', '请在云厂商后台安全组 / 防火墙放行 22、80/TCP、8443/TCP 与 443(TCP/UDP)，也可复制提示词让 AI 带你操作。', '我的云服务器无法通过 SSH 连通，或尚未放行端口。请一步步带我在云控制台「防火墙 / 安全组」添加入站放行规则：22/TCP、80/TCP、8443/TCP、443/TCP、443/UDP。', 'firewall_guide', 'ssh_timeout', false],
-    auth: ['密码或密钥未通过验证', '如忘记初始密码，可在云控制台重置实例密码并重启生效；也可复制提示词让你的 AI 带你完成。', '我的云服务器 SSH 登录提示密码或密钥不匹配。请指导我在云控制台找到「重置实例密码」并重启生效（请勿让我在聊天窗口发送密码明文）。', 'auth_guide', 'ssh_auth_failed', false],
-    tc_subaccount: ['还没有腾讯云只读子账号密钥？', '复制提示词发给你的 AI（豆包 / ChatGPT / Claude / Kimi），让它一步步带你在腾讯云建好只读子账号，拿到密钥填回上方即可。', '', 'tc_subaccount_guide', '', false],
-  };
   function showMissingGuidance(kind) {
-    const box = $('missing-guidance'), cfg = GUIDANCE[kind]; if (!box || !cfg || typeof document.createElement !== 'function') return;
-    const [title, desc, prompt, trig, infra, ex] = cfg; if (trig) ux('recordTrigger', trig, 'setup_server'); if (infra) ux('setInfra', infra);
+    const box = $('missing-guidance'), cfg = (typeof OWNLINE_MISSING_GUIDES !== 'undefined' ? OWNLINE_MISSING_GUIDES : null)?.[kind]; if (!box || !cfg || typeof document.createElement !== 'function') return;
+    const [title, , desc, , trig, infra, ex] = cfg; if (trig) ux('recordTrigger', trig, 'setup_server'); if (infra) ux('setInfra', infra);
     const actRow = mkEl('div', { className: 'actions' }), copyBtn = mkEl('button', { type: 'button', className: 'secondary', textContent: '复制提示词发给我的 AI' });
     copyBtn.onclick = async () => {
-      const bp = kind === 'tc_subaccount' ? ($('user-ai-prompt')?.textContent || '') : prompt, sp = typeof parseSSHAddressSpec === 'function' && sshForm?.elements?.host ? parseSSHAddressSpec(sshForm.elements.host.value).port : 22;
+      const bp = kind === 'tc_subaccount' ? ($('user-ai-prompt')?.textContent || '') : '', sp = typeof parseSSHAddressSpec === 'function' && sshForm?.elements?.host ? parseSSHAddressSpec(sshForm.elements.host.value).port : 22;
       const ok = await copySetupText(typeof compileOwnlineAiBrief === 'function' ? compileOwnlineAiBrief(kind, { surface: 'local_setup', basePrompt: bp, sshPort: sp }) : bp);
       if (ok) ux('recordTrigger', 'ai_prompt_copied', 'setup_server'); copyBtn.textContent = ok ? '已复制提示词' : '复制受限，请稍后重试';
     };
@@ -63,7 +56,7 @@
   async function request(path: string, body?: any, controller = new AbortController()) {
     const opts: RequestInit = Object.assign(body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : { cache: 'no-store' as RequestCache }, { signal: controller.signal });
     const timeout = setTimeout(() => controller.abort(), path === '/api/check' || path === '/api/tencent/instances' ? 90000 : 15000);
-    try { const r = await fetch(path, opts), d = await r.json(); if (!r.ok) { const e = new Error(d.message || '操作未完成。'); e.data = d; throw e; } return d; } finally { clearTimeout(timeout); }
+    try { const r: any = await fetch(path, opts); let d: any = {}; if (typeof r.text === 'function') { const raw = await r.text(); try { d = raw ? JSON.parse(raw) : {}; } catch (_) {} } else if (typeof r.json === 'function') { d = await r.json(); } if (!r.ok) { const e: any = new Error(d.message || d.error || `操作未完成（HTTP ${r.status}）。`); e.data = d; e.status = r.status; throw e; } return d; } finally { clearTimeout(timeout); }
   }
   const duration = (s) => { const v = Math.max(0, Math.floor(Number(s) || 0)); return v >= 60 ? `${Math.floor(v / 60)} 分 ${v % 60} 秒` : `${v} 秒`; };
   function renderProgress(job) {
@@ -168,7 +161,7 @@
       try { ux('beginNetWait'); data = await request('/api/check', values, ctrl); }
       catch (err) {
         ux('endNetWait'); const fp = err.data?.fingerprint;
-        if (err.data?.code !== 'HOST_KEY_CONFIRMATION' || !/^SHA256:[A-Za-z0-9+/]{43}$/.test(fp || '')) throw err;
+        if (err.data?.code !== 'HOST_KEY_CONFIRMATION' || !/^SHA256:[A-Za-z0-9+/_-]{43,44}=?$/.test(fp || '')) throw err;
         if (checkLookup !== ctrl || jobStarted || stopped) return;
         const ok = await confirmFingerprint(fp); if (checkLookup !== ctrl || jobStarted || stopped) return;
         showConnectionStep(true); focusCred = true;
@@ -199,13 +192,21 @@
     finally { busy = false; if (!jobStarted && !stopped) setDis(false, 'edit-connection', 'quit'); poll(); }
   });
   function renderJob(job) {
-    const sig = JSON.stringify(job); if (jobStarted && sig === lastJobSig) return; lastJobSig = sig;
-    const first = !jobStarted; jobStarted = true; answerFingerprint?.(false); if (cvmActive && first) leaveTencent();
+    const sig = JSON.stringify(job); if (jobStarted && sig === lastJobSig) return;
+    const first = !jobStarted;
+    if (job.state === 'done') {
+      const rawUrl = String(job.delivery?.dashboard_url || '');
+      let u: URL; try { u = new URL(rawUrl); } catch (_) { throw new Error('交付地址无效'); }
+      if (u.protocol !== 'https:') throw new Error('交付地址无效');
+      $('dashboard').href = u.href; $('initial-password').value = job.delivery.temp_password || '';
+      if ($('delivery').hidden) { $('delivery').hidden = false; $('delivery-title').focus(); }
+    }
+    jobStarted = true; answerFingerprint?.(false); if (cvmActive && first) leaveTencent();
     clearSecrets(); hideMissingGuidance(); showConnectionStep(false); setStep(job.state === 'done' ? 4 : 3);
     hide(true, 'confirmation', 'setup-diagnostics'); renderProgress(job); $('quit').disabled = job.state === 'running' || busy;
-    if (job.state === 'done') { const u = new URL(job.delivery.dashboard_url); if (u.protocol !== 'https:') throw new Error('交付地址无效'); $('dashboard').href = u.href; $('initial-password').value = job.delivery.temp_password; if ($('delivery').hidden) { $('delivery').hidden = false; $('delivery-title').focus(); } }
-    else if (first) $('progress-title').focus();
+    if (job.state !== 'done' && first) $('progress-title').focus();
     status(job.state === 'attention' ? job.message : '', job.state === 'attention' ? 'error' : '');
+    lastJobSig = sig;
   }
   async function poll() {
     if (stopped || readingStatus) return; readingStatus = true; if (timer) clearTimeout(timer);

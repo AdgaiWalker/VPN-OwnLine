@@ -11,7 +11,7 @@ function loadExport(filePath, exportName) {
   const raw = fs.readFileSync(filePath, 'utf8');
   const stripped = stripTypeScriptTypes(raw, { mode: 'strip' });
   const rewritten = stripped.replace(
-    new RegExp(`^\\s*export\\s+const\\s+${exportName}\\b`),
+    new RegExp(`^\\s*export\\s+const\\s+${exportName}\\b`, 'm'),
     'globalThis.__ownlineOut',
   );
   const ctx = vm.createContext({ __ownlineOut: undefined });
@@ -35,8 +35,13 @@ function readTsRaw(name) {
   return fs.readFileSync(path.join(SRC, 'ts', normalizeName(name, '.ts')), 'utf8');
 }
 
+const POLICY_JSON = (() => {
+  const raw = JSON.parse(fs.readFileSync(path.join(ROOT, 'contracts', 'password-policy.json'), 'utf8'));
+  return JSON.stringify({ min_length: raw.min_length || 12, min_variety_under_16: raw.min_variety_under_16 || 2, weak_prefixes: raw.weak_prefixes || [], blocklist: raw.blocklist || [] });
+})();
+
 function readTsJs(name) {
-  return stripTypeScriptTypes(readTsRaw(name), { mode: 'strip' });
+  return stripTypeScriptTypes(readTsRaw(name), { mode: 'strip' }).replaceAll('/* {{PASSWORD_POLICY}} */null', POLICY_JSON);
 }
 
 function listViews() {

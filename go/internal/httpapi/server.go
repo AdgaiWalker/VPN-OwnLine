@@ -184,7 +184,7 @@ func (s *Server) quotaThreshold() int {
 	return s.settings.LoadQuotaThreshold()
 }
 
-func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
+func (s *Server) buildSettingsPayload(r *http.Request) map[string]any {
 	settings := s.loadSettings()
 	domain, _ := settings["domain"].(string)
 	if strings.TrimSpace(domain) == "" {
@@ -196,7 +196,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		subURL = fmt.Sprintf("https://%s/s/%s", domain, subTok)
 	}
 	_, tcErr := os.Stat(filepath.Join(s.dataDir, "tc.json"))
-	writeJSON(w, http.StatusOK, map[string]any{
+	return map[string]any{
 		"ok":                       true,
 		"version":                  CurrentVersion,
 		"domain":                   domain,
@@ -208,7 +208,11 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		"tencent_configured":       tcErr == nil,
 		"backup_restore_supported": true,
 		"node_check_supported":     true,
-	})
+	}
+}
+
+func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.buildSettingsPayload(r))
 }
 
 func (s *Server) handleGetRelayStatus(w http.ResponseWriter) {
@@ -324,7 +328,7 @@ func usageIsFresh(usage map[string]any) bool {
 	return diff >= -300 && diff <= 30*60
 }
 
-func (s *Server) handleGetQuotaGuard(w http.ResponseWriter) {
+func (s *Server) buildQuotaGuardPayload() map[string]any {
 	usage, _ := store.LoadJSON(filepath.Join(s.dataDir, "usage.json"), map[string]any{})
 	qState, _ := store.LoadJSON(filepath.Join(s.dataDir, "quota_state.json"), map[string]any{})
 	stopped := map[string]bool{}
@@ -408,7 +412,7 @@ func (s *Server) handleGetQuotaGuard(w http.ResponseWriter) {
 		})
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	return map[string]any{
 		"ok": true,
 		"watermarks": map[string]any{
 			"warning": warnPct,
@@ -416,7 +420,11 @@ func (s *Server) handleGetQuotaGuard(w http.ResponseWriter) {
 		},
 		"usage_fresh": fresh,
 		"guards":      guards,
-	})
+	}
+}
+
+func (s *Server) handleGetQuotaGuard(w http.ResponseWriter) {
+	writeJSON(w, http.StatusOK, s.buildQuotaGuardPayload())
 }
 
 var (
@@ -1021,6 +1029,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		switch norm {
 		case "/status.json", "/servers.json", "/usage.json", "/quota.json", "/traffic_stats.json":
 			s.handleGetSnapshotJSON(w, norm[1:])
+			return
+		case "/bootstrap":
+			s.handleGetBootstrap(w, r)
 			return
 		case "/nodes", "":
 			s.handleGetNodesEnriched(w)

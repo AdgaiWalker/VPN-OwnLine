@@ -149,7 +149,7 @@ details:not([open])::details-content { block-size: 0; }
 #progress-stages [data-state="attention"] { color: var(--danger); font-weight: 600; }
 #progress-details, #setup-diagnostics { margin-top: 12px; }
 #status, #vault-status { white-space: pre-wrap; margin: 14px 0 0; font-size: 13.5px; }
-:is(#status, #vault-status, #progress-time, #progress-stage, #ssh-copy-status, #user-ai-copy-status, #tc-ai-copy-status):empty { display: none; margin: 0; }
+:is(#status, #vault-status, #progress-time, #progress-stage, #ssh-copy-status, #user-ai-copy-status):empty { display: none; margin: 0; }
 :is(#status, #vault-status)[data-kind="error"] { border-inline-start: 2px solid var(--danger); padding: 10px 12px; color: var(--danger); background: var(--danger-bg); }
 #vault-card fieldset > label + label { margin-top: 14px; }
 #vault-ssh-key-status:not(:empty) { display: block; margin-top: 6px; color: var(--ink); font-size: 13px; }

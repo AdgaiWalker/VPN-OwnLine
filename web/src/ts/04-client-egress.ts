@@ -70,7 +70,7 @@
     if (!sub) { code.textContent = zh ? "订阅链接暂不可用" : "Subscription link unavailable"; return; }
     code.textContent = sub;
     const title = encodeURIComponent("Evergreen-OwnLine"), sr = document.getElementById("btn-sr"), cl = document.getElementById("btn-clash"), fl = document.getElementById("btn-flclash"), srCfg = document.getElementById("btn-sr-config");
-    try { sr.href = "shadowrocket://add/sub://" + btoa(sub) + "?title=" + title; } catch (_) { sr.removeAttribute("href"); }
+    try { sr.href = "shadowrocket://add/sub://" + btoa(unescape(encodeURIComponent(sub))) + "?title=" + title; } catch (_) { sr.removeAttribute("href"); }
     if (srCfg) {
       srCfg.href = "shadowrocket://config/add/" + encodeURIComponent(sub.replace(/\/+$/, "") + "/shadowrocket"); srCfg.setAttribute?.("aria-disabled", String(!importAvailable));
       srCfg.onclick = (e) => { e?.preventDefault?.(); if (!importAvailable) return; launchSchemeSafely(srCfg.href); const n = document.getElementById("import-note"); if (n) n.textContent = zh ? "正在导入防泄漏规则。请在 Shadowrocket「配置」页点击「使用配置」，并保持全局路由为「配置」。" : "Importing anti-leak rules. Tap Use Config in Shadowrocket Config tab and keep Global Routing set to Config."; };

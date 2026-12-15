@@ -184,6 +184,22 @@ func TestExpandedControlPlaneEndpoints(t *testing.T) {
 		t.Fatalf("expected cleared isp and expire_at, got %+v err=%v", nAfter, err)
 	}
 
+	// GET /api/bootstrap returns aggregated dashboard state in one request.
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/bootstrap", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/bootstrap expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var boot map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &boot); err != nil {
+		t.Fatalf("bootstrap invalid json: %v", err)
+	}
+	for _, key := range []string{"user", "settings", "nodes", "quota", "status", "traffic"} {
+		if _, ok := boot[key]; !ok {
+			t.Fatalf("GET /api/bootstrap missing key %q: %+v", key, boot)
+		}
+	}
+
 	// POST /feedback redacts secrets including Webshare host:port:user:pass and user:pass@host:port.
 	rec = httptest.NewRecorder()
 	fbBody := `{"type":"bug","message":"fail with AKIDTESTSECRET123456 password=SuperSecret123 isp 198.51.100.8:8080:webu:webpass456 and bareu:barepass789@198.51.100.9:1080","contact":"token=tok999","diagnostics":{"ip":"1.2.3.4","secret_key":"raw-key","version":"v0.9.4"}}`

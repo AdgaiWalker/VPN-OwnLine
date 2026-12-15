@@ -26,8 +26,8 @@ header.topbar { display: flex; justify-content: space-between; align-items: cent
 .brand-text-wrap { display: inline-flex; align-items: baseline; gap: 6px; }
 .brand-title { font-size: 16px; font-weight: 600; letter-spacing: -0.02em; color: var(--ink); line-height: 1.2; }
 .brand-pill, .footer-brand-sub, .user-avatar-badge { display: none; }
-.quiet-nav-btn, .user-pill-btn { display: inline-flex; align-items: center; gap: 6px; background: transparent; border: none; padding: 6px 4px; font: 500 13.5px var(--font); color: var(--ink-muted); cursor: pointer; border-radius: 6px; transition: color var(--dur-micro) var(--ease-standard); }
-:is(.quiet-nav-btn, .user-pill-btn):hover, .quiet-nav-btn[aria-expanded="true"] { color: var(--ink); }
+.user-pill-btn { display: inline-flex; align-items: center; gap: 6px; background: transparent; border: none; padding: 6px 4px; font: 500 13.5px var(--font); color: var(--ink-muted); cursor: pointer; border-radius: 6px; transition: color var(--dur-micro) var(--ease-standard); }
+.user-pill-btn:hover { color: var(--ink); }
 .user-pill-name { font-size: 13.5px; color: inherit; max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pill-preview { display: inline-flex; align-items: center; gap: 6px; padding: 5px 4px; border-radius: 999px; font: 500 13px var(--font); font-variant-numeric: tabular-nums; background: transparent; color: var(--ink-muted); border: 1px solid transparent; cursor: pointer; outline: none; transition: color var(--dur-micro) var(--ease-standard), background-color var(--dur-micro) var(--ease-standard), border-color var(--dur-micro) var(--ease-standard); }
 .pill-preview:hover { color: var(--ink); }
@@ -40,7 +40,7 @@ header.topbar { display: flex; justify-content: space-between; align-items: cent
 .panel-card { flex: 1; display: flex; flex-direction: column; justify-content: flex-start; background: transparent; border: 0; padding: 0; margin-block-end: var(--section-gap); }
 .panel-card:has(#ops-workspace[hidden]):has(#view-setup[hidden]) { justify-content: center; }
 h1, h2, h3 { margin: 0; font-weight: 600; color: var(--ink); }
-h1, .main-title { font-size: clamp(30px, 4.8vw, 42px); letter-spacing: -0.035em; line-height: 1.15; text-wrap: balance; }
+h1 { font-size: clamp(30px, 4.8vw, 42px); letter-spacing: -0.035em; line-height: 1.15; text-wrap: balance; }
 h2 { font-size: 19px; letter-spacing: -0.02em; }
 .sub-header { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin-block-end: 10px; }
 .sub-header:not(:has(span:not([hidden]))) { margin-block-end: 0; gap: 0; }
@@ -63,12 +63,11 @@ label { display: block; font-size: 13px; font-weight: 500; color: var(--ink-mute
 .footer-brand-name { font-weight: 500; color: var(--ink-muted); }
 .footer-version-tag { font: 400 11.5px var(--mono); color: var(--ink-subtle); font-variant-numeric: tabular-nums; }
 .settings-update-dot { position: absolute; top: 7px; inset-inline-end: 7px; width: 6px; height: 6px; border-radius: 50%; background: var(--navy); }
-@media (pointer: coarse) { :is(.topbar-icon-btn, button.pill-preview, .quiet-nav-btn, .user-pill-btn) { min-height: 44px; min-width: 44px; } }
+@media (pointer: coarse) { :is(.topbar-icon-btn, button.pill-preview, .user-pill-btn) { min-height: 44px; min-width: 44px; } }
 @media (max-width: 480px) {
   header.topbar { padding-block-end: 8px; margin-block-end: 8px; }
   .topbar-actions { gap: 4px; }
   .pill-preview { font-size: 12px; max-width: 118px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .quiet-nav-btn { font-size: 12.5px; }
-  :is(.topbar-icon-btn, button.pill-preview, .quiet-nav-btn, .user-pill-btn, .quiet-inline-link, .setup-seg .segbtn, .pwd-eye-btn) { min-height: 40px; min-width: 40px; }
+  :is(.topbar-icon-btn, button.pill-preview, .user-pill-btn, .quiet-inline-link, .setup-seg .segbtn, .pwd-eye-btn) { min-height: 40px; min-width: 40px; }
 }
 `;

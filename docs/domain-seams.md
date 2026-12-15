@@ -10,5 +10,5 @@
    - `sing-box.service`: `ConditionPathExists=!/var/lib/ownline/quota-paused`.
    - `scripts/ops/cf_origin_lock.sh`: never blocks ports `22` or `443`.
 3. **Modular Web Build Pipeline**:
-   - Edit frontend only under `web/src/{css,html,js}` and `web/src/data/onboarding.json`.
+   - Edit frontend only under `web/src/{styles,views,ts}` and `web/src/data/onboarding.json`.
    - Re-synthesize `web/index.html` with `python3 scripts/build_web.py` and verify with `--check`.

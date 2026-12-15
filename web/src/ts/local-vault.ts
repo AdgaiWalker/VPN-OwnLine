@@ -28,9 +28,9 @@
     $('vault-done').hidden = false; $('vault-done-title').focus(); setStatus('');
   }
   async function api(path: string, body?: any) {
-    const resp = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : { cache: 'no-store' });
-    const data = await resp.json();
-    if (!resp.ok) { const err = new Error(data.message || '操作未完成。'); err.data = data; throw err; }
+    const resp: any = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : { cache: 'no-store' });
+    let data: any = {}; if (typeof resp.text === 'function') { const raw = await resp.text(); try { data = raw ? JSON.parse(raw) : {}; } catch (_) {} } else if (typeof resp.json === 'function') { data = await resp.json(); }
+    if (!resp.ok) { const err: any = new Error(data.message || data.error || `操作未完成（HTTP ${resp.status}）。`); err.data = data; err.status = resp.status; throw err; }
     return data;
   }
 
