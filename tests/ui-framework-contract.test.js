@@ -20,7 +20,7 @@ function readUi(rel) {
   return fs.readFileSync(path.join(UI, rel), 'utf8');
 }
 
-test('ui monorepo workspace manifests and React apps are valid', () => {
+test('ui monorepo workspace manifests and Preact apps are valid', () => {
   assert.ok(fs.existsSync(path.join(UI, 'pnpm-workspace.yaml')), 'missing ui/pnpm-workspace.yaml');
   const manifests = [
     'ui/package.json',
@@ -37,11 +37,13 @@ test('ui monorepo workspace manifests and React apps are valid', () => {
   }
   const desktopPkg = JSON.parse(readUi('apps/desktop/package.json'));
   const webPkg = JSON.parse(readUi('apps/web/package.json'));
-  assert.ok(desktopPkg.dependencies.react, 'desktop app must use React');
-  assert.ok(webPkg.dependencies.react, 'web app must use React');
+  assert.ok(desktopPkg.dependencies.preact, 'desktop app must use Preact');
+  assert.ok(webPkg.dependencies.preact, 'web app must use Preact');
+  assert.equal(Boolean(desktopPkg.dependencies.react), false, 'desktop app must not carry React 19 alongside Preact');
+  assert.equal(Boolean(webPkg.dependencies.react), false, 'web app must not carry React 19 alongside Preact');
 });
 
-test('ui core-sdk errors.json and password-policy.json stay synced with contracts/', () => {
+test('ui core-sdk errors.json, password-policy.json, and onboarding.json stay synced with contracts/', () => {
   const src = fs.readFileSync(path.join(ROOT, 'contracts/errors.json'), 'utf8');
   const mirror = readUi('packages/core-sdk/src/generated/errors.json');
   assert.equal(mirror, src, 'ui core-sdk errors.json must match contracts/errors.json');
@@ -51,6 +53,10 @@ test('ui core-sdk errors.json and password-policy.json stay synced with contract
   assert.equal(pwPolicyMirror, pwPolicySrc, 'ui core-sdk password-policy.json must match contracts/password-policy.json');
   const parsedPolicy = JSON.parse(pwPolicySrc);
   assert.equal(parsedPolicy.min_length, 12, 'password-policy min_length must be 12');
+
+  const onbSrc = fs.readFileSync(path.join(ROOT, 'contracts/onboarding.json'), 'utf8');
+  const onbMirror = readUi('packages/core-sdk/src/generated/onboarding.json');
+  assert.equal(onbMirror, onbSrc, 'ui core-sdk onboarding.json must match contracts/onboarding.json');
 });
 
 test('ui core-sdk exports password validator and Transport methods with valid /api routes', () => {
@@ -69,7 +75,21 @@ test('ui core-sdk exports password validator and Transport methods with valid /a
     assert.ok(transportSrc.includes(sym), `transport.ts missing ${sym}`);
   }
 
-  const allowedApiRoutes = new Set(['/api/nodes', '/api/events', '/api/status.json', '/api/quota/guard']);
+  const allowedApiRoutes = new Set([
+    '/api/bootstrap', '/api/nodes', '/api/events', '/api/status.json', '/api/quota/guard',
+    '/api/user', '/api/password/state', '/api/password/change',
+    '/api/vault/status', '/api/vault/submit', '/api/vault/cancel',
+    '/api/check', '/api/install', '/api/probe-ports', '/api/quit',
+    '/api/status', '/api/tencent/instances', '/api/update',
+    '/api/qr', '/api/logs', '/api/backup', '/api/restore', '/api/verify', '/api/repair',
+    '/api/ping', '/api/rotate', '/api/node/check', '/api/addnode', '/api/editnode',
+    '/api/removenode', '/api/hy2/toggle', '/api/warp/toggle', '/api/relay/bind',
+    '/api/relay/switch', '/api/relay/unbind', '/api/relay/auto-pair',
+    '/api/quota/settings', '/api/quota/reconcile', '/api/node/join-token',
+    '/api/resetpw', '/api/job', '/api/node/job', '/api/system/check_update',
+    '/api/system/upgrade', '/api/system/upgrade-status', '/api/domain/change',
+    '/api/feedback', '/api/ux/episode', '/api/settings',
+  ]);
   const apiRouteRe = /\/api\/[a-zA-Z0-9_./-]+/g;
   const uiFiles = walk(UI).filter((p) => /\.(ts|tsx|js|jsx)$/.test(p));
   for (const f of uiFiles) {
@@ -127,20 +147,24 @@ test('desktop and web React apps integrate core-sdk and ui-kit flows', () => {
   assert.equal(qrCard.includes('buildDeterministicMatrix'), false, 'QrConnectCard must not render fake decorative QR matrices');
 
   const webApp = readUi('apps/web/src/App.tsx');
+  assert.ok(webApp.includes('DashboardApp'), 'web App.tsx must re-export DashboardApp');
+  const webDashSrc = [
+    readUi('apps/web/src/pages/DashboardApp.tsx'),
+    readUi('apps/web/src/dashboard/api.ts'),
+    readUi('apps/web/src/dashboard/state.ts'),
+    readUi('apps/web/src/dashboard/QuotaBanner.tsx'),
+  ].join('\n');
   for (const sym of [
-    'HttpTransport',
-    'getNodes',
-    'getStatus',
-    'getQuotaGuard',
-    'subscribeEvents',
-    'ErrorCard',
-    'ERR_QUOTA_TRIPPED',
-    'ERR_PANEL_UNREACHABLE',
+    '/api/bootstrap',
+    '/api/events',
+    'loadSwrSnapshot',
+    'saveSwrSnapshot',
+    'getQuotaThreshold',
+    'quota.value.guards',
   ]) {
-    assert.ok(webApp.includes(sym), `web App.tsx missing ${sym}`);
+    assert.ok(webDashSrc.includes(sym), `web dashboard missing ${sym}`);
   }
-  assert.ok(webApp.includes('quota?.guards'), 'web App.tsx must read real quota.guards[] shape');
-  assert.equal(webApp.includes('ERR_SSH_TIMEOUT'), false, 'web App.tsx must not misclassify panel HTTP errors as ERR_SSH_TIMEOUT');
+  assert.equal(webDashSrc.includes('ERR_SSH_TIMEOUT'), false, 'web dashboard must not misclassify panel HTTP errors as ERR_SSH_TIMEOUT');
 });
 
 test('ui sources contain zero emojis, zero forbidden secret storage, and zero browser spoofing', () => {

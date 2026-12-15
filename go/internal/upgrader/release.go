@@ -38,8 +38,9 @@ var officialHosts = map[string]bool{
 }
 
 var (
-	validRefRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$`)
-	shaLineRe  = regexp.MustCompile(`^\s*([0-9a-fA-F]{64})\s+\*?(\S+)\s*$`)
+	validRefRe     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$`)
+	shaLineRe      = regexp.MustCompile(`^\s*([0-9a-fA-F]{64})\s+\*?(\S+)\s*$`)
+	htmlAssetRefRe = regexp.MustCompile(`(?:href|src)=["'](/assets/[^"']+\.(?:js|css))["']`)
 )
 
 // CommandRunner executes an external command and returns combined output + error.
@@ -373,11 +374,62 @@ func backupStaticWebFiles(webDir, backupDir string) error {
 	return nil
 }
 
+func validateStagedWebAssets(stageDir string) error {
+	for _, htmlName := range []string{"index.html", "change-password.html"} {
+		raw, err := os.ReadFile(filepath.Join(stageDir, htmlName))
+		if err != nil {
+			continue
+		}
+		for _, m := range htmlAssetRefRe.FindAllStringSubmatch(string(raw), -1) {
+			rel := strings.TrimPrefix(m[1], "/")
+			clean := path.Clean(rel)
+			if strings.HasPrefix(clean, "..") || !strings.HasPrefix(clean, "assets/") {
+				return fmt.Errorf("%s references unsafe asset path: %s", htmlName, m[1])
+			}
+			target := filepath.Join(stageDir, filepath.FromSlash(clean))
+			st, statErr := os.Stat(target)
+			if statErr != nil || st.IsDir() || st.Size() == 0 {
+				return fmt.Errorf("%s references missing asset %s", htmlName, m[1])
+			}
+		}
+	}
+	return nil
+}
+
+func pruneStaleHashedAssets(refDir, webDir string) {
+	webAssets := filepath.Join(webDir, "assets")
+	entries, err := os.ReadDir(webAssets)
+	if err != nil {
+		return
+	}
+	keep := make(map[string]bool)
+	if refEntries, err := os.ReadDir(filepath.Join(refDir, "assets")); err == nil {
+		for _, e := range refEntries {
+			if !e.IsDir() {
+				keep[e.Name()] = true
+			}
+		}
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue // preserve subdirectories such as assets/icons/
+		}
+		name := e.Name()
+		if !strings.HasSuffix(name, ".js") && !strings.HasSuffix(name, ".css") {
+			continue
+		}
+		if !keep[name] {
+			_ = os.Remove(filepath.Join(webAssets, name))
+		}
+	}
+}
+
 func restoreStaticWebFiles(backupDir, webDir string) {
 	if st, err := os.Stat(backupDir); err != nil || !st.IsDir() {
 		return
 	}
 	_ = copyDirTree(backupDir, webDir)
+	pruneStaleHashedAssets(backupDir, webDir)
 	_ = os.RemoveAll(backupDir)
 }
 
@@ -496,6 +548,10 @@ func UpgradeRelease(ctx context.Context, opts UpgradeOptions) (UpgradeResult, er
 			writeUpgradeStatus(opts.StatusFile, map[string]any{"ok": false, "status": "failed", "error": xerr.Error()})
 			return UpgradeResult{}, fmt.Errorf("extract %s: %w", bundleName, xerr)
 		} else if n > 0 {
+			if verr := validateStagedWebAssets(webStageDir); verr != nil {
+				writeUpgradeStatus(opts.StatusFile, map[string]any{"ok": false, "status": "failed", "error": verr.Error()})
+				return UpgradeResult{}, fmt.Errorf("validate %s assets: %w", bundleName, verr)
+			}
 			hasWebStage = true
 		}
 	}
@@ -539,6 +595,7 @@ func UpgradeRelease(ctx context.Context, opts UpgradeOptions) (UpgradeResult, er
 	}
 	if hasWebStage {
 		_ = copyDirTree(webStageDir, opts.WebDir)
+		pruneStaleHashedAssets(webStageDir, opts.WebDir)
 	}
 	_ = store.DumpJSON(stampPath, map[string]any{
 		"version":    target,

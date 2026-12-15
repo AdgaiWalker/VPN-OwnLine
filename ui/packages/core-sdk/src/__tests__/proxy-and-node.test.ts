@@ -1,0 +1,84 @@
+import { describe, expect, it } from "vitest";
+import { isValidProxyHost, parseWebshareProxy } from "../domain/proxy";
+import { countServingNodes, deriveNodeState, getQuotaThreshold, healthText } from "../domain/node";
+import type { NodeRecord } from "../types";
+
+describe("parseWebshareProxy & isValidProxyHost", () => {
+  it("parses 4-part, URI, and curl proxy formats", () => {
+    expect(parseWebshareProxy("198.51.100.9:8080:usr:p:w:d")).toEqual({
+      type: "socks",
+      server: "198.51.100.9",
+      server_port: 8080,
+      username: "usr",
+      password: "p:w:d",
+    });
+
+    expect(parseWebshareProxy("http://alice:s3cr3t@proxy.example.com:3128")).toEqual({
+      type: "http",
+      server: "proxy.example.com",
+      server_port: 3128,
+      username: "alice",
+      password: "s3cr3t",
+    });
+
+    expect(
+      parseWebshareProxy('curl -x "http://198.51.100.2:1080" -U "bob:pass123" https://example.com'),
+    ).toEqual({
+      type: "http",
+      server: "198.51.100.2",
+      server_port: 1080,
+      username: "bob",
+      password: "pass123",
+    });
+  });
+
+  it("rejects invalid hosts and out-of-range ports", () => {
+    expect(isValidProxyHost("999.1.2.3")).toBe(false);
+    expect(isValidProxyHost("bad host")).toBe(false);
+    expect(isValidProxyHost("203.0.113.1")).toBe(true);
+    expect(parseWebshareProxy("203.0.113.1:70000:u:p")).toBeNull();
+    expect(parseWebshareProxy("")).toBeNull();
+  });
+});
+
+describe("deriveNodeState, getQuotaThreshold, countServingNodes", () => {
+  const nodes: NodeRecord[] = [
+    { name: "US-West", host: "43.153.56.137", port: 443, role: "exit", country: "US", type: "vless", enabled: true },
+    { name: "SH-Relay", host: "203.0.113.10", port: 443, role: "relay", country: "CN", type: "vless", enabled: true, landing: { host: "43.153.56.137" } },
+    { name: "Disabled-Exit", host: "198.51.100.2", port: 443, role: "exit", country: "JP", type: "vless", enabled: false },
+    { name: "RJ-Node", host: "198.51.100.3", port: 443, role: "exit", country: "SG", type: "vless", enabled: true, source: "reverse_join" },
+  ];
+
+  it("computes HY2 congestion, relay bonding, and reverse_join capability accurately", () => {
+    const congested = deriveNodeState(nodes[0], nodes, { "US-West": { ok: true, cn_ok: true, cn_ms: 245 } });
+    expect(congested.hasHy2).toBe(true);
+    expect(congested.isHy2Active).toBe(false);
+    expect(congested.isCongested).toBe(true);
+    expect(congested.canRemoteMutate).toBe(true);
+
+    const healthy = deriveNodeState(nodes[0], nodes, { "US-West": { ok: true, cn_ok: true, cn_ms: 80 } });
+    expect(healthy.isCongested).toBe(false);
+
+    const relay = deriveNodeState(nodes[1], nodes, {});
+    expect(relay.isDomestic).toBe(true);
+    expect(relay.isBondedRelay).toBe(true);
+    expect(relay.targetText).toBe("US-West");
+
+    const rj = deriveNodeState(nodes[3], nodes, {});
+    expect(rj.isReverseJoin).toBe(true);
+    expect(rj.canRemoteMutate).toBe(false);
+  });
+
+  it("evaluates local-TZ expiry dates and unified quota threshold", () => {
+    const now = new Date(2026, 11, 15, 12, 0, 0).getTime();
+    const soon = deriveNodeState({ ...nodes[0], expire_at: "2026-12-20" }, nodes, {}, {}, true, now);
+    expect(soon.expiryKind).toBe("expiring");
+    expect(soon.expiryDaysLeft).toBe(6);
+
+    expect(getQuotaThreshold({ watermarks: { warning: 50, tripped: 60 } }, 85)).toBe(60);
+    expect(getQuotaThreshold(null, 70)).toBe(70);
+    expect(getQuotaThreshold(null, null)).toBe(85);
+    expect(countServingNodes(nodes)).toBe(2);
+    expect(healthText("isp_leak")).toBe("住宅出口泄漏");
+  });
+});

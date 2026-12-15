@@ -34,6 +34,11 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Install UI Workspace Dependencies (pnpm)
+        run: |
+          corepack enable
+          pnpm --dir ui install --frozen-lockfile
+
       - name: Set up Go 1.27
         uses: actions/setup-go@v6
         with:
@@ -208,6 +213,11 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: "22"
+
+      - name: Install UI Workspace Dependencies (pnpm)
+        run: |
+          corepack enable
+          pnpm --dir ui install --frozen-lockfile
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v4

@@ -1,4 +1,4 @@
-import React, { useId, useMemo, useState } from "react";
+import { useId, useMemo, useState } from "preact/hooks";
 import { validatePasswordStrength } from "@ownline/core-sdk";
 import type { PasswordStrengthResult } from "@ownline/core-sdk";
 
@@ -51,11 +51,11 @@ export function PasswordStrengthField({
           id={inputId}
           type={visible ? "text" : "password"}
           value={value}
-          onChange={(e) => onChange(e.target.value)}
+          onInput={(e) => onChange(e.currentTarget.value)}
           disabled={disabled}
           placeholder={placeholder}
           autoComplete="new-password"
-          spellCheck={false}
+          spellcheck={false}
           aria-invalid={showInvalid}
           aria-describedby={hintId}
         />

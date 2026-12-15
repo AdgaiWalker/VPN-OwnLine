@@ -131,6 +131,11 @@ def run_checks(root: Path = ROOT) -> list[str]:
         if "NormalizeAPIPath(" not in server_txt:
             errs.append("[dual_http_prefix_parity] go/internal/httpapi/server.go must normalize routes with NormalizeAPIPath")
         go_routes = _extract_go_http_routes(server_go)
+        local_go = root / "go/internal/localsetup/server.go"
+        if local_go.is_file():
+            for lit in GO_STRING_LIT_RE.findall(local_go.read_text(encoding="utf-8", errors="replace")):
+                if lit.startswith("/api/"):
+                    go_routes.add(_normalize_api_path(lit))
 
     for p in _iter_files(root / "ui", (".ts", ".tsx", ".js", ".jsx", ".html")):
         rel = p.relative_to(root).as_posix()

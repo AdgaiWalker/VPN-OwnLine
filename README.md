@@ -77,7 +77,7 @@ flowchart LR
 下载安装包（内置 `ownline` CLI）或克隆仓库后，在 **Cursor / Claude Code / Codex / Antigravity** 等具备本机终端权限的工具中，输入下面这段提示词：
 
 ```text
-在 Evergreen · OwnLine 环境下工作，完整规程见 skills/ownline-local/SKILL.md，选型清单见 web/src/data/onboarding.json：先运行 ownline doctor --json（源码目录可用 cd go && go run -mod=vendor ./cmd/ownline）；如我尚未购买服务器，先读 onboarding.json 为我对比方案与端口；需要 SSH、腾讯云 API、Webshare 或面板凭据时调用 ownline vault request --slot <ssh|tencent_api|webshare_isp|panel_auth> 弹起本机安全输入卡由我本人填写，凭句柄执行 check -> install -> apply 完成装配与验真，切勿索取或输出任何明文凭据。
+在 Evergreen · OwnLine 环境下工作，完整规程见 skills/ownline-local/SKILL.md，选型清单见 contracts/onboarding.json：先运行 ownline doctor --json（源码目录可用 cd go && go run -mod=vendor ./cmd/ownline）；如我尚未购买服务器，先读 onboarding.json 为我对比方案与端口；需要 SSH、腾讯云 API、Webshare 或面板凭据时调用 ownline vault request --slot <ssh|tencent_api|webshare_isp|panel_auth> 弹起本机安全输入卡由我本人填写，凭句柄执行 check -> install -> apply 完成装配与验真，切勿索取或输出任何明文凭据。
 ```
 
 - 桌面系统会自动在浏览器打开仅监听 `127.0.0.1` 的单屏凭据输入卡；无桌面 SSH/终端环境自动回退为本机隐藏输入。

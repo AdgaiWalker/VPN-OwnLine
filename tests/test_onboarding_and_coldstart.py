@@ -19,7 +19,7 @@ EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]")
 
 class OnboardingSsotAndBackwardCompatTests(unittest.TestCase):
     def test_onboarding_json_ssot_valid_urls_dates_and_injected_fragments(self):
-        data = json.loads((ROOT / "web/src/data/onboarding.json").read_text(encoding="utf-8"))
+        data = json.loads((ROOT / "contracts/onboarding.json").read_text(encoding="utf-8"))
         self.assertRegex(data["checked_at"], r"^\d{4}-\d{2}-\d{2}$")
 
         urls = [item["url"] for item in data["vps_options"]]
@@ -63,7 +63,7 @@ class OnboardingSsotAndBackwardCompatTests(unittest.TestCase):
         self.assertIn("只在 App Store 里登录，千万不要在手机「设置」最上方登录", panel_html)
         self.assertIn("下载完成后立即退出该账号", panel_html)
 
-        setup_js = (ROOT / "web/src/ts/local-setup.ts").read_text(encoding="utf-8")
+        setup_js = (ROOT / "ui/apps/web/src/pages/LocalSetupApp.tsx").read_text(encoding="utf-8")
         self.assertIsNone(re.search(r"product\s*=\s*['\"]cvm['\"]", setup_js))
 
     def test_backward_compat_links_archived_legacy_and_zero_plaintext_prompts(self):
@@ -76,7 +76,7 @@ class OnboardingSsotAndBackwardCompatTests(unittest.TestCase):
 
         for rel in (
             "README.md",
-            "web/src/data/onboarding.json",
+            "contracts/onboarding.json",
             "skills/ownline-local/SKILL.md",
             "web/local-setup.html",
             "web/index.html",
@@ -89,7 +89,7 @@ class OnboardingSsotAndBackwardCompatTests(unittest.TestCase):
             self.assertNotIn("填入新服务器 IP、密码、密钥", content, rel)
 
         for rel in (
-            "web/src/data/onboarding.json",
+            "contracts/onboarding.json",
             "web/local-setup.html",
             "web/local-vault.html",
         ):

@@ -632,7 +632,7 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 				"ok":             true,
 				"preset":         presetID,
 				"matched_by":     matchedBy,
-				"onboarding_ref": "web/src/data/onboarding.json",
+				"onboarding_ref": "contracts/onboarding.json",
 				"security_note":  "所有敏感凭据必须通过 ownline vault request 获取句柄，禁止传入明文。",
 			}
 			for k, v := range chosen {

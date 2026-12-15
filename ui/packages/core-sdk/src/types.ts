@@ -40,12 +40,30 @@ export interface InstallProgress {
 export interface NodeRecord {
   name: string;
   host: string;
+  ip?: string;
   port: number;
   role: "exit" | "relay" | "standalone";
   type: "vless" | "hysteria2";
+  country?: string;
+  source?: string;
+  os?: string;
+  ssh_user?: string;
   health?: string;
   enabled: boolean;
+  hy2_enabled?: boolean;
+  warp_enabled?: boolean;
   cleanup_pending?: boolean;
+  expire_at?: string;
+  used_gb?: number | null;
+  total_gb?: number | null;
+  percent?: number | null;
+  quota_status?: string;
+  quota_control_managed?: boolean;
+  reset_day?: number | string | null;
+  landing?: { host?: string };
+  capability?: { mode?: string; controllable?: boolean } | null;
+  lifecycle?: { state?: string; badge_text?: string; days_left?: number; expire_at?: string };
+  isp?: { type?: string; server: string; server_port?: number; username?: string } | null;
 }
 
 export interface StatusSnapshot {
@@ -82,6 +100,37 @@ export interface QuotaGuardSummary {
   [key: string]: unknown;
 }
 
+export interface SettingsSummary {
+  ok?: boolean;
+  domain?: string;
+  sub_token?: string;
+  sub_url?: string;
+  version?: string;
+  quota_threshold?: number;
+  tencent_configured?: boolean;
+  tencent_discovery?: boolean;
+  backup_restore_supported?: boolean;
+  node_check_supported?: boolean;
+  probe_vantage?: string | null;
+  [key: string]: unknown;
+}
+
+export interface TrafficSummary {
+  ok?: boolean;
+  [key: string]: unknown;
+}
+
+export interface BootstrapPayload {
+  ok: boolean;
+  user?: string | { ok?: boolean; username?: string };
+  password_required?: boolean;
+  settings?: SettingsSummary;
+  nodes: NodeRecord[];
+  quota: QuotaGuardSummary;
+  status: StatusSnapshot;
+  traffic?: TrafficSummary;
+}
+
 export interface OwnlineEvent {
   type: string;
   payload: Record<string, unknown>;
@@ -89,6 +138,7 @@ export interface OwnlineEvent {
 
 export interface Transport {
   readonly mode: "wails" | "http";
+  getBootstrap(): Promise<BootstrapPayload>;
   getNodes(): Promise<NodeRecord[]>;
   getStatus(): Promise<StatusSnapshot>;
   getQuotaGuard(): Promise<QuotaGuardSummary>;

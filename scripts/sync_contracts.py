@@ -14,8 +14,8 @@ EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u26FF\u2700-\u2705\u2708-\
 ERR_CODE_RE = re.compile(r"^ERR_[A-Z0-9_]+$")
 
 MIRRORS = (
-    (CONTRACTS / "onboarding.json", ROOT / "web" / "src" / "data" / "onboarding.json"),
     (CONTRACTS / "onboarding.json", ROOT / "go" / "internal" / "contracts" / "embedded" / "onboarding.json"),
+    (CONTRACTS / "onboarding.json", ROOT / "ui" / "packages" / "core-sdk" / "src" / "generated" / "onboarding.json"),
     (CONTRACTS / "errors.json", ROOT / "go" / "internal" / "contracts" / "embedded" / "errors.json"),
     (CONTRACTS / "errors.json", ROOT / "ui" / "packages" / "core-sdk" / "src" / "generated" / "errors.json"),
     (CONTRACTS / "ai-domains.json", ROOT / "go" / "internal" / "contracts" / "embedded" / "ai-domains.json"),

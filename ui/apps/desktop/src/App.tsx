@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from "react";
+import type { JSX } from "preact";
+import { useEffect, useMemo, useState } from "preact/hooks";
 import {
   createTransport,
   generateStrongPassword,
@@ -86,15 +87,11 @@ export function App() {
     if (view !== "console") return;
     let active = true;
     transport
-      .getNodes()
-      .then((list) => {
-        if (active) setConsoleNodes(list);
-      })
-      .catch(() => {});
-    transport
-      .getStatus()
-      .then((snap) => {
-        if (active) setConsoleStatus(snap);
+      .getBootstrap()
+      .then((boot) => {
+        if (!active) return;
+        setConsoleNodes(Array.isArray(boot.nodes) ? boot.nodes : []);
+        setConsoleStatus(boot.status || null);
       })
       .catch(() => {});
     return () => {
@@ -112,7 +109,7 @@ export function App() {
     }
   }
 
-  async function handleCheck(e: React.FormEvent) {
+  async function handleCheck(e: JSX.TargetedSubmitEvent<HTMLFormElement>) {
     e.preventDefault();
     const res = await transport.parsePaste(rawInput);
     if (!res.host) {
@@ -185,7 +182,7 @@ export function App() {
               <textarea
                 id="paste-input"
                 value={rawInput}
-                onChange={(e) => setRawInput(e.target.value)}
+                onInput={(e) => setRawInput(e.currentTarget.value)}
                 placeholder="直接粘贴云厂商发来的服务器信息，系统会自动识别字段（敏感凭据仅存本机内存）"
                 rows={4}
               />
@@ -203,7 +200,7 @@ export function App() {
               <select
                 id="cloud-select"
                 value={cloud}
-                onChange={(e) => setCloud(e.target.value as CloudProviderId)}
+                onChange={(e) => setCloud(e.currentTarget.value as CloudProviderId)}
               >
                 <option value="generic">通用云服务器</option>
                 <option value="oracle">Oracle Cloud</option>
@@ -258,7 +255,7 @@ export function App() {
                   <input
                     type="checkbox"
                     checked={fingerprintTrusted}
-                    onChange={(e) => setFingerprintTrusted(e.target.checked)}
+                    onChange={(e) => setFingerprintTrusted(e.currentTarget.checked)}
                   />
                   <span>我确认该服务器属于本人，信任并锁定此次 SSH 身份指纹</span>
                 </label>

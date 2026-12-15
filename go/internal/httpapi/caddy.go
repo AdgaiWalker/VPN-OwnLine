@@ -256,6 +256,16 @@ func RenderCanonicalCaddyfile(domain, passHash, setupJob string, tlsInternal boo
 		reverse_proxy 127.0.0.1:8099
 	}
 
+	@immutableAssets path /assets/*.js /assets/*.css
+	handle @immutableAssets {
+		basic_auth {
+			admin %s
+		}
+		header Cache-Control "public, max-age=31536000, immutable"
+		root * /opt/web
+		file_server
+	}
+
 	handle {
 		basic_auth {
 			admin %s
@@ -272,5 +282,5 @@ func RenderCanonicalCaddyfile(domain, passHash, setupJob string, tlsInternal boo
 https://%s:8443 {
 %s	import app
 }
-`, setupJob, passHash, passHash, passHash, passHash, passHash, domain, tlsLine)
+`, setupJob, passHash, passHash, passHash, passHash, passHash, passHash, domain, tlsLine)
 }

@@ -11,11 +11,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class VersionSsotAndGoUpgradeTests(unittest.TestCase):
     def test_version_ssot_consistent_across_web_go_desktop_and_release(self):
-        footer = (ROOT / "web/src/views/05-footer.ts").read_text(encoding="utf-8")
-        m_web = re.search(r'id="footer-version-tag"[^>]*>(v\d+\.\d+\.\d+)<', footer)
-        self.assertIsNotNone(m_web, "web/src/html/05-footer.html missing footer-version-tag")
+        index_html = (ROOT / "web/index.html").read_text(encoding="utf-8")
+        m_web = re.search(r'id="footer-version-tag"[^>]*>(v\d+\.\d+\.\d+)<', index_html)
+        self.assertIsNotNone(m_web, "web/index.html missing footer-version-tag")
         ver = m_web.group(1)
-        self.assertIn(f'id="current-version-tag">{ver}<', footer)
+        modals_ts = (ROOT / "ui/apps/web/src/dashboard/Modals.tsx").read_text(encoding="utf-8")
+        self.assertIn(f'"{ver}"', modals_ts)
 
         expectations = (
             ("go/cmd/ownlined/main.go", f'const Version = "{ver}"'),

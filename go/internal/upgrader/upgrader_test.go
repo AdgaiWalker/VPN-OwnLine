@@ -370,3 +370,111 @@ func TestUpgradeReleaseWebBundleSyncAndRollbackAndRecoveryTimer(t *testing.T) {
 		t.Fatalf("expected assets updated, got %q", string(got))
 	}
 }
+
+func TestUpgradeReleaseAssetValidationAndPruning(t *testing.T) {
+	newBin := []byte("#!/bin/sh\necho '{\"ok\":true,\"version\":\"v2.0.0\"}'\n")
+	binSum := sha256.Sum256(newBin)
+
+	brokenBundle := makeMultiTarGz(t, map[string][]byte{
+		"web/index.html": []byte(`<html><script type="module" src="/assets/missing-deadbeef.js"></script></html>`),
+	})
+	brokenSum := sha256.Sum256(brokenBundle)
+
+	goodBundle := makeMultiTarGz(t, map[string][]byte{
+		"web/index.html":              []byte(`<html><link rel="stylesheet" href="/assets/tokens-new123.css"><script type="module" src="/assets/vendor-new123.js"></script></html>`),
+		"web/assets/tokens-new123.css": []byte(`body{color:#111}`),
+		"web/assets/vendor-new123.js":  []byte(`console.log("ok")`),
+		"web/assets/icons/logo.svg":    []byte(`<svg>v2</svg>`),
+	})
+	goodSum := sha256.Sum256(goodBundle)
+
+	useGood := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2.0.0/SHA256SUMS.txt":
+			sum := brokenSum
+			if useGood {
+				sum = goodSum
+			}
+			_, _ = fmt.Fprintf(w, "%s  ownlined-linux-amd64\n%s  vpn-ownline-v2.0.0.tar.gz\n",
+				hex.EncodeToString(binSum[:]), hex.EncodeToString(sum[:]))
+		case "/v2.0.0/ownlined-linux-amd64":
+			_, _ = w.Write(newBin)
+		case "/v2.0.0/vpn-ownline-v2.0.0.tar.gz":
+			if useGood {
+				_, _ = w.Write(goodBundle)
+			} else {
+				_, _ = w.Write(brokenBundle)
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	td := t.TempDir()
+	webDir := filepath.Join(td, "web")
+	dataDir := filepath.Join(td, "data")
+	_ = os.MkdirAll(filepath.Join(webDir, "assets", "icons"), 0o755)
+	_ = os.MkdirAll(dataDir, 0o700)
+	_ = os.WriteFile(filepath.Join(webDir, "ownlined"), []byte("OLD-BIN"), 0o755)
+	_ = os.WriteFile(filepath.Join(webDir, "index.html"), []byte("<html>old</html>"), 0o644)
+	_ = os.WriteFile(filepath.Join(webDir, "assets", "vendor-old999.js"), []byte("old-js"), 0o644)
+	_ = os.WriteFile(filepath.Join(webDir, "assets", "icons", "keep.svg"), []byte("<svg>keep</svg>"), 0o644)
+
+	opts := UpgradeOptions{
+		TargetVersion:   "v2.0.0",
+		WebDir:          webDir,
+		DataDir:         dataDir,
+		Arch:            "amd64",
+		JournalPath:     filepath.Join(td, "journal.json"),
+		StatusFile:      filepath.Join(td, "status.json"),
+		BaseDownloadURL: srv.URL,
+		AllowCustomHost: true,
+		SkipRecoveryArm: true,
+		Authorize:       func(context.Context) error { return nil },
+		Runner: func(_ context.Context, name string, args ...string) ([]byte, error) {
+			if len(args) > 0 && args[0] == "--self-check" {
+				return []byte(`{"ok":true,"version":"v2.0.0"}`), nil
+			}
+			return []byte("ok"), nil
+		},
+		ProbeFn: func(context.Context, string, string) bool { return false },
+	}
+
+	// 1) Broken bundle referencing missing asset must fail BEFORE touching live binary or webDir.
+	if _, err := UpgradeRelease(context.Background(), opts); err == nil || !strings.Contains(err.Error(), "missing asset") {
+		t.Fatalf("expected missing asset validation error, got %v", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(webDir, "ownlined")); string(b) != "OLD-BIN" {
+		t.Fatalf("broken bundle mutated live binary")
+	}
+
+	// 2) Valid bundle with probe failure must roll back AND remove new hashed asset.
+	useGood = true
+	if _, err := UpgradeRelease(context.Background(), opts); err == nil {
+		t.Fatalf("expected rollback error on probe failure")
+	}
+	if _, err := os.Stat(filepath.Join(webDir, "assets", "vendor-old999.js")); err != nil {
+		t.Fatalf("expected old asset restored on rollback: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(webDir, "assets", "vendor-new123.js")); !os.IsNotExist(err) {
+		t.Fatalf("expected new asset pruned on rollback")
+	}
+
+	// 3) Valid bundle with probe success must install new assets, prune old hashed JS, and preserve icons/.
+	opts.ProbeFn = func(context.Context, string, string) bool { return true }
+	res, err := UpgradeRelease(context.Background(), opts)
+	if err != nil || !res.OK {
+		t.Fatalf("expected upgrade success, res=%+v err=%v", res, err)
+	}
+	if _, err := os.Stat(filepath.Join(webDir, "assets", "vendor-old999.js")); !os.IsNotExist(err) {
+		t.Fatalf("expected stale hashed asset vendor-old999.js pruned")
+	}
+	if _, err := os.Stat(filepath.Join(webDir, "assets", "vendor-new123.js")); err != nil {
+		t.Fatalf("expected new asset vendor-new123.js present: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(webDir, "assets", "icons", "keep.svg")); err != nil {
+		t.Fatalf("expected assets/icons/keep.svg preserved: %v", err)
+	}
+}

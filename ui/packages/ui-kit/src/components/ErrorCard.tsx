@@ -1,4 +1,3 @@
-import React from "react";
 import type { ResolvedError } from "@ownline/core-sdk";
 
 export function ErrorCard({ resolved }: { resolved: ResolvedError }) {

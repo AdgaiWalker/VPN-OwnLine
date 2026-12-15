@@ -1,3 +1,5 @@
+export { BrandMark, Icon } from "./components/Icon";
+export type { IconName } from "./components/Icon";
 export { StepRail } from "./components/StepRail";
 export type { StepItem } from "./components/StepRail";
 export { ErrorCard } from "./components/ErrorCard";

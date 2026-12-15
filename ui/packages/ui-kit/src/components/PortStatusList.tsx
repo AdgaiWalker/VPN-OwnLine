@@ -1,4 +1,3 @@
-import React from "react";
 import type { PortProbeResult } from "@ownline/core-sdk";
 
 export function PortStatusList({ items }: { items: PortProbeResult[] }) {

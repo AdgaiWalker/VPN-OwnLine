@@ -29,11 +29,12 @@ FAST_UT = (
 )
 
 jobs = [(1, f, [py, "-c", FAST_UT, f], "py") for f in PY_TESTS]
-if os.path.isfile("scripts/build_web.py"): jobs.append((2, "web/src -> web/index.html", [py, "scripts/build_web.py", "--check"], "one"))
-TSC_BIN = os.path.join(root, "ui", "node_modules", ".pnpm", "typescript@5.9.3", "node_modules", "typescript", "bin", "tsc")
-if not os.path.isfile(TSC_BIN): TSC_BIN = shutil.which("tsc") or ""
-if TSC_BIN and os.path.isfile("web/tsconfig.json"): jobs.append((2, "tsc --noEmit -p web/tsconfig.json", [TSC_BIN, "--noEmit", "-p", "web/tsconfig.json"], "one"))
-if os.path.isfile("scripts/sync_contracts.py"): jobs.append((2, "contracts -> go/ui/web sync", [py, "scripts/sync_contracts.py", "--check"], "one"))
+if os.path.isdir("ui/node_modules") and shutil.which("node"):
+    jobs.append((2, "ui/ -> web/ entries sync", ["node", "ui/scripts/build_entries.mjs", "--check"], "one"))
+    if shutil.which("pnpm"):
+        jobs.append((2, "pnpm --dir ui typecheck", ["pnpm", "--dir", "ui", "typecheck"], "one"))
+        jobs.append((2, "pnpm --dir ui test (vitest)", ["pnpm", "--dir", "ui", "test"], "one"))
+if os.path.isfile("scripts/sync_contracts.py"): jobs.append((2, "contracts -> go/ui sync", [py, "scripts/sync_contracts.py", "--check"], "one"))
 if os.path.isfile("scripts/sync_embed.py"): jobs.append((2, "web/deploy -> go embed sync", [py, "scripts/sync_embed.py", "--check"], "one"))
 if os.path.isfile("scripts/zero_drift.py") and os.path.isfile("zero-drift.toml"): jobs.append((2, "zero-drift -> links/state/adr", [py, "scripts/zero_drift.py", "check"], "one"))
 if os.path.isfile("scripts/lint_repo_invariants.py"): jobs.append((2, "lint-invariants -> code/security/seams", [py, "scripts/lint_repo_invariants.py"], "one"))

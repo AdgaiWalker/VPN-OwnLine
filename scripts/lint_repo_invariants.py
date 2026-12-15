@@ -196,6 +196,7 @@ def check_zero_emojis(root: Path, ctx: _RepoCtx | None = None) -> list[dict[str,
     cands = (
         c.files("server", (".py",))
         + c.files("web/src", (".ts", ".js", ".css", ".html"))
+        + [r for r in c.files("ui/apps", (".ts", ".tsx", ".css")) + c.files("ui/packages", (".ts", ".tsx", ".css")) if "__tests__" not in r]
         + c.files("scripts", (".py",), shallow=True)
         + c.files("deploy", (".sh", ".py"))
         + [s for s in ("AGENTS.md", "GLOSSARY.md") if c.exists(s)]
@@ -251,9 +252,11 @@ def _extract_go_routes(txt: str) -> set[str]:
 
 def check_dual_http_prefix_parity(root: Path, ctx: _RepoCtx | None = None) -> list[dict[str, str]]:
     c = _ctx(root, ctx)
+    has_ui = (c.root / "ui" / "apps" / "web" / "src").is_dir()
     src_sub = "web/src/ts" if (c.root / "web/src/ts").is_dir() else "web/src/js"
     src_ext = (".ts",) if src_sub == "web/src/ts" else (".js",)
-    if not (c.exists("go/internal/httpapi/server.go") and c.exists("go/internal/localsetup/server.go") and (c.root / src_sub).is_dir()):
+    has_legacy = (c.root / src_sub).is_dir()
+    if not (c.exists("go/internal/httpapi/server.go") and c.exists("go/internal/localsetup/server.go") and (has_ui or has_legacy)):
         return []
     errors = []
     server_txt = c.text("go/internal/httpapi/server.go")
@@ -262,10 +265,15 @@ def check_dual_http_prefix_parity(root: Path, ctx: _RepoCtx | None = None) -> li
     admin_routes = _extract_go_routes(server_txt)
     local_routes = _extract_go_routes(c.text("go/internal/localsetup/server.go"))
     api_re = _rx(r"/api/[a-zA-Z0-9_./-]+")
-    for rel in c.files(src_sub, src_ext, shallow=True):
+    scan_files = (
+        [r for r in c.files("ui/apps/web/src", (".ts", ".tsx")) + c.files("ui/packages/core-sdk/src", (".ts", ".tsx")) if "__tests__" not in r]
+        if has_ui
+        else []
+    ) + (c.files(src_sub, src_ext, shallow=True) if has_legacy else [])
+    for rel in scan_files:
         if rel.endswith(".d.ts") or b"/api/" not in c.raw(rel):
             continue
-        is_local = rel.endswith(("local-setup.ts", "local-vault.ts", "local-setup.js", "local-vault.js"))
+        is_local = rel.endswith(("local-setup.ts", "local-vault.ts", "local-setup.js", "local-vault.js", "LocalSetupApp.tsx", "LocalVaultApp.tsx"))
         for ep in sorted(set(api_re.findall(c.text(rel)))):
             if is_local and ep not in local_routes:
                 errors.append(_err("dual_http_prefix_parity", rel, f"{rel} calls {ep}, which is not handled in go/internal/localsetup/server.go"))
@@ -319,7 +327,12 @@ def check_provenance_guard(root: Path, ctx: _RepoCtx | None = None) -> list[dict
 
 def check_credentials_and_crypto(root: Path, ctx: _RepoCtx | None = None) -> list[dict[str, str]]:
     c, errors = _ctx(root, ctx), []
-    for rel in c.files("web/src/ts", (".ts",), shallow=True) + c.files("web/src/js", (".js",), shallow=True):
+    fe_files = (
+        c.files("web/src/ts", (".ts",), shallow=True)
+        + c.files("web/src/js", (".js",), shallow=True)
+        + [r for r in c.files("ui/apps", (".ts", ".tsx")) + c.files("ui/packages", (".ts", ".tsx")) if "__tests__" not in r]
+    )
+    for rel in fe_files:
         if b"Storage.setItem" in c.raw(rel) and _rx(r"""(?:localStorage|sessionStorage)\.setItem\(\s*["'][^"']*(?:password|passwd|passphrase|secret|private_key|sub_token)[^"']*["']""", re.I).search(c.text(rel)):
             errors.append(_err("credentials_and_crypto", rel, f"{rel} stores secret material in localStorage/sessionStorage"))
     for rel in c.files("go", (".go",)) + c.files("scripts", (".py",), shallow=True) + c.files("deploy", (".sh",)):
@@ -373,9 +386,9 @@ def check_ethical_redlines(root: Path, ctx: _RepoCtx | None = None) -> list[dict
         (r"Intl\.DateTimeFormat\s*=", "Intl.DateTimeFormat override"),
         (r"navigator\.(?:language|languages)\s*=", "navigator.language mutation"),
     )
-    exts = (".py", ".go", ".js", ".ts", ".sh", ".ps1", ".html", ".css")
+    exts = (".py", ".go", ".js", ".ts", ".tsx", ".sh", ".ps1", ".html", ".css")
     for rel in c.all_files():
-        if not rel.startswith(("go/", "deploy/", "scripts/", "web/src/", "server/")) or not rel.endswith(exts) or _is_test_file(rel) or rel in ("scripts/lint_repo_invariants.py", "scripts/lint_go_invariants.py"):
+        if not rel.startswith(("go/", "deploy/", "scripts/", "web/src/", "ui/", "server/")) or not rel.endswith(exts) or _is_test_file(rel) or "__tests__" in rel or rel in ("scripts/lint_repo_invariants.py", "scripts/lint_go_invariants.py"):
             continue
         if not any(k in c.raw(rel) for k in bkeys):
             continue
@@ -460,6 +473,23 @@ def check_function_size_guard(root: Path, ctx: _RepoCtx | None = None) -> list[d
 
 def check_i18n_key_parity(root: Path, ctx: _RepoCtx | None = None) -> list[dict[str, str]]:
     c = _ctx(root, ctx)
+    ui_i18n = "ui/packages/core-sdk/src/i18n/index.ts"
+    if c.exists(ui_i18n):
+        txt = c.text(ui_i18n)
+        m_en = re.search(r"const\s+EN_DICT\b[^=]*=\s*\{([\s\S]*?)\}\s*(?:as\s+const)?;", txt)
+        m_zh = re.search(r"const\s+ZH_DICT\b[^=]*=\s*\{([\s\S]*?)\}\s*(?:as\s+const)?;", txt)
+        if not m_en or not m_zh:
+            return [_err("i18n_key_parity", ui_i18n, f"Unable to parse EN_DICT/ZH_DICT in {ui_i18n}")]
+        en_k = set(re.findall(r"^\s+([a-zA-Z0-9_]+)\s*:", m_en.group(1), re.M))
+        zh_k = set(re.findall(r"^\s+([a-zA-Z0-9_]+)\s*:", m_zh.group(1), re.M))
+        if not en_k or not zh_k:
+            return [_err("i18n_key_parity", ui_i18n, "Parsed empty i18n dictionary")]
+        errs = []
+        if only_en := sorted(en_k - zh_k):
+            errs.append(_err("i18n_key_parity", ui_i18n, f"Keys in en missing from zh: {', '.join(only_en[:10])}"))
+        if only_zh := sorted(zh_k - en_k):
+            errs.append(_err("i18n_key_parity", ui_i18n, f"Keys in zh missing from en: {', '.join(only_zh[:10])}"))
+        return errs
     rel = "web/src/ts/01-i18n.ts" if c.exists("web/src/ts/01-i18n.ts") else "web/src/js/01-i18n.js"
     if not c.exists(rel):
         return []

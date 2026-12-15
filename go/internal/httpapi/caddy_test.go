@@ -53,8 +53,19 @@ func TestUpdateCaddyCredentialsPreservesLiteralBcryptHash(t *testing.T) {
 	}
 	updated := string(updatedBytes)
 	matches := caddyBasicAuthRe.FindAllStringSubmatch(updated, -1)
-	if len(matches) != 5 {
-		t.Fatalf("expected 5 valid basic_auth blocks after update, got %d:\n%s", len(matches), updated)
+	if len(matches) != 6 {
+		t.Fatalf("expected 6 valid basic_auth blocks after update, got %d:\n%s", len(matches), updated)
+	}
+	if !strings.Contains(updated, "@immutableAssets path /assets/*.js /assets/*.css") {
+		t.Fatalf("expected @immutableAssets matcher in Caddyfile:\n%s", updated)
+	}
+	if !strings.Contains(updated, `header Cache-Control "public, max-age=31536000, immutable"`) {
+		t.Fatalf("expected immutable Cache-Control header in Caddyfile:\n%s", updated)
+	}
+	idxImm := strings.Index(updated, "handle @immutableAssets {")
+	idxNext := strings.Index(updated[idxImm:], "\n\thandle {")
+	if idxImm < 0 || idxNext < 0 || strings.Contains(updated[idxImm:idxImm+idxNext], "/password-gate") {
+		t.Fatalf("@immutableAssets must NOT use forward_auth /password-gate so /change-password can load shared chunks")
 	}
 	for i, m := range matches {
 		if m[2] != "dora" {

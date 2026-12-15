@@ -1,5 +1,3 @@
-import React from "react";
-
 export interface StepItem {
   id: string;
   label: string;
