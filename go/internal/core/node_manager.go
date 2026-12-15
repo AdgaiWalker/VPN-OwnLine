@@ -87,6 +87,7 @@ type nodeAlias struct {
 	Source              string         `json:"source,omitempty"`
 	JoinedAt            int64          `json:"joined_at,omitempty"`
 	ResetDay            any            `json:"reset_day,omitempty"`
+	ExpireAt            string         `json:"expire_at,omitempty"`
 }
 
 var knownNodeKeys = map[string]struct{}{
@@ -98,7 +99,7 @@ var knownNodeKeys = map[string]struct{}{
 	"password": {}, "obfs_password": {}, "up_mbps": {}, "down_mbps": {},
 	"cert_path": {}, "key_path": {}, "hy2_enabled": {}, "warp_enabled": {}, "warp": {},
 	"isp": {}, "landing": {}, "landing_policy": {}, "quota_control_managed": {},
-	"provenance_id": {}, "control_secret": {}, "source": {}, "joined_at": {}, "reset_day": {},
+	"provenance_id": {}, "control_secret": {}, "source": {}, "joined_at": {}, "reset_day": {}, "expire_at": {},
 }
 
 // Node preserves any unknown/legacy Python JSON fields in Extra for lossless rollback compatibility.
@@ -149,6 +150,7 @@ type Node struct {
 	Source              string                     `json:"source,omitempty"`
 	JoinedAt            int64                      `json:"joined_at,omitempty"`
 	ResetDay            any                        `json:"reset_day,omitempty"`
+	ExpireAt            string                     `json:"expire_at,omitempty"`
 	Extra               map[string]json.RawMessage `json:"-"`
 }
 
@@ -173,7 +175,7 @@ func (n *Node) UnmarshalJSON(data []byte) error {
 		HY2Enabled: a.HY2Enabled, WARPEnabled: a.WARPEnabled, WARP: a.WARP,
 		ISP: a.ISP, Landing: a.Landing, LandingPolicy: a.LandingPolicy,
 		QuotaControlManaged: a.QuotaControlManaged, ProvenanceID: a.ProvenanceID,
-		ControlSecret: a.ControlSecret, Source: a.Source, JoinedAt: a.JoinedAt, ResetDay: a.ResetDay,
+		ControlSecret: a.ControlSecret, Source: a.Source, JoinedAt: a.JoinedAt, ResetDay: a.ResetDay, ExpireAt: a.ExpireAt,
 	}
 	var rawMap map[string]json.RawMessage
 	if err := json.Unmarshal(data, &rawMap); err != nil {
@@ -206,7 +208,7 @@ func (n Node) MarshalJSON() ([]byte, error) {
 		HY2Enabled: n.HY2Enabled, WARPEnabled: n.WARPEnabled, WARP: n.WARP,
 		ISP: n.ISP, Landing: n.Landing, LandingPolicy: n.LandingPolicy,
 		QuotaControlManaged: n.QuotaControlManaged, ProvenanceID: n.ProvenanceID,
-		ControlSecret: n.ControlSecret, Source: n.Source, JoinedAt: n.JoinedAt, ResetDay: n.ResetDay,
+		ControlSecret: n.ControlSecret, Source: n.Source, JoinedAt: n.JoinedAt, ResetDay: n.ResetDay, ExpireAt: n.ExpireAt,
 	}
 	baseBytes, err := json.Marshal(a)
 	if err != nil {

@@ -137,6 +137,53 @@ func TestExpandedControlPlaneEndpoints(t *testing.T) {
 		t.Fatalf("unexpected edited node: %+v", nodeObj)
 	}
 
+	// POST /editnode persists expire_at/lifecycle, isp mount/unmount, and newkey rotation.
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/editnode", strings.NewReader(`{"name":"us-1","expire_at":"2027-12-31","lifecycle":{"expire_at":"2027-12-31","state":"active"}}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/editnode expire_at expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/editnode", strings.NewReader(`{"name":"us-1","expire_at":"not-a-date"}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("POST /api/editnode invalid expire_at expected 400, got %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/editnode", strings.NewReader(`{"name":"us-1","isp":{"type":"socks","server":"198.51.100.10","server_port":8080,"username":"u","password":"p"},"newkey":true}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/editnode isp+newkey expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/nodes", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/nodes expected 200, got %d", rec.Code)
+	}
+	var enrichedNodes []map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &enrichedNodes)
+	if len(enrichedNodes) != 1 {
+		t.Fatalf("expected 1 node, got %d", len(enrichedNodes))
+	}
+	lc, _ := enrichedNodes[0]["lifecycle"].(map[string]any)
+	ispOut, _ := enrichedNodes[0]["isp"].(map[string]any)
+	if lc["expire_at"] != "2027-12-31" || enrichedNodes[0]["expire_at"] != "2027-12-31" {
+		t.Fatalf("expected expire_at 2027-12-31 in enriched node, got %+v", enrichedNodes[0])
+	}
+	if ispOut == nil || ispOut["server"] != "198.51.100.10" || int(ispOut["server_port"].(float64)) != 8080 {
+		t.Fatalf("expected mounted isp in enriched node, got %+v", enrichedNodes[0])
+	}
+	if enrichedNodes[0]["uuid"] == "" || enrichedNodes[0]["sid"] == "" {
+		t.Fatalf("expected rotated uuid and sid in enriched node, got %+v", enrichedNodes[0])
+	}
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/editnode", strings.NewReader(`{"name":"us-1","isp":null,"expire_at":""}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/editnode clear isp+expire_at expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	nAfter, ok, err := nm.Get("us-1")
+	if err != nil || !ok || nAfter.ISP != nil || nAfter.ExpireAt != "" {
+		t.Fatalf("expected cleared isp and expire_at, got %+v err=%v", nAfter, err)
+	}
+
 	// POST /feedback redacts secrets including Webshare host:port:user:pass and user:pass@host:port.
 	rec = httptest.NewRecorder()
 	fbBody := `{"type":"bug","message":"fail with AKIDTESTSECRET123456 password=SuperSecret123 isp 198.51.100.8:8080:webu:webpass456 and bareu:barepass789@198.51.100.9:1080","contact":"token=tok999","diagnostics":{"ip":"1.2.3.4","secret_key":"raw-key","version":"v0.9.4"}}`

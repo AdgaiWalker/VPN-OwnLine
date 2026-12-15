@@ -30,25 +30,26 @@
     };
     w.addEventListener("cancel", (e) => { e.preventDefault(); close(null); }); w.addEventListener("click", (e) => { if (e.target === w) close(null); });
     w.showModal(); requestAnimationFrame(() => w.querySelector(initialSel || ".sbtn.ok,.sbtn.danger,.sbtn")?.focus());
-    return close;
+    (close as any).el = w;
+    return close as ((val: any) => void) & { el: HTMLDialogElement };
   }
   function dialog(o: Record<string, any> = {}) {
     return new Promise((res) => {
       const msg = esc(o.message || "").replace(/\n/g, "<br>");
       const close = mountSheet(`<h2>${esc(o.title || "")}</h2>${msg ? `<p>${msg}</p>` : ""}<div class="sheetbtns">${o.cancelText === null ? "" : `<button type="button" class="sbtn cancel">${esc(o.cancelText || "取消")}</button>`}<button type="button" class="sbtn ${o.danger ? "danger" : "ok"}">${esc(o.confirmText || "确定")}</button></div>`, res);
-      const a = document.querySelector("dialog.sheet[open]"); a?.querySelector(".sbtn.ok,.sbtn.danger")?.addEventListener("click", () => close(true)); a?.querySelector(".sbtn.cancel")?.addEventListener("click", () => close(false));
+      const a = close.el; a?.querySelector(".sbtn.ok,.sbtn.danger")?.addEventListener("click", () => close(true)); a?.querySelector(".sbtn.cancel")?.addEventListener("click", () => close(false));
     });
   }
   function choose(title, message, actions) {
     return new Promise((res) => {
       const close = mountSheet(`<h2>${esc(title)}</h2>${message ? `<p>${esc(message).replace(/\n/g, "<br>")}</p>` : ""}<div class="sheetbtns">${actions.map((a, i) => `<button type="button" class="sbtn ${a.danger ? "danger" : ""}" data-i="${i}">${esc(a.label)}</button>`).join("")}<button type="button" class="sbtn cancel">取消</button></div>`, res, ".sbtn[data-i]");
-      const a = document.querySelector("dialog.sheet[open]"); a?.querySelectorAll(".sbtn[data-i]").forEach((b) => b.addEventListener("click", () => close(parseInt(b.getAttribute("data-i"), 10)))); a?.querySelector(".sbtn.cancel")?.addEventListener("click", () => close(-1));
+      const a = close.el; a?.querySelectorAll(".sbtn[data-i]").forEach((b) => b.addEventListener("click", () => close(parseInt(b.getAttribute("data-i"), 10)))); a?.querySelector(".sbtn.cancel")?.addEventListener("click", () => close(-1));
     });
   }
   function formSheet(title: string, fields: any[], confirmText?: string) {
     return new Promise((res) => {
       const close = mountSheet(`<h2>${esc(title)}</h2>${fields.map((f, i) => `<div class="field"><label for="sf${i}">${esc(f.label)}</label><input id="sf${i}" type="${f.type || "text"}" value="${esc(f.value === undefined ? "" : String(f.value))}" placeholder="${esc(f.ph || "")}"></div>`).join("")}<div class="sheetbtns sheet-actions-spaced"><button type="button" class="sbtn cancel">取消</button><button type="button" class="sbtn ok">${esc(confirmText || "保存")}</button></div>`, res, "#sf0");
-      const a = document.querySelector("dialog.sheet[open]"), save = () => close(fields.map((_, i) => document.getElementById("sf" + i).value.trim()));
+      const a = close.el, save = () => close(fields.map((_, i) => ((a?.querySelector("#sf" + i) || document.getElementById("sf" + i)) as any)?.value?.trim() || ""));
       a?.querySelector(".sbtn.ok")?.addEventListener("click", save); a?.querySelector(".sbtn.cancel")?.addEventListener("click", () => close(null));
       a?.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.tagName === "INPUT") { e.preventDefault(); save(); } });
     });

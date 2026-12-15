@@ -2849,25 +2849,26 @@ if (typeof window !== "undefined" && window) Object.assign(window, { sanitizeAiP
     };
     w.addEventListener("cancel", (e) => { e.preventDefault(); close(null); }); w.addEventListener("click", (e) => { if (e.target === w) close(null); });
     w.showModal(); requestAnimationFrame(() => w.querySelector(initialSel || ".sbtn.ok,.sbtn.danger,.sbtn")?.focus());
-    return close;
+    (close       ).el = w;
+    return close                                                    ;
   }
   function dialog(o                      = {}) {
     return new Promise((res) => {
       const msg = esc(o.message || "").replace(/\n/g, "<br>");
       const close = mountSheet(`<h2>${esc(o.title || "")}</h2>${msg ? `<p>${msg}</p>` : ""}<div class="sheetbtns">${o.cancelText === null ? "" : `<button type="button" class="sbtn cancel">${esc(o.cancelText || "取消")}</button>`}<button type="button" class="sbtn ${o.danger ? "danger" : "ok"}">${esc(o.confirmText || "确定")}</button></div>`, res);
-      const a = document.querySelector("dialog.sheet[open]"); a?.querySelector(".sbtn.ok,.sbtn.danger")?.addEventListener("click", () => close(true)); a?.querySelector(".sbtn.cancel")?.addEventListener("click", () => close(false));
+      const a = close.el; a?.querySelector(".sbtn.ok,.sbtn.danger")?.addEventListener("click", () => close(true)); a?.querySelector(".sbtn.cancel")?.addEventListener("click", () => close(false));
     });
   }
   function choose(title, message, actions) {
     return new Promise((res) => {
       const close = mountSheet(`<h2>${esc(title)}</h2>${message ? `<p>${esc(message).replace(/\n/g, "<br>")}</p>` : ""}<div class="sheetbtns">${actions.map((a, i) => `<button type="button" class="sbtn ${a.danger ? "danger" : ""}" data-i="${i}">${esc(a.label)}</button>`).join("")}<button type="button" class="sbtn cancel">取消</button></div>`, res, ".sbtn[data-i]");
-      const a = document.querySelector("dialog.sheet[open]"); a?.querySelectorAll(".sbtn[data-i]").forEach((b) => b.addEventListener("click", () => close(parseInt(b.getAttribute("data-i"), 10)))); a?.querySelector(".sbtn.cancel")?.addEventListener("click", () => close(-1));
+      const a = close.el; a?.querySelectorAll(".sbtn[data-i]").forEach((b) => b.addEventListener("click", () => close(parseInt(b.getAttribute("data-i"), 10)))); a?.querySelector(".sbtn.cancel")?.addEventListener("click", () => close(-1));
     });
   }
   function formSheet(title        , fields       , confirmText         ) {
     return new Promise((res) => {
       const close = mountSheet(`<h2>${esc(title)}</h2>${fields.map((f, i) => `<div class="field"><label for="sf${i}">${esc(f.label)}</label><input id="sf${i}" type="${f.type || "text"}" value="${esc(f.value === undefined ? "" : String(f.value))}" placeholder="${esc(f.ph || "")}"></div>`).join("")}<div class="sheetbtns sheet-actions-spaced"><button type="button" class="sbtn cancel">取消</button><button type="button" class="sbtn ok">${esc(confirmText || "保存")}</button></div>`, res, "#sf0");
-      const a = document.querySelector("dialog.sheet[open]"), save = () => close(fields.map((_, i) => document.getElementById("sf" + i).value.trim()));
+      const a = close.el, save = () => close(fields.map((_, i) => ((a?.querySelector("#sf" + i) || document.getElementById("sf" + i))       )?.value?.trim() || ""));
       a?.querySelector(".sbtn.ok")?.addEventListener("click", save); a?.querySelector(".sbtn.cancel")?.addEventListener("click", () => close(null));
       a?.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.tagName === "INPUT") { e.preventDefault(); save(); } });
     });
@@ -3101,7 +3102,7 @@ if (typeof window !== "undefined" && window) Object.assign(window, { sanitizeAiP
     var zh = _zh(), cur = n.isp || null, curDesc = cur ? `<div class="isp-active-card"><div class="isp-active-head"><b>${zh ? "当前住宅出口：" : "Active Residential Egress:"}</b><span class="isp-proto-tag">${esc(cur.type || "socks").toUpperCase()}</span></div><code class="isp-active-uri">${esc(`${cur.type || "socks"}://${cur.username ? cur.username + "@" : ""}${cur.server}:${cur.server_port}`)}</code></div>` : "";
     var content = `<div class="isp-sheet-head"><h2 class="isp-sheet-title">${zh ? `住宅 IP 出口 · "${esc(n.name)}"` : `Residential IP · "${esc(n.name)}"`}</h2><div class="isp-badge-row"><span class="isp-adapt-badge">已深度适配 Webshare</span><span class="small muted">${zh ? "自动识别协议并验证链式出网" : "Auto-detects protocol & verifies chained egress"}</span></div><div class="isp-rule-callout"><b>防泄漏与分流建议：</b>Clash/Mihomo 订阅已内置防 DNS 泄漏与分流规则，保持<b>「规则模式」</b>（Rule）即可锁定 AI 走住宅 IP、国内应用直连；Shadowrocket 请额外导入托管防泄漏规则配置并启用「配置」路由。<br><b>Webshare 选配：</b>推荐约 $13/年（1 IP · 50 次换 IP · 250 GB/月），服务商选 <code>AS20012</code>，用 <a href="https://ippure.com/" target="_blank" rel="noopener noreferrer">ippure.com</a> 测纯净度低于 5%。</div></div>${curDesc}<div class="isp-field-block"><div class="isp-field-head"><label for="isp-smart-input">${zh ? "静态住宅代理串" : "Proxy Connection String"}</label><a href="https://www.webshare.io" target="_blank" rel="noopener noreferrer" class="isp-ext-link">${zh ? "前往 Webshare（选择「Static Residential」静态住宅）" : "Get Webshare (choose Static Residential)"}</a></div><textarea id="isp-smart-input" class="isp-smart-textarea" rows="3" placeholder="ip:port:user:pass&#10;socks5://user:pass@ip:port 或 curl 命令"></textarea><div id="isp-parse-chip" class="isp-parse-chip" hidden></div></div><div id="isp-err" class="small isp-err-msg" hidden></div><div class="sheetbtns sheetbtns-row"><button type="button" class="sbtn cancel">${zh ? "取消" : "Cancel"}</button>${cur ? `<button type="button" class="sbtn danger" id="isp-unbind-btn">${zh ? "解绑（恢复机房直连）" : "Unmount"}</button>` : ""}<button type="button" class="sbtn ok" id="isp-save-btn">${zh ? "保存" : "Save"}</button></div>`;
     new Promise((resolve) => {
-      var close = mountSheet(content, resolve, "#isp-smart-input"), active = document.querySelector("dialog.sheet[open]"); if (!active) return;
+      var close = mountSheet(content, resolve, "#isp-smart-input"), active = close.el; if (!active) return;
       var q = (s) => active.querySelector(s), smart = q("#isp-smart-input"), chip = q("#isp-parse-chip"), errDiv = q("#isp-err"), showErr = (m) => { if (errDiv) { errDiv.textContent = m; errDiv.hidden = false; } };
       q(".sbtn.cancel")?.addEventListener("click", () => close(null)); q("#isp-unbind-btn")?.addEventListener("click", () => close("unbind"));
       var onInput = () => {

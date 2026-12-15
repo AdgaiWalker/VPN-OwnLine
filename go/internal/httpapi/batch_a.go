@@ -118,7 +118,11 @@ func (s *Server) handleGetNodesEnriched(w http.ResponseWriter) {
 		} else if !n.Enabled {
 			lcState = "disabled"
 		}
-		m["lifecycle"] = map[string]any{"state": lcState, "in_subscription": n.Enabled && !n.CleanupPending}
+		lcObj := map[string]any{"state": lcState, "in_subscription": n.Enabled && !n.CleanupPending}
+		if n.ExpireAt != "" {
+			lcObj["expire_at"] = n.ExpireAt
+		}
+		m["lifecycle"] = lcObj
 		m["capability"] = map[string]any{"managed": n.Source != "external", "local": n.Local}
 		out = append(out, m)
 	}

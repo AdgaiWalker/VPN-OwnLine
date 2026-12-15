@@ -868,6 +868,102 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, body map[string]any) 
 		if _, exists := body["health"]; exists {
 			n.Health = stringField(body, "health")
 		}
+		if rawExp, hasExp := body["expire_at"]; hasExp {
+			exp, ok := rawExp.(string)
+			if !ok {
+				return core.ErrInvalidNode
+			}
+			exp = strings.TrimSpace(exp)
+			if exp != "" {
+				if hasControlChars(exp) {
+					return core.ErrInvalidNode
+				}
+				if _, err := time.Parse("2006-01-02", exp); err != nil {
+					return core.ErrInvalidNode
+				}
+			}
+			n.ExpireAt = exp
+		} else if lcMap, ok := body["lifecycle"].(map[string]any); ok {
+			if rawExp, hasExp := lcMap["expire_at"]; hasExp {
+				exp, ok := rawExp.(string)
+				if !ok {
+					return core.ErrInvalidNode
+				}
+				exp = strings.TrimSpace(exp)
+				if exp != "" {
+					if hasControlChars(exp) {
+						return core.ErrInvalidNode
+					}
+					if _, err := time.Parse("2006-01-02", exp); err != nil {
+						return core.ErrInvalidNode
+					}
+				}
+				n.ExpireAt = exp
+			}
+		}
+		if rawISP, exists := body["isp"]; exists {
+			if rawISP == nil || rawISP == "" {
+				n.ISP = nil
+			} else if ispMap, ok := rawISP.(map[string]any); ok {
+				ispType := strings.ToLower(strings.TrimSpace(stringField(ispMap, "type")))
+				if ispType == "" {
+					ispType = "socks"
+				}
+				if ispType != "socks" && ispType != "http" {
+					return core.ErrInvalidNode
+				}
+				srv := strings.TrimSpace(stringField(ispMap, "server"))
+				if srv == "" || len(srv) > 253 || hasControlChars(srv) {
+					return core.ErrInvalidNode
+				}
+				sp, ok := intFromAny(ispMap["server_port"], 0)
+				if !ok || sp < 1 || sp > 65535 {
+					return core.ErrInvalidNode
+				}
+				user := stringField(ispMap, "username")
+				pass := stringField(ispMap, "password")
+				if hasControlChars(user) || hasControlChars(pass) {
+					return core.ErrInvalidNode
+				}
+				udp, _ := ispMap["udp"].(bool)
+				aiOnly, _ := ispMap["ai_only"].(bool)
+				n.ISP = &core.ISPConfig{
+					Type:       ispType,
+					Server:     srv,
+					ServerPort: sp,
+					Username:   user,
+					Password:   pass,
+					UDP:        udp,
+					AIOnly:     aiOnly,
+				}
+			} else {
+				return core.ErrInvalidNode
+			}
+		}
+		if rawNK, exists := body["newkey"]; exists {
+			if nk, ok := rawNK.(bool); ok && nk {
+				if n.Type == "hysteria2" {
+					b := make([]byte, 16)
+					if _, err := rand.Read(b); err != nil {
+						return err
+					}
+					n.Password = hex.EncodeToString(b)
+				} else {
+					u := make([]byte, 16)
+					if _, err := rand.Read(u); err != nil {
+						return err
+					}
+					u[6] = (u[6] & 0x0f) | 0x40
+					u[8] = (u[8] & 0x3f) | 0x80
+					n.UUID = fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", u[0:4], u[4:6], u[6:8], u[8:10], u[10:16])
+					sid := make([]byte, 8)
+					if _, err := rand.Read(sid); err != nil {
+						return err
+					}
+					n.ShortID = hex.EncodeToString(sid)
+				}
+			}
+		}
 		return nil
 	})
 	if err != nil {
