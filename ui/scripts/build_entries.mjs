@@ -190,9 +190,6 @@ async function buildCaddyMultiEntry(prerenderedMap) {
             if (id.includes("node_modules/preact") || id.includes("node_modules/@preact")) {
               return "vendor-preact";
             }
-            if (id.includes("packages/core-sdk") || id.includes("packages/ui-kit")) {
-              return "shared-sdk";
-            }
             return undefined;
           },
         },

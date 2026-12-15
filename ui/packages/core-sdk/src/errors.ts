@@ -3,14 +3,10 @@ import type { CloudProviderId, ErrorCatalog, ErrorSpec } from "./types";
 
 const catalog = errorCatalogData as ErrorCatalog;
 
-export interface ResolvedError {
+interface ResolvedError {
   code: string;
   spec: ErrorSpec;
   cloudHint: string;
-}
-
-export function getErrorCatalog(): ErrorCatalog {
-  return catalog;
 }
 
 export function lookupError(code: string, cloud: CloudProviderId = "generic"): ResolvedError | null {

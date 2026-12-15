@@ -14,7 +14,6 @@ import {
   quota,
   scene,
   settings,
-  status,
   traffic,
 } from "../dashboard/state";
 
@@ -89,7 +88,6 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     nodes.value = [];
     settings.value = {};
     quota.value = { ok: false, guards: [] };
-    status.value = { ok: false };
     traffic.value = {};
     logsText.value = "";
   });
@@ -259,7 +257,11 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
 
     // SetupView: smart paste & Tencent secrets never persisted
     fireEvent.click(container.querySelector("#btn-add-node")!);
-    const pasteBox = await waitFor(() => container.querySelector("#setup-smart-paste") as HTMLTextAreaElement);
+    const pasteBox = await waitFor(() => {
+      const el = container.querySelector("#setup-smart-paste") as HTMLTextAreaElement | null;
+      expect(el).toBeTruthy();
+      return el!;
+    });
     fireEvent.input(pasteBox, { target: { value: "ssh -p 2222 ubuntu@203.0.113.77" } });
     expect((container.querySelector("#setup-host") as HTMLInputElement).value).toBe("203.0.113.77");
     expect((container.querySelector("#setup-port") as HTMLInputElement).value).toBe("2222");

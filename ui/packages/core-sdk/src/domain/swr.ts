@@ -1,9 +1,9 @@
 import type { BootstrapPayload } from "../types";
 
-export const SWR_STORAGE_KEY = "ownline_swr_v1";
+const SWR_STORAGE_KEY = "ownline_swr_v1";
 const SWR_MAX_AGE_MS = 10 * 60 * 1000;
 
-export interface SwrSnapshot {
+interface SwrSnapshot {
   ts: number;
   user?: string;
   password_required?: boolean;

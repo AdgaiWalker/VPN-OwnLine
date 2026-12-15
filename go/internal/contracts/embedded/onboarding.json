@@ -98,5 +98,25 @@
     "checked_at": "2026-11-23"
   },
   "tencent_cam_note": "请确保只读 CAM 子账号包含「轻量应用服务器（Lighthouse）」与「云服务器（CVM）」查询权限（本机首装同时查询两者，后台控制台使用轻量）。",
-  "agent_brief": "请协助我用 Evergreen · OwnLine 的纯 Go 跨平台本地引擎（macOS / Windows / Linux，零 Python 依赖），从 0 完成专属节点配置（规范见 skills/ownline-local/SKILL.md，选型与准备清单见 contracts/onboarding.json）：\n1. 直接运行随安装包附带的 ownline（或在仓库 go/ 目录执行 go run -mod=vendor ./cmd/ownline）：先执行 ownline doctor --json 检查本地环境（图形回退入口为双击 OwnLine-Setup 或执行 ownline ui）。如我尚未购买服务器，先读取 contracts/onboarding.json 为我对比方案与必开端口（Ubuntu 22.04+ 或 Debian 12+，放行 SSH、80/TCP、8443/TCP、443/TCP、443/UDP）。\n2. 需要 SSH、腾讯云只读 API、Webshare 家宽或面板密码时，调用 ownline vault request --slot <ssh|tencent_api|webshare_isp|panel_auth> 弹起本机安全输入卡（无桌面环境自动退回终端隐身输入），让我本人在本地页面输入，严禁让我在对话中发送任何明文凭据。\n3. 拿到句柄后先用 ownline check --vault-handle 预检（首次连接请我核对 SSH 指纹）并通过 ownline install 完成首装，再按需用 ownline apply 串联改密、Webshare 静态住宅与中转扩容验真。\n4. 交付后清理本机句柄（ownline vault clear --json），告知管理后台地址并提醒仅靠本机内存交付初始密码；严禁索取、复制或输出密码、私钥、密钥、订阅链接或含凭据截图。"
+  "agent_brief": "请协助我用 Evergreen · OwnLine 的纯 Go 跨平台本地引擎（macOS / Windows / Linux，零 Python 依赖），从 0 完成专属节点配置（规范见 skills/ownline-local/SKILL.md，选型与准备清单见 contracts/onboarding.json）：\n1. 直接运行随安装包附带的 ownline（或在仓库 go/ 目录执行 go run -mod=vendor ./cmd/ownline）：先执行 ownline doctor --json 检查本地环境（图形回退入口为双击 OwnLine-Setup 或执行 ownline ui）。如我尚未购买服务器，先读取 contracts/onboarding.json 为我对比方案与必开端口（Ubuntu 22.04+ 或 Debian 12+，放行 SSH、80/TCP、8443/TCP、443/TCP、443/UDP）。\n2. 需要 SSH、腾讯云只读 API、Webshare 家宽或面板密码时，调用 ownline vault request --slot <ssh|tencent_api|webshare_isp|panel_auth> 弹起本机安全输入卡（无桌面环境自动退回终端隐身输入），让我本人在本地页面输入，严禁让我在对话中发送任何明文凭据。\n3. 拿到句柄后先用 ownline check --vault-handle 预检（首次连接请我核对 SSH 指纹）并通过 ownline install 完成首装，再按需用 ownline apply 串联改密、Webshare 静态住宅与中转扩容验真。\n4. 交付后清理本机句柄（ownline vault clear --json），告知管理后台地址并提醒仅靠本机内存交付初始密码；严禁索取、复制或输出密码、私钥、密钥、订阅链接或含凭据截图。",
+  "ai_prompts": {
+    "user_setup_prompt": "我已经准备好一台云服务器，正在接入个人加密网络工具 OwnLine。请你一步步指导我（若支持浏览器协助，也可在我的授权下操作）：\n1. 如需通过腾讯云子账号自动读取服务器：带我在「腾讯云控制台 -> 访问管理 CAM -> 用户 -> 新建自定义用户」开启编程访问，仅勾选只读权限策略 QcloudLHReadOnlyAccess 与 QcloudCVMReadOnlyAccess，拿到 SecretId 和 SecretKey 后由我本人填回本地页面；\n2. 带我在云控制台「防火墙 / 安全组」放行必开端口：SSH（默认 22）、80/TCP（自动签发 HTTPS 证书必需）、8443/TCP、443/TCP 与 443/UDP；\n3. 如果我找不到公网 IPv4 地址或忘记了登录密码，带我在实例详情页查看公网 IP，或重置 Ubuntu / Debian 登录密码；\n4. 安全原则：请勿要求我在对话窗口发送密码、私钥或 SecretKey 明文。",
+    "safety_footer": "安全与操控红线：所有密钥与密码仅由我本人在本地页面输入，严禁在对话窗口要求我发送密码、私钥或 SecretKey 明文；若操作受阻请指引我返回本地页面改填或切回手动方式。",
+    "brief_stages": {
+      "missing_host": ["缺少服务器公网 IPv4", "我准备搭建 OwnLine（Ubuntu 22.04+ 或 Debian 12+，带公网 IPv4）。请先确认我是否已有服务器，并一步步带我在云控制台找到公网 IPv4 地址。"],
+      "missing_ip": ["缺少服务器公网 IPv4", "我准备搭建 OwnLine（Ubuntu 22.04+ 或 Debian 12+，带公网 IPv4）。请一步步带我在云控制台找到公网 IPv4 地址，或给出高性价比选购建议。"],
+      "missing_pwd": ["缺少服务器登录凭据", "我有一台云服务器需要接入 OwnLine，目前缺少 SSH 登录密码或私钥。请一步步带我在云控制台找到「重置实例密码」并生效，由我本人填回本地页面。"],
+      "firewall": ["SSH 连通超时或云防火墙拦截", "我的云服务器接入 OwnLine 时连通超时。请一步步带我在云控制台「防火墙 / 安全组」添加入站放行规则：SSH 端口（默认 22）、80/TCP、8443/TCP、443/TCP 与 443/UDP。"],
+      "auth": ["SSH 密码或私钥验证未通过", "我的云服务器 SSH 验证未通过。请核对 Ubuntu 默认用户名是否为 ubuntu（或 root），并一步步带我在云控制台重置实例密码。"],
+      "tc_subaccount": ["缺少或未授权腾讯云只读子账号", "我需要在腾讯云后台创建或授权只读子账号以自动读取服务器实例：请带我在「访问管理 CAM -> 用户 -> 自定义创建」勾选编程访问，仅授予 QcloudLHReadOnlyAccess 与 QcloudCVMReadOnlyAccess，拿到 SecretId 和 SecretKey 后由我本人填回本地页面。"],
+      "cloud_general": ["准备云控制台权限与入站端口", "我正在配置 OwnLine 云服务器接入。请根据上述现场卡点，带我完成腾讯云只读子账号（QcloudLHReadOnlyAccess / QcloudCVMReadOnlyAccess）、入站端口（22、80/TCP、8443/TCP、443/TCP、443/UDP）或公网 IP 核查。"]
+    },
+    "missing_guides": {
+      "missing_host": {"zhTitle": "还没有服务器，或不确定地址填什么？", "enTitle": "Missing a server or public IP?", "zhBody": "可查看高性价比服务器推荐，或复制提示词发给你的 AI 带你选购并找到公网 IPv4。", "enBody": "View recommended servers or copy a prompt for your AI to locate your public IPv4.", "trigger": "missing_host_guide", "infraCode": "", "showServerGuide": true},
+      "missing_pwd": {"zhTitle": "缺少服务器登录密码", "enTitle": "Missing server password?", "zhBody": "在云控制台实例页面点击「重置密码」即可设置新密码；也可复制提示词让你的 AI 一步步带你操作。", "enBody": "Reset the password in your cloud console, or copy this prompt for your AI.", "trigger": "missing_pwd_guide", "infraCode": "", "showServerGuide": false},
+      "firewall": {"zhTitle": "连接未响应 · 云防火墙可能未放行端口", "enTitle": "Port unreachable · Open cloud firewall", "zhBody": "请在云厂商后台安全组 / 防火墙放行 22、80/TCP、8443/TCP 与 443(TCP/UDP)，也可复制提示词让 AI 带你操作。", "enBody": "Allow ports 22, 80/TCP, 8443/TCP, and 443(TCP/UDP) in your cloud firewall.", "trigger": "firewall_guide", "infraCode": "ssh_timeout", "showServerGuide": false},
+      "auth": {"zhTitle": "密码或密钥未通过验证", "enTitle": "Authentication failed", "zhBody": "如忘记初始密码，可在云控制台重置实例密码并重启生效；也可复制提示词让你的 AI 带你完成。", "enBody": "Reset your root/ubuntu password in the cloud console, or ask your AI for step-by-step help.", "trigger": "auth_guide", "infraCode": "ssh_auth_failed", "showServerGuide": false},
+      "tc_subaccount": {"zhTitle": "还没有腾讯云只读子账号密钥？", "enTitle": "Missing Tencent Cloud read-only API keys?", "zhBody": "复制提示词发给你的 AI，让它一步步带你在腾讯云建好只读子账号，拿到密钥填回上方即可。", "enBody": "Copy a prompt for your AI to guide you through creating a read-only Tencent Cloud CAM sub-account.", "trigger": "tc_subaccount_guide", "infraCode": "", "showServerGuide": false}
+    }
+  }
 }

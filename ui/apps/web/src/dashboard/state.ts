@@ -1,10 +1,10 @@
 import { computed, signal } from "@preact/signals";
 import { extractUsername, loadSwrSnapshot, saveSwrSnapshot } from "@ownline/core-sdk";
-import type { BootstrapPayload, NodeRecord, QuotaGuardSummary, SettingsSummary, StatusSnapshot } from "@ownline/core-sdk";
+import type { BootstrapPayload, NodeRecord, QuotaGuardSummary, SettingsSummary } from "@ownline/core-sdk";
 import { dashboardApi } from "./api";
 
-export type DashboardScene = "dashboard" | "setup";
-export type ActiveModal =
+type DashboardScene = "dashboard" | "setup";
+type ActiveModal =
   | null
   | { kind: "client-hub" }
   | { kind: "qr" }
@@ -16,7 +16,7 @@ export type ActiveModal =
   | { kind: "feedback" }
   | { kind: "confirm"; title: string; message: string; confirmLabel: string; danger?: boolean; onConfirm: () => Promise<void> | void };
 
-export interface InstallTaskState {
+interface InstallTaskState {
   jobId: string;
   isNodeJob: boolean;
   title: string;
@@ -67,7 +67,6 @@ export const user = signal<string>("admin");
 export const settings = signal<SettingsSummary>({});
 export const nodes = signal<NodeRecord[]>([]);
 export const quota = signal<QuotaGuardSummary>({ ok: false, guards: [] });
-export const status = signal<StatusSnapshot>({ ok: false });
 export const traffic = signal<Record<string, unknown>>({});
 export const localRtt = signal<Record<string, number | null>>({});
 export const logsText = signal<string>("");
@@ -115,7 +114,6 @@ function applyBootstrap(data: BootstrapPayload) {
   if (data.settings) settings.value = data.settings;
   if (Array.isArray(data.nodes)) nodes.value = data.nodes;
   if (data.quota) quota.value = data.quota;
-  if (data.status) status.value = data.status;
   if (data.traffic) traffic.value = data.traffic;
   loadError.value = "";
   loading.value = false;

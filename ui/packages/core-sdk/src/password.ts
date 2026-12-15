@@ -19,9 +19,9 @@ const WEAK_PREFIX_RE = new RegExp(
 );
 const REPEATED_CHAR_RE = /^(.)\1+$/;
 
-export type PasswordStrengthLevel = "empty" | "weak" | "fair" | "strong";
+type PasswordStrengthLevel = "empty" | "weak" | "fair" | "strong";
 
-export interface PasswordStrengthResult {
+interface PasswordStrengthResult {
   valid: boolean;
   level: PasswordStrengthLevel;
   score: number;

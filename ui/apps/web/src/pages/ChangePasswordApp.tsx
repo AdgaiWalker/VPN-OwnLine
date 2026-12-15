@@ -1,73 +1,7 @@
-import type { JSX, RefObject } from "preact";
+import type { JSX } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { validatePasswordStrength } from "@ownline/core-sdk/src/password";
-import { isValidUsername } from "@ownline/core-sdk/src/domain/security";
-import { parseJsonResponse } from "@ownline/core-sdk/src/transport";
-import { Icon } from "@ownline/ui-kit/src/components/Icon";
-
-function PasswordInput({
-  id,
-  labelId,
-  label,
-  inputRef,
-  autocomplete,
-  minLength,
-  placeholder,
-  value,
-  shown,
-  invalid,
-  showLabel,
-  hideLabel,
-  onInput,
-  onToggle,
-}: {
-  id: string;
-  labelId: string;
-  label: string;
-  inputRef: RefObject<HTMLInputElement>;
-  autocomplete: string;
-  minLength?: number;
-  placeholder?: string;
-  value: string;
-  shown: boolean;
-  invalid: boolean;
-  showLabel: string;
-  hideLabel: string;
-  onInput: (val: string) => void;
-  onToggle: () => void;
-}) {
-  return (
-    <>
-      <label for={id}>
-        <span id={labelId}>{label}</span>
-      </label>
-      <div class="pw-wrap">
-        <input
-          ref={inputRef}
-          id={id}
-          type={shown ? "text" : "password"}
-          autocomplete={autocomplete}
-          minLength={minLength}
-          required
-          placeholder={placeholder}
-          value={value}
-          aria-invalid={invalid ? "true" : undefined}
-          aria-describedby={invalid ? "status" : undefined}
-          onInput={(e) => onInput(e.currentTarget.value)}
-        />
-        <button
-          type="button"
-          class="pw-toggle"
-          aria-label={shown ? hideLabel : showLabel}
-          aria-pressed={shown ? "true" : "false"}
-          onClick={onToggle}
-        >
-          <Icon name={shown ? "eye-off" : "eye"} size={16} />
-        </button>
-      </div>
-    </>
-  );
-}
+import { detectLang, isValidUsername, requestJson, validatePasswordStrength } from "@ownline/core-sdk";
+import { BrandMark, Icon, SecretInput, useAsyncAction } from "@ownline/ui-kit";
 
 const COPY = {
   en: {
@@ -132,148 +66,97 @@ const COPY = {
 
 export function ChangePasswordApp() {
   const [lang, setLang] = useState<"en" | "zh">("zh");
-  const [currentUser, setCurrentUser] = useState("admin");
-  const [hideBack, setHideBack] = useState(false);
-  const [current, setCurrent] = useState("");
-  const [username, setUsername] = useState("");
-  const [next, setNext] = useState("");
-  const [confirm, setConfirm] = useState("");
-  const [show, setShow] = useState({ current: false, next: false, confirm: false });
-  const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState<{ text: string; ok: boolean }>({ text: "", ok: false });
-  const [invalidField, setInvalidField] = useState<"" | "current" | "username" | "next" | "confirm">("");
-
-  const curRef = useRef<HTMLInputElement>(null);
-  const userRef = useRef<HTMLInputElement>(null);
-  const nextRef = useRef<HTMLInputElement>(null);
-  const confRef = useRef<HTMLInputElement>(null);
-
-  const dict = COPY[lang];
+  const [meta, setMeta] = useState({ user: "admin", hideBack: false });
+  const [form, setForm] = useState({ current: "", username: "", next: "", confirm: "" });
+  const [status, setStatus] = useState({ text: "", ok: false, invalid: "" });
+  const { busy, run } = useAsyncAction();
+  const refs = {
+    current: useRef<HTMLInputElement>(null),
+    username: useRef<HTMLInputElement>(null),
+    next: useRef<HTMLInputElement>(null),
+    confirm: useRef<HTMLInputElement>(null),
+  };
 
   useEffect(() => {
-    const isZh = typeof navigator !== "undefined" && /^zh\b/i.test(navigator.language || "");
-    const detected = isZh ? "zh" : "en";
-    setLang(detected);
-    if (typeof document !== "undefined") {
-      document.documentElement.lang = detected === "zh" ? "zh-CN" : "en";
-      document.title = detected === "zh" ? "修改管理登录凭据 · OwnLine" : "Account Settings · OwnLine";
-    }
-    let alive = true;
-    Promise.allSettled([
-      fetch("/api/user", { cache: "no-store" }),
-      fetch("/api/password/state", { cache: "no-store" }),
-    ]).then(async ([uRes, sRes]) => {
-      if (!alive) return;
-      if (uRes.status === "fulfilled" && uRes.value.ok) {
-        const d = await parseJsonResponse<{ username?: string }>(uRes.value).catch(() => ({} as { username?: string }));
-        if (d.username) setCurrentUser(d.username);
-      }
-      if (sRes.status === "fulfilled" && sRes.value.ok) {
-        const d = await parseJsonResponse<{ required?: boolean }>(sRes.value).catch(() => ({} as { required?: boolean }));
-        if (d.required === true) setHideBack(true);
-      }
-    });
-    return () => {
-      alive = false;
-    };
+    setLang(detectLang());
+    requestJson<{ username?: string }>("/api/user")
+      .then((d) => { if (d?.username) setMeta((m) => ({ ...m, user: d.username! })); })
+      .catch(() => {});
+    requestJson<{ required?: boolean }>("/api/password/state")
+      .then((d) => { if (d?.required) setMeta((m) => ({ ...m, hideBack: true })); })
+      .catch(() => {});
   }, []);
 
+  const dict = COPY[lang];
   const strength = useMemo(() => {
-    if (!next) return { level: 0, text: "" };
-    const r = validatePasswordStrength(next);
-    const level = !r.valid ? 1 : r.score <= 1 ? 1 : r.score === 2 ? 2 : r.score === 3 ? 3 : 4;
-    return { level, text: dict.strength[level - 1] };
-  }, [next, dict]);
+    if (!form.next) return { level: 0, text: "" };
+    const r = validatePasswordStrength(form.next);
+    const lvl = r.valid ? (r.score >= 4 ? 4 : 3) : form.next.length >= 12 ? 2 : 1;
+    return { level: lvl, text: dict.strength[lvl - 1] };
+  }, [form.next, dict]);
 
-  const matchOk = confirm ? next === confirm : null;
-
-  const clearErr = (field?: string) => {
-    setStatus({ text: "", ok: false });
-    if (!field || invalidField === field) setInvalidField("");
+  const matchOk = form.confirm ? form.next === form.confirm : null;
+  const setField = (k: keyof typeof form, v: string) => {
+    setForm((f) => ({ ...f, [k]: v }));
+    if (status.invalid === k) setStatus((s) => ({ ...s, invalid: "" }));
   };
-
-  const fail = (field: "current" | "username" | "next" | "confirm", msg: string) => {
-    setInvalidField(field);
-    setStatus({ text: msg, ok: false });
-    const map = { current: curRef, username: userRef, next: nextRef, confirm: confRef };
-    map[field].current?.focus();
+  const fail = (invalid: keyof typeof refs, text: string) => {
+    setStatus({ text, ok: false, invalid });
+    refs[invalid].current?.focus();
   };
+  const pwProps = (k: "current" | "next" | "confirm", autocomplete: string, extra: { minLength?: number; placeholder?: string } = {}) => ({
+    id: k,
+    inputRef: refs[k],
+    autocomplete,
+    required: true,
+    value: form[k],
+    invalid: status.invalid === k,
+    describedBy: status.invalid === k ? "status" : undefined,
+    showLabel: dict.showPw,
+    hideLabel: dict.hidePw,
+    onInput: (v: string) => setField(k, v),
+    ...extra,
+  });
 
   async function onSubmit(e: JSX.TargetedSubmitEvent<HTMLFormElement>) {
     e.preventDefault();
-    setInvalidField("");
-    setStatus({ text: "", ok: false });
     if (typeof window !== "undefined" && window.isSecureContext === false) {
-      setStatus({ text: dict.secReq, ok: false });
-      return;
+      return setStatus({ text: dict.secReq, ok: false, invalid: "" });
     }
+    const { current, next, confirm } = form;
+    const uname = form.username.trim();
     if (!current) return fail("current", dict.needCurr);
-    const trimmedUser = username.trim();
-    const isChangingUser = Boolean(trimmedUser && trimmedUser !== currentUser);
-    const isChangingPass = Boolean(next);
-    if (!isChangingUser && !isChangingPass) return fail("next", dict.noChange);
-    if (isChangingUser && !isValidUsername(trimmedUser)) return fail("username", dict.badUser);
-    if (isChangingPass) {
+    if (uname && !isValidUsername(uname)) return fail("username", dict.badUser);
+    if (next || confirm) {
       if (next.length < 12) return fail("next", dict.shortNext);
-      const res = validatePasswordStrength(next);
-      if (!res.valid) return fail("next", dict.weakNext);
-      if (next !== confirm) return fail("confirm", dict.mismatch);
-      if (next === current && !isChangingUser) return fail("next", dict.mismatch);
+      if (!validatePasswordStrength(next).valid) return fail("next", dict.weakNext);
+      if (next !== confirm || (next === current && !uname)) return fail("confirm", dict.mismatch);
+    } else if (!uname || uname === meta.user) {
+      return fail("next", dict.noChange);
     }
 
-    setBusy(true);
-    setStatus({ text: dict.saving, ok: false });
-    try {
-      const payload: Record<string, string> = { current };
-      if (isChangingPass) {
-        payload.new = next;
-        payload.confirm = confirm;
+    await run(async () => {
+      setStatus({ text: dict.saving, ok: false, invalid: "" });
+      try {
+        await requestJson("/api/password/change", {
+          method: "POST",
+          body: { current, new: next, confirm, username: uname },
+        });
+        setStatus({ text: dict.saved, ok: true, invalid: "" });
+        setForm({ current: "", username: "", next: "", confirm: "" });
+        if (typeof window !== "undefined") window.setTimeout(() => window.location.replace("/"), 1500);
+      } catch (err) {
+        const msg = err instanceof Error && err.message ? err.message : dict.unconfirmed;
+        setStatus({ text: msg.startsWith("HTTP ") ? dict.saveFailed : msg, ok: false, invalid: "" });
       }
-      if (isChangingUser) payload.username = trimmedUser;
-      const resp = await fetch("/api/password/change", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-        cache: "no-store",
-      });
-      const data = await parseJsonResponse<{ ok?: boolean; error?: string }>(resp).catch(
-        () => ({} as { ok?: boolean; error?: string }),
-      );
-      if (!resp.ok || !data.ok) {
-        setStatus({ text: data.error || dict.saveFailed, ok: false });
-        return;
-      }
-      setStatus({ text: dict.saved, ok: true });
-      setCurrent("");
-      setUsername("");
-      setNext("");
-      setConfirm("");
-      setShow({ current: false, next: false, confirm: false });
-      if (typeof window !== "undefined") {
-        window.setTimeout(() => window.location.replace("/"), 1500);
-      }
-    } catch {
-      setStatus({ text: dict.unconfirmed, ok: false });
-    } finally {
-      setBusy(false);
-    }
+    });
   }
 
   return (
     <main>
       <div class="header-bar">
         <div class="brand">
-          <div class="evergreen-icon" aria-hidden="true">
-            <svg width="16" height="16" viewBox="0 0 32 32" fill="none">
-              <path
-                d="M9 11.5C6.5 11.5 4.8 13.4 4.8 16C4.8 18.6 6.5 20.5 9 20.5C12.8 20.5 15.6 16 16 16C16.4 16 19.2 20.5 23 20.5C25.5 20.5 27.2 18.6 27.2 16C27.2 13.4 25.5 11.5 23 11.5C19.2 11.5 16.4 16 16 16C15.6 16 12.8 11.5 9 11.5Z"
-                stroke="#ffffff"
-                stroke-width="2.6"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
-          </div>
+          <BrandMark />
           <span class="brand-title">OwnLine</span>
         </div>
       </div>
@@ -288,29 +171,12 @@ export function ChangePasswordApp() {
           <Icon name="user" size={14} />
           <span id="lbl-curr-account">{dict.currAccount}</span>
         </span>
-        <strong id="display-username" class="account-chip-val">
-          {currentUser}
-        </strong>
+        <strong id="display-username" class="account-chip-val">{meta.user}</strong>
       </div>
 
       <form id="form" noValidate onSubmit={onSubmit}>
-        <PasswordInput
-          id="current"
-          labelId="lbl-current"
-          label={dict.current}
-          inputRef={curRef}
-          autocomplete="current-password"
-          value={current}
-          shown={show.current}
-          invalid={invalidField === "current"}
-          showLabel={dict.showPw}
-          hideLabel={dict.hidePw}
-          onInput={(v) => {
-            setCurrent(v);
-            clearErr("current");
-          }}
-          onToggle={() => setShow((s) => ({ ...s, current: !s.current }))}
-        />
+        <label for="current"><span id="lbl-current">{dict.current}</span></label>
+        <SecretInput {...pwProps("current", "current-password")} />
 
         <details class="user-collapse" id="user-collapse">
           <summary>
@@ -318,11 +184,9 @@ export function ChangePasswordApp() {
             <span id="lbl-opt-user">{dict.optUser}</span>
           </summary>
           <div class="user-collapse-body">
-            <label for="username">
-              <span id="lbl-username">{dict.newUser}</span>
-            </label>
+            <label for="username"><span id="lbl-username">{dict.newUser}</span></label>
             <input
-              ref={userRef}
+              ref={refs.username}
               id="username"
               type="text"
               autocomplete="off"
@@ -331,76 +195,30 @@ export function ChangePasswordApp() {
               data-lpignore="true"
               data-1p-ignore="true"
               placeholder={dict.userPh}
-              value={username}
-              aria-invalid={invalidField === "username" ? "true" : undefined}
-              aria-describedby={invalidField === "username" ? "status" : undefined}
-              onInput={(e) => {
-                setUsername(e.currentTarget.value);
-                clearErr("username");
-              }}
+              value={form.username}
+              aria-invalid={status.invalid === "username" ? "true" : undefined}
+              aria-describedby={status.invalid === "username" ? "status" : undefined}
+              onInput={(e) => setField("username", e.currentTarget.value)}
             />
           </div>
         </details>
 
-        <PasswordInput
-          id="next"
-          labelId="lbl-next"
-          label={dict.next}
-          inputRef={nextRef}
-          autocomplete="new-password"
-          minLength={12}
-          placeholder={dict.nextPh}
-          value={next}
-          shown={show.next}
-          invalid={invalidField === "next"}
-          showLabel={dict.showPw}
-          hideLabel={dict.hidePw}
-          onInput={(v) => {
-            setNext(v);
-            clearErr("next");
-          }}
-          onToggle={() => setShow((s) => ({ ...s, next: !s.next }))}
-        />
+        <label for="next"><span id="lbl-next">{dict.next}</span></label>
+        <SecretInput {...pwProps("next", "new-password", { minLength: 12, placeholder: dict.nextPh })} />
 
-        <div id="cp-strength-wrap" class="pwd-strength-wrap" hidden={!next}>
+        <div id="cp-strength-wrap" class="pwd-strength-wrap" hidden={!form.next}>
           <div class="pwd-strength-bar">
             {[1, 2, 3, 4].map((idx) => (
-              <div
-                key={idx}
-                id={`cp-seg-${idx}`}
-                class={`pwd-strength-seg${idx <= strength.level ? ` lvl-${strength.level}` : ""}`}
-              />
+              <div key={idx} id={`cp-seg-${idx}`} class={`pwd-strength-seg${idx <= strength.level ? ` lvl-${strength.level}` : ""}`} />
             ))}
           </div>
-          <div id="cp-strength-text" class="pwd-meta-note">
-            {strength.text}
-          </div>
+          <div id="cp-strength-text" class="pwd-meta-note">{strength.text}</div>
         </div>
 
-        <PasswordInput
-          id="confirm"
-          labelId="lbl-confirm"
-          label={dict.confirm}
-          inputRef={confRef}
-          autocomplete="new-password"
-          minLength={12}
-          value={confirm}
-          shown={show.confirm}
-          invalid={invalidField === "confirm"}
-          showLabel={dict.showPw}
-          hideLabel={dict.hidePw}
-          onInput={(v) => {
-            setConfirm(v);
-            clearErr("confirm");
-          }}
-          onToggle={() => setShow((s) => ({ ...s, confirm: !s.confirm }))}
-        />
+        <label for="confirm"><span id="lbl-confirm">{dict.confirm}</span></label>
+        <SecretInput {...pwProps("confirm", "new-password", { minLength: 12 })} />
 
-        <div
-          id="cp-match-text"
-          class={`pwd-meta-note${matchOk === null ? "" : matchOk ? " is-ok" : " is-bad"}`}
-          hidden={matchOk === null}
-        >
+        <div id="cp-match-text" class={`pwd-meta-note${matchOk === null ? "" : matchOk ? " is-ok" : " is-bad"}`} hidden={matchOk === null}>
           {matchOk === null ? "" : matchOk ? dict.matchOk : dict.matchBad}
         </div>
 
@@ -409,11 +227,9 @@ export function ChangePasswordApp() {
           <span id="btn-text">{dict.save}</span>
         </button>
 
-        <p id="status" class={status.ok ? "success" : ""} role="status" aria-live="polite">
-          {status.text}
-        </p>
+        <p id="status" class={status.ok ? "success" : ""} role="status" aria-live="polite">{status.text}</p>
 
-        <a href="/" class="back-link" id="link-back" hidden={hideBack}>
+        <a href="/" class="back-link" id="link-back" hidden={meta.hideBack}>
           <Icon name="arrow-left" size={14} />
           <span id="link-back-text">{dict.back}</span>
         </a>

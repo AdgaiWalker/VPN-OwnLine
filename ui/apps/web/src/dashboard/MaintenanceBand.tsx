@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Icon } from "@ownline/ui-kit";
 import { createScrollPin, getQuotaThreshold, redactLog } from "@ownline/core-sdk";
-import onboarding from "@ownline/core-sdk/src/generated/onboarding.json";
+import { custom_domain, ios_apple_id } from "@ownline/core-sdk/src/generated/onboarding.json";
 import { copyText, dashboardApi } from "./api";
 import {
   activeModal,
@@ -39,59 +39,44 @@ export function MaintenanceBand() {
     pinRef.current.preserve(el, () => {}, { followBottom: true });
   }, [logsText.value]);
 
-  async function saveThreshold(e: Event) {
+  async function runOp(key: string, failPrefix: string, fn: () => Promise<string>) {
+    setBusy(key);
+    try {
+      notify(await fn());
+    } catch (err) {
+      notify(`${failPrefix}：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  function saveThreshold(e: Event) {
     e.preventDefault();
-    setBusy("quota");
-    try {
+    void runOp("quota", "保存失败", async () => {
       await dashboardApi.postQuotaSettings(Number(threshold));
-      notify(`流量预警阈值已保存为 ${threshold}%`);
       await refreshBootstrap();
-    } catch (err) {
-      notify(`保存失败：${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setBusy("");
-    }
+      return `流量预警阈值已保存为 ${threshold}%`;
+    });
   }
 
-  async function runReconcile() {
-    setBusy("reconcile");
-    try {
-      const res = await dashboardApi.postQuotaReconcile();
-      notify(res.message || "已完成账单与流量校准");
-      await refreshBootstrap();
-    } catch (err) {
-      notify(`校准失败：${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setBusy("");
-    }
-  }
+  const runReconcile = () => runOp("reconcile", "校准失败", async () => {
+    const res = await dashboardApi.postQuotaReconcile();
+    await refreshBootstrap();
+    return res.message || "已完成账单与流量校准";
+  });
 
-  async function runVerify() {
-    setBusy("verify");
-    try {
-      const res = await dashboardApi.postVerify();
-      notify(res.message || "健康自检通过");
-      await fetchLogsLazy();
-    } catch (err) {
-      notify(`自检失败：${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setBusy("");
-    }
-  }
+  const runVerify = () => runOp("verify", "自检失败", async () => {
+    const res = await dashboardApi.postVerify();
+    await fetchLogsLazy();
+    return res.message || "健康自检通过";
+  });
 
-  async function runRepair() {
-    setBusy("repair");
-    try {
-      const res = await dashboardApi.postRepair();
-      notify(res.message || "已触发服务修复并重载");
-      await refreshBootstrap();
-      await fetchLogsLazy();
-    } catch (err) {
-      notify(`修复失败：${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setBusy("");
-    }
-  }
+  const runRepair = () => runOp("repair", "修复失败", async () => {
+    const res = await dashboardApi.postRepair();
+    await refreshBootstrap();
+    await fetchLogsLazy();
+    return res.message || "已触发服务修复并重载";
+  });
 
   async function copyRedactedLogs() {
     const text = redactLog(logsText.value || "(暂无日志)");
@@ -233,11 +218,11 @@ export function MaintenanceBand() {
           <div class="small muted" style="margin-top:8px;display:flex;flex-direction:column;gap:6px">
             <div>
               <strong>iOS 客户端安全提醒：</strong>
-              {onboarding.ios_apple_id.shared_warning}
+              {ios_apple_id.shared_warning}
             </div>
             <div>
-              <strong>自定义域名（{onboarding.custom_domain.registrar}）：</strong>
-              {onboarding.custom_domain.default_behavior} {onboarding.custom_domain.note}
+              <strong>自定义域名（{custom_domain.registrar}）：</strong>
+              {custom_domain.default_behavior} {custom_domain.note}
             </div>
           </div>
         </details>

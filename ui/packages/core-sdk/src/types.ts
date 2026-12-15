@@ -30,13 +30,6 @@ export interface PortProbeResult {
   latency_ms: number;
 }
 
-export interface InstallProgress {
-  stage: string;
-  percent: number;
-  message: string;
-  done: boolean;
-}
-
 export interface NodeRecord {
   name: string;
   host: string;
@@ -115,11 +108,6 @@ export interface SettingsSummary {
   [key: string]: unknown;
 }
 
-export interface TrafficSummary {
-  ok?: boolean;
-  [key: string]: unknown;
-}
-
 export interface BootstrapPayload {
   ok: boolean;
   user?: string | { ok?: boolean; username?: string };
@@ -128,7 +116,7 @@ export interface BootstrapPayload {
   nodes: NodeRecord[];
   quota: QuotaGuardSummary;
   status: StatusSnapshot;
-  traffic?: TrafficSummary;
+  traffic?: Record<string, unknown>;
 }
 
 export interface OwnlineEvent {

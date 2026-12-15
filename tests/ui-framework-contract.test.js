@@ -103,36 +103,22 @@ test('ui core-sdk exports password validator and Transport methods with valid /a
   }
 });
 
-test('ui-kit exports required accessible components and dark/reduced-motion tokens', () => {
+test('ui-kit exports required accessible primitives and dark/reduced-motion tokens', () => {
   const kitIndex = readUi('packages/ui-kit/src/index.ts');
-  const requiredComponents = [
-    'StepRail',
-    'ErrorCard',
-    'PortStatusList',
-    'PasswordStrengthField',
-    'QrConnectCard',
-    'CloudGuidePanel',
-  ];
-  for (const name of requiredComponents) {
+  for (const name of ['BrandMark', 'Icon', 'SecretInput', 'useAsyncAction', 'useImeGuardEffect']) {
     assert.ok(kitIndex.includes(name), `ui-kit index.ts must export ${name}`);
-    const compPath = path.join(UI, 'packages/ui-kit/src/components', `${name}.tsx`);
-    assert.ok(fs.existsSync(compPath), `missing ui-kit component ${name}.tsx`);
   }
 
-  const tokensCss = readUi('packages/ui-kit/src/tokens.css');
-  assert.match(tokensCss, /prefers-color-scheme:\s*dark/, 'tokens.css must support dark mode');
-  assert.match(tokensCss, /prefers-reduced-motion:\s*reduce/, 'tokens.css must support prefers-reduced-motion');
+  const tokensCss = readUi('apps/web/src/styles/tokens-base.css');
+  assert.match(tokensCss, /prefers-color-scheme:\s*dark/, 'tokens-base.css must support dark mode');
+  assert.match(tokensCss, /prefers-reduced-motion:\s*reduce/, 'tokens-base.css must support prefers-reduced-motion');
 });
 
-test('desktop and web React apps integrate core-sdk and ui-kit flows', () => {
+test('desktop and web Preact apps integrate core-sdk and ui-kit flows', () => {
   const desktopApp = readUi('apps/desktop/src/App.tsx');
   for (const sym of [
-    'StepRail',
-    'PortStatusList',
-    'PasswordStrengthField',
-    'QrConnectCard',
-    'CloudGuidePanel',
-    'ErrorCard',
+    'BrandMark',
+    'SecretInput',
     'validatePasswordStrength',
     'probePorts',
     'ERR_HOST_KEY_UNTRUSTED',
@@ -142,9 +128,6 @@ test('desktop and web React apps integrate core-sdk and ui-kit flows', () => {
   }
   assert.equal(desktopApp.includes('computeHostFingerprintPreview'), false, 'desktop App.tsx must not fabricate host fingerprints');
   assert.equal(desktopApp.includes('/sub/clash'), false, 'desktop App.tsx must not hardcode invalid /sub/clash route');
-
-  const qrCard = readUi('packages/ui-kit/src/components/QrConnectCard.tsx');
-  assert.equal(qrCard.includes('buildDeterministicMatrix'), false, 'QrConnectCard must not render fake decorative QR matrices');
 
   const webApp = readUi('apps/web/src/App.tsx');
   assert.ok(webApp.includes('DashboardApp'), 'web App.tsx must re-export DashboardApp');

@@ -1,46 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import {
-  createImeGuard,
-  createInputPin,
-  createScrollPin,
-  createUxTracker,
-} from "../domain/ux";
+import { createImeGuard, createScrollPin } from "../domain/ux";
 import { loadSwrSnapshot, sanitizeSwrSnapshot, saveSwrSnapshot } from "../domain/swr";
 import { HttpTransport } from "../transport";
 import { detectLang, I18N, translate } from "../i18n";
 import type { BootstrapPayload } from "../types";
 
-describe("UX primitives (UxTracker, InputPin, ImeGuard, ScrollPin)", () => {
-  it("tracks net_ms subtraction, recovery promotion, and zero resting beacons", () => {
-    let t = 1000;
-    const emitted: unknown[] = [];
-    const ux = createUxTracker({ now: () => t, onEmit: (rec) => emitted.push(rec) });
-    expect(ux.flushIfSignalled()).toBeNull();
-    expect(emitted.length).toBe(0);
-
-    ux.startEpisode("setup_server", { default_attempt: "ssh" });
-    t += 200;
-    ux.beginNetWait();
-    t += 1500;
-    ux.endNetWait("ssh_timeout");
-    ux.recordTrigger("firewall_guide");
-    t += 100;
-    const rec = ux.finishEpisode("direct_hit");
-    expect(rec?.outcome).toBe("recovered");
-    expect(rec?.net_ms).toBe(1500);
-    expect(rec?.ui_ms).toBe(300);
-    expect(emitted.length).toBe(1);
-  });
-
-  it("pins dirty inputs, blocks 500ms WebKit ghost Enter, and preserves scrollTop", () => {
-    const pin = createInputPin();
-    const el = { value: "initial" };
-    expect(pin.writeIfClean(el, "auto")).toBe(true);
-    expect(el.value).toBe("auto");
-    pin.markDirty(el);
-    expect(pin.writeIfClean(el, "overwrite")).toBe(false);
-    expect(el.value).toBe("auto");
-
+describe("UX primitives (ImeGuard, ScrollPin)", () => {
+  it("blocks 500ms WebKit ghost Enter and preserves scrollTop", () => {
     let t = 100;
     const ime = createImeGuard(() => t, 500);
     const inputEl = { tagName: "INPUT" };

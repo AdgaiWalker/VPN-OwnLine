@@ -1,39 +1,39 @@
-import { useEffect } from "preact/hooks";
-import { createImeGuard } from "@ownline/core-sdk";
+import type { ComponentType } from "preact";
+import { useEffect, useState } from "preact/hooks";
+import { useImeGuardEffect } from "@ownline/ui-kit";
 import { Topbar } from "../dashboard/Topbar";
 import { HeroConnect } from "../dashboard/HeroConnect";
 import { QuotaBanner } from "../dashboard/QuotaBanner";
 import { NodesSection } from "../dashboard/NodesSection";
 import { MaintenanceBand } from "../dashboard/MaintenanceBand";
-import { SetupView } from "../dashboard/SetupView";
-import { Modals } from "../dashboard/Modals";
-import {
-  hydrateFromSwr,
-  refreshBootstrap,
-  scene,
-  settings,
-  startLiveSync,
-  toastMsg,
-} from "../dashboard/state";
+import { activeModal, hydrateFromSwr, refreshBootstrap, scene, settings, startLiveSync, toastMsg } from "../dashboard/state";
+
+function useLazyComponent(active: boolean, loader: () => Promise<ComponentType>) {
+  const [Comp, setComp] = useState<ComponentType | null>(null);
+  useEffect(() => {
+    if (!active || Comp) return;
+    let alive = true;
+    void loader().then((c) => {
+      if (alive) setComp(() => c);
+    });
+    return () => { alive = false; };
+  }, [active, Comp]);
+  return Comp;
+}
+
+const loadSetup = () => import("../dashboard/SetupView").then((m) => m.SetupView);
+const loadModals = () => import("../dashboard/Modals").then((m) => m.Modals);
 
 export function DashboardApp() {
+  useImeGuardEffect();
   useEffect(() => {
     hydrateFromSwr();
     void refreshBootstrap();
-    const stopSync = startLiveSync();
-    const guard = createImeGuard();
-    const onCompEnd = (ev: Event) => guard.markCompositionEnd(ev.target);
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (guard.shouldBlockKeydown(ev)) ev.preventDefault();
-    };
-    document.addEventListener("compositionend", onCompEnd, true);
-    document.addEventListener("keydown", onKeyDown, true);
-    return () => {
-      stopSync();
-      document.removeEventListener("compositionend", onCompEnd, true);
-      document.removeEventListener("keydown", onKeyDown, true);
-    };
+    return startLiveSync();
   }, []);
+
+  const SetupView = useLazyComponent(scene.value === "setup", loadSetup);
+  const Modals = useLazyComponent(activeModal.value !== null, loadModals);
 
   return (
     <div class="page">
@@ -52,7 +52,7 @@ export function DashboardApp() {
             <MaintenanceBand />
           </div>
         ) : (
-          <SetupView />
+          SetupView && <SetupView />
         )}
       </main>
       <footer class="site-footer">
@@ -62,7 +62,7 @@ export function DashboardApp() {
           {settings.value.version || "v1.0.3"}
         </span>
       </footer>
-      <Modals />
+      {Modals && <Modals />}
     </div>
   );
 }

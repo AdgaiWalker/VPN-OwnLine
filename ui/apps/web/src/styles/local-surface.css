@@ -30,9 +30,7 @@ input:focus { outline: none; border-color: var(--ink); background: var(--paper-c
 :is(input:user-invalid, input[aria-invalid="true"]) { border-color: var(--bad); background-color: var(--danger-bg); }
 .secret-field { position: relative; display: flex; align-items: center; }
 .secret-field input { padding-inline-end: 46px; margin-top: 0; }
-.pw-toggle { position: absolute; inset-inline-end: 4px; width: 38px; height: 38px; display: inline-flex; align-items: center; justify-content: center; background: transparent; border: 0; border-radius: 6px; color: var(--ink-muted); cursor: pointer; }
-@media (pointer: coarse) { .pw-toggle, button, a.primary-link { min-height: 44px; } .pw-toggle { width: 44px; height: 44px; inset-inline-end: 2px; } }
-.pw-toggle:hover { background: var(--paper-card-subtle); color: var(--ink); }
+@media (pointer: coarse) { button, a.primary-link { min-height: 44px; } }
 button, a.primary-link { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 10px 20px; border-radius: 999px; border: 0; background: var(--btn-primary-bg); color: var(--accent-fg); font: 600 14.5px var(--font); cursor: pointer; text-decoration: none; }
 button:hover:not(:disabled), a.primary-link:hover { background: var(--btn-primary-hover); }
 button:disabled { opacity: .55; cursor: not-allowed; }

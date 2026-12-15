@@ -1,6 +1,6 @@
 import type { NodeRecord, QuotaGuardItem, QuotaGuardSummary } from "../types";
 
-export interface NodeStatusEntry {
+interface NodeStatusEntry {
   ok?: boolean;
   ms?: number | null;
   cn_ok?: boolean;
@@ -13,7 +13,7 @@ export interface NodeStatusEntry {
   exit_ip?: string;
 }
 
-export interface DerivedNodeState {
+interface DerivedNodeState {
   host: string;
   st: NodeStatusEntry;
   isBad: boolean;
@@ -33,22 +33,6 @@ export interface DerivedNodeState {
   canRemoteMutate: boolean;
 }
 
-const HEALTH_TEXT_ZH: Record<string, string> = {
-  port: "端口关闭",
-  tls: "服务停止",
-  proxy: "代理未就绪",
-  isp_leak: "住宅出口泄漏",
-  role_mismatch: "机房不符",
-  landing: "落地不可达",
-  blocked: "疑似被墙阻断",
-  timeout: "检测超时",
-  unknown: "未验证",
-};
-
-export function healthText(health?: string): string {
-  return (health && HEALTH_TEXT_ZH[health]) || "状态未知";
-}
-
 export function getQuotaThreshold(
   quota?: QuotaGuardSummary | null,
   settingsThreshold?: number | null,
@@ -58,10 +42,6 @@ export function getQuotaThreshold(
     (typeof settingsThreshold === "number" ? settingsThreshold : undefined);
   const n = Number(cand);
   return Number.isFinite(n) && n >= 1 && n <= 100 ? n : 85;
-}
-
-export function countServingNodes(nodes: ReadonlyArray<NodeRecord>): number {
-  return (nodes || []).filter((n) => n && n.enabled !== false && n.role !== "relay").length;
 }
 
 export function deriveNodeState(

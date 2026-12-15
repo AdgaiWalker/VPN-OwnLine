@@ -1,4 +1,4 @@
-import { parseServerInput } from "./paste";
+import { parseServerInput } from "./domain/ssh";
 import type {
   BootstrapPayload,
   NodeRecord,
@@ -59,63 +59,99 @@ export async function parseJsonResponse<T>(res: Response): Promise<T> {
   }
 }
 
+export async function requestJson<T>(
+  url: string,
+  opts: { method?: string; body?: unknown; timeoutMs?: number; signal?: AbortSignal } = {},
+): Promise<T> {
+  const ctrl = !opts.signal && opts.timeoutMs ? new AbortController() : null;
+  const timer = ctrl && opts.timeoutMs ? setTimeout(() => ctrl.abort(), opts.timeoutMs) : null;
+  try {
+    const res = await fetch(url, {
+      credentials: "same-origin",
+      cache: "no-store",
+      method: opts.method || (opts.body !== undefined ? "POST" : "GET"),
+      ...(opts.body !== undefined
+        ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(opts.body) }
+        : {}),
+      signal: opts.signal || ctrl?.signal,
+    });
+    const data = await parseJsonResponse<T & { error?: string; message?: string }>(res);
+    if (!res.ok) {
+      const err = new Error(
+        (data && typeof data === "object" && (data.message || data.error)) || `HTTP ${res.status}`,
+      ) as Error & { status?: number; data?: unknown };
+      err.status = res.status;
+      err.data = data;
+      throw err;
+    }
+    return data;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export async function copyText(text: string): Promise<boolean> {
+  if (!text) return false;
+  try {
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // fallback below
+  }
+  try {
+    if (typeof document === "undefined") return false;
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.cssText = "position:fixed;opacity:0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 export class HttpTransport implements Transport {
   readonly mode = "http" as const;
-
   constructor(private readonly baseUrl = "") {}
 
   async getBootstrap(): Promise<BootstrapPayload> {
-    const res = await fetch(`${this.baseUrl}/api/bootstrap`, {
-      credentials: "same-origin",
-      cache: "no-store",
-    });
-    if (res.status === 404) {
-      const [nodes, status, quota] = await Promise.all([
-        this.getNodes(),
-        this.getStatus(),
-        this.getQuotaGuard(),
-      ]);
-      return { ok: true, nodes, status, quota };
+    try {
+      return await requestJson<BootstrapPayload>(`${this.baseUrl}/api/bootstrap`);
+    } catch (err) {
+      if ((err as { status?: number }).status === 404) {
+        const [nodes, status, quota] = await Promise.all([this.getNodes(), this.getStatus(), this.getQuotaGuard()]);
+        return { ok: true, nodes, status, quota };
+      }
+      throw err;
     }
-    if (!res.ok) {
-      const data = await parseJsonResponse<{ error?: string }>(res).catch((err) => {
-        throw err;
-      });
-      throw new Error(data.error || `HTTP ${res.status}`);
-    }
-    return parseJsonResponse<BootstrapPayload>(res);
   }
 
   async getNodes(): Promise<NodeRecord[]> {
-    const res = await fetch(`${this.baseUrl}/api/nodes`, { credentials: "same-origin" });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await parseJsonResponse<unknown>(res);
+    const data = await requestJson<unknown>(`${this.baseUrl}/api/nodes`);
     return Array.isArray(data) ? (data as NodeRecord[]) : [];
   }
 
   async getStatus(): Promise<StatusSnapshot> {
-    const res = await fetch(`${this.baseUrl}/api/status.json`, { credentials: "same-origin" });
-    if (res.status === 404) {
-      return { ok: false, service_active: false };
-    }
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return parseJsonResponse<StatusSnapshot>(res);
+    return requestJson<StatusSnapshot>(`${this.baseUrl}/api/status.json`).catch((e: { status?: number }) => {
+      if (e.status === 404) return { ok: false, service_active: false };
+      throw e;
+    });
   }
 
   async getQuotaGuard(): Promise<QuotaGuardSummary> {
-    const res = await fetch(`${this.baseUrl}/api/quota/guard`, { credentials: "same-origin" });
-    if (res.status === 404) {
-      return { ok: false, usage_fresh: false, guards: [] };
-    }
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return parseJsonResponse<QuotaGuardSummary>(res);
+    return requestJson<QuotaGuardSummary>(`${this.baseUrl}/api/quota/guard`).catch((e: { status?: number }) => {
+      if (e.status === 404) return { ok: false, usage_fresh: false, guards: [] };
+      throw e;
+    });
   }
 
   async probePorts(host: string, sshPort = 22): Promise<PortProbeResult[]> {
-    if (!host.trim()) {
-      return [];
-    }
-    return defaultPortProbePlan(sshPort);
+    return host.trim() ? defaultPortProbePlan(sshPort) : [];
   }
 
   async parsePaste(raw: string): Promise<ParsedServerInput> {
@@ -126,73 +162,29 @@ export class HttpTransport implements Transport {
     if (typeof EventSource === "undefined") return () => {};
     const es = new EventSource(`${this.baseUrl}/api/events`);
     es.addEventListener("ready", (e) => {
-      try {
-        onEvent({ type: "ready", payload: JSON.parse((e as MessageEvent).data || "{}") });
-      } catch {
-        onEvent({ type: "ready", payload: {} });
-      }
+      try { onEvent({ type: "ready", payload: JSON.parse((e as MessageEvent).data || "{}") }); }
+      catch { onEvent({ type: "ready", payload: {} }); }
     });
-    es.onerror = () => {
-      onEvent({ type: "error", payload: { readyState: es.readyState } });
-    };
+    es.onerror = () => onEvent({ type: "error", payload: { readyState: es.readyState } });
     return () => es.close();
   }
 }
 
 export class WailsTransport implements Transport {
   readonly mode = "wails" as const;
-
   constructor(private readonly bridge: WailsBridge) {}
 
   async getBootstrap(): Promise<BootstrapPayload> {
-    const [nodes, status, quota] = await Promise.all([
-      this.getNodes(),
-      this.getStatus(),
-      this.getQuotaGuard(),
-    ]);
+    const [nodes, status, quota] = await Promise.all([this.getNodes(), this.getStatus(), this.getQuotaGuard()]);
     return { ok: true, nodes, status, quota };
   }
-
-  async getNodes(): Promise<NodeRecord[]> {
-    if (this.bridge.go?.main?.App?.GetNodes) {
-      return this.bridge.go.main.App.GetNodes();
-    }
-    return [];
-  }
-
-  async getStatus(): Promise<StatusSnapshot> {
-    if (this.bridge.go?.main?.App?.GetStatus) {
-      return this.bridge.go.main.App.GetStatus();
-    }
-    return { ok: true, service_active: false };
-  }
-
-  async getQuotaGuard(): Promise<QuotaGuardSummary> {
-    if (this.bridge.go?.main?.App?.GetQuotaGuard) {
-      return this.bridge.go.main.App.GetQuotaGuard();
-    }
-    return { ok: false, usage_fresh: false, guards: [] };
-  }
-
-  async probePorts(host: string, sshPort = 22): Promise<PortProbeResult[]> {
-    if (this.bridge.go?.main?.App?.ProbePorts) {
-      return this.bridge.go.main.App.ProbePorts(host, sshPort);
-    }
-    return defaultPortProbePlan(sshPort);
-  }
-
-  async parsePaste(raw: string): Promise<ParsedServerInput> {
-    if (this.bridge.go?.main?.App?.ParsePaste) {
-      return this.bridge.go.main.App.ParsePaste(raw);
-    }
-    return parseServerInput(raw);
-  }
-
+  getNodes = async () => (await this.bridge.go?.main?.App?.GetNodes?.()) ?? [];
+  getStatus = async () => (await this.bridge.go?.main?.App?.GetStatus?.()) ?? { ok: true, service_active: false };
+  getQuotaGuard = async () => (await this.bridge.go?.main?.App?.GetQuotaGuard?.()) ?? { ok: false, usage_fresh: false, guards: [] };
+  probePorts = async (host: string, sshPort = 22) => (await this.bridge.go?.main?.App?.ProbePorts?.(host, sshPort)) ?? defaultPortProbePlan(sshPort);
+  parsePaste = async (raw: string) => (await this.bridge.go?.main?.App?.ParsePaste?.(raw)) ?? parseServerInput(raw);
   subscribeEvents(onEvent: (ev: OwnlineEvent) => void): () => void {
-    const unsub = this.bridge.runtime?.EventsOn?.("ownline:event", (data) => {
-      onEvent({ type: String(data.type || "event"), payload: data });
-    });
-    return unsub || (() => {});
+    return this.bridge.runtime?.EventsOn?.("ownline:event", (data) => onEvent({ type: String(data.type || "event"), payload: data })) || (() => {});
   }
 }
 

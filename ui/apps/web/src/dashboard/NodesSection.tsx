@@ -84,44 +84,32 @@ export function NodesSection() {
   const list = nodes.value;
   const rtts = localRtt.value;
 
-  async function toggleHy2(n: NodeRecord) {
-    setBusyNode(n.name);
+  async function runOp(nodeName: string, failPrefix: string, fn: () => Promise<string>) {
+    setBusyNode(nodeName);
     try {
-      await dashboardApi.postToggleHy2(n.name, n.host || n.ip || "", !n.hy2_enabled);
-      notify(`${n.name} HY2 已${n.hy2_enabled ? "关闭" : "开启"}`);
+      notify(await fn());
       await refreshBootstrap();
     } catch (err) {
-      notify(`HY2 切换失败：${err instanceof Error ? err.message : String(err)}`);
+      notify(`${failPrefix}：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setBusyNode("");
     }
   }
 
-  async function toggleWarp(n: NodeRecord) {
-    setBusyNode(n.name);
-    try {
-      await dashboardApi.postToggleWarp(n.name, !n.warp_enabled);
-      notify(`${n.name} WARP 已${n.warp_enabled ? "关闭" : "开启"}`);
-      await refreshBootstrap();
-    } catch (err) {
-      notify(`WARP 切换失败：${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setBusyNode("");
-    }
-  }
+  const toggleHy2 = (n: NodeRecord) => runOp(n.name, "HY2 切换失败", async () => {
+    await dashboardApi.postToggleHy2(n.name, n.host || n.ip || "", !n.hy2_enabled);
+    return `${n.name} HY2 已${n.hy2_enabled ? "关闭" : "开启"}`;
+  });
 
-  async function checkNode(n: NodeRecord) {
-    setBusyNode(n.name);
-    try {
-      const res = await dashboardApi.postNodeCheck(n.name);
-      notify(res.message || `${n.name} 体检完成`);
-      await refreshBootstrap();
-    } catch (err) {
-      notify(`体检失败：${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setBusyNode("");
-    }
-  }
+  const toggleWarp = (n: NodeRecord) => runOp(n.name, "WARP 切换失败", async () => {
+    await dashboardApi.postToggleWarp(n.name, !n.warp_enabled);
+    return `${n.name} WARP 已${n.warp_enabled ? "关闭" : "开启"}`;
+  });
+
+  const checkNode = (n: NodeRecord) => runOp(n.name, "体检失败", async () => {
+    const res = await dashboardApi.postNodeCheck(n.name);
+    return res.message || `${n.name} 体检完成`;
+  });
 
   function requestRemove(n: NodeRecord) {
     activeModal.value = {
@@ -139,15 +127,10 @@ export function NodesSection() {
     };
   }
 
-  async function autoPair() {
-    try {
-      const res = await dashboardApi.postRelayAutoPair();
-      notify(res.message || "中转自动配对已完成");
-      await refreshBootstrap();
-    } catch (err) {
-      notify(`自动配对失败：${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
+  const autoPair = () => runOp("", "自动配对失败", async () => {
+    const res = await dashboardApi.postRelayAutoPair();
+    return res.message || "中转自动配对已完成";
+  });
 
   return (
     <section aria-labelledby="nodes-heading">

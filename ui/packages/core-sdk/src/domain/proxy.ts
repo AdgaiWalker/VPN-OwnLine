@@ -1,4 +1,4 @@
-export interface ParsedWebshareProxy {
+interface ParsedWebshareProxy {
   type: "socks" | "http";
   server: string;
   server_port: number;
@@ -48,43 +48,41 @@ export function parseWebshareProxy(raw: string): ParsedWebshareProxy | null {
     if (mCurl) t = mCurl[1].trim();
   }
 
+  const mkProxy = (
+    type: "socks" | "http",
+    host: string,
+    portStr: string,
+    username: string,
+    password: string,
+  ): ParsedWebshareProxy | null => {
+    const p = parseInt(portStr, 10);
+    const h = host.trim();
+    return p > 0 && p < 65536 && isValidProxyHost(h)
+      ? { type, server: h, server_port: p, username, password }
+      : null;
+  };
+
   t = t.replace(/\/+$/, "");
   const parts = t.split(":");
   if (parts.length >= 4 && /^\d+$/.test(parts[1])) {
-    const p4 = parseInt(parts[1], 10);
-    const h4 = parts[0].trim();
-    if (p4 > 0 && p4 < 65536 && isValidProxyHost(h4)) {
-      return {
-        type: "socks",
-        server: h4,
-        server_port: p4,
-        username: parts[2].trim(),
-        password: parts.slice(3).join(":").trim(),
-      };
-    }
+    const r = mkProxy("socks", parts[0], parts[1], parts[2].trim(), parts.slice(3).join(":").trim());
+    if (r) return r;
   }
 
   if (parts.length === 2 && /^\d+$/.test(parts[1]) && !t.includes("//") && !t.includes("@")) {
-    const p2 = parseInt(parts[1], 10);
-    const h2 = parts[0].trim();
-    if (p2 > 0 && p2 < 65536 && isValidProxyHost(h2)) {
-      return { type: "socks", server: h2, server_port: p2, username: curlUser, password: curlPass };
-    }
+    const r = mkProxy("socks", parts[0], parts[1], curlUser, curlPass);
+    if (r) return r;
   }
 
   const m = t.match(/^(?:(socks5?|https?):\/\/)?(?:([^:@\s]+)(?::([^@\s]+))?@)?([a-zA-Z0-9.-]+):(\d+)$/i);
   if (m) {
-    const pNum = parseInt(m[5], 10);
-    const hm = m[4].trim();
-    if (pNum > 0 && pNum < 65536 && isValidProxyHost(hm)) {
-      return {
-        type: m[1] && m[1].toLowerCase().includes("http") ? "http" : "socks",
-        server: hm,
-        server_port: pNum,
-        username: m[2] ? decodeURIComponent(m[2]) : curlUser,
-        password: m[3] ? decodeURIComponent(m[3]) : m[2] ? "" : curlPass,
-      };
-    }
+    return mkProxy(
+      m[1] && m[1].toLowerCase().includes("http") ? "http" : "socks",
+      m[4],
+      m[5],
+      m[2] ? decodeURIComponent(m[2]) : curlUser,
+      m[3] ? decodeURIComponent(m[3]) : m[2] ? "" : curlPass,
+    );
   }
   return null;
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { isValidProxyHost, parseWebshareProxy } from "../domain/proxy";
-import { countServingNodes, deriveNodeState, getQuotaThreshold, healthText } from "../domain/node";
+import { deriveNodeState, getQuotaThreshold } from "../domain/node";
 import type { NodeRecord } from "../types";
 
 describe("parseWebshareProxy & isValidProxyHost", () => {
@@ -41,7 +41,7 @@ describe("parseWebshareProxy & isValidProxyHost", () => {
   });
 });
 
-describe("deriveNodeState, getQuotaThreshold, countServingNodes", () => {
+describe("deriveNodeState, getQuotaThreshold", () => {
   const nodes: NodeRecord[] = [
     { name: "US-West", host: "43.153.56.137", port: 443, role: "exit", country: "US", type: "vless", enabled: true },
     { name: "SH-Relay", host: "203.0.113.10", port: 443, role: "relay", country: "CN", type: "vless", enabled: true, landing: { host: "43.153.56.137" } },
@@ -78,7 +78,5 @@ describe("deriveNodeState, getQuotaThreshold, countServingNodes", () => {
     expect(getQuotaThreshold({ watermarks: { warning: 50, tripped: 60 } }, 85)).toBe(60);
     expect(getQuotaThreshold(null, 70)).toBe(70);
     expect(getQuotaThreshold(null, null)).toBe(85);
-    expect(countServingNodes(nodes)).toBe(2);
-    expect(healthText("isp_leak")).toBe("住宅出口泄漏");
   });
 });

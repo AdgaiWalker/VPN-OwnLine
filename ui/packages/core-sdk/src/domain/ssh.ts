@@ -1,4 +1,6 @@
-export interface ParsedSSHAddressSpec {
+import type { ParsedServerInput } from "../types";
+
+interface ParsedSSHAddressSpec {
   host: string;
   username: string;
   port: number;
@@ -8,7 +10,7 @@ export interface ParsedSSHAddressSpec {
   normalized: string;
 }
 
-export interface ParsedServerBundle {
+interface ParsedServerBundle {
   host: string;
   username: string;
   port: number;
@@ -203,20 +205,17 @@ export function parseServerBundle(raw: string): ParsedServerBundle {
     .map((l) => l.trim())
     .filter(Boolean);
 
+  const mergeSpec = (sp: ParsedSSHAddressSpec, forceHost = false) => {
+    if (!sp.host) return false;
+    if (forceHost || !host) host = sp.host;
+    if (sp.explicitUser && !explicitUser) { username = sp.username; explicitUser = true; }
+    if (sp.explicitPort && sp.validPort && !explicitPort) { port = sp.port; explicitPort = true; }
+    return true;
+  };
+
   for (const line of lines) {
     if (/^ssh\s+/i.test(line)) {
-      const sp = parseSSHAddressSpec(line);
-      if (sp.host) {
-        if (!host) host = sp.host;
-        if (sp.explicitUser && !explicitUser) {
-          username = sp.username;
-          explicitUser = true;
-        }
-        if (sp.explicitPort && sp.validPort && !explicitPort) {
-          port = sp.port;
-          explicitPort = true;
-        }
-      }
+      mergeSpec(parseSSHAddressSpec(line));
       continue;
     }
 
@@ -258,19 +257,7 @@ export function parseServerBundle(raw: string): ParsedServerBundle {
       /^(?:公网\s*ip(?:v4)?|外网\s*ip(?:v4)?|服务器(?:地址|ip)?|主机(?:地址|名)?|ip\s*(?:地址|address)?|public\s*ip(?:v4)?|host(?:name)?|server(?:\s*address)?|address)\s*[:：=]\s*(.+)$/i,
     );
     if (hostM) {
-      const sp = parseSSHAddressSpec(hostM[1].trim());
-      if (sp.host) {
-        host = sp.host;
-        labeledHost = true;
-        if (sp.explicitUser && !explicitUser) {
-          username = sp.username;
-          explicitUser = true;
-        }
-        if (sp.explicitPort && sp.validPort && !explicitPort) {
-          port = sp.port;
-          explicitPort = true;
-        }
-      }
+      if (mergeSpec(parseSSHAddressSpec(hostM[1].trim()), true)) labeledHost = true;
       continue;
     }
 
@@ -284,20 +271,7 @@ export function parseServerBundle(raw: string): ParsedServerBundle {
   }
 
   if (!host && fallbackHost) host = fallbackHost;
-  if (!host && lines.length === 1) {
-    const sp = parseSSHAddressSpec(lines[0]);
-    if (sp.host) {
-      host = sp.host;
-      if (sp.explicitUser && !explicitUser) {
-        username = sp.username;
-        explicitUser = true;
-      }
-      if (sp.explicitPort && sp.validPort && !explicitPort) {
-        port = sp.port;
-        explicitPort = true;
-      }
-    }
-  }
+  if (!host && lines.length === 1) mergeSpec(parseSSHAddressSpec(lines[0]), true);
 
   const matchedFields: string[] = [];
   if (host) matchedFields.push("host");
@@ -330,5 +304,23 @@ export function parseServerBundle(raw: string): ParsedServerBundle {
     normalizedAddress,
     matchedFields,
     isBundle,
+  };
+}
+
+export function parseServerInput(raw: string): ParsedServerInput {
+  const b = parseServerBundle(raw);
+  let username = b.username || "root";
+  if (!b.explicitUser && username === "root") {
+    const low = String(raw || "").toLowerCase();
+    if (low.includes("ubuntu")) username = "ubuntu";
+    else if (low.includes("debian")) username = "debian";
+  }
+  const auth_type = b.privateKey ? "private_key" : b.password ? "password" : "";
+  return {
+    host: b.host,
+    port: b.port >= 1 && b.port <= 65535 ? b.port : 22,
+    username,
+    auth_type,
+    has_secret: Boolean(auth_type),
   };
 }

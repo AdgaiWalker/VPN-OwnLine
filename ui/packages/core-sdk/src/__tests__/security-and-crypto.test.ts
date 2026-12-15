@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   compileOwnlineAiBrief,
-  esc,
   isValidUsername,
   redactLog,
   safeUrl,
@@ -15,13 +14,7 @@ import {
 } from "../domain/backup-crypto";
 import { validatePasswordStrength } from "../password";
 
-describe("XSS, URL validation, and secret redaction", () => {
-  it("neutralizes all HTML/attribute XSS characters", () => {
-    expect(esc(`<img src=x onerror="alert('1')">&`)).toBe(
-      "&lt;img src=x onerror=&quot;alert(&#39;1&#39;)&quot;&gt;&amp;",
-    );
-  });
-
+describe("URL validation and secret redaction", () => {
   it("blocks dangerous URL schemes and protocol-relative URLs", () => {
     expect(safeUrl("javascript:alert(1)")).toBe("");
     expect(safeUrl("data:text/html,<script>1</script>")).toBe("");

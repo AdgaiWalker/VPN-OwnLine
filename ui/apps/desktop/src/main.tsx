@@ -1,5 +1,6 @@
 import { render } from "preact";
-import "@ownline/ui-kit/src/tokens.css";
+import "../../web/src/styles/tokens-base.css";
+import "../../web/src/styles/dashboard.css";
 import { App } from "./App";
 
 const rootEl = document.getElementById("root");
