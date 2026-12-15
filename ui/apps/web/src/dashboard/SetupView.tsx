@@ -40,10 +40,11 @@ export function SetupView() {
       name: direct.name.trim() || host,
       role: formVal(e, "role") || "standalone",
     };
-    (e.currentTarget as HTMLFormElement).reset();
+    const formEl = e.currentTarget as HTMLFormElement;
     void run(async () => {
       try {
         const res = await dashboardApi.postAddNode(body);
+        formEl.reset();
         if (res.job_id) trackInstallJob(res.job_id, `正在接入 ${body.name}`, true);
         notify(res.message || "已提交节点部署任务");
         scene.value = "dashboard";

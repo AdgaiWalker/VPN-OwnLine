@@ -107,4 +107,43 @@ describe("LocalSetupApp", () => {
       expect(container.querySelector("#selected-name")?.textContent).toBe("HK-01");
     });
   });
+
+  it("clears prior SSH private key when typing password, exposes visible #no-server-guide, aria-pressed, and data-kind=error", async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/status") return { ok: true, status: 200, text: async () => JSON.stringify({ state: "idle" }) };
+      if (url === "/api/check") {
+        bodies.push(JSON.parse(String(init?.body || "{}")));
+        return { ok: true, status: 200, text: async () => JSON.stringify({ check_token: "tok", result: { address: "203.0.113.10" } }) };
+      }
+      return { ok: true, status: 200, text: async () => "{}" };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { container } = render(<LocalSetupApp />);
+    expect((container.querySelector("#no-server-guide") as HTMLElement)?.hidden).toBe(false);
+
+    fireEvent.click(container.querySelector("#start-setup") as HTMLButtonElement);
+    expect(container.querySelector("#method-ssh")?.getAttribute("aria-pressed")).toBe("true");
+    expect(container.querySelector("#method-cvm")?.getAttribute("aria-pressed")).toBe("false");
+
+    // Empty submit sets data-kind="error" for local-surface.css styling
+    fireEvent.submit(container.querySelector("#connection") as HTMLFormElement);
+    expect(container.querySelector("#status")?.getAttribute("data-kind")).toBe("error");
+
+    fireEvent.input(container.querySelector("#setup-host") as HTMLInputElement, { target: { value: "203.0.113.10" } });
+    fireEvent.input(container.querySelector("#ssh-credential") as HTMLInputElement, {
+      target: { value: "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----" },
+    });
+    expect((container.querySelector("#ssh-key-status") as HTMLElement)?.hidden).toBe(false);
+
+    // Typing a normal password must clear the previous private key
+    fireEvent.input(container.querySelector("#ssh-credential") as HTMLInputElement, { target: { value: "NewPass!2026" } });
+    expect((container.querySelector("#ssh-key-status") as HTMLElement)?.hidden).toBe(true);
+
+    fireEvent.submit(container.querySelector("#connection") as HTMLFormElement);
+    await waitFor(() => expect(bodies.length).toBe(1));
+    expect(bodies[0].password).toBe("NewPass!2026");
+    expect(bodies[0].private_key).toBeUndefined();
+  });
 });

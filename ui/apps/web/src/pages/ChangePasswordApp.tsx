@@ -78,7 +78,11 @@ export function ChangePasswordApp() {
   };
 
   useEffect(() => {
-    setLang(detectLang());
+    const detected = detectLang();
+    setLang(detected);
+    if (typeof document !== "undefined") {
+      document.documentElement.lang = detected === "zh" ? "zh-CN" : "en";
+    }
     requestJson<{ username?: string }>("/api/user")
       .then((d) => { if (d?.username) setMeta((m) => ({ ...m, user: d.username! })); })
       .catch(() => {});
@@ -157,7 +161,7 @@ export function ChangePasswordApp() {
       <div class="header-bar">
         <div class="brand">
           <BrandMark />
-          <span class="brand-title">OwnLine</span>
+          <span class="brand-title notranslate" translate={false}>OwnLine</span>
         </div>
       </div>
 
@@ -171,7 +175,7 @@ export function ChangePasswordApp() {
           <Icon name="user" size={14} />
           <span id="lbl-curr-account">{dict.currAccount}</span>
         </span>
-        <strong id="display-username" class="account-chip-val">{meta.user}</strong>
+        <strong id="display-username" class="account-chip-val notranslate" translate={false}>{meta.user}</strong>
       </div>
 
       <form id="form" noValidate onSubmit={onSubmit}>

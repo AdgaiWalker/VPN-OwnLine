@@ -6,16 +6,20 @@ import { HeroConnect } from "../dashboard/HeroConnect";
 import { QuotaBanner } from "../dashboard/QuotaBanner";
 import { NodesSection } from "../dashboard/NodesSection";
 import { MaintenanceBand } from "../dashboard/MaintenanceBand";
-import { activeModal, hydrateFromSwr, refreshBootstrap, scene, settings, startLiveSync, toastMsg } from "../dashboard/state";
+import { activeModal, hydrateFromSwr, notify, refreshBootstrap, scene, settings, startLiveSync, toastMsg } from "../dashboard/state";
 
-function useLazyComponent(active: boolean, loader: () => Promise<ComponentType>) {
+function useLazyComponent(active: boolean, loader: () => Promise<ComponentType>, onError: () => void) {
   const [Comp, setComp] = useState<ComponentType | null>(null);
   useEffect(() => {
     if (!active || Comp) return;
     let alive = true;
-    void loader().then((c) => {
-      if (alive) setComp(() => c);
-    });
+    void loader()
+      .then((c) => {
+        if (alive) setComp(() => c);
+      })
+      .catch(() => {
+        if (alive) onError();
+      });
     return () => { alive = false; };
   }, [active, Comp]);
   return Comp;
@@ -32,8 +36,14 @@ export function DashboardApp() {
     return startLiveSync();
   }, []);
 
-  const SetupView = useLazyComponent(scene.value === "setup", loadSetup);
-  const Modals = useLazyComponent(activeModal.value !== null, loadModals);
+  const SetupView = useLazyComponent(scene.value === "setup", loadSetup, () => {
+    notify("页面资源已更新或加载失败，请刷新页面后重试");
+    scene.value = "dashboard";
+  });
+  const Modals = useLazyComponent(activeModal.value !== null, loadModals, () => {
+    notify("页面资源已更新或加载失败，请刷新页面后重试");
+    activeModal.value = null;
+  });
 
   return (
     <div class="page">

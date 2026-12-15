@@ -14,6 +14,18 @@ import { BrandMark, SecretInput, useAsyncAction } from "@ownline/ui-kit";
 type WizardStep = "connect" | "preflight" | "ready";
 type ShellView = "onboarding" | "console";
 
+const CLOUDS: ReadonlyArray<[CloudProviderId, string]> = [
+  ["generic", "通用 Linux VPS"],
+  ["tencent", "腾讯云（轻量 / CVM）"],
+  ["aliyun", "阿里云 ECS"],
+  ["oracle", "Oracle Cloud"],
+];
+const STEPS: ReadonlyArray<[WizardStep, string]> = [
+  ["connect", "1. 连接服务器"],
+  ["preflight", "2. 预检配对"],
+  ["ready", "3. 配置就绪"],
+];
+
 export function App() {
   const transport = useMemo(() => createTransport(), []);
   const [view, setView] = useState<ShellView>("onboarding");
@@ -46,12 +58,19 @@ export function App() {
     });
   }, [transport]);
 
+  const loadConsoleNodes = () =>
+    run(async () => {
+      try {
+        const b = await transport.getBootstrap();
+        setNet((n) => ({ ...n, nodes: b.nodes || [] }));
+      } catch {
+        // non-fatal
+      }
+    });
+
   useEffect(() => {
-    if (view !== "console") return;
-    let active = true;
-    transport.getBootstrap().then((b) => { if (active) setNet((n) => ({ ...n, nodes: b.nodes || [] })); }).catch(() => {});
-    return () => { active = false; };
-  }, [view, transport]);
+    if (view === "console") void loadConsoleNodes();
+  }, [view]);
 
   async function onCheck(e: JSX.TargetedSubmitEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -71,10 +90,12 @@ export function App() {
     setStep("ready");
   }
 
+  const stepIdx = STEPS.findIndex(([k]) => k === step);
+
   return (
     <div class="page">
       <header class="topbar">
-        <div class="brand"><BrandMark /><span class="brand-title">OwnLine</span><span class="brand-pill">Desktop</span></div>
+        <div class="brand"><BrandMark /><span class="brand-title notranslate" translate={false}>OwnLine</span><span class="brand-pill">Desktop</span></div>
         <div class="tabs">
           <button type="button" class={`tab-btn ${view === "onboarding" ? "active" : ""}`} onClick={() => setView("onboarding")}>安装向导</button>
           <button type="button" class={`tab-btn ${view === "console" ? "active" : ""}`} onClick={() => setView("console")}>节点控制台</button>
@@ -85,13 +106,31 @@ export function App() {
         <section class="banner bad" role="alert">
           <strong>{resolvedErr.spec.title}</strong>
           <div class="small muted">{resolvedErr.spec.cause}</div>
+          {resolvedErr.cloudHint && <div class="small">{resolvedErr.cloudHint}</div>}
+          {resolvedErr.spec.steps.length > 0 && (
+            <ol class="small muted" style="margin:4px 0 0;padding-left:18px">
+              {resolvedErr.spec.steps.map((s) => <li key={s}>{s}</li>)}
+            </ol>
+          )}
         </section>
       )}
 
       {view === "onboarding" ? (
-        <main class="card">
+        <main class="card panel-card">
+          <div class="node-actions" aria-label="安装步骤">
+            {STEPS.map(([k, lbl], i) => (
+              <span key={k} class={`tag ${i < stepIdx ? "ok" : i === stepIdx ? "" : "muted"}`}>{lbl}</span>
+            ))}
+          </div>
+
           {step === "connect" && (
             <form onSubmit={onCheck} autocomplete="off">
+              <div class="field">
+                <label for="cloud-select">云厂商（用于精准防火墙排障提示）</label>
+                <select id="cloud-select" value={form.cloud} onChange={(e) => setForm((f) => ({ ...f, cloud: e.currentTarget.value as CloudProviderId }))}>
+                  {CLOUDS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                </select>
+              </div>
               <div class="field">
                 <label for="desk-paste">粘贴服务器信息（IP / ssh 命令 / 账号密码）</label>
                 <textarea id="desk-paste" rows={3} value={form.rawInput} placeholder="ssh root@203.0.113.10 -p 22" onInput={(e) => setForm((f) => ({ ...f, rawInput: e.currentTarget.value }))} />
@@ -113,6 +152,11 @@ export function App() {
               <div class="field">
                 <label for="desk-pw"><span>设置管理密码（至少 12 位）</span><button type="button" class="btn tiny" onClick={() => setForm((f) => ({ ...f, adminPassword: generateStrongPassword() }))}>生成强口令</button></label>
                 <SecretInput id="desk-pw" autocomplete="new-password" value={form.adminPassword} onInput={(v) => setForm((f) => ({ ...f, adminPassword: v }))} />
+                {form.adminPassword && (
+                  <div class="strength-bar" aria-hidden="true">
+                    {[1, 2, 3, 4].map((i) => <div key={i} class={`strength-seg ${pwCheck.score >= i ? `s${pwCheck.score}` : ""}`} />)}
+                  </div>
+                )}
               </div>
               <button class="btn primary" type="button" onClick={onCompletePreflight}>确认并完成配置</button>
             </div>
@@ -128,7 +172,10 @@ export function App() {
         </main>
       ) : (
         <main class="card">
-          <div class="section-head"><h2 class="section-title">节点列表 ({net.nodes.length})</h2></div>
+          <div class="section-head">
+            <h2 class="section-title">节点列表 ({net.nodes.length})</h2>
+            <button type="button" class="btn tiny" disabled={busy} onClick={() => void loadConsoleNodes()}>{busy ? "刷新中..." : "刷新节点"}</button>
+          </div>
           <div class="node-list">
             {net.nodes.length === 0 ? <p class="small muted">暂无节点。</p> : net.nodes.map((n) => (
               <div class="node-row" key={n.name}><div class="node-main"><strong>{n.name}</strong><span class="mono small muted">{n.host || n.ip}</span></div></div>

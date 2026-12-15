@@ -114,7 +114,7 @@ export function LocalVaultApp() {
       patch({
         sshHost: bundle.normalizedAddress || bundle.host,
         ...(bundle.privateKey ? { sshKey: bundle.privateKey, sshCred: "", needPassphrase: isSSHPrivateKeyEncrypted(bundle.privateKey) } : {}),
-        ...(!bundle.privateKey && bundle.password ? { sshCred: bundle.password } : {}),
+        ...(!bundle.privateKey && bundle.password ? { sshCred: bundle.password, sshKey: "", sshPassphrase: "", needPassphrase: false } : {}),
       });
       return;
     }
@@ -125,9 +125,11 @@ export function LocalVaultApp() {
     if (hasSSHPrivateKeyHeader(val)) {
       patch({ sshKey: val, sshCred: "", needPassphrase: isSSHPrivateKeyEncrypted(val) });
     } else {
-      patch({ sshCred: val });
+      patch({ sshCred: val, sshKey: "", sshPassphrase: "", needPassphrase: false });
     }
   }
+
+  const clearSshKey = () => patch({ sshKey: "", sshPassphrase: "", needPassphrase: false });
 
   async function onSubmit(e: JSX.TargetedSubmitEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -201,141 +203,149 @@ export function LocalVaultApp() {
 
   return (
     <main>
-      <header class="header-bar">
+      <header>
         <div class="brand">
           <BrandMark />
           <span class="brand-title">OwnLine</span>
         </div>
-        <span class="muted small">本机安全输入</span>
+        <span class="vault-badge">本机安全输入</span>
       </header>
 
-      <p id="vault-status" class={status.kind === "error" ? "error" : "muted"} role="status" hidden={!status.text}>
-        {status.text}
-      </p>
-
-      <section id="vault-card" hidden={!req.visible}>
-        <h1>
-          <Icon name="lock" />
-          <span>{req.slot ? TITLES[req.slot] : "本机安全凭据输入"}</span>
-        </h1>
-        {req.ctx && <p class="muted small">{req.ctx}</p>}
-        <p class="muted small">凭据仅存入本机 OwnLine 进程内存，绝不落盘、绝不进入对话日志，用完即焚。</p>
-
-        <form id="vault-form" noValidate autocomplete="off" onSubmit={onSubmit}>
-          <div id="slot-ssh" hidden={req.slot !== "ssh"}>
-            <label for="vault-ssh-host">服务器地址（支持 ip:port 或粘贴整段信息）</label>
-            <input
-              id="vault-ssh-host"
-              type="text"
-              autocomplete="off"
-              spellcheck={false}
-              placeholder="root@203.0.113.10:22"
-              value={f.sshHost}
-              aria-invalid={status.invalid === "vault-ssh-host" ? "true" : undefined}
-              onInput={(e) => handleSshHostInput(e.currentTarget.value)}
-            />
-            <label for="vault-ssh-credential">服务器密码或 SSH 私钥</label>
-            <SecretInput
-              id="vault-ssh-credential"
-              placeholder={f.sshKey ? "已检测到 SSH 私钥" : "输入密码或粘贴整段 SSH 私钥"}
-              value={f.sshCred}
-              invalid={status.invalid === "vault-ssh-credential"}
-              onInput={handleSshCredInput}
-            />
-            {f.needPassphrase && (
-              <>
-                <label for="vault-ssh-passphrase">SSH 私钥口令</label>
-                <SecretInput id="vault-ssh-passphrase" value={f.sshPassphrase} onInput={(v) => patch({ sshPassphrase: v })} />
-              </>
-            )}
-          </div>
-
-          <div id="slot-tencent_api" hidden={req.slot !== "tencent_api"}>
-            <label for="vault-tencent-id">腾讯云只读子账号 SecretId</label>
-            <input
-              id="vault-tencent-id"
-              type="text"
-              autocomplete="off"
-              spellcheck={false}
-              value={f.tcId}
-              aria-invalid={status.invalid === "vault-tencent-id" ? "true" : undefined}
-              onInput={(e) => patch({ tcId: e.currentTarget.value })}
-            />
-            <label for="vault-tencent-key">SecretKey</label>
-            <SecretInput
-              id="vault-tencent-key"
-              value={f.tcKey}
-              invalid={status.invalid === "vault-tencent-key"}
-              onInput={(v) => patch({ tcKey: v })}
-            />
-          </div>
-
-          <div id="slot-webshare_isp" hidden={req.slot !== "webshare_isp"}>
-            <label for="vault-isp-proxy">静态住宅代理串（ip:port:user:pass 或 socks5://）</label>
-            <SecretInput
-              id="vault-isp-proxy"
-              placeholder="ip:port:user:pass"
-              value={f.ispProxy}
-              invalid={status.invalid === "vault-isp-proxy"}
-              onInput={(v) => patch({ ispProxy: v })}
-            />
-            {ispParsed && (
-              <p class="small muted">
-                已识别：{ispParsed.type}://{ispParsed.server}:{ispParsed.server_port}
-              </p>
-            )}
-            <details id="vault-webshare-guide" class="guide-box">
-              <summary>如何获取 Webshare Static Residential 静态住宅 IP？</summary>
-              <p class="small muted">
-                推荐 <a href={ws.url} target="_blank" rel="noopener noreferrer">{ws.name}</a>（{ws.cost_range}）：{ws.select_hint}
-                。可前往 <a href={ws.purity_check_url} target="_blank" rel="noopener noreferrer">{ws.purity_check_url}</a> 核验纯净度，粘贴格式支持 <code>ip:port:user:pass</code>。
-              </p>
-            </details>
-          </div>
-
-          <div id="slot-panel_auth" hidden={req.slot !== "panel_auth"}>
-            <label for="vault-panel-url">控制台地址（可选）</label>
-            <input id="vault-panel-url" type="url" value={f.panelUrl} onInput={(e) => patch({ panelUrl: e.currentTarget.value })} />
-            <label for="vault-panel-user">登录用户名</label>
-            <input id="vault-panel-user" type="text" autocomplete="off" value={f.panelUser} onInput={(e) => patch({ panelUser: e.currentTarget.value })} />
-            <label for="vault-panel-password">登录密码</label>
-            <SecretInput
-              id="vault-panel-password"
-              value={f.panelPw}
-              invalid={status.invalid === "vault-panel-password"}
-              onInput={(v) => patch({ panelPw: v })}
-            />
-          </div>
-
-          <div class="actions">
-            <button id="vault-submit" type="submit" class="primary" disabled={busy}>
-              <Icon name="shield" size={15} />
-              <span>仅存入本机内存</span>
-            </button>
-            <button id="vault-cancel" type="button" class="secondary" disabled={busy} onClick={() => void onCancel()}>
-              取消
-            </button>
-          </div>
-        </form>
-      </section>
-
-      <section id="vault-done" hidden={!done}>
-        <h2 ref={doneRef} tabIndex={-1}>
-          <Icon name="check" />
-          <span>凭据已安全存入本机内存</span>
-        </h2>
-        <p class="small muted">{done?.summary}</p>
-        <p class="small">
-          句柄编号：<code id="vault-handle-out">{done?.handle}</code>{" "}
-          <button
-            type="button"
-            class="secondary"
-            onClick={() => done?.handle && void copyText(done.handle)}
-          >
-            复制句柄
-          </button>
+      <div class="stage-card">
+        <p id="vault-status" data-kind={status.kind || undefined} role="status" hidden={!status.text}>
+          {status.text}
         </p>
-      </section>
+
+        <section id="vault-card" hidden={!req.visible}>
+          <h1>
+            <Icon name="lock" />
+            <span>{req.slot ? TITLES[req.slot] : "本机安全凭据输入"}</span>
+          </h1>
+          {req.ctx && <p class="vault-context">{req.ctx}</p>}
+          <p class="field-note">凭据仅存入本机 OwnLine 进程内存，绝不落盘、绝不进入对话日志，用完即焚。</p>
+
+          <form id="vault-form" noValidate autocomplete="off" onSubmit={onSubmit}>
+            <div id="slot-ssh" hidden={req.slot !== "ssh"}>
+              <label for="vault-ssh-host">服务器地址（支持 ip:port 或粘贴整段信息）</label>
+              <input
+                id="vault-ssh-host"
+                type="text"
+                autocomplete="off"
+                spellcheck={false}
+                placeholder="root@203.0.113.10:22"
+                value={f.sshHost}
+                aria-invalid={status.invalid === "vault-ssh-host" ? "true" : undefined}
+                onInput={(e) => handleSshHostInput(e.currentTarget.value)}
+              />
+              <label for="vault-ssh-credential">服务器密码或 SSH 私钥</label>
+              <SecretInput
+                id="vault-ssh-credential"
+                placeholder={f.sshKey ? "已检测到 SSH 私钥" : "输入密码或粘贴整段 SSH 私钥"}
+                value={f.sshCred}
+                invalid={status.invalid === "vault-ssh-credential"}
+                onInput={handleSshCredInput}
+              />
+              <div id="vault-ssh-key-status" class="key-status-row" hidden={!f.sshKey}>
+                <span>已检测到 SSH 私钥</span>
+                <button type="button" class="text-button" onClick={clearSshKey}>清除私钥</button>
+              </div>
+              {f.needPassphrase && (
+                <div id="vault-ssh-passphrase-wrap">
+                  <label for="vault-ssh-passphrase">SSH 私钥口令</label>
+                  <SecretInput id="vault-ssh-passphrase" value={f.sshPassphrase} onInput={(v) => patch({ sshPassphrase: v })} />
+                </div>
+              )}
+            </div>
+
+            <div id="slot-tencent_api" hidden={req.slot !== "tencent_api"}>
+              <label for="vault-tencent-id">腾讯云只读子账号 SecretId</label>
+              <input
+                id="vault-tencent-id"
+                type="text"
+                autocomplete="off"
+                spellcheck={false}
+                value={f.tcId}
+                aria-invalid={status.invalid === "vault-tencent-id" ? "true" : undefined}
+                onInput={(e) => patch({ tcId: e.currentTarget.value })}
+              />
+              <label for="vault-tencent-key">SecretKey</label>
+              <SecretInput
+                id="vault-tencent-key"
+                value={f.tcKey}
+                invalid={status.invalid === "vault-tencent-key"}
+                onInput={(v) => patch({ tcKey: v })}
+              />
+            </div>
+
+            <div id="slot-webshare_isp" hidden={req.slot !== "webshare_isp"}>
+              <label for="vault-isp-proxy">静态住宅代理串（ip:port:user:pass 或 socks5://）</label>
+              <SecretInput
+                id="vault-isp-proxy"
+                placeholder="ip:port:user:pass"
+                value={f.ispProxy}
+                invalid={status.invalid === "vault-isp-proxy"}
+                onInput={(v) => patch({ ispProxy: v })}
+              />
+              {ispParsed && (
+                <p class="field-note">
+                  已识别：{ispParsed.type}://{ispParsed.server}:{ispParsed.server_port}
+                </p>
+              )}
+              <details id="vault-webshare-guide" class="guide-disclosure">
+                <summary>如何获取 Webshare Static Residential 静态住宅 IP？</summary>
+                <div class="guide-body">
+                  <p>
+                    推荐 <a href={ws.url} target="_blank" rel="noopener noreferrer">{ws.name}</a>（{ws.cost_range}）：{ws.select_hint}
+                    。可前往 <a href={ws.purity_check_url} target="_blank" rel="noopener noreferrer">{ws.purity_check_url}</a> 核验纯净度，粘贴格式支持 <code>ip:port:user:pass</code>。
+                  </p>
+                </div>
+              </details>
+            </div>
+
+            <div id="slot-panel_auth" hidden={req.slot !== "panel_auth"}>
+              <label for="vault-panel-url">控制台地址（可选）</label>
+              <input id="vault-panel-url" type="url" value={f.panelUrl} onInput={(e) => patch({ panelUrl: e.currentTarget.value })} />
+              <label for="vault-panel-user">登录用户名</label>
+              <input id="vault-panel-user" type="text" autocomplete="off" value={f.panelUser} onInput={(e) => patch({ panelUser: e.currentTarget.value })} />
+              <label for="vault-panel-password">登录密码</label>
+              <SecretInput
+                id="vault-panel-password"
+                value={f.panelPw}
+                invalid={status.invalid === "vault-panel-password"}
+                onInput={(v) => patch({ panelPw: v })}
+              />
+            </div>
+
+            <div class="actions">
+              <button id="vault-submit" type="submit" disabled={busy}>
+                <Icon name="shield" size={15} />
+                <span>仅存入本机内存</span>
+              </button>
+              <button id="vault-cancel" type="button" class="secondary" disabled={busy} onClick={() => void onCancel()}>
+                取消
+              </button>
+            </div>
+          </form>
+        </section>
+
+        <section id="vault-done" hidden={!done}>
+          <h2 ref={doneRef} tabIndex={-1}>
+            <Icon name="check" />
+            <span>凭据已安全存入本机内存</span>
+          </h2>
+          <p class="field-note">{done?.summary}</p>
+          <p class="field-note">
+            句柄编号：<code id="vault-handle-out">{done?.handle}</code>{" "}
+            <button
+              type="button"
+              class="secondary"
+              onClick={() => done?.handle && void copyText(done.handle)}
+            >
+              复制句柄
+            </button>
+          </p>
+        </section>
+      </div>
     </main>
   );
 }

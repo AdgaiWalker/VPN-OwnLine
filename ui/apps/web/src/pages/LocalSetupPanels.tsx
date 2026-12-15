@@ -35,35 +35,33 @@ export function PreviewPanel({
 }) {
   const [copyMsg, setCopyMsg] = useState("");
   return (
-    <section id="experience-preview" hidden={hidden}>
+    <section id="experience-preview" class="experience-preview" hidden={hidden}>
       <h1 id="preview-title">OwnLine</h1>
-      <div class="preview-actions">
-        <button id="start-setup" type="button" class="primary" onClick={onStart}>
-          <Icon name="zap" size={16} />
-          <span>连接本机</span>
+      <button id="start-setup" type="button" onClick={onStart}>
+        <Icon name="zap" size={16} />
+        <span>连接本机</span>
+      </button>
+      <div class="preview-quiet-links">
+        <button id="preview-copy-link" type="button" class="text-button" onClick={onStart}>
+          <Icon name="copy" size={14} />
+          <span>复制链接</span>
         </button>
-        <div class="preview-links">
-          <button id="preview-copy-link" type="button" class="text-button" onClick={onStart}>
-            <Icon name="copy" size={14} />
-            <span>复制链接</span>
-          </button>
-          <button id="preview-qr-link" type="button" class="text-button" onClick={onStart}>
-            <Icon name="qr" size={14} />
-            <span>扫码连接</span>
-          </button>
-          <button
-            id="preview-ai-prompt"
-            type="button"
-            class="text-button"
-            onClick={() => void copyText(aiPrompt).then((ok) => setCopyMsg(ok ? "已复制 AI 提示词" : "请手动复制"))}
-          >
-            <Icon name="terminal" size={14} />
-            <span>复制 AI 提示词</span>
-          </button>
-        </div>
+        <button id="preview-qr-link" type="button" class="text-button" onClick={onStart}>
+          <Icon name="qr" size={14} />
+          <span>扫码连接</span>
+        </button>
+        <button
+          id="preview-ai-prompt"
+          type="button"
+          class="text-button"
+          onClick={() => void copyText(aiPrompt).then((ok) => setCopyMsg(ok ? "已复制 AI 提示词" : "请手动复制"))}
+        >
+          <Icon name="terminal" size={14} />
+          <span>复制 AI 提示词</span>
+        </button>
       </div>
 
-      <div id="user-ai-strip" hidden={!copyMsg}>
+      <div id="user-ai-strip" class="ai-helper-strip" hidden={!copyMsg}>
         <pre id="user-ai-prompt" hidden>{aiPrompt}</pre>
         <button
           id="copy-user-ai-prompt"
@@ -77,15 +75,17 @@ export function PreviewPanel({
         <span id="user-ai-copy-status" class="field-note" role="status">{copyMsg}</span>
       </div>
 
-      <details id="no-server-guide" class="guide-box" hidden>
+      <details id="no-server-guide" class="guide-disclosure">
         <summary>还没有服务器？查看推荐方案</summary>
-        <ul>
-          {vps_options.map((v) => (
-            <li key={v.name}>
-              <a href={v.url} target="_blank" rel="noopener noreferrer">{v.name}</a> — {v.cost_range}（{v.note}）
-            </li>
-          ))}
-        </ul>
+        <div class="guide-body">
+          <ul class="guide-list">
+            {vps_options.map((v) => (
+              <li key={v.name}>
+                <a href={v.url} target="_blank" rel="noopener noreferrer">{v.name}</a> — {v.cost_range}（{v.note}）
+              </li>
+            ))}
+          </ul>
+        </div>
       </details>
     </section>
   );
@@ -110,15 +110,11 @@ export function FingerprintPanel({
         <Icon name="shield" size={18} />
         <span>首次连接服务器，请核对主机指纹</span>
       </h2>
-      <p class="small muted">确认指纹与云控制台一致后，点击信任并继续预检。</p>
-      <pre id="fingerprint-value" class="code-box">{fingerprint}</pre>
+      <p class="field-note">确认指纹与云控制台一致后，点击信任并继续预检。</p>
+      <pre id="fingerprint-value">{fingerprint}</pre>
       <div class="actions">
-        <button id="trust-host" type="button" class="primary" disabled={busy} onClick={onTrust}>
-          信任并继续
-        </button>
-        <button id="reject-host" type="button" class="secondary" disabled={busy} onClick={onReject}>
-          取消返回
-        </button>
+        <button id="trust-host" type="button" disabled={busy} onClick={onTrust}>信任并继续</button>
+        <button id="reject-host" type="button" class="secondary" disabled={busy} onClick={onReject}>取消返回</button>
       </div>
     </section>
   );
@@ -143,15 +139,11 @@ export function ConfirmationPanel({
         <Icon name="check" size={18} />
         <span>预检通过，确认开始安装</span>
       </h2>
-      <p id="target" class="code-box">{target}</p>
-      <p id="install-scope" class="small muted">将安装 sing-box、Caddy 与 OwnLine 控制面并自动签发 HTTPS 证书。</p>
+      <div id="target" class="target-card"><strong>{target}</strong></div>
+      <p id="install-scope" class="field-note">将安装 sing-box、Caddy 与 OwnLine 控制面并自动签发 HTTPS 证书。</p>
       <div class="actions">
-        <button id="install" type="button" class="primary" disabled={busy} onClick={onInstall}>
-          开始安装
-        </button>
-        <button id="edit-connection" type="button" class="secondary" disabled={busy} onClick={onEdit}>
-          修改信息
-        </button>
+        <button id="install" type="button" disabled={busy} onClick={onInstall}>开始安装</button>
+        <button id="edit-connection" type="button" class="secondary" disabled={busy} onClick={onEdit}>修改信息</button>
       </div>
     </section>
   );
@@ -173,27 +165,27 @@ export function ProgressAndDeliveryPanel({
   return (
     <section id="progress" hidden={hidden}>
       <h2 id="progress-title">{isDone ? "安装已完成" : "正在安装 OwnLine..."}</h2>
-      <p id="progress-summary" class="small muted">{job?.message || job?.stage_label || "正在执行部署阶段..."}</p>
-      <div class="small muted">
+      <p id="progress-summary" class="field-note">{job?.message || job?.stage_label || "正在执行部署阶段..."}</p>
+      <div class="field-note">
         <span id="progress-stage">{job?.stage_label || job?.stage || ""}</span>{" "}
         <span id="progress-time">{job?.elapsed_seconds != null ? fmtDur(job.elapsed_seconds) : ""}</span>
       </div>
-      <ul id="progress-stages" class="stage-list">
+      <ul id="progress-stages" class="guide-list">
         {(job?.stages || []).map((st) => (
           <li key={st.label} data-state={st.state}>
             <span>{st.label}</span>
-            {st.elapsed_seconds != null && <span class="muted"> {fmtDur(st.elapsed_seconds)}</span>}
+            {st.elapsed_seconds != null && <span> {fmtDur(st.elapsed_seconds)}</span>}
           </li>
         ))}
       </ul>
       <div id="delivery" hidden={!isDone || !url}>
         <h3 id="delivery-title">管理后台已就绪</h3>
-        <a id="dashboard" class="primary" href={url || "#"} target="_blank" rel="noopener noreferrer" hidden={!url}>
+        <a id="dashboard" class="primary-link" href={url || "#"} target="_blank" rel="noopener noreferrer" hidden={!url}>
           <Icon name="external-link" size={15} />
           <span>打开管理后台</span>
         </a>
         {pw && (
-          <div class="actions" style="margin-top:10px">
+          <div class="actions">
             <code id="initial-password">{reveal ? pw : "••••••••••••"}</code>
             <button id="reveal" type="button" class="secondary" onClick={() => setReveal((v) => !v)}>
               {reveal ? "隐藏密码" : "显示初始密码"}
@@ -206,12 +198,12 @@ export function ProgressAndDeliveryPanel({
             >
               复制密码
             </button>
-            <span id="copy-password-status" class="small muted">{pwCopied}</span>
+            <span id="copy-password-status" class="field-note">{pwCopied}</span>
           </div>
         )}
       </div>
-      <div id="startup-fallback" hidden>
-        <p class="small muted">如果浏览器未自动打开控制台，请手动访问上方链接。</p>
+      <div id="startup-fallback" hidden={!isDone || Boolean(url)}>
+        <p class="field-note">安装已完成，但未检测到自动返回的控制台地址，请查看启动窗口或终端输出。</p>
       </div>
     </section>
   );
