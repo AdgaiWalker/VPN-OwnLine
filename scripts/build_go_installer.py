@@ -161,10 +161,58 @@ def build_target(*, goos: str, goarch: str, version: str, out_dir: Path) -> dict
     }
 
 
+def build_flat_release(*, goos: str, goarch: str, version: str, out_dir: Path) -> dict:
+    """Build Option A minimal product release artifact (no version in filename, zero excess entities)."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    host_os, _ = _host_target()
+    with tempfile.TemporaryDirectory(prefix=f"ownline-flat-{goos}-{goarch}-") as td:
+        tp = Path(td)
+        if goos == "darwin" and goarch == "universal":
+            arm_bin = tp / "ownline-setup-arm64"
+            amd_bin = tp / "ownline-setup-amd64"
+            _go_build("./cmd/ownline-setup", arm_bin, goos="darwin", goarch="arm64", ldflags="-s -w")
+            _go_build("./cmd/ownline-setup", amd_bin, goos="darwin", goarch="amd64", ldflags="-s -w")
+            app_dir = tp / "OwnLine-Setup.app"
+            gui_bin = app_dir / "Contents" / "MacOS" / "OwnLine-Setup"
+            plist = app_dir / "Contents" / "Info.plist"
+            gui_bin.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["lipo", "-create", str(arm_bin), str(amd_bin), "-output", str(gui_bin)], check=True)
+            os.chmod(gui_bin, 0o755)
+            plist.write_text(_render_info_plist(version), encoding="utf-8")
+            artifact = out_dir / "OwnLine-Setup-macOS.zip"
+            with zipfile.ZipFile(artifact, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                _zip_add_file(zf, gui_bin, "OwnLine-Setup.app/Contents/MacOS/OwnLine-Setup", executable=True)
+                _zip_add_file(zf, plist, "OwnLine-Setup.app/Contents/Info.plist", executable=False)
+            if host_os == "darwin":
+                dst_app = out_dir / "OwnLine-Setup.app"
+                if dst_app.exists():
+                    shutil.rmtree(dst_app)
+                shutil.copytree(app_dir, dst_app)
+            raw_size = gui_bin.stat().st_size
+        elif goos == "windows":
+            artifact = out_dir / "OwnLine-Setup-Windows.exe"
+            _go_build("./cmd/ownline-setup", artifact, goos="windows", goarch=goarch, ldflags="-s -w -H=windowsgui")
+            raw_size = artifact.stat().st_size
+        elif goos == "linux":
+            artifact = out_dir / "OwnLine-Setup-Linux"
+            _go_build("./cmd/ownline-setup", artifact, goos="linux", goarch=goarch, ldflags="-s -w")
+            raw_size = artifact.stat().st_size
+        else:
+            raise ValueError(f"unsupported flat release target: {goos}/{goarch}")
+    return {
+        "target": f"{goos}/{goarch}",
+        "artifact": str(artifact),
+        "bytes": artifact.stat().st_size,
+        "raw_bytes": raw_size,
+        "sha256": hashlib.sha256(artifact.read_bytes()).hexdigest(),
+    }
+
+
 def resolve_smoke_binary(target: Path) -> Path:
     path = Path(os.path.abspath(target))
     if path.is_dir() and path.suffix != ".app":
-        path = next((c for n in ("OwnLine-Setup.app", "OwnLine-Setup.exe", "OwnLine-Setup") if (c := path / n).exists()), path)
+        candidates = ("OwnLine-Setup.app", "OwnLine-Setup-Windows.exe", "OwnLine-Setup-Linux", "OwnLine-Setup.exe", "OwnLine-Setup")
+        path = next((c for n in candidates if (c := path / n).exists()), path)
     if path.is_dir() and path.suffix == ".app" and (c := path / "Contents" / "MacOS" / "OwnLine-Setup").is_file():
         return c
     if path.is_file():
@@ -287,9 +335,10 @@ def main(argv=None) -> int:
     p.add_argument("--build", action="store_true")
     p.add_argument("--all-targets", action="store_true")
     p.add_argument("--target", action="append", default=[])
+    p.add_argument("--flat", action="store_true", help="build Option A minimal unversioned product release artifacts")
     p.add_argument("--smoke")
     p.add_argument("--check-repro", action="store_true")
-    p.add_argument("--version", default=os.environ.get("GITHUB_REF_NAME") or "v1.1.0")
+    p.add_argument("--version", default=os.environ.get("GITHUB_REF_NAME") or "v1.2.0")
     p.add_argument("--out-dir", default="dist-installer")
     args = p.parse_args(argv)
 
@@ -302,7 +351,8 @@ def main(argv=None) -> int:
         targets = list(ALL_TARGETS) if args.all_targets else (
             [tuple(t.split("/", 1)) for t in args.target] if args.target else [_host_target()]
         )
-        results = [build_target(goos=g, goarch=a, version=args.version, out_dir=ROOT / args.out_dir) for g, a in targets]
+        builder = build_flat_release if args.flat else build_target
+        results = [builder(goos=g, goarch=a, version=args.version, out_dir=ROOT / args.out_dir) for g, a in targets]
         print(json.dumps(results[0] if len(results) == 1 else {"targets": results}, ensure_ascii=False))
         return 0
     if args.smoke:

@@ -672,3 +672,43 @@ func RecoverRelease(ctx context.Context, opts UpgradeOptions) (UpgradeResult, er
 	_ = os.Remove(opts.JournalPath)
 	return UpgradeResult{OK: true, Status: "recovered", Version: target, ReleaseID: releaseID, Recovered: true}, nil
 }
+
+// SyncEmbeddedWeb atomically synchronizes embedded static web/ assets from payloadTarGz into webDir
+// without ever touching the ownlined binary itself. Returns (true, nil) when files were updated.
+func SyncEmbeddedWeb(webDir string, payloadTarGz []byte) (bool, error) {
+	if strings.TrimSpace(webDir) == "" || len(payloadTarGz) == 0 {
+		return false, nil
+	}
+	info, err := os.Stat(webDir)
+	if err != nil || !info.IsDir() {
+		return false, nil
+	}
+	sum := sha256.Sum256(payloadTarGz)
+	wantHex := hex.EncodeToString(sum[:])
+	markerPath := filepath.Join(webDir, ".web-sync.sha256")
+	if cur, err := os.ReadFile(markerPath); err == nil && strings.TrimSpace(string(cur)) == wantHex {
+		if _, idxErr := os.Stat(filepath.Join(webDir, "index.html")); idxErr == nil {
+			return false, nil
+		}
+	}
+	stageDir := filepath.Join(webDir, ".web-sync-next")
+	_ = os.RemoveAll(stageDir)
+	defer os.RemoveAll(stageDir)
+
+	n, err := extractStaticWebBundle(payloadTarGz, stageDir)
+	if err != nil {
+		return false, fmt.Errorf("extract embedded web: %w", err)
+	}
+	if n == 0 {
+		return false, nil
+	}
+	if err := validateStagedWebAssets(stageDir); err != nil {
+		return false, fmt.Errorf("validate embedded web: %w", err)
+	}
+	if err := copyDirTree(stageDir, webDir); err != nil {
+		return false, fmt.Errorf("sync embedded web: %w", err)
+	}
+	pruneStaleHashedAssets(stageDir, webDir)
+	_ = store.AtomicWriteFile(markerPath, []byte(wantHex+"\n"), 0o644)
+	return true, nil
+}

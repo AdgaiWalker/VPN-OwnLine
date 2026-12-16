@@ -70,7 +70,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 	}
 	ver := opts.Version
 	if ver == "" {
-		ver = "v1.1.0"
+		ver = "v1.2.0"
 	}
 	sess := opts.Session
 	if sess == nil {

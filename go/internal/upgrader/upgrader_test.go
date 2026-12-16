@@ -18,6 +18,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/assets"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/provenance"
 )
 
@@ -476,5 +477,77 @@ func TestUpgradeReleaseAssetValidationAndPruning(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(webDir, "assets", "icons", "keep.svg")); err != nil {
 		t.Fatalf("expected assets/icons/keep.svg preserved: %v", err)
+	}
+}
+
+func TestLegacyUpgradeWithoutWebTarballAndSelfSync(t *testing.T) {
+	newBin := []byte("#!/bin/sh\necho '{\"ok\":true,\"version\":\"v1.2.0\"}'\n")
+	binSum := sha256.Sum256(newBin)
+	// Minimal 6-asset SHA256SUMS.txt: intentionally omits vpn-ownline-*.tar.gz
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1.2.0/SHA256SUMS.txt":
+			_, _ = fmt.Fprintf(w, "%s  ownlined-linux-amd64\n", hex.EncodeToString(binSum[:]))
+		case "/v1.2.0/ownlined-linux-amd64":
+			_, _ = w.Write(newBin)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	td := t.TempDir()
+	webDir := filepath.Join(td, "web")
+	dataDir := filepath.Join(td, "data")
+	_ = os.MkdirAll(filepath.Join(webDir, "assets"), 0o755)
+	_ = os.MkdirAll(dataDir, 0o700)
+	_ = os.WriteFile(filepath.Join(webDir, "ownlined"), []byte("OLD-V110-BIN"), 0o755)
+	_ = os.WriteFile(filepath.Join(webDir, "index.html"), []byte("<html>old-v110</html>"), 0o644)
+	_ = os.WriteFile(filepath.Join(webDir, "assets", "dashboard-OLD999.js"), []byte("stale"), 0o644)
+
+	opts := UpgradeOptions{
+		TargetVersion:   "v1.2.0",
+		WebDir:          webDir,
+		DataDir:         dataDir,
+		Arch:            "amd64",
+		JournalPath:     filepath.Join(td, "journal.json"),
+		StatusFile:      filepath.Join(td, "status.json"),
+		BaseDownloadURL: srv.URL,
+		AllowCustomHost: true,
+		SkipRecoveryArm: true,
+		Authorize:       func(context.Context) error { return nil },
+		Runner: func(_ context.Context, name string, args ...string) ([]byte, error) {
+			if len(args) > 0 && args[0] == "--self-check" {
+				return []byte(`{"ok":true,"version":"v1.2.0","embedded_web":true}`), nil
+			}
+			return []byte("ok"), nil
+		},
+		ProbeFn: func(context.Context, string, string) bool { return true },
+	}
+	res, err := UpgradeRelease(context.Background(), opts)
+	if err != nil || !res.OK {
+		t.Fatalf("legacy upgrade without web tarball failed: res=%+v err=%v", res, err)
+	}
+
+	// Simulate new ownlined starting up and self-syncing embedded web/ from real payload.tar.gz.
+	updated, err := SyncEmbeddedWeb(webDir, assets.DeployPayloadTarGz())
+	if err != nil || !updated {
+		t.Fatalf("SyncEmbeddedWeb first run failed: updated=%v err=%v", updated, err)
+	}
+	// Ownlined binary must NEVER be touched by web self-sync.
+	if b, _ := os.ReadFile(filepath.Join(webDir, "ownlined")); string(b) != string(newBin) {
+		t.Fatalf("ownlined binary was altered by SyncEmbeddedWeb")
+	}
+	// Stale hashed JS must be pruned, and real index.html must be present & valid.
+	if _, err := os.Stat(filepath.Join(webDir, "assets", "dashboard-OLD999.js")); !os.IsNotExist(err) {
+		t.Fatalf("expected stale dashboard-OLD999.js pruned")
+	}
+	if err := validateStagedWebAssets(webDir); err != nil {
+		t.Fatalf("synced webDir failed asset validation: %v", err)
+	}
+	// Second startup call must be a fast no-op.
+	updated2, err := SyncEmbeddedWeb(webDir, assets.DeployPayloadTarGz())
+	if err != nil || updated2 {
+		t.Fatalf("expected second SyncEmbeddedWeb to be no-op, got updated=%v err=%v", updated2, err)
 	}
 }

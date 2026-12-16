@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/assets"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/contracts"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/httpapi"
@@ -28,7 +29,7 @@ import (
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/upgrader"
 )
 
-const Version = "v1.1.0"
+const Version = "v1.2.0"
 
 func defaultDataDir(flagVal string) string {
 	if strings.TrimSpace(flagVal) != "" {
@@ -66,11 +67,15 @@ func runSelfCheck() (map[string]any, error) {
 	if len(deps.Components) < 2 {
 		return nil, fmt.Errorf("dependencies contract incomplete")
 	}
+	if len(assets.DeployPayloadTarGz()) == 0 {
+		return nil, fmt.Errorf("embedded web payload missing")
+	}
 	return map[string]any{
-		"ok":         true,
-		"version":    Version,
-		"binary":     "ownlined",
-		"self_check": "ok",
+		"ok":           true,
+		"version":      Version,
+		"binary":       "ownlined",
+		"self_check":   "ok",
+		"embedded_web": true,
 	}, nil
 }
 
@@ -530,6 +535,7 @@ func main() {
 
 	listen := flag.String("listen", "127.0.0.1:8099", "listen address")
 	dataDir := flag.String("data-dir", "", "data directory (defaults to LADDER_DATA or /opt/web-data)")
+	webDir := flag.String("web-dir", "/opt/web", "static web root to auto-sync embedded UI assets")
 	showVersion := flag.Bool("version", false, "print version JSON and exit")
 	selfCheck := flag.Bool("self-check", false, "verify embedded contracts and exit")
 	renderCompatDir := flag.String("render-compat-dir", "", "render Go sing-box/caddy/sub compat configs into dir and exit")
@@ -559,6 +565,12 @@ func main() {
 	}
 
 	dir := defaultDataDir(*dataDir)
+
+	if strings.TrimSpace(*webDir) != "" {
+		if _, err := upgrader.SyncEmbeddedWeb(strings.TrimSpace(*webDir), assets.DeployPayloadTarGz()); err != nil {
+			fmt.Fprintf(os.Stderr, "ownlined web self-sync warning: %v\n", err)
+		}
+	}
 
 	schedCtx, schedCancel := context.WithCancel(context.Background())
 	var sched *scheduler.Scheduler

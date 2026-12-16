@@ -4,12 +4,11 @@
 > **核心成本**：搭建普通节点每年仅需 **0 ~ 99 元**（服务器可完全白嫖），在此基础上只需再加 **约 95 元/年**（约 13 美元）挂载美国家宽 IP，即可升级为彻底防封的家庭住宅节点。  
 > **核心优势**：客户端安装器与服务器控制面 **100% 纯 Golang 静态编译（6.7 ~ 7.6 MiB）**，全程零 Python、零第三方运行库；资产 100% 自有，独享原生纯净 IP，非合租、非机场，一个私有网页多端同步。
 
-[![Release: v1.0.3](https://img.shields.io/badge/Release-v1.0.3-blue.svg)](https://github.com/AdgaiWalker/VPN-OwnLine/releases/latest)
+[![Release](https://img.shields.io/github/v/release/AdgaiWalker/VPN-OwnLine?label=Release&color=blue)](https://github.com/AdgaiWalker/VPN-OwnLine/releases/latest)
 [![Runtime: Pure Go](https://img.shields.io/badge/Runtime-Pure%20Go%20(Zero%20Python)-00ADD8.svg)](https://github.com/AdgaiWalker/VPN-OwnLine/releases/latest)
-[![Package: 6.7-7.6 MiB](https://img.shields.io/badge/Installer-6.7--7.6%20MiB-success.svg)](https://github.com/AdgaiWalker/VPN-OwnLine/releases/latest)
 [![Core: sing--box 1.14](https://img.shields.io/badge/Core-sing--box%201.14-orange.svg)](https://github.com/SagerNet/sing-box)
 [![Gateway: Caddy 2.10](https://img.shields.io/badge/Gateway-Caddy%202.10-cyan.svg)](https://github.com/caddyserver/caddy)
-[![Platform: 6 Archs](https://img.shields.io/badge/Platform-macOS%20%7C%20Win%20%7C%20Linux%20(x64%2FARM64)-success.svg)](https://github.com/AdgaiWalker/VPN-OwnLine/releases/latest)
+[![Platform: macOS | Windows | Linux](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-success.svg)](https://github.com/AdgaiWalker/VPN-OwnLine/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 ---
@@ -50,15 +49,14 @@ flowchart LR
 
 材料就绪后，选型、端口、家宽、客户端与可选域名指南均已内嵌产品界面。普通用户直接使用下方「方式 1」纯 Go 独立安装器即可，全程无需打开终端：
 
-### 方式 1：免 Python 纯 Go 独立安装包（6.7 ~ 7.6 MiB · 零命令行 · 推荐）
+### 方式 1：免 Python 纯 Go 独立安装器（零命令行 · 推荐）
 
-直接前往 [最新版本发布页（v1.0.3）](https://github.com/AdgaiWalker/VPN-OwnLine/releases/latest) 下载对应电脑的纯 Go 独立安装包（零 Python、零依赖；解压点开后自动弹出本地引导网页，装好服务器后即可在私有网页内一键热更新）：
+按你的电脑系统直接点击下方永久直链下载最新版（零 Python、零依赖；打开后自动弹出本地引导网页，连上服务器即可一键装配并返回专属管理 URL）：
 
-- **Apple Silicon Mac（M1 / M2 / M3 / M4 芯片）**：下载 `OwnLine-Setup-v1.0.3-macOS-arm64.zip`（`6.91 MiB`），解压后双击 **`OwnLine-Setup.app`**
-- **Intel 芯片 Mac（旧款 Mac）**：下载 `OwnLine-Setup-v1.0.3-macOS-x64.zip`（`7.48 MiB`），解压后双击 **`OwnLine-Setup.app`**
-- **Windows 10 / 11（x64 / ARM64）**：下载 `OwnLine-Setup-v1.0.3-Windows-x64.zip`（`7.57 MiB`）或 `Windows-arm64.zip`（`6.80 MiB`），解压后双击 **`OwnLine-Setup.exe`**（无黑框窗口）
-- **Linux（x64 / ARM64）**：下载 `OwnLine-Setup-v1.0.3-Linux-x64.zip`（`7.38 MiB`）或 `Linux-arm64.zip`（`6.68 MiB`），解压后运行 **`./OwnLine-Setup`** 即可弹出本地引导网页
-- **已部署老节点升级**：无需重新下载安装包，直接在你的私有管理网页「设置 -> 系统版本」点击 **「立即更新」**，服务端自动验哈希热更新控制面与静态网页，失败 20 秒内自动回滚。
+- **macOS（Apple 芯片 / Intel 通用）**：下载 [OwnLine-Setup-macOS.zip](https://github.com/AdgaiWalker/VPN-OwnLine/releases/latest/download/OwnLine-Setup-macOS.zip)，解压后双击 **`OwnLine-Setup.app`**
+- **Windows（Windows 10 / 11）**：下载 [OwnLine-Setup-Windows.exe](https://github.com/AdgaiWalker/VPN-OwnLine/releases/latest/download/OwnLine-Setup-Windows.exe)，免解压直接双击运行（无黑框窗口）
+- **Linux**：下载 [OwnLine-Setup-Linux](https://github.com/AdgaiWalker/VPN-OwnLine/releases/latest/download/OwnLine-Setup-Linux)，免解压执行 `chmod +x OwnLine-Setup-Linux && ./OwnLine-Setup-Linux` 即可弹出本地引导网页
+- **已部署老节点升级**：无需重新下载安装器，直接在你的私有管理网页「设置 -> 系统版本」点击 **「立即更新」**，服务端自动验哈希热更新控制面与内置网页，失败 20 秒内自动回滚。
 
 > 首次打开提示说明：因开源项目未采购商业签名证书，首次双击若被系统安全策略拦截属于正常现象：**macOS** 若提示“无法验证开发者”或建议“移至废纸篓”，先点取消，再打开「系统设置 -> 隐私与安全性」下拉点击「仍要打开」；**Windows** 在 SmartScreen 警告弹窗点击「更多信息 -> 仍要运行」。
 

@@ -8,7 +8,7 @@ description: Orchestrate Evergreen OwnLine locally via the pure-Go `ownline` CLI
 Use the prebuilt `ownline` binary bundled in `OwnLine-Setup` (or run `cd go && go run -mod=vendor ./cmd/ownline` from the repo root):
 
 1. **Blind Credential Vault**: Never ask users to paste plaintext SSH passwords, private keys, Tencent `SecretKey`, Webshare credentials, or panel passwords into chat or CLI flags. Acquire opaque handles (`vh_...`) via `ownline vault request --slot <slot> --json` (`ssh`, `tencent_api`, `webshare_isp`, `panel_auth`).
-2. **Intent & Resource Lookup**: Map user intent with `ownline plan --intent "<goal>" --json`. Read `web/src/data/onboarding.json` before recommending VPS providers, ports, Webshare ISP, or domains.
+2. **Intent & Resource Lookup**: Map user intent with `ownline plan --intent "<goal>" --json`. Read `contracts/onboarding.json` before recommending VPS providers, ports, Webshare ISP, or domains.
 3. **Standard Lifecycle**:
    - `ownline doctor --json`
    - `ownline check --vault-handle <vh_ssh> [--fingerprint <SHA256:...>] --json`

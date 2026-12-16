@@ -112,7 +112,6 @@ class ReleaseAndCiHygieneTests(unittest.TestCase):
         self.assertIn("macos-latest", ci_text)
         self.assertIn("macos-15-intel", ci_text)
         self.assertIn("windows-latest", ci_text)
-        self.assertIn("macos-15-intel", rel_text)
         self.assertNotIn("macos-13", ci_text)
         self.assertNotIn("macos-13", rel_text)
         self.assertNotIn("requirements.lock", ci_text)
@@ -121,11 +120,19 @@ class ReleaseAndCiHygieneTests(unittest.TestCase):
         self.assertNotIn("@v5", ci_text)
         self.assertNotIn("node-version: \"20\"", ci_text)
 
-        self.assertNotIn("\n              scripts ", rel_text)
+        # Minimal 6-asset product release contract (zero excess entities)
+        for asset in (
+            "OwnLine-Setup-macOS.zip",
+            "OwnLine-Setup-Windows.exe",
+            "OwnLine-Setup-Linux",
+            "ownlined-linux-amd64",
+            "ownlined-linux-arm64",
+            "SHA256SUMS.txt",
+        ):
+            self.assertIn(asset, rel_text)
+        self.assertNotIn("vpn-ownline-", rel_text)
         self.assertNotIn("scripts/ops/同步源代码.sh", rel_text)
         self.assertNotIn("scripts/verify_real_binaries.py", rel_text)
-        self.assertIn("scripts/verify.sh", rel_text)
-        self.assertIn("scripts/ops/cf_origin_lock.sh", rel_text)
 
         for dead_rel in (
             "scripts/decide_next_step.py",

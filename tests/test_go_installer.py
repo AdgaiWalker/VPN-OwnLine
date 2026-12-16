@@ -44,6 +44,22 @@ class GoInstallerBuilderTests(unittest.TestCase):
         self.assertEqual(len(res["sha256"]), 64)
         self.assertGreater(res["bytes"], 1024 * 1024)
 
+    def test_flat_release_artifact_naming(self):
+        goos, _ = build_go_installer._host_target()
+        with tempfile.TemporaryDirectory(prefix="ownline-flat-test-") as td:
+            out_dir = Path(td)
+            if goos == "darwin" and shutil.which("lipo"):
+                res = build_go_installer.build_flat_release(goos="darwin", goarch="universal", version="v1.2.0", out_dir=out_dir)
+                self.assertEqual(Path(res["artifact"]).name, "OwnLine-Setup-macOS.zip")
+                self.assertTrue(Path(res["artifact"]).is_file())
+            else:
+                res = build_go_installer.build_flat_release(goos="linux", goarch="amd64", version="v1.2.0", out_dir=out_dir)
+                self.assertEqual(Path(res["artifact"]).name, "OwnLine-Setup-Linux")
+                self.assertTrue(Path(res["artifact"]).is_file())
+            win = build_go_installer.build_flat_release(goos="windows", goarch="amd64", version="v1.2.0", out_dir=out_dir)
+            self.assertEqual(Path(win["artifact"]).name, "OwnLine-Setup-Windows.exe")
+            self.assertTrue(Path(win["artifact"]).is_file())
+
 
 if __name__ == "__main__":
     unittest.main()
