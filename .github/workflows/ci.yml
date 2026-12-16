@@ -32,7 +32,7 @@ jobs:
 
       - name: Install UI Workspace Dependencies (pnpm)
         run: |
-          corepack enable
+          npm install -g pnpm@12.15.0
           pnpm --dir ui install --frozen-lockfile
 
       - name: Set up Go 1.27

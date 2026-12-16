@@ -36,7 +36,7 @@ jobs:
 
       - name: Install UI Workspace Dependencies (pnpm)
         run: |
-          corepack enable
+          npm install -g pnpm@12.15.0
           pnpm --dir ui install --frozen-lockfile
 
       - name: Set up Go 1.27
@@ -216,13 +216,8 @@ jobs:
 
       - name: Install UI Workspace Dependencies (pnpm)
         run: |
-          corepack enable
+          npm install -g pnpm@12.15.0
           pnpm --dir ui install --frozen-lockfile
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 10
 
       - name: Install Linux GTK3 & WebKitGTK 4.1 dependencies
         if: runner.os == 'Linux'
@@ -233,10 +228,6 @@ jobs:
       - name: Install Wails v2 CLI
         run: |
           go install github.com/wailsapp/wails/v2/cmd/wails@v2.9.2
-
-      - name: Install React UI dependencies
-        run: |
-          pnpm --dir ui install --frozen-lockfile || pnpm --dir ui install
 
       - name: Build Desktop App Artifacts
         shell: bash
