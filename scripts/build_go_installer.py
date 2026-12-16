@@ -223,7 +223,9 @@ def resolve_smoke_binary(target: Path) -> Path:
 def check_static_linkage(binary: Path) -> str:
     if sys.platform == "darwin" and shutil.which("otool"):
         out = subprocess.check_output(["otool", "-L", str(binary)], text=True)
-        for line in out.splitlines()[1:]:
+        for line in out.splitlines():
+            if not line.startswith(("\t", " ")):
+                continue
             lib = line.strip().split(" ", 1)[0]
             if lib and not lib.startswith(("/usr/lib/", "/System/Library/")):
                 raise AssertionError(f"unexpected non-system dylib dependency on macOS: {lib}")
