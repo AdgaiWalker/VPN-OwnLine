@@ -24,7 +24,7 @@ import (
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/sshkit"
 )
 
-const Version = "v1.0.3"
+const Version = "v1.1.0"
 
 type eventSpec struct {
 	Code     string
