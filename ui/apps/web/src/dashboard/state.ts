@@ -1,6 +1,19 @@
 import { computed, signal } from "@preact/signals";
-import { extractUsername, loadSwrSnapshot, saveSwrSnapshot } from "@ownline/core-sdk";
-import type { BootstrapPayload, NodeRecord, QuotaGuardSummary, SettingsSummary } from "@ownline/core-sdk";
+import {
+  extractStatusMap,
+  extractUsername,
+  formatLogEntries,
+  groupServers,
+  loadSwrSnapshot,
+  saveSwrSnapshot,
+} from "@ownline/core-sdk";
+import type {
+  BootstrapPayload,
+  NodeRecord,
+  NodeStatusEntry,
+  QuotaGuardSummary,
+  SettingsSummary,
+} from "@ownline/core-sdk";
 import { dashboardApi } from "./api";
 
 type DashboardScene = "dashboard" | "setup";
@@ -66,6 +79,7 @@ export const loadError = signal<string>("");
 export const user = signal<string>("admin");
 export const settings = signal<SettingsSummary>({});
 export const nodes = signal<NodeRecord[]>([]);
+export const statusMap = signal<Record<string, NodeStatusEntry>>({});
 export const quota = signal<QuotaGuardSummary>({ ok: false, guards: [] });
 export const traffic = signal<Record<string, unknown>>({});
 export const localRtt = signal<Record<string, number | null>>({});
@@ -78,6 +92,9 @@ export const expandedNode = signal<string>("");
 export const opsOpen = signal<boolean>(false);
 
 export const enabledNodes = computed(() => nodes.value.filter((n) => n.enabled !== false));
+export const serverViews = computed(() =>
+  groupServers(nodes.value, statusMap.value, quota.value, localRtt.value),
+);
 export const subUrl = computed(() => {
   if (settings.value.sub_url) return settings.value.sub_url;
   const tok = settings.value.sub_token;
@@ -88,15 +105,15 @@ export const subUrl = computed(() => {
 export const healthSummary = computed(() => {
   if (loadError.value) return { level: "bad" as const, text: "连接异常" };
   if (loading.value && nodes.value.length === 0) return { level: "muted" as const, text: "连接中..." };
-  const list = nodes.value;
-  if (list.length === 0) return { level: "warn" as const, text: "未接入节点" };
+  const servers = serverViews.value;
+  if (servers.length === 0) return { level: "warn" as const, text: "未接入节点" };
   const tripped = (quota.value.guards || []).some((g) => g.status === "tripped" || g.paused);
   if (tripped) return { level: "bad" as const, text: "流量已熔断" };
   const warn = (quota.value.guards || []).some((g) => g.status === "warning");
   if (warn) return { level: "warn" as const, text: "流量预警" };
-  const unhealthy = list.some((n) => n.health && n.health !== "ok" && n.health !== "healthy" && n.health !== "online");
+  const unhealthy = servers.some((s) => !s.healthy);
   if (unhealthy) return { level: "warn" as const, text: "部分节点待检查" };
-  return { level: "ok" as const, text: `正常 · ${list.length} 节点` };
+  return { level: "ok" as const, text: `正常 · ${servers.length} 台服务器` };
 });
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -113,6 +130,10 @@ function applyBootstrap(data: BootstrapPayload) {
   if (uname) user.value = uname;
   if (data.settings) settings.value = data.settings;
   if (Array.isArray(data.nodes)) nodes.value = data.nodes;
+  if (data.status) {
+    const parsedStatus = extractStatusMap(data.status);
+    if (Object.keys(parsedStatus).length > 0) statusMap.value = parsedStatus;
+  }
   if (data.quota) quota.value = data.quota;
   if (data.traffic) traffic.value = data.traffic;
   loadError.value = "";
@@ -123,9 +144,7 @@ export async function fetchLogsLazy(): Promise<void> {
   logsLoading.value = true;
   try {
     const res = await dashboardApi.getLogs();
-    if (typeof res.logs === "string") logsText.value = res.logs;
-    else if (Array.isArray(res.lines)) logsText.value = res.lines.join("\n");
-    else logsText.value = "(暂无日志)";
+    logsText.value = formatLogEntries(res);
   } catch (err) {
     logsText.value = `日志加载失败: ${err instanceof Error ? err.message : String(err)}`;
   } finally {
@@ -140,7 +159,16 @@ export async function probeLocalLatency(force = false): Promise<void> {
   lastPingAt = now;
   try {
     const res = await dashboardApi.postPing();
-    if (res.results && typeof res.results === "object") {
+    const parsed = extractStatusMap(res.status);
+    if (Object.keys(parsed).length > 0) {
+      statusMap.value = { ...statusMap.value, ...parsed };
+      const nextRtt: Record<string, number | null> = { ...localRtt.value };
+      for (const [name, entry] of Object.entries(parsed)) {
+        const ms = entry.cn_ms ?? entry.ms ?? null;
+        nextRtt[name] = typeof ms === "number" && Number.isFinite(ms) ? ms : null;
+      }
+      localRtt.value = nextRtt;
+    } else if (res.results && typeof res.results === "object") {
       localRtt.value = res.results;
     }
   } catch {
@@ -157,11 +185,14 @@ export function trackInstallJob(jobId: string, title: string, isNodeJob = true) 
     if (!cur || cur.jobId !== jobId) return;
     try {
       const res = await dashboardApi.getJob(jobId, isNodeJob);
-      const done = Boolean(res.done || res.status === "done" || res.status === "succeeded" || res.status === "failed");
-      const failed = Boolean(res.status === "failed" || res.error);
+      const rawState = String(res.state || res.status || "").toLowerCase();
+      const done = Boolean(
+        res.done || rawState === "done" || rawState === "succeeded" || rawState === "failed" || rawState === "error",
+      );
+      const failed = Boolean(rawState === "failed" || rawState === "error" || res.error);
       installTask.value = {
         ...cur,
-        message: res.error || res.message || res.status || "执行中...",
+        message: res.error || res.message || res.stepname || rawState || "执行中...",
         done,
         failed,
       };
@@ -186,10 +217,15 @@ export function dismissInstallJob() {
 
 export function startLiveSync(): () => void {
   let es: EventSource | null = null;
+  let seenReady = false;
   if (typeof EventSource !== "undefined") {
     es = new EventSource("/api/events");
     es.addEventListener("ready", () => {
-      // SSE channel established
+      if (seenReady) void refreshBootstrap();
+      seenReady = true;
+    });
+    es.addEventListener("update", () => {
+      void refreshBootstrap();
     });
   }
   const timer = setInterval(() => {

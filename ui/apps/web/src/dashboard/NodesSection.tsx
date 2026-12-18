@@ -1,17 +1,15 @@
 import { useState } from "preact/hooks";
 import { Icon } from "@ownline/ui-kit";
-import { deriveNodeState } from "@ownline/core-sdk";
-import type { NodeRecord } from "@ownline/core-sdk";
+import type { NodeRecord, ServerView } from "@ownline/core-sdk";
 import { dashboardApi } from "./api";
 import {
   activeModal,
   expandedNode,
-  localRtt,
-  nodes,
   notify,
   probeLocalLatency,
   refreshBootstrap,
   scene,
+  serverViews,
 } from "./state";
 
 function NodeEditor({ node, onDone }: { node: NodeRecord; onDone: () => void }) {
@@ -81,8 +79,7 @@ function NodeEditor({ node, onDone }: { node: NodeRecord; onDone: () => void }) 
 export function NodesSection() {
   const [editingName, setEditingName] = useState("");
   const [busyNode, setBusyNode] = useState("");
-  const list = nodes.value;
-  const rtts = localRtt.value;
+  const servers = serverViews.value;
 
   async function runOp(nodeName: string, failPrefix: string, fn: () => Promise<string>) {
     setBusyNode(nodeName);
@@ -96,10 +93,14 @@ export function NodesSection() {
     }
   }
 
-  const toggleHy2 = (n: NodeRecord) => runOp(n.name, "HY2 切换失败", async () => {
-    await dashboardApi.postToggleHy2(n.name, n.host || n.ip || "", !n.hy2_enabled);
-    return `${n.name} HY2 已${n.hy2_enabled ? "关闭" : "开启"}`;
-  });
+  const toggleHy2 = (s: ServerView) => {
+    const n = s.primary;
+    const nextEnabled = !s.derived.isHy2Active;
+    return runOp(n.name, "HY2 切换失败", async () => {
+      await dashboardApi.postToggleHy2(n.name, s.host, nextEnabled);
+      return `${n.name} HY2 已${nextEnabled ? "开启" : "关闭"}`;
+    });
+  };
 
   const toggleWarp = (n: NodeRecord) => runOp(n.name, "WARP 切换失败", async () => {
     await dashboardApi.postToggleWarp(n.name, !n.warp_enabled);
@@ -107,20 +108,28 @@ export function NodesSection() {
   });
 
   const checkNode = (n: NodeRecord) => runOp(n.name, "体检失败", async () => {
-    const res = await dashboardApi.postNodeCheck(n.name);
+    const res = await dashboardApi.postVerify(n.name);
+    if (res.result) {
+      const ok = res.result.health === "ok";
+      const msTxt = typeof res.result.ms === "number" ? ` (${res.result.ms} ms)` : "";
+      return ok
+        ? `${n.name} 体检连通正常${msTxt}`
+        : `${n.name} 体检异常：${res.result.detail || res.result.health || "不可达"}`;
+    }
     return res.message || `${n.name} 体检完成`;
   });
 
-  function requestRemove(n: NodeRecord) {
+  function requestRemove(s: ServerView) {
+    const n = s.primary;
     activeModal.value = {
       kind: "confirm",
-      title: `删除节点「${n.name}」`,
-      message: "确认从控制面移除此节点并清理关联订阅配置？此操作不可撤销。",
+      title: `删除服务器「${n.name}」`,
+      message: "确认从控制面移除此服务器及关联协议订阅配置？此操作不可撤销。",
       confirmLabel: "确认删除",
       danger: true,
       onConfirm: async () => {
         await dashboardApi.postRemoveNode(n.name, true);
-        notify(`已移除节点 ${n.name}`);
+        notify(`已移除服务器 ${n.name}`);
         if (expandedNode.value === n.name) expandedNode.value = "";
         await refreshBootstrap();
       },
@@ -137,11 +146,11 @@ export function NodesSection() {
       <div class="section-head">
         <h2 class="section-title" id="nodes-heading">
           <Icon name="server" size={16} />
-          <span>节点列表</span>
-          <span class="tag num">{list.length}</span>
+          <span>服务器与线路</span>
+          <span class="tag num">{servers.length} 台</span>
         </h2>
         <div class="node-actions">
-          {list.length >= 2 && (
+          {servers.length >= 2 && (
             <button class="btn tiny" type="button" onClick={() => void autoPair()}>
               自动配对中转
             </button>
@@ -172,43 +181,70 @@ export function NodesSection() {
       </div>
 
       <div id="nodes-list" class="node-list">
-        {list.length === 0 ? (
+        {servers.length === 0 ? (
           <div class="card-subtle small muted">
-            暂无已接入节点。点击右上角「添加节点」粘贴服务器信息即可一键部署。
+            暂无已接入服务器。点击右上角「添加节点」粘贴服务器信息即可一键部署。
           </div>
         ) : (
-          list.map((n) => {
+          servers.map((s) => {
+            const n = s.primary;
             const isOpen = expandedNode.value === n.name;
             const isBusy = busyNode === n.name;
-            const host = n.host || n.ip || "";
-            const derived = deriveNodeState(n, list, {}, {});
-            const rtt = rtts[n.name] ?? rtts[host];
-            const healthy = !derived.isBad;
+            const ipTitle = s.ipHealth
+              ? [s.ipHealth.city, s.ipHealth.country, s.ipHealth.asn, s.ipHealth.org].filter(Boolean).join(" · ")
+              : "";
+            const q = s.quota;
+            const qPct =
+              q && q.total_gb && q.used_gb != null
+                ? Math.round((Number(q.used_gb) / Number(q.total_gb)) * 100)
+                : null;
 
             return (
-              <article class="node-row" key={n.name} data-node-name={n.name}>
+              <article class="node-row" key={s.key} data-node-name={n.name}>
                 <div class="node-main">
                   <div class="node-id">
-                    <span class={`status-dot ${healthy ? "ok" : "warn"}`} />
-                    <div style="min-width:0">
-                      <div class="node-name">{n.name}</div>
-                      <div class="node-meta">
-                        {host && <span class="mono">{host}</span>}
-                        {n.country && <span>{n.country}</span>}
-                        <span class="tag">{n.role || "standalone"}</span>
-                        {n.hy2_enabled && <span class="tag ok">HY2</span>}
+                    <span class={`status-dot ${s.healthy ? "ok" : "warn"}`} />
+                    <div style="min-width:0;flex:1">
+                      <div class="node-title-row">
+                        <span class="node-name">{n.name}</span>
+                        <span class="tag">{s.roleLabel}</span>
+                        {s.protocols.map((proto) => (
+                          <span key={proto} class={`tag ${proto === "HY2" ? "ok" : ""}`}>
+                            {proto}
+                          </span>
+                        ))}
                         {n.warp_enabled && <span class="tag ok">WARP</span>}
-                        {n.isp?.server && <span class="tag ok">ISP 家宽</span>}
-                        {n.landing?.host && <span class="tag">落地 → {n.landing.host}</span>}
-                        {derived.expiryLabel && (
-                          <span class={`tag ${derived.expiryKind === "expired" ? "bad" : "warn"}`}>
-                            {derived.expiryLabel}
+                        {s.isp?.server && (
+                          <span class="tag ok" title={ipTitle || "已挂载静态住宅 IP 出口"}>
+                            住宅 IP
                           </span>
                         )}
-                        {typeof rtt === "number" && <span class="mono num">{rtt} ms</span>}
-                        {n.used_gb != null && n.total_gb != null && (
-                          <span class="mono num">
-                            {Number(n.used_gb).toFixed(1)}/{Number(n.total_gb).toFixed(0)} GB
+                        {n.landing?.host && (
+                          <span class="tag">落地 → {s.derived.targetText || n.landing.host}</span>
+                        )}
+                        {s.derived.expiryLabel && (
+                          <span class={`tag ${s.derived.expiryKind === "expired" ? "bad" : "warn"}`}>
+                            {s.derived.expiryLabel}
+                          </span>
+                        )}
+                        {!s.healthy && s.unhealthyReason && (
+                          <span class="tag warn">{s.unhealthyReason}</span>
+                        )}
+                      </div>
+                      <div class="node-telemetry mono">
+                        {s.host && <span>{s.host}</span>}
+                        {n.country && <span>{n.country}</span>}
+                        {s.exitIp && (
+                          <span title={ipTitle || undefined}>
+                            出口 {s.exitIp}
+                            {s.ipHealth?.city ? ` (${s.ipHealth.city})` : ""}
+                          </span>
+                        )}
+                        {s.latencyMs != null && <span class="num">{s.latencyMs} ms</span>}
+                        {q && q.used_gb != null && q.total_gb != null && (
+                          <span class="num">
+                            {Number(q.used_gb).toFixed(1)}/{Number(q.total_gb).toFixed(0)} GB
+                            {qPct != null ? ` (${qPct}%)` : ""}
                           </span>
                         )}
                       </div>
@@ -238,22 +274,24 @@ export function NodesSection() {
                         <Icon name="activity" size={13} />
                         <span>节点体检</span>
                       </button>
-                      <button class="btn tiny" type="button" disabled={isBusy} onClick={() => void toggleHy2(n)}>
-                        {n.hy2_enabled ? "关闭 HY2" : "开启 HY2"}
+                      <button class="btn tiny" type="button" disabled={isBusy} onClick={() => void toggleHy2(s)}>
+                        {s.derived.isHy2Active ? "关闭 HY2" : "开启 HY2"}
                       </button>
                       <button class="btn tiny" type="button" disabled={isBusy} onClick={() => void toggleWarp(n)}>
                         {n.warp_enabled ? "关闭 WARP" : "开启 WARP"}
                       </button>
-                      <button
-                        class="btn tiny"
-                        type="button"
-                        onClick={() => {
-                          activeModal.value = { kind: "relay", nodeName: n.name };
-                        }}
-                      >
-                        <Icon name="globe" size={13} />
-                        <span>中转路由</span>
-                      </button>
+                      {servers.length >= 2 && (
+                        <button
+                          class="btn tiny"
+                          type="button"
+                          onClick={() => {
+                            activeModal.value = { kind: "relay", nodeName: n.name };
+                          }}
+                        >
+                          <Icon name="globe" size={13} />
+                          <span>中转路由</span>
+                        </button>
+                      )}
                       <button
                         class="btn tiny"
                         type="button"
@@ -262,7 +300,7 @@ export function NodesSection() {
                         }}
                       >
                         <Icon name="home" size={13} />
-                        <span>挂载家宽</span>
+                        <span>{s.isp?.server ? "切换住宅 IP" : "挂载家宽"}</span>
                       </button>
                       <button
                         class="btn tiny"
@@ -271,7 +309,7 @@ export function NodesSection() {
                       >
                         编辑信息
                       </button>
-                      <button class="btn tiny danger" type="button" disabled={isBusy} onClick={() => requestRemove(n)}>
+                      <button class="btn tiny danger" type="button" disabled={isBusy} onClick={() => requestRemove(s)}>
                         删除节点
                       </button>
                     </div>

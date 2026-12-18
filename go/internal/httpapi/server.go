@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -820,12 +821,17 @@ func stringField(m map[string]any, key string) string {
 	return strings.TrimSpace(v)
 }
 
-func (s *Server) handlePostEditNode(w http.ResponseWriter, body map[string]any) {
+func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body map[string]any) {
 	name := stringField(body, "name")
 	if name == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "missing node name"})
 		return
 	}
+	prevNodes, _ := s.nodes.List()
+	ispProvided := false
+	runtimeAffected := false
+	var appliedISP *core.ISPConfig
+	var appliedExitIP string
 	updated, err := s.nodes.Edit(name, func(n *core.Node) error {
 		if nn := stringField(body, "new_name"); nn != "" {
 			if len(nn) > 128 || hasControlChars(nn) {
@@ -844,6 +850,9 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, body map[string]any) 
 			if !ok || p < 1 || p > 65535 {
 				return core.ErrInvalidNode
 			}
+			if n.Port != p {
+				runtimeAffected = true
+			}
 			n.Port = p
 		}
 		if role := stringField(body, "role"); role != "" {
@@ -855,6 +864,9 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, body map[string]any) 
 			}
 		}
 		if typ := stringField(body, "type"); typ != "" {
+			if n.Type != typ {
+				runtimeAffected = true
+			}
 			n.Type = typ
 		}
 		if rawEn, exists := body["enabled"]; exists {
@@ -862,13 +874,20 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, body map[string]any) 
 			if !ok {
 				return core.ErrInvalidNode
 			}
+			if n.Enabled != b {
+				runtimeAffected = true
+			}
 			n.Enabled = b
 		}
 		if _, exists := body["display_name"]; exists {
 			n.DisplayName = stringField(body, "display_name")
 		}
 		if _, exists := body["sni"]; exists {
-			n.SNI = stringField(body, "sni")
+			nextSNI := stringField(body, "sni")
+			if n.SNI != nextSNI {
+				runtimeAffected = true
+			}
+			n.SNI = nextSNI
 		}
 		if _, exists := body["exit_country"]; exists {
 			n.ExitCountry = stringField(body, "exit_country")
@@ -910,8 +929,13 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, body map[string]any) 
 			}
 		}
 		if rawISP, exists := body["isp"]; exists {
+			ispProvided = true
+			runtimeAffected = true
 			if rawISP == nil || rawISP == "" {
 				n.ISP = nil
+				n.ExitIP = ""
+				appliedISP = nil
+				appliedExitIP = ""
 			} else if ispMap, ok := rawISP.(map[string]any); ok {
 				ispType := strings.ToLower(strings.TrimSpace(stringField(ispMap, "type")))
 				if ispType == "" {
@@ -944,12 +968,21 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, body map[string]any) 
 					UDP:        udp,
 					AIOnly:     aiOnly,
 				}
+				if net.ParseIP(srv) != nil {
+					n.ExitIP = srv
+				} else {
+					n.ExitIP = ""
+				}
+				ispCopy := *n.ISP
+				appliedISP = &ispCopy
+				appliedExitIP = n.ExitIP
 			} else {
 				return core.ErrInvalidNode
 			}
 		}
 		if rawNK, exists := body["newkey"]; exists {
 			if nk, ok := rawNK.(bool); ok && nk {
+				runtimeAffected = true
 				if n.Type == "hysteria2" {
 					b := make([]byte, 16)
 					if _, err := rand.Read(b); err != nil {
@@ -982,7 +1015,49 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, body map[string]any) 
 		writeJSON(w, code, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "node": updated})
+	// Host-level residential ISP is shared by all local protocol entries (e.g. VLESS + HY2) on the same host.
+	if ispProvided && updated.Local && updated.Host != "" {
+		if all, lerr := s.nodes.List(); lerr == nil {
+			changedSibling := false
+			for i := range all {
+				if all[i].Local && all[i].Host == updated.Host && all[i].Name != updated.Name {
+					if appliedISP != nil {
+						ispCopy := *appliedISP
+						all[i].ISP = &ispCopy
+					} else {
+						all[i].ISP = nil
+					}
+					all[i].ExitIP = appliedExitIP
+					changedSibling = true
+				}
+			}
+			if changedSibling {
+				if serr := s.nodes.SaveAll(all); serr != nil {
+					_ = s.nodes.SaveAll(prevNodes)
+					writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": serr.Error()})
+					return
+				}
+			}
+		}
+	}
+	resp := map[string]any{"ok": true, "node": updated}
+	if runtimeAffected {
+		if updated.Local {
+			if aerr := s.applyLocalSingBoxConfig(r.Context()); aerr != nil {
+				_ = s.nodes.SaveAll(prevNodes)
+				writeJSON(w, http.StatusInternalServerError, map[string]any{
+					"ok":    false,
+					"error": "sing-box apply failed (nodes.json rolled back): " + aerr.Error(),
+				})
+				return
+			}
+			resp["config_sync"] = "applied_local"
+		} else {
+			resp["config_sync"] = "remote_manual_required"
+		}
+	}
+	s.invalidateSubCache()
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -1281,7 +1356,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.handlePostAddNode(w, r, body)
 			return
 		case "/editnode":
-			s.handlePostEditNode(w, body)
+			s.handlePostEditNode(w, r, body)
 			return
 		case "/feedback":
 			s.handlePostFeedback(w, body)

@@ -1,6 +1,6 @@
-import type { NodeRecord, QuotaGuardItem, QuotaGuardSummary } from "../types";
+import type { LogEntry, NodeIpHealth, NodeRecord, QuotaGuardItem, QuotaGuardSummary } from "../types";
 
-interface NodeStatusEntry {
+export interface NodeStatusEntry {
   ok?: boolean;
   ms?: number | null;
   cn_ok?: boolean;
@@ -11,6 +11,24 @@ interface NodeStatusEntry {
   self_probe?: boolean;
   vantage?: string;
   exit_ip?: string;
+}
+
+export interface ServerView {
+  key: string;
+  primary: NodeRecord;
+  companions: NodeRecord[];
+  hy2Node: NodeRecord | null;
+  host: string;
+  exitIp: string;
+  isp: NodeRecord["isp"];
+  ipHealth: NodeIpHealth | null;
+  protocols: string[];
+  roleLabel: string;
+  derived: DerivedNodeState;
+  latencyMs: number | null;
+  quota: Partial<QuotaGuardItem> | null;
+  healthy: boolean;
+  unhealthyReason: string;
 }
 
 interface DerivedNodeState {
@@ -64,9 +82,10 @@ export function deriveNodeState(
   const isReverseJoin = n.source === "reverse_join" || cap?.mode === "reverse_join";
   const isWindowsFrozen =
     n.os === "windows" || n.ssh_user === "Administrator" || cap?.mode === "windows_frozen";
-  const canRemoteMutate = cap
-    ? cap.controllable === true
-    : n.source !== "external" && !isReverseJoin && !isWindowsFrozen && !n.cleanup_pending;
+  const canRemoteMutate =
+    typeof cap?.controllable === "boolean"
+      ? cap.controllable
+      : n.source !== "external" && !isReverseJoin && !isWindowsFrozen && !n.cleanup_pending;
 
   let expiryKind: DerivedNodeState["expiryKind"] = "none";
   let expiryDaysLeft: number | null = null;
@@ -173,4 +192,162 @@ export function deriveNodeState(
     isWindowsFrozen,
     canRemoteMutate,
   };
+}
+
+export function roleDisplayLabel(role?: string | null): string {
+  switch (String(role || "").toLowerCase()) {
+    case "relay":
+      return "中转入口";
+    case "exit":
+      return "落地出口";
+    case "standalone":
+      return "直连节点";
+    case "auto":
+      return "自动路由";
+    default:
+      return "直连节点";
+  }
+}
+
+export function extractStatusMap(raw: unknown): Record<string, NodeStatusEntry> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, NodeStatusEntry> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!k || k.startsWith("_")) continue;
+    if (v && typeof v === "object" && !Array.isArray(v)) {
+      const obj = v as Record<string, unknown>;
+      if ("ok" in obj || "ms" in obj || "cn_ms" in obj || "cn_ok" in obj || "reason" in obj) {
+        out[k] = obj as NodeStatusEntry;
+      }
+    }
+  }
+  return out;
+}
+
+export function formatLogEntries(payload: { logs?: unknown; lines?: unknown } | null | undefined): string {
+  if (!payload) return "(暂无日志)";
+  if (typeof payload.logs === "string") {
+    return payload.logs.trim() ? payload.logs : "(暂无日志)";
+  }
+  if (Array.isArray(payload.logs)) {
+    if (payload.logs.length === 0) return "(暂无日志)";
+    const formatted = payload.logs
+      .map((item) => {
+        if (typeof item === "string") return item;
+        if (!item || typeof item !== "object") return "";
+        const e = item as LogEntry;
+        const ts = e.ts || e.time || e.timestamp || "";
+        const lvl = e.level ? `[${String(e.level).toUpperCase()}]` : "";
+        const src = e.src && e.src !== "SYSTEM" ? `[${e.src}]` : "";
+        const msg = e.msg || e.message || e.raw || "";
+        const parts = [ts, lvl, src, msg].filter(Boolean);
+        return parts.length > 0 ? parts.join(" ") : JSON.stringify(item);
+      })
+      .filter(Boolean);
+    return formatted.length > 0 ? formatted.join("\n") : "(暂无日志)";
+  }
+  if (Array.isArray(payload.lines)) {
+    const joined = payload.lines.map(String).filter(Boolean).join("\n");
+    return joined || "(暂无日志)";
+  }
+  return "(暂无日志)";
+}
+
+function isHy2Entry(n: NodeRecord): boolean {
+  return String(n.type || "").toLowerCase() === "hysteria2";
+}
+
+export function groupServers(
+  nodes: ReadonlyArray<NodeRecord> = [],
+  status: Record<string, NodeStatusEntry> = {},
+  quota?: QuotaGuardSummary | null,
+  localRtt: Record<string, number | null> = {},
+): ServerView[] {
+  const qMap: Record<string, QuotaGuardItem> = {};
+  for (const g of quota?.guards || []) {
+    if (g.ip) qMap[g.ip] = g;
+    if (g.name) qMap[g.name] = g;
+  }
+
+  // Group protocol entries belonging to the same host so companion hysteria2 lines
+  // fold cleanly into their primary server card instead of inflating server counts.
+  const buckets = new Map<string, NodeRecord[]>();
+  const order: string[] = [];
+  for (const n of nodes) {
+    const hostKey = (n.host || n.ip || "").trim();
+    const key = hostKey ? `host:${hostKey}` : `name:${n.name}`;
+    let arr = buckets.get(key);
+    if (!arr) {
+      arr = [];
+      buckets.set(key, arr);
+      order.push(key);
+    }
+    arr.push(n);
+  }
+
+  const views: ServerView[] = [];
+  for (const key of order) {
+    const group = buckets.get(key) || [];
+    if (group.length === 0) continue;
+    const primary = group.find((x) => !isHy2Entry(x)) || group[0];
+    const companions = group.filter((x) => x !== primary);
+    const hy2Node = group.find((x) => isHy2Entry(x)) || null;
+
+    const host = (primary.host || primary.ip || "").trim();
+    const derived = deriveNodeState(primary, nodes, status, qMap);
+    const isp = primary.isp || hy2Node?.isp || null;
+    const exitIp = (isp?.server || primary.exit_ip || hy2Node?.exit_ip || "").trim();
+    const ipHealth = primary.iphealth || hy2Node?.iphealth || null;
+
+    const protocols: string[] = [];
+    if (!isHy2Entry(primary)) {
+      protocols.push(String(primary.type || "vless").toUpperCase());
+    }
+    if (derived.isHy2Active || isHy2Entry(primary)) {
+      protocols.push("HY2");
+    }
+
+    const rttCand =
+      localRtt[primary.name] ??
+      (host ? localRtt[host] : undefined) ??
+      derived.ms ??
+      (hy2Node ? status[hy2Node.name]?.ms ?? null : null);
+    const latencyMs = typeof rttCand === "number" && Number.isFinite(rttCand) ? rttCand : null;
+
+    const quotaInfo = derived.qInfo || (primary.name && qMap[primary.name]) || null;
+
+    const hy2St = hy2Node ? status[hy2Node.name] : undefined;
+    const hy2Bad = Boolean(
+      hy2Node &&
+        hy2Node.enabled !== false &&
+        ((hy2Node.health && hy2Node.health !== "ok" && hy2Node.health !== "unknown") ||
+          hy2St?.ok === false),
+    );
+    const healthy = !derived.isBad && !hy2Bad;
+    const unhealthyReason = derived.isBad
+      ? primary.health_detail || primary.health || status[primary.name]?.reason || "连接异常"
+      : hy2Bad
+        ? `${hy2Node?.name || "HY2"} ${hy2Node?.health_detail || hy2St?.reason || hy2Node?.health || "异常"}`
+        : "";
+
+    views.push({
+      key: primary.name,
+      primary,
+      companions,
+      hy2Node,
+      host,
+      exitIp,
+      isp,
+      ipHealth,
+      protocols,
+      roleLabel: roleDisplayLabel(primary.role),
+      derived,
+      latencyMs,
+      quota: quotaInfo,
+      healthy,
+      unhealthyReason,
+    });
+  }
+
+  return views;
 }

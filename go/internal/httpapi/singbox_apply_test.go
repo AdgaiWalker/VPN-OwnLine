@@ -192,3 +192,123 @@ func TestReconcileApplyDetectsDriftAndConvergesAndRepairRestarts(t *testing.T) {
 		t.Fatalf("expected node health updated to ok, got %q", nAfter.Health)
 	}
 }
+
+func TestEditNodeISPSyncsSiblingsAppliesSingBoxAndReportsControllable(t *testing.T) {
+	origCheck := singBoxCheckFn
+	origRestart := restartSingBoxFn
+	t.Cleanup(func() {
+		singBoxCheckFn = origCheck
+		restartSingBoxFn = origRestart
+	})
+
+	dir := t.TempDir()
+	sbDir := filepath.Join(dir, "sing-box")
+	provPath := filepath.Join(dir, "prov.json")
+	t.Setenv("OWNLINE_SINGBOX_DIR", sbDir)
+	t.Setenv("OWNLINE_PROVENANCE_PATH", provPath)
+
+	secret, err := provenance.LoadMasterSecret(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.MkdirAll(sbDir, 0o755)
+	initCfg := []byte(`{"inbounds":[{"type":"vless","tls":{"reality":{"private_key":"cGFzc3dvcmQtc2VjcmV0LWtleS0xMjM0NTY3ODkwMTI"}}}]}`)
+	_ = os.WriteFile(filepath.Join(sbDir, "config.json"), initCfg, 0o640)
+	initManifest := provenance.SignProvenance("sv-local", provenance.ComputeConfigSHA256(initCfg), secret, 1700000000, "master")
+	mb, _ := json.Marshal(initManifest)
+	_ = os.WriteFile(provPath, mb, 0o600)
+
+	nm := core.NewNodeManager(dir)
+	_ = nm.Add(core.Node{
+		Name: "sv", Host: "198.51.100.10", Port: 443, Role: "exit", Type: "vless",
+		UUID: "11111111-1111-4111-8111-111111111111", PublicKey: "PUBKEY", ShortID: "abcd1234", SNI: "www.apple.com",
+		Local: true, Enabled: true, ProvenanceID: "sv-local", ExitIP: "198.51.100.1",
+		ISP: &core.ISPConfig{Type: "socks", Server: "198.51.100.1", ServerPort: 6000, Username: "old", Password: "old"},
+	})
+	_ = nm.Add(core.Node{
+		Name: "sv-hy2", Host: "198.51.100.10", Port: 443, Role: "exit", Type: "hysteria2",
+		Password: "hy2pw", SNI: "www.bing.com",
+		Local: true, Enabled: true, ProvenanceID: "sv-local", ExitIP: "198.51.100.1",
+	})
+
+	srv := NewServer(dir)
+	post := func(payload map[string]any) (int, map[string]any) {
+		b, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, "/api/editnode", bytes.NewReader(b))
+		req.Host = "127.0.0.1:8099"
+		req.Header.Set("Origin", "http://127.0.0.1:8099")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec.Code, out
+	}
+
+	// Verify GET /api/nodes includes capability.controllable = true for local managed nodes.
+	recNodes := httptest.NewRecorder()
+	srv.ServeHTTP(recNodes, httptest.NewRequest(http.MethodGet, "/api/nodes", nil))
+	var enriched []map[string]any
+	_ = json.Unmarshal(recNodes.Body.Bytes(), &enriched)
+	cap0, _ := enriched[0]["capability"].(map[string]any)
+	if cap0["controllable"] != true || cap0["managed"] != true || cap0["local"] != true {
+		t.Fatalf("expected capability controllable=true, got %+v", cap0)
+	}
+
+	// Case 1: sing-box check failure rolls back nodes.json.
+	singBoxCheckFn = func(context.Context, string, string) error { return errors.New("invalid isp config") }
+	restartSingBoxFn = func(context.Context, string) error { return nil }
+	codeFail, _ := post(map[string]any{
+		"name": "sv-hy2",
+		"isp":  map[string]any{"type": "socks", "server": "203.0.113.88", "server_port": 7000, "username": "u", "password": "p"},
+	})
+	if codeFail != http.StatusInternalServerError {
+		t.Fatalf("expected 500 on check failure, got %d", codeFail)
+	}
+	svAfterFail, _, _ := nm.Get("sv")
+	if svAfterFail.ISP == nil || svAfterFail.ISP.Server != "198.51.100.1" {
+		t.Fatalf("expected sv ISP rolled back to 198.51.100.1, got %+v", svAfterFail.ISP)
+	}
+
+	// Case 2: editing ISP on sibling sv-hy2 syncs both sv & sv-hy2, updates config.json, re-signs provenance, restarts sing-box.
+	restarted := 0
+	singBoxCheckFn = func(context.Context, string, string) error { return nil }
+	restartSingBoxFn = func(context.Context, string) error { restarted++; return nil }
+	codeOK, resOK := post(map[string]any{
+		"name": "sv-hy2",
+		"isp":  map[string]any{"type": "socks", "server": "203.0.113.88", "server_port": 7000, "username": "newu", "password": "newp"},
+	})
+	if codeOK != http.StatusOK || resOK["config_sync"] != "applied_local" {
+		t.Fatalf("expected 200 applied_local, got %d %+v", codeOK, resOK)
+	}
+	if restarted != 1 {
+		t.Fatalf("expected 1 sing-box restart, got %d", restarted)
+	}
+	svNow, _, _ := nm.Get("sv")
+	hy2Now, _, _ := nm.Get("sv-hy2")
+	if svNow.ISP == nil || svNow.ISP.Server != "203.0.113.88" || svNow.ExitIP != "203.0.113.88" {
+		t.Fatalf("expected sibling sv synced to 203.0.113.88, got %+v", svNow)
+	}
+	if hy2Now.ISP == nil || hy2Now.ISP.Server != "203.0.113.88" || hy2Now.ExitIP != "203.0.113.88" {
+		t.Fatalf("expected sv-hy2 updated to 203.0.113.88, got %+v", hy2Now)
+	}
+	cfgAfter, _ := os.ReadFile(filepath.Join(sbDir, "config.json"))
+	if !strings.Contains(string(cfgAfter), `"203.0.113.88"`) || strings.Contains(string(cfgAfter), `"198.51.100.1"`) {
+		t.Fatalf("expected config.json switched to 203.0.113.88:\n%s", cfgAfter)
+	}
+
+	// Case 3: clearing ISP removes it from both siblings and sing-box config.
+	codeClear, resClear := post(map[string]any{"name": "sv", "isp": nil})
+	if codeClear != http.StatusOK || resClear["config_sync"] != "applied_local" {
+		t.Fatalf("expected 200 applied_local on clear isp, got %d %+v", codeClear, resClear)
+	}
+	svCleared, _, _ := nm.Get("sv")
+	hy2Cleared, _, _ := nm.Get("sv-hy2")
+	if svCleared.ISP != nil || svCleared.ExitIP != "" || hy2Cleared.ISP != nil || hy2Cleared.ExitIP != "" {
+		t.Fatalf("expected both siblings ISP & ExitIP cleared, got sv=%+v hy2=%+v", svCleared, hy2Cleared)
+	}
+	cfgCleared, _ := os.ReadFile(filepath.Join(sbDir, "config.json"))
+	if strings.Contains(string(cfgCleared), `"203.0.113.88"`) {
+		t.Fatalf("expected old ISP removed from config.json:\n%s", cfgCleared)
+	}
+}

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Icon } from "@ownline/ui-kit";
-import { createScrollPin, getQuotaThreshold, redactLog } from "@ownline/core-sdk";
+import { getQuotaThreshold, redactLog } from "@ownline/core-sdk";
 import { custom_domain, ios_apple_id } from "@ownline/core-sdk/src/generated/onboarding.json";
 import { copyText, dashboardApi } from "./api";
 import {
@@ -10,17 +10,22 @@ import {
   logsText,
   notify,
   opsOpen,
+  probeLocalLatency,
   quota,
   refreshBootstrap,
+  serverViews,
   settings,
 } from "./state";
 
 export function MaintenanceBand() {
   const [threshold, setThreshold] = useState(getQuotaThreshold(quota.value, settings.value.quota_threshold));
+  const [officialGb, setOfficialGb] = useState("");
+  const [resetDay, setResetDay] = useState("");
+  const [reconcileNote, setReconcileNote] = useState("");
   const [busy, setBusy] = useState("");
   const logRef = useRef<HTMLPreElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  const pinRef = useRef<ReturnType<typeof createScrollPin> | null>(null);
+  const followBottomRef = useRef(true);
 
   useEffect(() => {
     setThreshold(getQuotaThreshold(quota.value, settings.value.quota_threshold));
@@ -34,9 +39,8 @@ export function MaintenanceBand() {
 
   useEffect(() => {
     const el = logRef.current;
-    if (!el) return;
-    if (!pinRef.current) pinRef.current = createScrollPin();
-    pinRef.current.preserve(el, () => {}, { followBottom: true });
+    if (!el || !followBottomRef.current) return;
+    el.scrollTop = el.scrollHeight;
   }, [logsText.value]);
 
   async function runOp(key: string, failPrefix: string, fn: () => Promise<string>) {
@@ -52,29 +56,80 @@ export function MaintenanceBand() {
 
   function saveThreshold(e: Event) {
     e.preventDefault();
+    const val = Math.round(Number(threshold));
+    if (!Number.isFinite(val) || val < 1 || val > 100) {
+      notify("熔断比例须为 1–100 的整数");
+      return;
+    }
     void runOp("quota", "保存失败", async () => {
-      await dashboardApi.postQuotaSettings(Number(threshold));
+      await dashboardApi.postQuotaSettings(val);
       await refreshBootstrap();
-      return `流量预警阈值已保存为 ${threshold}%`;
+      return `流量熔断阈值已保存为 ${val}%`;
     });
   }
 
-  const runReconcile = () => runOp("reconcile", "校准失败", async () => {
-    const res = await dashboardApi.postQuotaReconcile();
-    await refreshBootstrap();
-    return res.message || "已完成账单与流量校准";
-  });
+  function runReconcile(e: Event) {
+    e.preventDefault();
+    const gb = Number(officialGb);
+    if (!officialGb.trim() || !Number.isFinite(gb) || gb < 0) {
+      notify("请输入有效的云后台已用流量 (GB)");
+      return;
+    }
+    const body: { official_gb: number; official_reset_day?: number } = { official_gb: gb };
+    if (resetDay.trim()) {
+      const rd = Math.round(Number(resetDay));
+      if (!Number.isFinite(rd) || rd < 1 || rd > 31) {
+        notify("账单重置日须为 1–31 的整数");
+        return;
+      }
+      body.official_reset_day = rd;
+    }
+    void runOp("reconcile", "核对失败", async () => {
+      const res = await dashboardApi.postQuotaReconcile(body);
+      const summary =
+        res.panel_gb != null && res.official_gb != null && res.diff_gb != null
+          ? `面板统计 ${res.panel_gb} GB · 云后台 ${res.official_gb} GB · 差值 ${res.diff_gb >= 0 ? "+" : ""}${res.diff_gb} GB`
+          : res.message || "已完成账单核对";
+      setReconcileNote(summary);
+      await refreshBootstrap();
+      return summary;
+    });
+  }
 
   const runVerify = () => runOp("verify", "自检失败", async () => {
-    const res = await dashboardApi.postVerify();
+    const targets = serverViews.value.filter((s) => s.primary.source !== "external");
+    if (targets.length === 0) return "暂无可自检的受管服务器";
+    await probeLocalLatency(true);
+    let okCount = 0;
+    const failedNames: string[] = [];
+    for (const s of targets) {
+      const res = await dashboardApi.postVerify(s.primary.name);
+      if (res.result?.health === "ok" || (!res.result && res.ok)) okCount += 1;
+      else failedNames.push(s.primary.name);
+    }
+    await refreshBootstrap();
     await fetchLogsLazy();
-    return res.message || "健康自检通过";
+    return failedNames.length === 0
+      ? `健康自检通过：${okCount} 台服务器全部连通`
+      : `自检完成：${okCount} 台正常，${failedNames.join("、")} 存在异常`;
   });
 
   const runRepair = () => runOp("repair", "修复失败", async () => {
-    const res = await dashboardApi.postRepair();
+    const servers = serverViews.value;
+    const hasBad = servers.some((s) => !s.healthy);
+    const localPrimary = servers.find((s) => s.primary.local)?.primary || servers[0]?.primary;
+    const payload = hasBad
+      ? { all_bad: true }
+      : localPrimary
+        ? { name: localPrimary.name }
+        : { all_bad: true };
+    const res = await dashboardApi.postRepair(payload);
     await refreshBootstrap();
     await fetchLogsLazy();
+    if (Array.isArray(res.results) && res.results.length > 0) {
+      const okN = res.results.filter((r) => r.ok).length;
+      return `修复重载完成：${okN}/${res.results.length} 正常`;
+    }
     return res.message || "已触发服务修复并重载";
   });
 
@@ -152,36 +207,63 @@ export function MaintenanceBand() {
             </div>
           </div>
 
-          <form class="card-subtle" onSubmit={(e) => void saveThreshold(e)}>
-            <div style="font-weight:600;margin-bottom:6px">流量熔断阈值与校准</div>
-            <div class="field" style="margin-bottom:8px">
-              <label for="quota-threshold-input">
-                <span>自动熔断比例 (%)</span>
-                <span class="mono num">{threshold}%</span>
-              </label>
-              <input
-                id="quota-threshold-input"
-                type="number"
-                min={50}
-                max={99}
-                value={threshold}
-                onInput={(e) => setThreshold(Number((e.target as HTMLInputElement).value))}
-              />
-            </div>
-            <div class="node-actions">
-              <button class="btn tiny primary" type="submit" disabled={busy === "quota"}>
-                保存阈值
-              </button>
-              <button
-                class="btn tiny"
-                type="button"
-                disabled={busy === "reconcile"}
-                onClick={() => void runReconcile()}
-              >
-                校准账单用量
-              </button>
-            </div>
-          </form>
+          <div class="card-subtle">
+            <form onSubmit={saveThreshold}>
+              <div style="font-weight:600;margin-bottom:6px">流量熔断阈值与账单核对</div>
+              <div class="field" style="margin-bottom:8px">
+                <label for="quota-threshold-input">
+                  <span>自动熔断比例 (1–100%)</span>
+                  <span class="mono num">{threshold}%</span>
+                </label>
+                <div class="inline-form-row">
+                  <input
+                    id="quota-threshold-input"
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={threshold}
+                    onInput={(e) => setThreshold(Number((e.target as HTMLInputElement).value))}
+                  />
+                  <button class="btn tiny primary" type="submit" disabled={busy === "quota"}>
+                    保存阈值
+                  </button>
+                </div>
+              </div>
+            </form>
+            <form onSubmit={runReconcile} style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line)">
+              <div class="small muted" style="margin-bottom:6px">账单流量核对</div>
+              <div class="inline-form-row">
+                <input
+                  id="reconcile-official-gb"
+                  type="number"
+                  step="0.1"
+                  min={0}
+                  value={officialGb}
+                  placeholder="云后台已用 GB"
+                  aria-label="云后台已用流量 GB"
+                  onInput={(e) => setOfficialGb((e.target as HTMLInputElement).value)}
+                />
+                <input
+                  id="reconcile-reset-day"
+                  type="number"
+                  min={1}
+                  max={31}
+                  value={resetDay}
+                  placeholder="重置日(选填)"
+                  aria-label="账单重置日 1-31"
+                  onInput={(e) => setResetDay((e.target as HTMLInputElement).value)}
+                />
+                <button class="btn tiny" type="submit" disabled={busy === "reconcile"}>
+                  核对账单
+                </button>
+              </div>
+              {reconcileNote && (
+                <div class="small muted mono" style="margin-top:6px" role="status">
+                  {reconcileNote}
+                </div>
+              )}
+            </form>
+          </div>
         </div>
 
         <div class="card-subtle">
@@ -205,7 +287,15 @@ export function MaintenanceBand() {
             </div>
           </div>
           <div class="log-box-wrap">
-            <pre ref={logRef} class="log-pre" id="diag-log-pre">
+            <pre
+              ref={logRef}
+              class="log-pre"
+              id="diag-log-pre"
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                followBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 36;
+              }}
+            >
               {logsLoading.value ? "正在加载日志..." : redactLog(logsText.value || "展开后按需加载日志")}
             </pre>
           </div>

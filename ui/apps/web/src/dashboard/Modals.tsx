@@ -1,4 +1,4 @@
-import { useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { Icon, SecretInput, useAsyncAction } from "@ownline/ui-kit";
 import {
   decryptBackupPayload,
@@ -13,18 +13,36 @@ import {
 } from "@ownline/core-sdk";
 import { copyText, dashboardApi } from "./api";
 import { Sheet } from "./Sheet";
-import { activeModal, hasUpdate, logsText, nodes, notify, refreshBootstrap, settings, subUrl, user } from "./state";
+import { activeModal, hasUpdate, logsText, nodes, notify, refreshBootstrap, serverViews, settings, subUrl, user } from "./state";
 
 const formVal = (e: Event, k: string) => String(new FormData(e.currentTarget as HTMLFormElement).get(k) || "");
 
+function isIosClient(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /iPhone|iPad|iPod/i.test(navigator.userAgent || "");
+}
+
+function maskSubUrl(url: string): string {
+  if (!url) return "订阅链接未就绪";
+  return url.replace(/(\/s\/)([^/?#]+)/, "$1••••••••");
+}
+
 function ClientHubBody({ onClose }: { onClose: () => void }) {
+  const [revealUrl, setRevealUrl] = useState(false);
   const url = subUrl.value;
+  const ios = isIosClient();
   const links = url
-    ? [
-        { href: `shadowrocket://add/sub://${utf8ToBase64(url)}?remark=${encodeURIComponent("OwnLine")}`, icon: "/assets/icons/shadowrocket.svg", label: "导入 Shadowrocket", primary: true },
-        { href: `clash://install-config?url=${encodeURIComponent(`${url}?format=clash`)}`, icon: "/assets/icons/clash.svg", label: "导入 Clash / Mihomo" },
-        { href: `flclash://install-config?url=${encodeURIComponent(`${url}?format=clash`)}`, icon: "/assets/icons/flclash.svg", label: "导入 FL Clash" },
-      ]
+    ? ios
+      ? [
+          { href: `shadowrocket://add/sub://${utf8ToBase64(url)}?remark=${encodeURIComponent("OwnLine")}`, icon: "/assets/icons/shadowrocket.svg", label: "导入 Shadowrocket", primary: true },
+          { href: `flclash://install-config?url=${encodeURIComponent(`${url}?format=clash`)}`, icon: "/assets/icons/flclash.svg", label: "导入 FL Clash", primary: false },
+          { href: `clash://install-config?url=${encodeURIComponent(`${url}?format=clash`)}`, icon: "/assets/icons/clash.svg", label: "导入 Clash / Mihomo", primary: false },
+        ]
+      : [
+          { href: `flclash://install-config?url=${encodeURIComponent(`${url}?format=clash`)}`, icon: "/assets/icons/flclash.svg", label: "导入 FL Clash", primary: true },
+          { href: `clash://install-config?url=${encodeURIComponent(`${url}?format=clash`)}`, icon: "/assets/icons/clash.svg", label: "导入 Clash / Mihomo", primary: false },
+          { href: `shadowrocket://add/sub://${utf8ToBase64(url)}?remark=${encodeURIComponent("OwnLine")}`, icon: "/assets/icons/shadowrocket.svg", label: "导入 Shadowrocket", primary: false },
+        ]
     : [];
 
   const rotateSub = () => {
@@ -44,7 +62,20 @@ function ClientHubBody({ onClose }: { onClose: () => void }) {
 
   return (
     <>
-      <div class="copy-box">{url || "订阅链接未就绪"}</div>
+      <div class="sub-mask-row">
+        <div class="copy-box" style="flex:1">{revealUrl ? url || "订阅链接未就绪" : maskSubUrl(url)}</div>
+        {url && (
+          <button
+            class="btn tiny"
+            type="button"
+            aria-pressed={revealUrl}
+            onClick={() => setRevealUrl((v) => !v)}
+          >
+            <Icon name={revealUrl ? "eye-off" : "eye"} size={13} />
+            <span>{revealUrl ? "隐藏" : "显示"}</span>
+          </button>
+        )}
+      </div>
       <div class="node-actions">
         {links.map((l) => (
           <a key={l.label} class={`btn${l.primary ? " primary" : ""}`} href={l.href}>
@@ -60,17 +91,22 @@ function ClientHubBody({ onClose }: { onClose: () => void }) {
         <summary class="small" style="cursor:pointer;font-weight:600">防 DNS / WebRTC 泄漏建议</summary>
         <p class="small muted" style="margin:6px 0 0">客户端请开启 TUN / 远程 DNS 解析（Fake-IP 或 DoH），避免本地明文 DNS 泄漏。</p>
       </details>
-      <div class="dialog-actions">
+      <details class="card-subtle">
+        <summary class="small muted" style="cursor:pointer;font-weight:500">高级：订阅链接泄露或重置</summary>
+        <p class="small muted" style="margin:6px 0 10px">重置令牌后，旧订阅链接将立即失效，所有已连接设备需要重新导入。</p>
         <button class="btn tiny danger" type="button" onClick={rotateSub}>重置订阅令牌</button>
-        <button class="btn tiny" type="button" onClick={onClose}>完成</button>
+      </details>
+      <div class="dialog-actions">
+        <button class="btn tiny primary" type="button" onClick={onClose}>完成</button>
       </div>
     </>
   );
 }
 
 function RelayBody({ nodeName, onClose }: { nodeName: string; onClose: () => void }) {
-  const cur = nodes.value.find((n) => n.name === nodeName);
-  const candidates = nodes.value.filter((n) => n.name !== nodeName);
+  const servers = serverViews.value;
+  const cur = servers.find((s) => s.primary.name === nodeName)?.primary || nodes.value.find((n) => n.name === nodeName);
+  const candidates = servers.map((s) => s.primary).filter((n) => n.name !== nodeName);
   const { busy, run } = useAsyncAction();
 
   const onSave = (e: Event) => {
@@ -125,6 +161,8 @@ function RelayBody({ nodeName, onClose }: { nodeName: string; onClose: () => voi
 function IspBody({ nodeName, onClose }: { nodeName: string; onClose: () => void }) {
   const [raw, setRaw] = useState("");
   const { busy, run } = useAsyncAction();
+  const curView = serverViews.value.find((s) => s.primary.name === nodeName);
+  const curIsp = curView?.isp || nodes.value.find((n) => n.name === nodeName)?.isp || null;
   const parsed = parseWebshareProxy(raw);
 
   const save = (e: Event) => {
@@ -132,8 +170,12 @@ function IspBody({ nodeName, onClose }: { nodeName: string; onClose: () => void 
     if (!parsed) return notify("请粘贴有效的 SOCKS5 / HTTP 住宅代理地址");
     void run(async () => {
       try {
-        await dashboardApi.postEditNode({ name: nodeName, isp: parsed });
-        notify(`已为 ${nodeName} 挂载家宽出口`);
+        const res = await dashboardApi.postEditNode({ name: nodeName, isp: parsed });
+        notify(
+          res.config_sync === "applied_local"
+            ? `已为 ${nodeName} 切换并生效家宽出口`
+            : `已为 ${nodeName} 挂载家宽出口`,
+        );
         await refreshBootstrap();
         onClose();
       } catch (err) { notify(`保存失败：${err instanceof Error ? err.message : String(err)}`); }
@@ -142,8 +184,12 @@ function IspBody({ nodeName, onClose }: { nodeName: string; onClose: () => void 
 
   const clearIsp = () => void run(async () => {
     try {
-      await dashboardApi.postEditNode({ name: nodeName, isp: null });
-      notify(`已移除 ${nodeName} 家宽挂载`);
+      const res = await dashboardApi.postEditNode({ name: nodeName, isp: null });
+      notify(
+        res.config_sync === "applied_local"
+          ? `已移除 ${nodeName} 家宽挂载并重载生效`
+          : `已移除 ${nodeName} 家宽挂载`,
+      );
       await refreshBootstrap();
       onClose();
     } catch (err) { notify(`移除失败：${err instanceof Error ? err.message : String(err)}`); }
@@ -151,6 +197,13 @@ function IspBody({ nodeName, onClose }: { nodeName: string; onClose: () => void 
 
   return (
     <form onSubmit={save}>
+      {curIsp?.server && (
+        <div class="card-subtle small mono" style="margin-bottom:10px">
+          当前已挂载：{(curIsp.type || "socks").toUpperCase()} · {curIsp.server}
+          {curIsp.server_port ? `:${curIsp.server_port}` : ""}
+          {curIsp.username ? ` · ${curIsp.username}` : ""}
+        </div>
+      )}
       <div class="field">
         <label for="isp-raw-input">粘贴代理字符串（支持 host:port:user:pass / socks5:// / curl）</label>
         <textarea id="isp-raw-input" rows={3} value={raw} placeholder="socks5://user:pass@198.51.100.10:1080" onInput={(e) => setRaw(e.currentTarget.value)} />
@@ -166,8 +219,18 @@ function IspBody({ nodeName, onClose }: { nodeName: string; onClose: () => void 
 }
 
 function SettingsBody({ onClose }: { onClose: () => void }) {
-  const [upd, setUpd] = useState({ status: "点击右侧检查是否有新版本", latest: "", changelog: "", has: false, domainMsg: "" });
+  const [upd, setUpd] = useState({ status: "点击右侧检查是否有新版本", latest: "", changelog: "", has: false, upgrading: false, domainMsg: "" });
   const { busy, run } = useAsyncAction();
+  const pollTimer = useRef<number | null>(null);
+  const alive = useRef(true);
+
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      if (pollTimer.current != null) window.clearTimeout(pollTimer.current);
+    };
+  }, []);
 
   const checkUpd = () => void run(async () => {
     try {
@@ -177,12 +240,54 @@ function SettingsBody({ onClose }: { onClose: () => void }) {
     } catch (err) { setUpd((u) => ({ ...u, status: `检查失败：${err instanceof Error ? err.message : String(err)}` })); }
   });
 
+  const pollUpgrade = (jobId: string, attempt: number) => {
+    if (!alive.current) return;
+    if (attempt > 60) {
+      setUpd((u) => ({ ...u, upgrading: false, status: "升级耗时较长，请稍后手动刷新页面确认版本。" }));
+      return;
+    }
+    const delay = attempt === 0 ? 300 : 1500;
+    pollTimer.current = window.setTimeout(async () => {
+      if (!alive.current) return;
+      try {
+        const st = await dashboardApi.getUpgradeStatus(jobId);
+        if (!alive.current) return;
+        if (st.status === "succeeded") {
+          setUpd((u) => ({ ...u, upgrading: false, has: false, status: `升级完成${st.version ? ` (${st.version})` : ""}，正在刷新页面...` }));
+          pollTimer.current = window.setTimeout(() => {
+            if (alive.current) window.location?.reload?.();
+          }, 1200);
+          return;
+        }
+        if (st.status === "failed" || st.status === "rolled_back") {
+          const detail = st.error ? `：${st.error}` : "";
+          setUpd((u) => ({ ...u, upgrading: false, status: `升级失败${detail}` }));
+          return;
+        }
+      } catch {
+        // Service may briefly disconnect while admin.service restarts; continue polling.
+      }
+      if (attempt >= 5 && alive.current) {
+        setUpd((u) => ({ ...u, status: `正在下载校验并平滑重启服务（已等待 ${Math.round(attempt * 1.5)} 秒）...` }));
+      }
+      pollUpgrade(jobId, attempt + 1);
+    }, delay);
+  };
+
   const upgrade = () => void run(async () => {
-    setUpd((u) => ({ ...u, status: "正在下载校验并平滑重启..." }));
+    setUpd((u) => ({ ...u, upgrading: true, status: "正在下载校验并平滑重启..." }));
     try {
-      await dashboardApi.performUpgrade(upd.latest || "latest");
-      setUpd((u) => ({ ...u, status: "升级已触发，请稍候片刻刷新页面。" }));
-    } catch (err) { setUpd((u) => ({ ...u, status: `升级失败：${err instanceof Error ? err.message : String(err)}` })); }
+      const res = await dashboardApi.performUpgrade(upd.latest || "latest");
+      if (!res?.ok) {
+        setUpd((u) => ({ ...u, upgrading: false, status: `升级失败：${res?.error || "未能启动升级任务"}` }));
+        return;
+      }
+      if (res.job_id) {
+        pollUpgrade(res.job_id, 0);
+      } else {
+        setUpd((u) => ({ ...u, upgrading: false, status: "升级已触发，请稍候片刻刷新页面。" }));
+      }
+    } catch (err) { setUpd((u) => ({ ...u, upgrading: false, status: `升级失败：${err instanceof Error ? err.message : String(err)}` })); }
   });
 
   const saveDomain = (e: Event) => {
@@ -202,13 +307,13 @@ function SettingsBody({ onClose }: { onClose: () => void }) {
       <div class="card-subtle">
         <div class="banner-row">
           <div><strong>系统版本</strong> <span class="tag mono" id="current-version-tag">{settings.value.version || "v1.2.0"}</span></div>
-          <button class="btn tiny" type="button" id="btn-check-update" disabled={busy} onClick={checkUpd}>检查更新</button>
+          <button class="btn tiny" type="button" id="btn-check-update" disabled={busy || upd.upgrading} onClick={checkUpd}>检查更新</button>
         </div>
         <div class="small muted" style="margin-top:6px">{upd.status}</div>
         {upd.has && (
           <div style="margin-top:10px">
             {upd.changelog && <div class="small muted" style="margin-bottom:8px">{upd.changelog}</div>}
-            <button class="btn tiny primary" type="button" disabled={busy} onClick={upgrade}>立即更新到 {upd.latest}</button>
+            <button class="btn tiny primary" type="button" disabled={busy || upd.upgrading} onClick={upgrade}>立即更新到 {upd.latest}</button>
           </div>
         )}
       </div>

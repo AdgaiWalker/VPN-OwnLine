@@ -126,7 +126,20 @@ func (s *Server) buildNodesEnriched() ([]map[string]any, error) {
 			lcObj["expire_at"] = n.ExpireAt
 		}
 		m["lifecycle"] = lcObj
-		m["capability"] = map[string]any{"managed": n.Source != "external", "local": n.Local}
+		isReverseJoin := n.Source == "reverse_join"
+		isWindowsFrozen := strings.EqualFold(n.OS, "windows") || n.SSHUser == "Administrator"
+		controllable := n.Source != "external" && !isReverseJoin && !isWindowsFrozen && !n.CleanupPending
+		capObj := map[string]any{
+			"managed":      n.Source != "external",
+			"local":        n.Local,
+			"controllable": controllable,
+		}
+		if isReverseJoin {
+			capObj["mode"] = "reverse_join"
+		} else if isWindowsFrozen {
+			capObj["mode"] = "windows_frozen"
+		}
+		m["capability"] = capObj
 		out = append(out, m)
 	}
 	return out, nil

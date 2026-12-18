@@ -1,5 +1,5 @@
 import { getQuotaThreshold } from "@ownline/core-sdk";
-import { nodes, quota, settings, traffic } from "./state";
+import { nodes, quota, serverViews, settings, traffic } from "./state";
 
 function renderSparklinePoints(series: number[]): string {
   if (series.length < 2) return "";
@@ -18,7 +18,8 @@ function renderSparklinePoints(series: number[]): string {
 export function QuotaBanner() {
   const guards = quota.value.guards || [];
   const threshold = getQuotaThreshold(quota.value, settings.value.quota_threshold);
-  const nodeList = nodes.value;
+  const servers = serverViews.value;
+  const lineCount = nodes.value.length;
 
   const dailyRaw = (traffic.value.daily as Array<{ gb?: number; bytes?: number }> | undefined) || [];
   const series = dailyRaw.slice(-14).map((d) =>
@@ -34,9 +35,9 @@ export function QuotaBanner() {
   const pct = Math.min(100, Math.max(0, Number(worst.percent ?? 0)));
   const tone = worst.status === "tripped" || worst.paused ? "bad" : pct >= threshold ? "warn" : "";
 
-  const relayCount = nodeList.filter((n) => n.role === "relay").length;
-  const exitCount = nodeList.filter((n) => n.role === "exit").length;
-  const ispCount = nodeList.filter((n) => Boolean(n.isp?.server)).length;
+  const relayCount = servers.filter((s) => s.primary.role === "relay").length;
+  const exitCount = servers.filter((s) => s.primary.role === "exit").length;
+  const ispCount = servers.filter((s) => Boolean(s.isp?.server)).length;
 
   return (
     <section class={`banner ${tone}`} id="quota-summary-banner" aria-label="流量与拓扑概览">
@@ -61,7 +62,8 @@ export function QuotaBanner() {
 
       <div class="banner-row small muted">
         <span>
-          拓扑：共 {nodeList.length} 节点
+          拓扑：{servers.length} 台服务器
+          {lineCount > servers.length ? ` · ${lineCount} 条线路` : ""}
           {relayCount > 0 ? ` · ${relayCount} 中转` : ""}
           {exitCount > 0 ? ` · ${exitCount} 落地` : ""}
           {ispCount > 0 ? ` · ${ispCount} 家宽` : ""}

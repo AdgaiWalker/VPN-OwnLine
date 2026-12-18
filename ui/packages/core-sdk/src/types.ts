@@ -30,18 +30,35 @@ export interface PortProbeResult {
   latency_ms: number;
 }
 
+export interface NodeIpHealth {
+  asn?: string;
+  city?: string;
+  country?: string;
+  org?: string;
+  hosting?: boolean;
+  mobile?: boolean;
+  proxy?: boolean;
+  status?: string;
+}
+
 export interface NodeRecord {
   name: string;
+  display_name?: string;
   host: string;
   ip?: string;
+  exit_ip?: string;
+  exit_country?: string;
+  group_id?: string;
+  local?: boolean;
   port: number;
-  role: "exit" | "relay" | "standalone";
+  role: "exit" | "relay" | "standalone" | "auto";
   type: "vless" | "hysteria2";
   country?: string;
   source?: string;
   os?: string;
   ssh_user?: string;
   health?: string;
+  health_detail?: string;
   enabled: boolean;
   hy2_enabled?: boolean;
   warp_enabled?: boolean;
@@ -54,9 +71,21 @@ export interface NodeRecord {
   quota_control_managed?: boolean;
   reset_day?: number | string | null;
   landing?: { host?: string };
-  capability?: { mode?: string; controllable?: boolean } | null;
+  capability?: { managed?: boolean; local?: boolean; mode?: string; controllable?: boolean } | null;
   lifecycle?: { state?: string; badge_text?: string; days_left?: number; expire_at?: string };
   isp?: { type?: string; server: string; server_port?: number; username?: string } | null;
+  iphealth?: NodeIpHealth | null;
+}
+
+export interface LogEntry {
+  ts?: string;
+  time?: string;
+  timestamp?: string;
+  level?: string;
+  src?: string;
+  msg?: string;
+  message?: string;
+  raw?: string;
 }
 
 export interface StatusSnapshot {

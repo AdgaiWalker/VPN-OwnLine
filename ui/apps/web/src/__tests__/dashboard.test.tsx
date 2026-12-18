@@ -5,15 +5,20 @@ import type { BootstrapPayload } from "@ownline/core-sdk";
 import { DashboardApp } from "../pages/DashboardApp";
 import {
   activeModal,
+  dismissInstallJob,
   expandedNode,
+  installTask,
   loadError,
   loading,
+  localRtt,
   logsText,
   nodes,
   opsOpen,
   quota,
   scene,
   settings,
+  statusMap,
+  trackInstallJob,
   traffic,
 } from "../dashboard/state";
 
@@ -86,10 +91,13 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     loading.value = true;
     loadError.value = "";
     nodes.value = [];
+    statusMap.value = {};
+    localRtt.value = {};
     settings.value = {};
     quota.value = { ok: false, guards: [] };
     traffic.value = {};
     logsText.value = "";
+    dismissInstallJob();
   });
 
   afterEach(() => {
@@ -160,7 +168,10 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
         if (url.includes("/api/bootstrap")) return jsonRes(makeBootstrap());
         if (url.includes("/api/logs")) {
           logsCalled += 1;
-          return jsonRes({ ok: true, logs: "token=secret123456 started ok" });
+          return jsonRes({
+            ok: true,
+            logs: [{ ts: "2026-12-18 12:00:00", level: "INFO", src: "SYSTEM", msg: "token=secret123456 started ok" }],
+          });
         }
         return jsonRes({ ok: true });
       }),
@@ -227,13 +238,18 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     const { container, getByText } = render(<DashboardApp />);
     await waitFor(() => expect(container.querySelector("#btn-hero-connect")).toBeTruthy());
 
-    // Client Hub: Shadowrocket, Clash, FL Clash
+    // Client Hub: Shadowrocket, Clash, FL Clash + masked subscription URL by default
     fireEvent.click(container.querySelector("#btn-hero-connect")!);
     await waitFor(() => expect(container.querySelector("#client-hub-dialog")).toBeTruthy());
-    const hubHtml = container.querySelector("#client-hub-dialog")!.innerHTML;
+    const hubEl = container.querySelector("#client-hub-dialog")!;
+    const hubHtml = hubEl.innerHTML;
     expect(hubHtml).toContain("shadowrocket://add/sub://");
     expect(hubHtml).toContain("clash://install-config");
     expect(hubHtml).toContain("flclash://install-config");
+    expect(hubEl.textContent).toContain("/s/••••••••");
+    expect(hubEl.textContent).not.toContain("tok-test-12345678");
+    fireEvent.click(getByText("显示"));
+    await waitFor(() => expect(hubEl.textContent).toContain("tok-test-12345678"));
 
     // Account modal: autocomplete="off"
     fireEvent.click(container.querySelector("#btn-open-account")!);
@@ -272,5 +288,156 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     fireEvent.input(container.querySelector("#tc-secret-key")!, { target: { value: "SuperSecretTcKey999" } });
     expect(JSON.stringify(localStorage)).not.toContain("AKIDtestSecretId12345");
     expect(JSON.stringify(sessionStorage)).not.toContain("SuperSecretTcKey999");
+  });
+
+  it("polls upgrade status to completion and shows active residential ISP before switching", async () => {
+    let statusCalls = 0;
+    const boot = makeBootstrap();
+    boot.nodes![0].isp = { type: "socks", server: "168.158.185.30", server_port: 6297, username: "olduser" };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/api/bootstrap")) return jsonRes(boot);
+        if (url.includes("/api/system/check_update")) {
+          return jsonRes({ ok: true, has_update: true, latest_version: "v1.3.0", changelog: "fix isp sync" });
+        }
+        if (url.includes("/api/system/upgrade-status")) {
+          statusCalls += 1;
+          return jsonRes({ ok: true, status: "succeeded", version: "v1.3.0" });
+        }
+        if (url.includes("/api/system/upgrade")) {
+          return jsonRes({ ok: true, job_id: "abc123" });
+        }
+        return jsonRes({ ok: true });
+      }),
+    );
+
+    const { container, getByText } = render(<DashboardApp />);
+    await waitFor(() => expect(container.textContent).toContain("US-Exit-01"));
+
+    // Verify IspBody shows currently mounted residential IP
+    const manageBtns = container.querySelectorAll("button[aria-expanded]");
+    fireEvent.click(manageBtns[0]);
+    fireEvent.click(getByText("切换住宅 IP"));
+    await waitFor(() => expect(container.textContent).toContain("当前已挂载：SOCKS · 168.158.185.30:6297"));
+
+    // Verify SettingsBody upgrade flow polls /api/system/upgrade-status
+    fireEvent.click(container.querySelector('button[aria-label="偏好设置"]')!);
+    fireEvent.click(await waitFor(() => container.querySelector("#btn-check-update")!));
+    const upBtn = await waitFor(() => getByText("立即更新到 v1.3.0"));
+    fireEvent.click(upBtn);
+    await waitFor(() => expect(statusCalls).toBeGreaterThanOrEqual(1), { timeout: 2500 });
+    await waitFor(() => expect(container.textContent).toContain("升级完成 (v1.3.0)"));
+  });
+
+  it("folds companion HY2 into one server card and honors real Go wire contracts for ping, verify, repair, reconcile, and node jobs", async () => {
+    const postCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const svBoot = makeBootstrap({
+      nodes: [
+        {
+          name: "硅谷",
+          host: "43.153.56.137",
+          exit_ip: "168.158.185.30",
+          port: 443,
+          role: "exit",
+          type: "vless",
+          enabled: true,
+          hy2_enabled: true,
+          local: true,
+          health: "ok",
+          isp: { type: "socks", server: "168.158.185.30", server_port: 6297, username: "u" },
+        },
+        {
+          name: "硅谷-HY2",
+          host: "43.153.56.137",
+          exit_ip: "168.158.185.30",
+          port: 443,
+          role: "exit",
+          type: "hysteria2",
+          enabled: true,
+          local: true,
+          health: "ok",
+        },
+      ],
+      status: { _ts: "2026-12-18T00:00:00Z", 硅谷: { ok: true, ms: 15 } },
+      quota: {
+        ok: true,
+        watermarks: { warning: 80, tripped: 90 },
+        guards: [{ ip: "43.153.56.137", name: "硅谷", used_gb: 176.7, total_gb: 512, percent: 34.5, status: "normal" }],
+      },
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (init?.method === "POST") {
+          postCalls.push({ url, body: JSON.parse(String(init.body || "{}")) });
+        }
+        if (url.includes("/api/bootstrap")) return jsonRes(svBoot);
+        if (url.includes("/api/ping")) return jsonRes({ ok: true, status: { _ts: "now", 硅谷: { ok: true, ms: 9 } } });
+        if (url.includes("/api/verify")) return jsonRes({ ok: true, result: { health: "ok", detail: "tcp reachable", ms: 9 } });
+        if (url.includes("/api/repair")) return jsonRes({ ok: true, all_ok: true, results: [{ name: "硅谷", ok: true }] });
+        if (url.includes("/api/quota/reconcile")) return jsonRes({ ok: true, panel_gb: 176.7, official_gb: 180, diff_gb: 3.3 });
+        if (url.includes("/api/logs")) return jsonRes({ ok: true, logs: [{ ts: "2026-12-18 12:00:00", level: "INFO", msg: "ok" }] });
+        if (url.includes("/api/node/job")) return jsonRes({ ok: true, state: "done", step: 5, stepname: "部署完成" });
+        return jsonRes({ ok: true });
+      }),
+    );
+
+    const { container, getByText, queryByText } = render(<DashboardApp />);
+    await waitFor(() => expect(container.textContent).toContain("硅谷"));
+
+    // Only 1 server card rendered (HY2 folded), auto-pair hidden, exit IP + quota + latency shown
+    expect(container.querySelectorAll("article.node-row")).toHaveLength(1);
+    expect(queryByText("自动配对中转")).toBeNull();
+    expect(container.textContent).toContain("1 台服务器");
+    expect(container.textContent).toContain("出口 168.158.185.30");
+    expect(container.textContent).toContain("176.7/512 GB");
+    expect(container.textContent).toContain("15 ms");
+
+    // Ping refresh updates latency from Go status map
+    fireEvent.click(getByText("测速刷新"));
+    await waitFor(() => expect(container.textContent).toContain("9 ms"));
+
+    // Per-node check calls /api/verify with { name: "硅谷" } (NOT /api/node/check)
+    fireEvent.click(container.querySelector("button[aria-expanded]")!);
+    fireEvent.click(getByText("节点体检"));
+    await waitFor(() => {
+      expect(postCalls.some((c) => c.url === "/api/verify" && c.body.name === "硅谷")).toBe(true);
+    });
+    expect(postCalls.some((c) => c.url === "/api/node/check")).toBe(false);
+
+    // Maintenance verify, repair, and bill reconcile all send required Go contract payloads
+    const details = container.querySelector("#ops-workspace") as HTMLDetailsElement;
+    details.open = true;
+    fireEvent(details, new Event("toggle"));
+
+    fireEvent.click(getByText("修复重载"));
+    await waitFor(() => {
+      expect(postCalls.some((c) => c.url === "/api/repair" && c.body.name === "硅谷")).toBe(true);
+    });
+
+    const reconcileGb = container.querySelector("#reconcile-official-gb") as HTMLInputElement;
+    fireEvent.input(reconcileGb, { target: { value: "180" } });
+    fireEvent.input(container.querySelector("#reconcile-reset-day")!, { target: { value: "15" } });
+    fireEvent.submit(reconcileGb.closest("form")!);
+    await waitFor(() => {
+      expect(
+        postCalls.some(
+          (c) => c.url === "/api/quota/reconcile" && c.body.official_gb === 180 && c.body.official_reset_day === 15,
+        ),
+      ).toBe(true);
+    });
+    await waitFor(() => expect(container.textContent).toContain("差值 +3.3 GB"));
+
+    // Node install job polling honors Go state + stepname
+    trackInstallJob("job-1", "部署测试", true);
+    await waitFor(() => {
+      expect(installTask.value?.done).toBe(true);
+      expect(installTask.value?.message).toBe("部署完成");
+    });
   });
 });

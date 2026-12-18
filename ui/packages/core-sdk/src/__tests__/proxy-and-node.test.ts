@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { isValidProxyHost, parseWebshareProxy } from "../domain/proxy";
-import { deriveNodeState, getQuotaThreshold } from "../domain/node";
+import {
+  deriveNodeState,
+  extractStatusMap,
+  formatLogEntries,
+  getQuotaThreshold,
+  groupServers,
+} from "../domain/node";
 import type { NodeRecord } from "../types";
 
 describe("parseWebshareProxy & isValidProxyHost", () => {
@@ -67,6 +73,22 @@ describe("deriveNodeState, getQuotaThreshold", () => {
     const rj = deriveNodeState(nodes[3], nodes, {});
     expect(rj.isReverseJoin).toBe(true);
     expect(rj.canRemoteMutate).toBe(false);
+
+    // Partial capability object without explicit boolean controllable (e.g. legacy { managed, local })
+    // must fall back to node source/mode rules instead of erroneously returning false.
+    const partialCap = deriveNodeState(
+      { ...nodes[0], capability: { managed: true, local: true } },
+      nodes,
+      {},
+    );
+    expect(partialCap.canRemoteMutate).toBe(true);
+
+    const explicitFalse = deriveNodeState(
+      { ...nodes[0], capability: { managed: true, local: true, controllable: false } },
+      nodes,
+      {},
+    );
+    expect(explicitFalse.canRemoteMutate).toBe(false);
   });
 
   it("evaluates local-TZ expiry dates and unified quota threshold", () => {
@@ -78,5 +100,70 @@ describe("deriveNodeState, getQuotaThreshold", () => {
     expect(getQuotaThreshold({ watermarks: { warning: 50, tripped: 60 } }, 85)).toBe(60);
     expect(getQuotaThreshold(null, 70)).toBe(70);
     expect(getQuotaThreshold(null, null)).toBe(85);
+  });
+
+  it("folds companion HY2 into one ServerView with real status, quota, exit IP, and log formatting", () => {
+    const dualProto: NodeRecord[] = [
+      {
+        name: "硅谷",
+        host: "43.153.56.137",
+        exit_ip: "168.158.185.30",
+        port: 443,
+        role: "exit",
+        type: "vless",
+        enabled: true,
+        hy2_enabled: true,
+        health: "ok",
+        local: true,
+        isp: { type: "socks", server: "168.158.185.30", server_port: 6297, username: "u" },
+      },
+      {
+        name: "硅谷-HY2",
+        host: "43.153.56.137",
+        exit_ip: "168.158.185.30",
+        port: 443,
+        role: "exit",
+        type: "hysteria2",
+        enabled: true,
+        health: "ok",
+        local: true,
+      },
+    ];
+    const st = extractStatusMap({
+      _ts: "2026-12-18T00:00:00Z",
+      硅谷: { ok: true, ms: 18 },
+      "硅谷-HY2": { ok: true, ms: 22 },
+    });
+    const views = groupServers(dualProto, st, {
+      ok: true,
+      guards: [{ ip: "43.153.56.137", name: "硅谷", used_gb: 176.7, total_gb: 512, percent: 34.5, status: "normal" }],
+    });
+    expect(views).toHaveLength(1);
+    expect(views[0].primary.name).toBe("硅谷");
+    expect(views[0].hy2Node?.name).toBe("硅谷-HY2");
+    expect(views[0].protocols).toEqual(["VLESS", "HY2"]);
+    expect(views[0].roleLabel).toBe("落地出口");
+    expect(views[0].exitIp).toBe("168.158.185.30");
+    expect(views[0].latencyMs).toBe(18);
+    expect(views[0].quota?.used_gb).toBe(176.7);
+    expect(views[0].healthy).toBe(true);
+
+    const unhealthyHy2 = groupServers(
+      [dualProto[0], { ...dualProto[1], health: "proxy" }],
+      st,
+      null,
+    );
+    expect(unhealthyHy2[0].healthy).toBe(false);
+    expect(unhealthyHy2[0].unhealthyReason).toContain("硅谷-HY2");
+
+    expect(
+      formatLogEntries({
+        logs: [
+          { ts: "2026-12-18 12:00:00", level: "INFO", src: "SYSTEM", msg: "started" },
+          { ts: "2026-12-18 12:01:00", level: "ERROR", src: "PROBE", msg: "timeout" },
+        ],
+      }),
+    ).toBe("2026-12-18 12:00:00 [INFO] started\n2026-12-18 12:01:00 [ERROR] [PROBE] timeout");
+    expect(formatLogEntries({ logs: [] })).toBe("(暂无日志)");
   });
 });
