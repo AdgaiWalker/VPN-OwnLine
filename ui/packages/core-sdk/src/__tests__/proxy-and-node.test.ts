@@ -115,7 +115,7 @@ describe("deriveNodeState, getQuotaThreshold", () => {
         hy2_enabled: true,
         health: "ok",
         local: true,
-        isp: { type: "socks", server: "168.158.185.30", server_port: 6297, username: "u" },
+        isp: { type: "socks", server: "168.158.184.163", server_port: 6174, username: "u" },
       },
       {
         name: "硅谷-HY2",

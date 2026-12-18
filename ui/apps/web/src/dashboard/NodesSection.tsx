@@ -240,6 +240,9 @@ export function NodesSection() {
                             {s.ipHealth?.city ? ` (${s.ipHealth.city})` : ""}
                           </span>
                         )}
+                        {s.isp?.server && s.isp.server !== s.exitIp && (
+                          <span>家宽入口 {s.isp.server}</span>
+                        )}
                         {s.latencyMs != null && <span class="num">{s.latencyMs} ms</span>}
                         {q && q.used_gb != null && q.total_gb != null && (
                           <span class="num">

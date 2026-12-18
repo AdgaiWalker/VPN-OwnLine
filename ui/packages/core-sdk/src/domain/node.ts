@@ -296,7 +296,7 @@ export function groupServers(
     const host = (primary.host || primary.ip || "").trim();
     const derived = deriveNodeState(primary, nodes, status, qMap);
     const isp = primary.isp || hy2Node?.isp || null;
-    const exitIp = (isp?.server || primary.exit_ip || hy2Node?.exit_ip || "").trim();
+    const exitIp = (primary.exit_ip || hy2Node?.exit_ip || isp?.server || "").trim();
     const ipHealth = primary.iphealth || hy2Node?.iphealth || null;
 
     const protocols: string[] = [];
