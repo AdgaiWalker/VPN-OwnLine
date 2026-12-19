@@ -240,7 +240,7 @@ func (s *Server) handlePostReconcileApply(w http.ResponseWriter, r *http.Request
 	})
 }
 
-func (s *Server) handlePostRestore(w http.ResponseWriter, body map[string]any) {
+func (s *Server) handlePostRestore(w http.ResponseWriter, r *http.Request, body map[string]any) {
 	rawNodes, ok := body["nodes"].([]any)
 	if !ok || len(rawNodes) == 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "backup must contain a non-empty nodes array"})
@@ -270,25 +270,60 @@ func (s *Server) handlePostRestore(w http.ResponseWriter, body map[string]any) {
 		}
 		restored = append(restored, n)
 	}
+	var restoredToken string
+	hasToken := false
 	if tokRaw, exists := body["sub_token"]; exists && tokRaw != nil && tokRaw != "" {
 		tok, ok := tokRaw.(string)
 		if !ok || !hexSubTokenRe.MatchString(tok) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid sub_token in backup"})
 			return
 		}
-		if _, err := s.settings.SetSubToken(tok); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "failed to restore sub_token"})
-			return
-		}
+		restoredToken = tok
+		hasToken = true
+	}
+	prevNodes, err := s.nodes.List()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
 	}
 	if err := s.nodes.SaveAll(restored); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
+	configSync := "remote_manual_required"
+	hasLocalEnabled := false
+	for _, n := range restored {
+		if n.Local && n.Enabled {
+			hasLocalEnabled = true
+			break
+		}
+	}
+	if hasLocalEnabled {
+		if aerr := s.applyLocalSingBoxConfig(r.Context()); aerr != nil {
+			_ = s.nodes.SaveAll(prevNodes)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{
+				"ok":    false,
+				"error": "sing-box apply failed (nodes.json rolled back): " + aerr.Error(),
+			})
+			return
+		}
+		configSync = "applied_local"
+	}
+	if hasToken {
+		if _, err := s.settings.SetSubToken(restoredToken); err != nil {
+			_ = s.nodes.SaveAll(prevNodes)
+			if hasLocalEnabled {
+				_ = s.applyLocalSingBoxConfig(r.Context())
+			}
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "failed to restore sub_token"})
+			return
+		}
+	}
 	s.invalidateSubCache()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":             true,
 		"restored_count": len(restored),
+		"config_sync":    configSync,
 		"message":        fmt.Sprintf("restored %d nodes", len(restored)),
 	})
 }

@@ -306,7 +306,7 @@ function SettingsBody({ onClose }: { onClose: () => void }) {
     <>
       <div class="card-subtle">
         <div class="banner-row">
-          <div><strong>系统版本</strong> <span class="tag mono" id="current-version-tag">{settings.value.version || "v1.2.2"}</span></div>
+          <div><strong>系统版本</strong> <span class="tag mono" id="current-version-tag">{settings.value.version || "v1.2.3"}</span></div>
           <button class="btn tiny" type="button" id="btn-check-update" disabled={busy || upd.upgrading} onClick={checkUpd}>检查更新</button>
         </div>
         <div class="small muted" style="margin-top:6px">{upd.status}</div>
@@ -485,7 +485,7 @@ export function Modals() {
     <>
       <Sheet id="client-hub-dialog" title="连接本机客户端" icon="zap" open={m?.kind === "client-hub"} onClose={close}><ClientHubBody onClose={close} /></Sheet>
       <Sheet id="qr-dialog" title="扫码导入订阅" icon="qr" open={m?.kind === "qr"} onClose={close}>
-        {subUrl.value && <img class="qr-img" src={`/api/qr?data=${encodeURIComponent(subUrl.value)}`} alt="订阅二维码" />}
+        {subUrl.value && <img class="qr-img" src={`/api/qr?url=${encodeURIComponent(subUrl.value)}`} alt="订阅二维码" />}
         <div class="copy-box">{subUrl.value}</div>
         <div class="dialog-actions">
           <button class="btn tiny" type="button" onClick={() => void copyText(subUrl.value).then((ok) => notify(ok ? "链接已复制" : "请手动复制"))}>复制链接</button>

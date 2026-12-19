@@ -100,7 +100,7 @@ func pushFallbackOwnlined(ctx context.Context, cli *Client, remoteDir, goArch st
 	} else {
 		ver := strings.TrimSpace(req.OwnlinedVersion)
 		if ver == "" {
-			ver = "v1.2.2"
+			ver = "v1.2.3"
 		}
 		sumsURL := fmt.Sprintf("https://github.com/AdgaiWalker/VPN-OwnLine/releases/download/%s/SHA256SUMS.txt", ver)
 		httpCli := req.DownloadOptions.Client

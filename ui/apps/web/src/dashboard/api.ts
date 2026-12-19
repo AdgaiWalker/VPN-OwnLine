@@ -47,7 +47,7 @@ export const dashboardApi = {
     }>("/api/repair", body),
   postPing: () =>
     post<{ ok?: boolean; status?: Record<string, unknown>; results?: Record<string, number | null> }>("/api/ping", {}),
-  postRotate: () => post<{ ok?: boolean; sub_url?: string; sub_token?: string }>("/api/rotate", {}),
+  postRotate: () => post<{ ok?: boolean; url?: string; message?: string }>("/api/rotate", {}),
   postNodeCheck: (body: Record<string, unknown>) => post<ApiOk>("/api/node/check", body),
   postAddNode: (body: Record<string, unknown>) => post<ApiOk>("/api/addnode", body),
   postEditNode: (body: Record<string, unknown>) => post<ApiOk>("/api/editnode", body),

@@ -31,7 +31,7 @@ import (
 
 const (
 	MaxBodyBytes   = 1_000_000
-	CurrentVersion = "v1.2.2"
+	CurrentVersion = "v1.2.3"
 )
 
 var (
@@ -1244,7 +1244,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.handlePostReconcileApply(w, r, body)
 			return
 		case "/restore":
-			s.handlePostRestore(w, body)
+			s.handlePostRestore(w, r, body)
 			return
 		case "/render":
 			s.invalidateSubCache()
