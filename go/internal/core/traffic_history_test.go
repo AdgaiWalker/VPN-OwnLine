@@ -34,6 +34,9 @@ func TestTrafficDailyDeltasAndCycleReset(t *testing.T) {
 			t.Fatalf("day %d = %+v, want %+v", i, daily[i], w)
 		}
 	}
+	if !daily[0].Baseline || daily[1].Baseline {
+		t.Fatalf("only the first recorded day must be marked baseline: %+v", daily)
+	}
 	if got := LoadTrafficDaily(dir, day(13), 2); len(got) != 2 || got[0].Date != "2026-12-12" {
 		t.Fatalf("maxDays window must tail-slice, got %+v", got)
 	}

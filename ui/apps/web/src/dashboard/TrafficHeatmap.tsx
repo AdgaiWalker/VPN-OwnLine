@@ -4,6 +4,7 @@ interface DailyPoint {
   date?: unknown;
   gb?: unknown;
   bytes?: unknown;
+  baseline?: unknown;
 }
 
 interface HeatCell {
@@ -46,21 +47,22 @@ function pointGB(item: DailyPoint): number | null {
 export function TrafficHeatmap({ daily, fallbackAverage }: { daily?: unknown; fallbackAverage: number }) {
   const [hover, setHover] = useState<{ date: string; gb: number } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const autoScrolled = useRef(false);
 
   const model = useMemo(() => {
     const today = startOfToday();
     const todayKey = isoLocal(today);
     const byDate = new Map<string, number>();
+    const baselineDates = new Set<string>();
     const raw = Array.isArray(daily) ? (daily as DailyPoint[]) : [];
     const undated: number[] = [];
-    const datedKeys: string[] = [];
     for (const item of raw) {
       if (!item || typeof item !== "object") continue;
       const gb = pointGB(item);
       if (gb == null) continue;
       if (typeof item.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(item.date)) {
         byDate.set(item.date, gb);
-        datedKeys.push(item.date);
+        if (item.baseline === true) baselineDates.add(item.date);
       } else {
         undated.push(gb);
       }
@@ -69,15 +71,13 @@ export function TrafficHeatmap({ daily, fallbackAverage }: { daily?: unknown; fa
     if (undated.length > 0) {
       for (let i = 0; i < undated.length; i++) {
         const key = isoLocal(addDays(today, i - (undated.length - 1)));
-        if (!byDate.has(key)) {
-          byDate.set(key, undated[i]);
-          datedKeys.push(key);
-        }
+        if (!byDate.has(key)) byDate.set(key, undated[i]);
       }
     }
 
     const mondayOffset = (today.getDay() + 6) % 7; // Monday = 0
     const start = addDays(today, -(mondayOffset + (WEEKS - 1) * 7));
+    const startKey = isoLocal(start);
     let maxGB = 0;
     for (const gb of byDate.values()) {
       if (gb > maxGB) maxGB = gb;
@@ -105,23 +105,26 @@ export function TrafficHeatmap({ daily, fallbackAverage }: { daily?: unknown; fa
       }
     }
 
-    let activeDays = 0;
+    let recordedDays = 0;
     let totalGB = 0;
-    for (const key of datedKeys) {
-      const v = byDate.get(key) ?? 0;
-      if (v > 0) {
-        activeDays += 1;
-        totalGB += v;
-      }
+    for (const [key, v] of byDate) {
+      if (key < startKey || key > todayKey) continue;
+      if (baselineDates.has(key)) continue;
+      recordedDays += 1;
+      if (v > 0) totalGB += v;
     }
-    const hasHistory = activeDays > 0;
-    const average = hasHistory ? totalGB / activeDays : fallbackAverage;
-    return { weeks, monthLabels, hasHistory, average, activeDays };
+    const hasHistory = recordedDays > 0 && totalGB > 0;
+    const average = hasHistory ? totalGB / Math.max(1, recordedDays) : fallbackAverage;
+    return { weeks, monthLabels, hasHistory, average, recordedDays };
   }, [daily, fallbackAverage]);
 
   useEffect(() => {
     const el = scrollRef.current;
-    if (el) el.scrollLeft = el.scrollWidth;
+    if (!el || autoScrolled.current) return;
+    if (el.scrollWidth > el.clientWidth) {
+      autoScrolled.current = true;
+      el.scrollLeft = el.scrollWidth;
+    }
   }, [daily]);
 
   const detail = hover
@@ -179,7 +182,7 @@ export function TrafficHeatmap({ daily, fallbackAverage }: { daily?: unknown; fa
       </div>
 
       <div class="heat-foot">
-        <span class="small muted">{model.hasHistory ? `已记录 ${model.activeDays} 天` : "每日消耗自今日起逐日累积"}</span>
+        <span class="small muted">{model.hasHistory ? `已记录 ${model.recordedDays} 天` : "每日消耗自今日起逐日累积"}</span>
         <span class="heat-legend small muted" aria-hidden="true">
           少
           <i class="heat-cell level-0" />

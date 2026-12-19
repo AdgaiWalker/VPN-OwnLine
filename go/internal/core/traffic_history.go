@@ -17,8 +17,9 @@ type TrafficHistoryDoc struct {
 // TrafficDaily is one calendar day's consumed traffic (delta of the monthly
 // cumulative usage snapshot against the previous recorded day).
 type TrafficDaily struct {
-	Date string  `json:"date"`
-	GB   float64 `json:"gb"`
+	Date     string  `json:"date"`
+	GB       float64 `json:"gb"`
+	Baseline bool    `json:"baseline,omitempty"`
 }
 
 func trafficHistoryPath(dataDir string) string {
@@ -74,6 +75,7 @@ func LoadTrafficDaily(dataDir string, now time.Time, maxDays int) []TrafficDaily
 			continue
 		}
 		gb := 0.0
+		baseline := !havePrev
 		if havePrev {
 			if used >= prev {
 				gb = used - prev
@@ -84,7 +86,7 @@ func LoadTrafficDaily(dataDir string, now time.Time, maxDays int) []TrafficDaily
 		}
 		prev = used
 		havePrev = true
-		out = append(out, TrafficDaily{Date: d, GB: math.Round(gb*100) / 100})
+		out = append(out, TrafficDaily{Date: d, GB: math.Round(gb*100) / 100, Baseline: baseline})
 	}
 	if maxDays > 0 && len(out) > maxDays {
 		out = out[len(out)-maxDays:]

@@ -14,7 +14,7 @@ import (
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/localsetup"
 )
 
-const Version = "v1.3.4"
+const Version = "v1.3.5"
 
 func main() {
 	os.Exit(run(os.Args[1:]))
