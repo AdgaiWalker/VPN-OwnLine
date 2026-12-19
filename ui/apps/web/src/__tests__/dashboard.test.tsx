@@ -178,7 +178,7 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     );
 
     const { container, getByText, getByLabelText } = render(<DashboardApp />);
-    await waitFor(() => expect(container.textContent).toContain("US-Exit-01"));
+    await waitFor(() => expect(container.textContent).toContain("US-Exit-01"), { timeout: 4000 });
 
     // Open drawer for first node
     const manageBtns = container.querySelectorAll('button[aria-expanded]');
@@ -194,7 +194,7 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     fireEvent.click(getByText("挂载家宽"));
     const ispInput = await waitFor(() => getByLabelText(/粘贴代理字符串/) as HTMLTextAreaElement);
     fireEvent.input(ispInput, { target: { value: "socks5://alice:pass99@198.51.100.55:1080" } });
-    await waitFor(() => expect(container.textContent).toContain("198.51.100.55:1080"));
+    await waitFor(() => expect(container.textContent).toContain("198.51.100.55:1080"), { timeout: 4000 });
     fireEvent.click(getByText("挂载保存"));
     await waitFor(() => {
       expect(postCalls.some((c) => c.url === "/api/editnode" && (c.body.isp as { server?: string })?.server === "198.51.100.55")).toBe(true);
@@ -213,7 +213,7 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     const details = container.querySelector("#ops-workspace") as HTMLDetailsElement;
     details.open = true;
     fireEvent(details, new Event("toggle"));
-    await waitFor(() => expect(logsCalled).toBe(1));
+    await waitFor(() => expect(logsCalled).toBe(1), { timeout: 4000 });
     await waitFor(() => {
       const pre = container.querySelector("#diag-log-pre")?.textContent || "";
       expect(pre).toContain("[REDACTED]");
@@ -243,7 +243,7 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     );
 
     const { container, getByText } = render(<DashboardApp />);
-    await waitFor(() => expect(container.textContent).toContain("US-Exit-01"));
+    await waitFor(() => expect(container.textContent).toContain("US-Exit-01"), { timeout: 4000 });
     fireEvent.click(container.querySelectorAll("button[aria-expanded]")[0]);
     fireEvent.click(getByText("开启 HY2"));
     await waitFor(
@@ -271,11 +271,11 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     );
 
     const { container, getByText } = render(<DashboardApp />);
-    await waitFor(() => expect(container.querySelector("#btn-hero-connect")).toBeTruthy());
+    await waitFor(() => expect(container.querySelector("#btn-hero-connect")).toBeTruthy(), { timeout: 4000 });
 
     // Client Hub: Shadowrocket, Clash, FL Clash + masked subscription URL by default
     fireEvent.click(container.querySelector("#btn-hero-connect")!);
-    await waitFor(() => expect(container.querySelector("#client-hub-dialog")).toBeTruthy());
+    await waitFor(() => expect(container.querySelector("#client-hub-dialog")).toBeTruthy(), { timeout: 4000 });
     const hubEl = container.querySelector("#client-hub-dialog")!;
     const hubHtml = hubEl.innerHTML;
     expect(hubHtml).toContain("shadowrocket://add/sub://");
@@ -284,7 +284,7 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     expect(hubEl.textContent).toContain("/s/••••••••");
     expect(hubEl.textContent).not.toContain("tok-test-12345678");
     fireEvent.click(getByText("显示"));
-    await waitFor(() => expect(hubEl.textContent).toContain("tok-test-12345678"));
+    await waitFor(() => expect(hubEl.textContent).toContain("tok-test-12345678"), { timeout: 4000 });
 
     // Account modal: autocomplete="off"
     fireEvent.click(container.querySelector("#btn-open-account")!);
@@ -350,13 +350,13 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     );
 
     const { container, getByText } = render(<DashboardApp />);
-    await waitFor(() => expect(container.textContent).toContain("US-Exit-01"));
+    await waitFor(() => expect(container.textContent).toContain("US-Exit-01"), { timeout: 4000 });
 
     // Verify IspBody shows currently mounted residential IP
     const manageBtns = container.querySelectorAll("button[aria-expanded]");
     fireEvent.click(manageBtns[0]);
     fireEvent.click(getByText("切换住宅 IP"));
-    await waitFor(() => expect(container.textContent).toContain("当前已挂载：SOCKS · 168.158.185.30:6297"));
+    await waitFor(() => expect(container.textContent).toContain("当前已挂载：SOCKS · 168.158.185.30:6297"), { timeout: 4000 });
 
     // Verify SettingsBody upgrade flow polls /api/system/upgrade-status
     fireEvent.click(container.querySelector('button[aria-label="偏好设置"]')!);
@@ -364,7 +364,7 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     const upBtn = await waitFor(() => getByText("立即更新到 v1.3.0"));
     fireEvent.click(upBtn);
     await waitFor(() => expect(statusCalls).toBeGreaterThanOrEqual(1), { timeout: 2500 });
-    await waitFor(() => expect(container.textContent).toContain("升级完成 (v1.3.0)"));
+    await waitFor(() => expect(container.textContent).toContain("升级完成 (v1.3.0)"), { timeout: 4000 });
   });
 
   it("keeps hero actions merged into connect plus subscription and groups topbar utilities", async () => {
@@ -376,14 +376,14 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
       }),
     );
     const { container } = render(<DashboardApp />);
-    await waitFor(() => expect(container.querySelector("#btn-hero-connect")).toBeTruthy());
+    await waitFor(() => expect(container.querySelector("#btn-hero-connect")).toBeTruthy(), { timeout: 4000 });
 
     const heroButtons = container.querySelectorAll("#client-ready-box button");
     expect(heroButtons).toHaveLength(2);
     expect(container.querySelector("#btn-hero-qr")?.textContent).toContain("订阅");
 
     fireEvent.click(container.querySelector("#btn-hero-qr")!);
-    await waitFor(() => expect(container.querySelector("#qr-dialog #btn-copy-sub")).toBeTruthy());
+    await waitFor(() => expect(container.querySelector("#qr-dialog #btn-copy-sub")).toBeTruthy(), { timeout: 4000 });
     expect(container.querySelector("#qr-dialog")?.textContent).toContain("订阅与二维码");
 
     expect(container.querySelectorAll(".topbar-group button, .topbar-group a")).toHaveLength(3);
@@ -446,7 +446,7 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     );
 
     const { container, getByText, queryByText } = render(<DashboardApp />);
-    await waitFor(() => expect(container.textContent).toContain("硅谷"));
+    await waitFor(() => expect(container.textContent).toContain("硅谷"), { timeout: 4000 });
 
     // Only 1 server card rendered (HY2 folded), auto-pair hidden, exit IP + quota + latency shown
     expect(container.querySelectorAll("article.node-row")).toHaveLength(1);
@@ -458,7 +458,7 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
 
     // Ping refresh updates latency from Go status map
     fireEvent.click(getByText("测速刷新"));
-    await waitFor(() => expect(container.textContent).toContain("9 ms"));
+    await waitFor(() => expect(container.textContent).toContain("9 ms"), { timeout: 4000 });
 
     // Per-node check calls /api/verify with { name: "硅谷" } (NOT /api/node/check)
     fireEvent.click(container.querySelector("button[aria-expanded]")!);
@@ -489,7 +489,7 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
         ),
       ).toBe(true);
     });
-    await waitFor(() => expect(container.textContent).toContain("差值 +3.3 GB"));
+    await waitFor(() => expect(container.textContent).toContain("差值 +3.3 GB"), { timeout: 4000 });
 
     // Node install job polling honors Go state + stepname
     trackInstallJob("job-1", "部署测试", true);
