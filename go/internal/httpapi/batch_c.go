@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -171,7 +172,32 @@ func (s *Server) handlePostPing(w http.ResponseWriter) {
 		}
 	}
 	_ = store.DumpJSON(filepath.Join(s.dataDir, "status.json"), status)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": status})
+
+	// Refresh verified egress IP through each distinct residential ISP proxy.
+	probeCtx, probeCancel := context.WithTimeout(context.Background(), 7*time.Second)
+	defer probeCancel()
+	seenISP := map[string]string{}
+	changed := false
+	for i := range nodes {
+		n := &nodes[i]
+		if !n.Local || !n.Enabled || n.ISP == nil || strings.TrimSpace(n.ISP.Server) == "" {
+			continue
+		}
+		key := strings.Join([]string{strings.ToLower(n.ISP.Type), n.ISP.Server, strconv.Itoa(n.ISP.ServerPort), n.ISP.Username}, "\x00")
+		ip, seen := seenISP[key]
+		if !seen {
+			ip = exitProbeFn(probeCtx, n.ISP)
+			seenISP[key] = ip
+		}
+		if ip != "" && n.ExitIP != ip {
+			n.ExitIP = ip
+			changed = true
+		}
+	}
+	if changed {
+		_ = s.nodes.SaveAll(nodes)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": status, "exit_ip_updated": changed})
 }
 
 func (s *Server) handlePostProbeVantage(w http.ResponseWriter, body map[string]any) {

@@ -196,10 +196,13 @@ func TestReconcileApplyDetectsDriftAndConvergesAndRepairRestarts(t *testing.T) {
 func TestEditNodeISPSyncsSiblingsAppliesSingBoxAndReportsControllable(t *testing.T) {
 	origCheck := singBoxCheckFn
 	origRestart := restartSingBoxFn
+	origExitProbe := exitProbeFn
 	t.Cleanup(func() {
 		singBoxCheckFn = origCheck
 		restartSingBoxFn = origRestart
+		exitProbeFn = origExitProbe
 	})
+	exitProbeFn = func(context.Context, *core.ISPConfig) string { return "" }
 
 	dir := t.TempDir()
 	sbDir := filepath.Join(dir, "sing-box")

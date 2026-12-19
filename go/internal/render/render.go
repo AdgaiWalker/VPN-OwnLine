@@ -183,7 +183,13 @@ func collectDirectTargets(nodes []core.Node, v6RuleType string) (cidrs []string,
 	seenIP := make(map[string]struct{})
 	seenDom := make(map[string]struct{})
 	for _, n := range nodes {
-		for _, raw := range []string{n.Host, n.IP, n.ExitIP} {
+		targets := []string{n.Host, n.IP, n.ExitIP}
+		if n.ISP != nil {
+			// The residential ISP proxy endpoint must stay direct even when ExitIP
+			// holds the separately verified egress IP.
+			targets = append(targets, n.ISP.Server)
+		}
+		for _, raw := range targets {
 			h := bareHost(raw)
 			if h == "" || h == "-" {
 				continue

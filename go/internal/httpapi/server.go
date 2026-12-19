@@ -31,7 +31,7 @@ import (
 
 const (
 	MaxBodyBytes   = 1_000_000
-	CurrentVersion = "v1.2.3"
+	CurrentVersion = "v1.2.4"
 )
 
 var (
@@ -968,11 +968,16 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 					UDP:        udp,
 					AIOnly:     aiOnly,
 				}
+				// Prefer the verified egress IP observed through the residential proxy;
+				// fall back to the ISP endpoint IP when probing is unavailable.
+				exitIP := ""
 				if net.ParseIP(srv) != nil {
-					n.ExitIP = srv
-				} else {
-					n.ExitIP = ""
+					exitIP = srv
 				}
+				if probed := exitProbeFn(r.Context(), n.ISP); probed != "" {
+					exitIP = probed
+				}
+				n.ExitIP = exitIP
 				ispCopy := *n.ISP
 				appliedISP = &ispCopy
 				appliedExitIP = n.ExitIP

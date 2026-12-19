@@ -322,3 +322,23 @@ func TestClashEmptyErrorDedupAndHY2EmptyObfs(t *testing.T) {
 		t.Fatalf("expected no obfs: salamander when ObfsPassword is empty:\n%s", txt)
 	}
 }
+
+func TestDirectRulesCoverResidentialISPIngressAndVerifiedExit(t *testing.T) {
+	nodes := []core.Node{{
+		Name: "sv", Host: "43.153.56.137", Port: 443, Role: "exit", Type: "vless", Enabled: true, Local: true,
+		UUID: "11111111-1111-4111-8111-111111111111", PublicKey: "PUBKEY", ShortID: "abcd1234", SNI: "www.apple.com",
+		ExitIP: "168.158.185.30",
+		ISP:    &core.ISPConfig{Type: "socks", Server: "168.158.184.163", ServerPort: 6174, Username: "u", Password: "p"},
+	}}
+	clash, err := RenderClashYAML(nodes)
+	if err != nil {
+		t.Fatalf("RenderClashYAML failed: %v", err)
+	}
+	text := string(clash)
+	if !strings.Contains(text, "IP-CIDR,168.158.184.163/32,DIRECT,no-resolve") {
+		t.Fatalf("ISP ingress must remain direct to avoid routing loop:\n%s", text)
+	}
+	if !strings.Contains(text, "IP-CIDR,168.158.185.30/32,DIRECT,no-resolve") {
+		t.Fatalf("verified exit IP must remain direct:\n%s", text)
+	}
+}

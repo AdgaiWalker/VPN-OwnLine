@@ -159,8 +159,10 @@ export function NodesSection() {
             class="btn tiny"
             type="button"
             onClick={() => {
-              void probeLocalLatency(true);
-              void refreshBootstrap();
+              void (async () => {
+                await probeLocalLatency(true);
+                await refreshBootstrap();
+              })();
             }}
           >
             <Icon name="refresh" size={13} />
