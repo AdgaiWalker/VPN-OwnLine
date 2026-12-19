@@ -31,7 +31,7 @@ import (
 
 const (
 	MaxBodyBytes   = 1_000_000
-	CurrentVersion = "v1.2.5"
+	CurrentVersion = "v1.2.6"
 )
 
 var (

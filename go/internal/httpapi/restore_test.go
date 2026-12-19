@@ -1,11 +1,15 @@
 package httpapi
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
 )
 
 func TestPostRestoreRemoteNodesReportsManualConfig(t *testing.T) {
@@ -48,5 +52,39 @@ func TestPostRestoreRejectsInvalidPayload(t *testing.T) {
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("body %s expected 400, got %d %s", body, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestPostRestoreIdenticalLocalNodesSkipsRestart(t *testing.T) {
+	dir := t.TempDir()
+	srv := NewServer(dir)
+	node := core.Node{
+		Name: "sv-local", Host: "203.0.113.10", Port: 443, Role: "exit", Type: "vless",
+		UUID: "11111111-1111-4111-8111-111111111111", PublicKey: "PUBKEY", ShortID: "abcd1234", SNI: "www.apple.com",
+		Local: true, Enabled: true,
+	}
+	if err := srv.nodes.Add(node); err != nil {
+		t.Fatal(err)
+	}
+	origRestart := restartSingBoxFn
+	t.Cleanup(func() { restartSingBoxFn = origRestart })
+	restarts := 0
+	restartSingBoxFn = func(context.Context, string) error { restarts++; return nil }
+
+	body, _ := json.Marshal(map[string]any{"nodes": []core.Node{node}})
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/restore", bytes.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("restore status %d body %s", rec.Code, rec.Body.String())
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["config_sync"] != "unchanged_local" {
+		t.Fatalf("identical restore must skip data-plane apply, got %v", payload["config_sync"])
+	}
+	if restarts != 0 {
+		t.Fatalf("identical restore must not restart sing-box, restarts=%d", restarts)
 	}
 }

@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -286,6 +287,12 @@ func (s *Server) handlePostRestore(w http.ResponseWriter, r *http.Request, body 
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
+	nodesUnchanged := false
+	if prevJSON, e1 := json.Marshal(prevNodes); e1 == nil {
+		if restoredJSON, e2 := json.Marshal(restored); e2 == nil {
+			nodesUnchanged = bytes.Equal(prevJSON, restoredJSON)
+		}
+	}
 	if err := s.nodes.SaveAll(restored); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -298,7 +305,11 @@ func (s *Server) handlePostRestore(w http.ResponseWriter, r *http.Request, body 
 			break
 		}
 	}
-	if hasLocalEnabled {
+	if hasLocalEnabled && nodesUnchanged {
+		// Identical restore keeps the running data plane untouched instead of
+		// restarting sing-box and dropping active client connections.
+		configSync = "unchanged_local"
+	} else if hasLocalEnabled {
 		if aerr := s.applyLocalSingBoxConfig(r.Context()); aerr != nil {
 			_ = s.nodes.SaveAll(prevNodes)
 			writeJSON(w, http.StatusInternalServerError, map[string]any{
