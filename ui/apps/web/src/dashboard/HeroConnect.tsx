@@ -51,15 +51,17 @@ export function HeroConnect() {
             <h1 class="hero-title" id="serving-node-title">
               {ready ? "专线已就绪" : loading.value ? "正在连接控制面..." : "开始接入你的第一台服务器"}
             </h1>
-            {(domain || loadError.value) && (
-              <div class="hero-meta" id="serving-node-ip">
+            {(domain || loadError.value || (loading.value && !ready)) && (
+              <div class="hero-meta" id="serving-node-ip" aria-hidden={loading.value && !ready ? "true" : undefined}>
                 {loadError.value ? (
                   <span class="text-bad">{loadError.value}</span>
-                ) : (
+                ) : domain ? (
                   <>
                     <Icon name="globe" size={13} />
                     <span class="mono">{domain}</span>
                   </>
+                ) : (
+                  <span class="skel-text" style="width:122px;height:18px" />
                 )}
               </div>
             )}

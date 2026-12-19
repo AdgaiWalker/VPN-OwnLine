@@ -33,6 +33,8 @@ interface GuardLike {
   reset_day?: number | null;
 }
 
+const RULER_TICKS = Array.from({ length: 41 }, (_, i) => i * 2.5);
+
 function cycleStats(resetDay?: number | null): { elapsedDays: number; daysLeft: number; label: string } {
   const now = new Date();
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -120,20 +122,14 @@ export function QuotaBanner() {
           <div class="usage-head">
             <span class="skel-text" style="width:126px;height:18px" />
           </div>
-          <div class="usage-body">
-            <div class="usage-primary">
-              <span class="skel-text" style="width:210px;height:38px" />
-              <div class="skel-block" />
-              <div class="usage-kpis">
-                <span class="skel-text" style="width:84px" />
-                <span class="skel-text" style="width:84px" />
-                <span class="skel-text" style="width:84px" />
-              </div>
-            </div>
-            <div class="usage-breakdown">
-              <span class="skel-text" style="width:64px" />
-              <span class="skel-text" style="width:100%" />
-            </div>
+          <div class="usage-hero">
+            <span class="skel-text" style="width:220px;height:46px" />
+            <span class="skel-text" style="width:110px;height:24px" />
+          </div>
+          <div class="skel-block" />
+          <div class="usage-bottom">
+            <span class="skel-text" style="width:220px" />
+            <span class="skel-text" style="width:84px" />
           </div>
         </section>
       );
@@ -156,9 +152,8 @@ export function QuotaBanner() {
   const rawPct = totalCap > 0 ? (totalUsed / totalCap) * 100 : 0;
   const displayPct = Math.max(0, rawPct);
   const fillRatio = Math.min(1, Math.max(0, rawPct / 100));
-  const resetDay = rows.length > 0 && typeof (guards[0] as GuardLike | undefined)?.reset_day === "number"
-    ? (guards[0] as GuardLike).reset_day
-    : null;
+  const resetDay =
+    typeof (guards[0] as GuardLike | undefined)?.reset_day === "number" ? (guards[0] as GuardLike).reset_day : null;
   const cycle = cycleStats(resetDay);
   const remaining = totalCap - totalUsed;
   const avgPerDay = totalUsed / cycle.elapsedDays;
@@ -173,6 +168,7 @@ export function QuotaBanner() {
       : "";
   const stale = (quota.value as { usage_fresh?: boolean }).usage_fresh === false || rows.every((r) => r.stale);
   const thresholdPos = Math.min(100, Math.max(0, threshold));
+  const ratioStyle = `transform:scaleX(${fillRatio.toFixed(4)})`;
 
   return (
     <section class="usage-section" id="quota-summary-banner" aria-labelledby="usage-title">
@@ -184,53 +180,79 @@ export function QuotaBanner() {
         {stale && <span class="usage-stale small">用量待刷新</span>}
       </div>
 
-      <div class="usage-body">
-        <div class="usage-primary">
+      <div class="usage-hero">
+        <div class="usage-statement">
+          <span class="usage-eyebrow">本月已用</span>
           <div class="usage-figure">
             <span class="usage-used mono num">{totalUsed.toFixed(1)}</span>
             <span class="usage-unit">GB</span>
             <span class="usage-total mono num">/ {formatTotal(totalCap)} GB</span>
-            <span class={`usage-pct mono num ${tone}`}>{displayPct.toFixed(1)}%</span>
           </div>
-
-          <div
-            class="usage-track"
-            role="progressbar"
-            aria-label="月度流量使用进度"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={Math.round(Math.min(100, displayPct) * 10) / 10}
-          >
-            <div class={`usage-fill ${tone}`} style={`transform:scaleX(${fillRatio.toFixed(4)})`} />
-            <span class="usage-tick" style={`left:${thresholdPos.toFixed(1)}%`} aria-hidden="true" />
-          </div>
-
-          <div class="usage-meta small muted">
-            <span>熔断阈值 <span class="mono num">{threshold}%</span></span>
-            <span>{cycle.label}</span>
-          </div>
-
-          <dl class="usage-kpis">
-            <div class="usage-kpi">
-              <dt>剩余</dt>
-              <dd class={`mono num ${remaining < 0 ? "bad" : ""}`}>
-                {remaining < 0 ? `超 ${Math.abs(remaining).toFixed(1)} GB` : `${remaining.toFixed(1)} GB`}
-              </dd>
-            </div>
-            <div class="usage-kpi">
-              <dt>周期日均</dt>
-              <dd class="mono num">{avgPerDay.toFixed(1)} GB</dd>
-            </div>
-            <div class="usage-kpi">
-              <dt>距重置</dt>
-              <dd class="mono num">{cycle.daysLeft} 天</dd>
-            </div>
-          </dl>
         </div>
+        <div class="usage-aside">
+          <span class={`usage-pct mono num ${tone}`}>
+            {displayPct.toFixed(1)}
+            <small>%</small>
+          </span>
+          <span class="usage-remain small">
+            剩余{" "}
+            <span class={`mono num ${remaining < 0 ? "bad" : ""}`}>
+              {remaining < 0 ? `超 ${Math.abs(remaining).toFixed(1)}` : remaining.toFixed(1)} GB
+            </span>
+          </span>
+        </div>
+      </div>
 
+      <div class="usage-gauge">
+        <div
+          class="usage-track-wrap"
+          role="progressbar"
+          aria-label="月度流量使用进度"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(Math.min(100, displayPct) * 10) / 10}
+        >
+          <div class="usage-track">
+            <div class={`usage-fill ${tone}`} style={ratioStyle} />
+          </div>
+          <span class="usage-threshold" style={`left:${thresholdPos.toFixed(1)}%`} aria-hidden="true" />
+        </div>
+        <div class="usage-ruler" aria-hidden="true">
+          {RULER_TICKS.map((p, i) => (
+            <span key={p} class={`usage-tick ${i % 10 === 0 ? "major" : ""}`} style={`left:${p}%`} />
+          ))}
+        </div>
+        <div class="usage-ruler-labels mono num" aria-hidden="true">
+          <span>0</span>
+          <span>25</span>
+          <span>50</span>
+          <span>75</span>
+          <span>100</span>
+        </div>
+      </div>
+
+      <div class="usage-bottom">
+        <dl class="usage-kpis">
+          <div class="usage-kpi">
+            <dt>周期日均</dt>
+            <dd class="mono num">{avgPerDay.toFixed(1)} GB</dd>
+          </div>
+          <div class="usage-kpi">
+            <dt>距重置</dt>
+            <dd class="mono num">{cycle.daysLeft} 天</dd>
+          </div>
+          <div class="usage-kpi">
+            <dt>熔断阈值</dt>
+            <dd class="mono num">{threshold}%</dd>
+          </div>
+        </dl>
+        <span class="usage-cycle small muted">{cycle.label}</span>
+      </div>
+
+      {rows.length > 1 && (
         <div class="usage-breakdown">
           <div class="usage-subhead">
-            <span>按服务器</span>
+            <span>按服务器分布</span>
             <span class="muted num">{rows.length} 台</span>
           </div>
           <div class="usage-rows">
@@ -258,7 +280,7 @@ export function QuotaBanner() {
             })}
           </div>
         </div>
-      </div>
+      )}
     </section>
   );
 }

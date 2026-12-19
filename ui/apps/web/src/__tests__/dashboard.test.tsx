@@ -368,10 +368,15 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
   });
 
   it("renders the traffic usage balance sheet with progress, remaining and per-server rows", async () => {
+    const boot = makeBootstrap();
+    boot.quota.guards = [
+      ...(boot.quota.guards || []),
+      { ip: "198.51.100.20", name: "US-Exit-01", used_gb: 200, total_gb: 500, percent: 40, status: "normal" },
+    ];
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
-        if (String(input).includes("/api/bootstrap")) return jsonRes(makeBootstrap());
+        if (String(input).includes("/api/bootstrap")) return jsonRes(boot);
         return jsonRes({ ok: true });
       }),
     );
@@ -379,14 +384,16 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     await waitFor(() => expect(container.querySelector("#quota-summary-banner")).toBeTruthy(), { timeout: 4000 });
     const usage = container.querySelector("#quota-summary-banner")!;
     expect(usage.textContent).toContain("流量使用状况");
-    expect(usage.textContent).toContain("120.0");
-    expect(usage.textContent).toContain("/ 500 GB");
-    expect(usage.textContent).toContain("24.0%");
+    expect(usage.textContent).toContain("320.0");
+    expect(usage.textContent).toContain("/ 1000 GB");
+    expect(usage.textContent).toContain("32.0%");
     expect(usage.textContent).toContain("剩余");
-    expect(usage.textContent).toContain("380.0 GB");
-    expect(usage.textContent).toContain("按服务器");
-    expect(usage.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("24");
+    expect(usage.textContent).toContain("680.0 GB");
+    expect(usage.textContent).toContain("按服务器分布");
+    expect(usage.querySelectorAll(".usage-row")).toHaveLength(2);
     expect(usage.querySelector(".usage-row-name")?.textContent).toContain("O'Brien's HK");
+    expect(usage.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("32");
+    expect(usage.querySelectorAll(".usage-ruler .usage-tick")).toHaveLength(41);
   });
 
   it("keeps hero actions merged into connect plus subscription and groups topbar utilities", async () => {
