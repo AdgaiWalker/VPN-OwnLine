@@ -210,10 +210,15 @@ func (s *Server) computeTrafficStats() map[string]any {
 			"percent":  pct,
 		}
 	}
+	// Record an idempotent daily snapshot on read too, so the daily-consumption
+	// heatmap starts accumulating even before the next background usage refresh.
+	_ = core.RecordTrafficSnapshot(s.dataDir, totalThisMonth, time.Now())
+	daily := core.LoadTrafficDaily(s.dataDir, time.Now(), 371)
 	return map[string]any{
 		"ok":                    true,
 		"breaker_threshold_pct": threshold,
 		"nodes":                 byNode,
+		"daily":                 daily,
 		"total": map[string]any{
 			"this_month_gb": math.Round(totalThisMonth*100) / 100,
 			"today_gb":      0.0,

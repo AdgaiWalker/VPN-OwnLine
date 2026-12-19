@@ -124,8 +124,34 @@
 .usage-row-pct.bad { color: var(--bad); }
 .usage-empty { min-height: 0; }
 .usage-empty-text { margin: 0; }
-.usage-skeleton { min-height: 282px; }
+.usage-skeleton { min-height: 493px; }
 .skel-block { display: block; width: 100%; height: 8px; border-radius: 999px; background: var(--paper-card-subtle); }
+/* Daily traffic heatmap (GitHub contribution style) */
+.heat { display: flex; flex-direction: column; gap: 10px; padding-top: 16px; border-top: 1px solid var(--line); min-width: 0; }
+.heat-head { display: flex; align-items: baseline; justify-content: space-between; gap: 6px 16px; flex-wrap: wrap; }
+.heat-title { display: flex; align-items: baseline; gap: 8px; }
+.heat-title h3 { margin: 0; font-size: 13.5px; font-weight: 600; letter-spacing: -0.01em; }
+.heat-detail { color: var(--ink-muted); white-space: nowrap; }
+.heat-detail.is-active { color: var(--ink); }
+.heat-body { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.heat-weekdays { display: grid; grid-template-rows: repeat(7, 11px); gap: 3px; padding-top: 18px; width: 12px; flex: none; font-size: 9.5px; line-height: 11px; color: var(--ink-muted); }
+.heat-scroll { flex: 1; min-width: 0; overflow-x: auto; overflow-y: hidden; padding-bottom: 2px; scrollbar-width: thin; }
+.heat-canvas { width: max-content; padding-top: 18px; position: relative; }
+.heat-grid { display: grid; grid-auto-flow: column; grid-auto-columns: 11px; gap: 3px; width: max-content; }
+.heat-week { position: relative; display: grid; grid-template-rows: repeat(7, 11px); gap: 3px; }
+.heat-month { position: absolute; top: -16px; left: 0; font-size: 10px; line-height: 12px; color: var(--ink-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.heat-month.is-tail { left: auto; right: -1px; }
+.heat-cell { display: block; width: 11px; height: 11px; border-radius: 3px; background: var(--line); }
+.heat-cell.level-1 { background: color-mix(in srgb, var(--ok) 24%, var(--paper-card-subtle)); }
+.heat-cell.level-2 { background: color-mix(in srgb, var(--ok) 48%, var(--paper-card-subtle)); }
+.heat-cell.level-3 { background: color-mix(in srgb, var(--ok) 72%, var(--paper-card-subtle)); }
+.heat-cell.level-4 { background: var(--ok); }
+.heat-cell.is-future { background: transparent; }
+.heat-cell.is-active { outline: 1px solid var(--ink); outline-offset: 1px; }
+.heat-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap; min-height: 16px; }
+.heat-legend { display: inline-flex; align-items: center; gap: 3px; margin-left: auto; }
+.heat-legend .heat-cell { width: 9px; height: 9px; border-radius: 2px; }
+
 @media (prefers-reduced-motion: reduce) {
   .usage-fill { transition: none; }
   .usage-row-fill { transition: none; }

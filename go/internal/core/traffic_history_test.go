@@ -1,0 +1,40 @@
+package core
+
+import (
+	"testing"
+	"time"
+)
+
+func TestTrafficDailyDeltasAndCycleReset(t *testing.T) {
+	dir := t.TempDir()
+	day := func(d int) time.Time { return time.Date(2026, 12, d, 10, 0, 0, 0, time.UTC) }
+	for _, snap := range []struct {
+		day  int
+		used float64
+	}{{10, 100}, {10, 101}, {11, 112.5}, {12, 130}, {13, 3.2}} {
+		if err := RecordTrafficSnapshot(dir, snap.used, day(snap.day)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	daily := LoadTrafficDaily(dir, day(13), 371)
+	if len(daily) != 4 {
+		t.Fatalf("expected 4 recorded days, got %+v", daily)
+	}
+	want := []struct {
+		date string
+		gb   float64
+	}{
+		{"2026-12-10", 0},
+		{"2026-12-11", 11.5},
+		{"2026-12-12", 17.5},
+		{"2026-12-13", 3.2},
+	}
+	for i, w := range want {
+		if daily[i].Date != w.date || daily[i].GB != w.gb {
+			t.Fatalf("day %d = %+v, want %+v", i, daily[i], w)
+		}
+	}
+	if got := LoadTrafficDaily(dir, day(13), 2); len(got) != 2 || got[0].Date != "2026-12-12" {
+		t.Fatalf("maxDays window must tail-slice, got %+v", got)
+	}
+}

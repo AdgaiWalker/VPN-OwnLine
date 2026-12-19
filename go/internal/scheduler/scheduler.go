@@ -268,6 +268,19 @@ func (s *Scheduler) RunUsageRefreshOnce(ctx context.Context) {
 	existing["_ts"] = nowTS
 	_ = store.DumpJSON(filepath.Join(s.opts.DataDir, "usage.json"), existing)
 
+	var monthUsedForHistory float64
+	for k, v := range existing {
+		if k == "_ts" {
+			continue
+		}
+		if m, ok := v.(map[string]any); ok {
+			if u, ok2 := m["used"].(float64); ok2 && u >= 0 && !math.IsNaN(u) && !math.IsInf(u, 0) {
+				monthUsedForHistory += u
+			}
+		}
+	}
+	_ = core.RecordTrafficSnapshot(s.opts.DataDir, monthUsedForHistory, time.Now())
+
 	if len(servers) > 0 {
 		_ = store.DumpJSON(filepath.Join(s.opts.DataDir, "servers.json"), map[string]any{
 			"servers": servers,

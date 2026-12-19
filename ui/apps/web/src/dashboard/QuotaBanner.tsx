@@ -1,6 +1,7 @@
 import { Icon } from "@ownline/ui-kit";
 import { getQuotaThreshold } from "@ownline/core-sdk";
 import { loading, quota, settings, traffic } from "./state";
+import { TrafficHeatmap } from "./TrafficHeatmap";
 
 interface UsageRow {
   key: string;
@@ -248,6 +249,8 @@ export function QuotaBanner() {
         </dl>
         <span class="usage-cycle small muted">{cycle.label}</span>
       </div>
+
+      <TrafficHeatmap daily={traffic.value.daily} fallbackAverage={avgPerDay} />
 
       {rows.length > 1 && (
         <div class="usage-breakdown">
