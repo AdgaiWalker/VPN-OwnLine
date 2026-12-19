@@ -15,6 +15,12 @@ interface HeatCell {
 }
 
 const WEEKS = 52;
+const CELL = 11;
+const GAP = 3;
+const STEP = CELL + GAP;
+const WIDTH = WEEKS * STEP - GAP;
+const HEIGHT = 7 * STEP - GAP;
+
 const DAY_MS = 86400000;
 
 function isoLocal(d: Date): string {
@@ -105,6 +111,22 @@ export function TrafficHeatmap({ daily, fallbackAverage }: { daily?: unknown; fa
       }
     }
 
+    // Batch every cell of the same intensity into a single SVG path so the grid
+    // costs 5 DOM nodes instead of 364, keeping first paint fast on low-end devices.
+    const levelBuckets: string[][] = [[], [], [], [], []];
+    for (let w = 0; w < weeks.length; w++) {
+      for (let d = 0; d < 7; d++) {
+        const cell = weeks[w][d];
+        if (cell.future) continue;
+        const x = w * STEP;
+        const y = d * STEP;
+        levelBuckets[cell.level].push(`M${x} ${y}h${CELL}v${CELL}h-${CELL}z`);
+      }
+    }
+    const levelPaths = levelBuckets
+      .map((d, level) => ({ level, d: d.join("") }))
+      .filter((entry) => entry.d.length > 0);
+
     let recordedDays = 0;
     let totalGB = 0;
     for (const [key, v] of byDate) {
@@ -115,7 +137,15 @@ export function TrafficHeatmap({ daily, fallbackAverage }: { daily?: unknown; fa
     }
     const hasHistory = recordedDays > 0 && totalGB > 0;
     const average = hasHistory ? totalGB / Math.max(1, recordedDays) : fallbackAverage;
-    return { weeks, monthLabels, hasHistory, average, recordedDays };
+    const cursorOf = (date: string) => {
+      for (let w = 0; w < weeks.length; w++) {
+        for (let d = 0; d < 7; d++) {
+          if (weeks[w][d].date === date) return { x: w * STEP, y: d * STEP };
+        }
+      }
+      return { x: 0, y: 0 };
+    };
+    return { weeks, monthLabels, levelPaths, cursorOf, hasHistory, average, recordedDays };
   }, [daily, fallbackAverage]);
 
   useEffect(() => {
@@ -155,28 +185,52 @@ export function TrafficHeatmap({ daily, fallbackAverage }: { daily?: unknown; fa
         </div>
         <div class="heat-scroll" ref={scrollRef}>
           <div class="heat-canvas">
-            <div class="heat-grid" role="img" aria-label={`近 52 周每日流量消耗热力图，${model.hasHistory ? `日均 ${model.average.toFixed(1)} GB` : "历史数据积累中"}`}>
-              {model.weeks.map((week, wi) => (
-                <div class="heat-week" key={wi}>
-                  {model.monthLabels
-                    .filter((ml) => ml.week === wi)
-                    .map((ml) => (
-                      <span class={`heat-month${ml.week >= WEEKS - 2 ? " is-tail" : ""}`} key={ml.label} aria-hidden="true">
-                        {ml.label}
-                      </span>
-                    ))}
-                  {week.map((cell) => (
-                    <span
-                      key={cell.date}
-                      class={`heat-cell level-${cell.level}${cell.future ? " is-future" : ""}${hover?.date === cell.date ? " is-active" : ""}`}
-                      title={cell.future ? undefined : `${cell.date} · ${cell.gb.toFixed(1)} GB`}
-                      onMouseEnter={cell.future ? undefined : () => setHover({ date: cell.date, gb: cell.gb })}
-                      onMouseLeave={cell.future ? undefined : () => setHover(null)}
-                    />
-                  ))}
-                </div>
-              ))}
-            </div>
+            <svg
+            class="heat-svg"
+            viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
+            width={WIDTH}
+            height={HEIGHT}
+            role="img"
+            aria-label={`近 52 周每日流量消耗热力图，${model.hasHistory ? `日均 ${model.average.toFixed(1)} GB` : "历史数据积累中"}`}
+            onMouseMove={(e) => {
+              const rect = (e.currentTarget as SVGSVGElement).getBoundingClientRect();
+              if (!rect.width) return;
+              const x = ((e.clientX - rect.left) / rect.width) * WIDTH;
+              const y = ((e.clientY - rect.top) / rect.height) * HEIGHT;
+              const week = Math.floor(x / STEP);
+              const day = Math.floor(y / STEP);
+              if (week < 0 || week >= WEEKS || day < 0 || day > 6) return;
+              const cell = model.weeks[week]?.[day];
+              if (!cell || cell.future) return;
+              setHover({ date: cell.date, gb: cell.gb });
+            }}
+            onMouseLeave={() => setHover(null)}
+          >
+            {model.levelPaths.map((d) => (
+              <path key={d.level} d={d.d} class={`heat-level heat-level-${d.level}`} />
+            ))}
+            {model.monthLabels.map((ml) => (
+              <text
+                key={`${ml.week}-${ml.label}`}
+                class="heat-month"
+                x={ml.week * STEP}
+                y={-5}
+                textAnchor={ml.week >= WEEKS - 2 ? "end" : "start"}
+              >
+                {ml.label}
+              </text>
+            ))}
+            {hover && !model.weeks.flat().some((c) => c.date === hover.date && c.future) && (
+              <rect
+                class="heat-cursor"
+                x={model.cursorOf(hover.date).x - 1}
+                y={model.cursorOf(hover.date).y - 1}
+                width={CELL + 2}
+                height={CELL + 2}
+                rx={4}
+              />
+            )}
+          </svg>
           </div>
         </div>
       </div>

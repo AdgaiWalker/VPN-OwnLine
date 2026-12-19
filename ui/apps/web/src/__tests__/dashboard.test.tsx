@@ -394,10 +394,13 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     expect(usage.querySelector(".usage-row-name")?.textContent).toContain("O'Brien's HK");
     expect(usage.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("32");
     expect(usage.querySelectorAll(".usage-ruler .usage-tick")).toHaveLength(41);
-    expect(usage.querySelectorAll(".heat-week")).toHaveLength(52);
-    expect(usage.querySelectorAll(".heat-cell[class*='level-']").length).toBeGreaterThan(360);
+    expect(usage.querySelector(".heat-svg")).toBeTruthy();
+    expect(usage.querySelectorAll(".heat-month").length).toBeGreaterThan(8);
+    // Batched SVG paths keep the grid at <=5 DOM nodes instead of 364 cells.
+    expect(usage.querySelectorAll(".heat-level").length).toBeGreaterThan(0);
+    expect(usage.querySelectorAll(".heat-level").length).toBeLessThanOrEqual(5);
     expect(usage.querySelector(".heat-detail")?.textContent).toContain("日均");
-    expect(usage.querySelectorAll(".heat-cell.level-4").length).toBeGreaterThan(0);
+    expect(usage.querySelector(".heat-level-4")).toBeTruthy();
   });
 
   it("keeps hero actions merged into connect plus subscription and groups topbar utilities", async () => {
