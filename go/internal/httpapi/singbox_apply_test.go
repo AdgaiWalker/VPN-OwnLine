@@ -202,7 +202,7 @@ func TestEditNodeISPSyncsSiblingsAppliesSingBoxAndReportsControllable(t *testing
 		restartSingBoxFn = origRestart
 		exitProbeFn = origExitProbe
 	})
-	exitProbeFn = func(context.Context, *core.ISPConfig) string { return "" }
+	exitProbeFn = func(context.Context, *core.ISPConfig) (string, []string) { return "", nil }
 
 	dir := t.TempDir()
 	sbDir := filepath.Join(dir, "sing-box")

@@ -19,30 +19,60 @@ import (
 // exitProbeEndpoints return the caller's public egress IP in plain text.
 var exitProbeEndpoints = []string{
 	"https://api.ipify.org",
+	"https://ipv4.icanhazip.com",
 	"https://ifconfig.me/ip",
+	"http://api.ipify.org",
 }
 
 // exitProbeFn is replaceable in tests to avoid real network calls.
-var exitProbeFn = probeISPExitIP
+var exitProbeFn = probeISPExitIPDetailed
 
 // probeISPExitIP asks an IP echo service through the configured residential ISP
 // proxy (SOCKS5 or HTTP) and returns the verified egress IP. It never logs or
 // persists proxy credentials and returns "" on any failure.
 func probeISPExitIP(ctx context.Context, isp *core.ISPConfig) string {
+	ip, _ := probeISPExitIPDetailed(ctx, isp)
+	return ip
+}
+
+// probeISPExitIPDetailed is probeISPExitIP with redacted per-endpoint diagnostics
+// so support can explain failures without exposing proxy credentials.
+func probeISPExitIPDetailed(ctx context.Context, isp *core.ISPConfig) (string, []string) {
 	if isp == nil || strings.TrimSpace(isp.Server) == "" || isp.ServerPort <= 0 {
-		return ""
+		return "", []string{"no residential ISP configured"}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 4500*time.Millisecond)
 	defer cancel()
+	attempts := make([]string, 0, len(exitProbeEndpoints))
 	for _, ep := range exitProbeEndpoints {
-		if ip := probeISPExitIPOnce(ctx, isp, ep); ip != "" {
-			return ip
+		ip, err := probeISPExitIPOnce(ctx, isp, ep)
+		if err != nil {
+			attempts = append(attempts, truncateProbeDiag(redactProbeDiag(ep+": "+err.Error(), isp), 160))
+			continue
 		}
+		attempts = append(attempts, ep+": ok "+ip)
+		return ip, attempts
 	}
-	return ""
+	return "", attempts
 }
 
-func probeISPExitIPOnce(ctx context.Context, isp *core.ISPConfig, target string) string {
+func redactProbeDiag(s string, isp *core.ISPConfig) string {
+	for _, secret := range []string{isp.Password, isp.Username} {
+		if secret != "" {
+			s = strings.ReplaceAll(s, secret, "***")
+		}
+	}
+	return s
+}
+
+func truncateProbeDiag(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	return s[:max] + "..."
+}
+
+func probeISPExitIPOnce(ctx context.Context, isp *core.ISPConfig, target string) (string, error) {
 	proxyAddr := net.JoinHostPort(strings.TrimSpace(isp.Server), strconv.Itoa(isp.ServerPort))
 	dialer := &net.Dialer{}
 	var tr *http.Transport
@@ -68,26 +98,26 @@ func probeISPExitIPOnce(ctx context.Context, isp *core.ISPConfig, target string)
 	client := &http.Client{Transport: tr, Timeout: 3200 * time.Millisecond}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("User-Agent", "ownlined-exit-probe")
 	resp, err := client.Do(req)
 	if err != nil {
-		return ""
+		return "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return ""
+		return "", fmt.Errorf("http status %d", resp.StatusCode)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 96))
 	if err != nil {
-		return ""
+		return "", err
 	}
 	ip := strings.TrimSpace(string(raw))
 	if ip == "" || net.ParseIP(ip) == nil {
-		return ""
+		return "", fmt.Errorf("invalid IP payload")
 	}
-	return ip
+	return ip, nil
 }
 
 // socks5DialContext performs a minimal RFC 1928 CONNECT handshake (optional RFC 1929 user/pass auth).

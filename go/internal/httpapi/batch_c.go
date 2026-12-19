@@ -177,6 +177,7 @@ func (s *Server) handlePostPing(w http.ResponseWriter) {
 	probeCtx, probeCancel := context.WithTimeout(context.Background(), 7*time.Second)
 	defer probeCancel()
 	seenISP := map[string]string{}
+	var probeDiag []string
 	changed := false
 	for i := range nodes {
 		n := &nodes[i]
@@ -186,8 +187,12 @@ func (s *Server) handlePostPing(w http.ResponseWriter) {
 		key := strings.Join([]string{strings.ToLower(n.ISP.Type), n.ISP.Server, strconv.Itoa(n.ISP.ServerPort), n.ISP.Username}, "\x00")
 		ip, seen := seenISP[key]
 		if !seen {
-			ip = exitProbeFn(probeCtx, n.ISP)
+			var diag []string
+			ip, diag = exitProbeFn(probeCtx, n.ISP)
 			seenISP[key] = ip
+			if len(probeDiag) == 0 {
+				probeDiag = diag
+			}
 		}
 		if ip != "" && n.ExitIP != ip {
 			n.ExitIP = ip
@@ -197,7 +202,11 @@ func (s *Server) handlePostPing(w http.ResponseWriter) {
 	if changed {
 		_ = s.nodes.SaveAll(nodes)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": status, "exit_ip_updated": changed})
+	resp := map[string]any{"ok": true, "status": status, "exit_ip_updated": changed}
+	if len(probeDiag) > 0 {
+		resp["exit_probe"] = probeDiag
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handlePostProbeVantage(w http.ResponseWriter, body map[string]any) {

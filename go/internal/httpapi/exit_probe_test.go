@@ -172,7 +172,7 @@ func TestPostPingRefreshesVerifiedExitIP(t *testing.T) {
 	}
 	origProbe := exitProbeFn
 	t.Cleanup(func() { exitProbeFn = origProbe })
-	exitProbeFn = func(context.Context, *core.ISPConfig) string { return "168.158.185.30" }
+	exitProbeFn = func(context.Context, *core.ISPConfig) (string, []string) { return "168.158.185.30", []string{"ok"} }
 
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/ping", nil))
@@ -198,7 +198,7 @@ func TestPostPingRefreshesVerifiedExitIP(t *testing.T) {
 	}
 
 	// A subsequent probe failure must not erase the verified egress IP.
-	exitProbeFn = func(context.Context, *core.ISPConfig) string { return "" }
+	exitProbeFn = func(context.Context, *core.ISPConfig) (string, []string) { return "", []string{"failed"} }
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/ping", nil))
 	if rec.Code != http.StatusOK {

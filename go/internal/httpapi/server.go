@@ -31,7 +31,7 @@ import (
 
 const (
 	MaxBodyBytes   = 1_000_000
-	CurrentVersion = "v1.2.4"
+	CurrentVersion = "v1.2.5"
 )
 
 var (
@@ -974,7 +974,7 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 				if net.ParseIP(srv) != nil {
 					exitIP = srv
 				}
-				if probed := exitProbeFn(r.Context(), n.ISP); probed != "" {
+				if probed, _ := exitProbeFn(r.Context(), n.ISP); probed != "" {
 					exitIP = probed
 				}
 				n.ExitIP = exitIP
