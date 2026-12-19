@@ -73,3 +73,40 @@ describe("面板接入与敏感操作", () => {
     expect(container.textContent).not.toContain("熔断阈值");
   });
 });
+
+describe("账期和每日观测", () => {
+  it("uses the actual package dates and shows estimates without pretending they are cloud totals", () => {
+    loading.value = false;
+    quota.value = { ok: true, guards: [{ name: "local", ip: "local", used_gb: 181.08, total_gb: 512, status: "normal" }] };
+    traffic.value = {
+      as_of: "2026-12-19",
+      nodes: { local: { start: "2026-11-23", end: "2026-12-23", used_gb: 181.08, total_gb: 512 } },
+      daily: [
+        { date: "2026-12-17", gb: 0 },
+        { date: "2026-12-18", gb: 0.35, source: "sysstat" },
+        { date: "2026-12-19", gb: 4.6, source: "sysstat", baseline: true },
+      ],
+    };
+    const { container } = render(<QuotaBanner />);
+    expect(container.textContent).toContain("181.1");
+    expect(container.textContent).toContain("账期 11 月 23 日至 12 月 23 日");
+    expect(container.textContent).toContain("6.7 GB");
+    expect(container.textContent).toContain("4 天");
+    expect(container.textContent).toContain("今日约 4.60 GB");
+    expect(container.textContent).toContain("2 天本机出站估算");
+    expect(container.querySelector(".heat-missing")).toBeTruthy();
+    expect(container.querySelector(".heat-level-0")).toBeTruthy();
+    expect(container.querySelector(".heat-level-4")).toBeTruthy();
+  });
+
+  it("keeps first readings distinct from a zero day and missing days", () => {
+    loading.value = false;
+    quota.value = { ok: true, guards: [{ name: "local", ip: "local", used_gb: 181.08, total_gb: 512, status: "normal" }] };
+    traffic.value = { as_of: "2026-12-19", daily: [{ date: "2026-12-19", gb: 0, baseline: true }] };
+    const { container } = render(<QuotaBanner />);
+    expect(container.textContent).toContain("已记录起始读数");
+    expect(container.querySelector(".heat-pending")).toBeTruthy();
+    expect(container.querySelector(".heat-level-0")).toBeNull();
+    expect(container.querySelector(".heat-missing")).toBeTruthy();
+  });
+});

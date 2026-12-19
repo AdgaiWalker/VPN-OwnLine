@@ -237,7 +237,12 @@ func (s *Scheduler) RunUsageRefreshOnce(ctx context.Context) {
 	}
 	for _, n := range nodes {
 		if n.Local {
-			if err := core.RecordLocalTrafficSample(s.opts.DataDir, core.ReadInterfaceTxCounters(), time.Now()); err != nil {
+			counters := core.ReadInterfaceTxCounters()
+			now := time.Now()
+			if err := core.BackfillSysstat(ctx, s.opts.DataDir, now, counters); err != nil {
+				log.Print("historical interface samples unavailable")
+			}
+			if err := core.RecordLocalTrafficSample(s.opts.DataDir, counters, now); err != nil {
 				log.Print("local traffic sample write failed")
 			}
 			break

@@ -16,6 +16,8 @@ interface UsageRow {
 }
 
 interface TrafficNode {
+  start?: string;
+  end?: string;
   stale?: boolean;
   name?: string;
   host?: string;
@@ -37,10 +39,27 @@ interface GuardLike {
 
 const RULER_TICKS = Array.from({ length: 41 }, (_, i) => i * 2.5);
 
-function cycleStats(resetDay?: number | null): { elapsedDays: number; daysLeft: number; label: string } {
-  const now = new Date();
+function billingDate(value: unknown): Date | null {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const [year, month, day] = value.split("-").map(Number);
+  const parsed = new Date(year, month - 1, day);
+  return parsed.getFullYear() === year && parsed.getMonth() === month - 1 && parsed.getDate() === day ? parsed : null;
+}
+
+function cycleStats(resetDay: number | null | undefined, host: TrafficNode | undefined, asOf: unknown) {
+  const now = billingDate(asOf) ?? new Date();
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const daysInMonth = (y: number, m: number) => new Date(y, m + 1, 0).getDate();
+  const start = billingDate(host?.start);
+  const end = billingDate(host?.end);
+  const dayIndex = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000;
+  if (start && end && start <= today && end >= today && end > start) {
+    return {
+      elapsedDays: dayIndex(today) - dayIndex(start) + 1,
+      daysLeft: dayIndex(end) - dayIndex(today),
+      label: `账期 ${start.getMonth() + 1} 月 ${start.getDate()} 日至 ${end.getMonth() + 1} 月 ${end.getDate()} 日`,
+    };
+  }
   let anchor: Date;
   let next: Date;
   if (typeof resetDay === "number" && resetDay >= 1 && resetDay <= 31) {
@@ -60,9 +79,8 @@ function cycleStats(resetDay?: number | null): { elapsedDays: number; daysLeft: 
     anchor = new Date(today.getFullYear(), today.getMonth(), 1);
     next = new Date(today.getFullYear(), today.getMonth() + 1, 1);
   }
-  const dayMs = 86400000;
-  const elapsedDays = Math.max(1, Math.floor((today.getTime() - anchor.getTime()) / dayMs) + 1);
-  const daysLeft = Math.max(1, Math.ceil((next.getTime() - today.getTime()) / dayMs));
+  const elapsedDays = Math.max(1, dayIndex(today) - dayIndex(anchor) + 1);
+  const daysLeft = Math.max(1, dayIndex(next) - dayIndex(today));
   return {
     elapsedDays,
     daysLeft,
@@ -147,12 +165,12 @@ export function QuotaBanner() {
         {traffic.value.daily_source === "local_tx" && Array.isArray(traffic.value.daily) && traffic.value.daily.length > 0 ? (
           <>
             <p class="small muted">本机网卡发出流量估算，包含其他应用流量。云账单和配额尚未同步。</p>
-            <TrafficHeatmap daily={traffic.value.daily} />
+            <TrafficHeatmap daily={traffic.value.daily} asOf={traffic.value.as_of} />
           </>
         ) : (
           <>
             <p class="small muted usage-empty-text">等待云账单同步，暂时无法判断配额。</p>
-            {Array.isArray(traffic.value.daily) && traffic.value.daily.length > 0 && <TrafficHeatmap daily={traffic.value.daily} />}
+            {Array.isArray(traffic.value.daily) && traffic.value.daily.length > 0 && <TrafficHeatmap daily={traffic.value.daily} asOf={traffic.value.as_of} />}
           </>
         )}
       </section>
@@ -164,11 +182,14 @@ export function QuotaBanner() {
   const rawPct = totalCap > 0 ? (totalUsed / totalCap) * 100 : 0;
   const displayPct = Math.max(0, rawPct);
   const fillRatio = Math.min(1, Math.max(0, rawPct / 100));
-  const resetDay =
-    typeof (guards[0] as GuardLike | undefined)?.reset_day === "number" ? (guards[0] as GuardLike).reset_day : null;
-  const cycle = cycleStats(resetDay);
+  const cycles = rows.map((row) => {
+    const guard = guards.find((g) => g.ip === row.host);
+    return cycleStats(typeof guard?.reset_day === "number" ? guard.reset_day : null, trafficNodes[row.host], traffic.value.as_of);
+  });
+  const cycle = cycles[0];
+  const mixedCycles = cycles.some((c) => c.label !== cycle.label);
   const remaining = totalCap - totalUsed;
-  const avgPerDay = totalUsed / cycle.elapsedDays;
+  const avgPerDay = rows.reduce((sum, row, i) => sum + row.usedGB / cycles[i].elapsedDays, 0);
   const warnAt = Math.max(1, threshold - 10);
 
   const rowTone = (r: UsageRow) =>
@@ -194,7 +215,7 @@ export function QuotaBanner() {
 
       <div class="usage-hero">
         <div class="usage-statement">
-          <span class="usage-eyebrow">本月已用</span>
+          <span class="usage-eyebrow">本期已用</span>
           <div class="usage-figure">
             <span class="usage-used mono num">{totalUsed.toFixed(1)}</span>
             <span class="usage-unit">GB</span>
@@ -219,7 +240,7 @@ export function QuotaBanner() {
         <div
           class="usage-track-wrap"
           role="progressbar"
-          aria-label="月度流量使用进度"
+          aria-label="账期流量使用进度"
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={Math.round(Math.min(100, displayPct) * 10) / 10}
@@ -250,18 +271,18 @@ export function QuotaBanner() {
             <dd class="mono num">{avgPerDay.toFixed(1)} GB</dd>
           </div>
           <div class="usage-kpi">
-            <dt>距重置</dt>
-            <dd class="mono num">{cycle.daysLeft} 天</dd>
+            <dt>{mixedCycles ? "距最近重置" : "距重置"}</dt>
+            <dd class="mono num">{Math.min(...cycles.map((c) => c.daysLeft))} 天</dd>
           </div>
           <div class="usage-kpi">
             <dt>熔断阈值</dt>
             <dd class="mono num">{threshold}%</dd>
           </div>
         </dl>
-        <span class="usage-cycle small muted">{cycle.label}</span>
+        <span class="usage-cycle small muted">{mixedCycles ? "各服务器账期不同" : cycle.label}</span>
       </div>
 
-      <TrafficHeatmap daily={traffic.value.daily} fallbackAverage={avgPerDay} />
+      <TrafficHeatmap daily={traffic.value.daily} asOf={traffic.value.as_of} />
 
       {rows.length > 1 && (
         <div class="usage-breakdown">

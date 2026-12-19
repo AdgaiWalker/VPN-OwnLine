@@ -5,6 +5,7 @@ interface DailyPoint {
   gb?: unknown;
   bytes?: unknown;
   baseline?: unknown;
+  source?: unknown;
 }
 
 interface HeatCell {
@@ -12,6 +13,7 @@ interface HeatCell {
   gb: number;
   level: number;
   future: boolean;
+  estimate: boolean;
   coverage: "observed" | "partial" | "missing";
 }
 
@@ -33,7 +35,11 @@ function addDays(base: Date, delta: number): Date {
   return new Date(base.getFullYear(), base.getMonth(), base.getDate() + delta);
 }
 
-function startOfToday(): Date {
+function startOfToday(asOf: unknown): Date {
+  if (typeof asOf === "string" && /^\d{4}-\d{2}-\d{2}$/.test(asOf)) {
+    const [year, month, day] = asOf.split("-").map(Number);
+    return new Date(year, month - 1, day);
+  }
   const now = new Date();
   return new Date(now.getFullYear(), now.getMonth(), now.getDate());
 }
@@ -49,16 +55,17 @@ function pointGB(item: DailyPoint): number | null {
   return null;
 }
 
-export function TrafficHeatmap({ daily, fallbackAverage }: { daily?: unknown; fallbackAverage?: number }) {
+export function TrafficHeatmap({ daily, asOf }: { daily?: unknown; asOf?: unknown }) {
   const [hover, setHover] = useState<HeatCell | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const autoScrolled = useRef(false);
 
   const model = useMemo(() => {
-    const today = startOfToday();
+    const today = startOfToday(asOf);
     const todayKey = isoLocal(today);
     const byDate = new Map<string, number>();
     const baselineDates = new Set<string>();
+    const estimates = new Set<string>();
     const raw = Array.isArray(daily) ? (daily as DailyPoint[]) : [];
     const undated: number[] = [];
     for (const item of raw) {
@@ -68,6 +75,7 @@ export function TrafficHeatmap({ daily, fallbackAverage }: { daily?: unknown; fa
       if (typeof item.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(item.date)) {
         byDate.set(item.date, gb);
         if (item.baseline === true) baselineDates.add(item.date);
+        if (item.source === "local_tx" || item.source === "sysstat") estimates.add(item.date);
       } else {
         undated.push(gb);
       }
@@ -84,7 +92,8 @@ export function TrafficHeatmap({ daily, fallbackAverage }: { daily?: unknown; fa
     const start = addDays(today, -(mondayOffset + (WEEKS - 1) * 7));
     const startKey = isoLocal(start);
     let maxGB = 0;
-    for (const gb of byDate.values()) {
+    for (const [key, gb] of byDate) {
+      if (key < startKey || key > todayKey) continue;
       if (gb > maxGB) maxGB = gb;
     }
 
@@ -99,7 +108,7 @@ export function TrafficHeatmap({ daily, fallbackAverage }: { daily?: unknown; fa
         const future = date.getTime() > today.getTime();
         const gb = future ? 0 : (byDate.get(key) ?? 0);
         const level = !future && gb > 0 && maxGB > 0 ? Math.min(4, Math.max(1, Math.ceil((gb / maxGB) * 4))) : 0;
-        week.push({ date: key, gb, level, future, coverage: !byDate.has(key) ? "missing" : baselineDates.has(key) ? "partial" : "observed" });
+        week.push({ date: key, gb, level, future, estimate: estimates.has(key), coverage: !byDate.has(key) ? "missing" : baselineDates.has(key) ? "partial" : "observed" });
       }
       weeks.push(week);
       const firstReal = week.find((c) => !c.future) ?? week[0];
@@ -110,8 +119,9 @@ export function TrafficHeatmap({ daily, fallbackAverage }: { daily?: unknown; fa
       }
     }
 
-    // Batch every cell of the same intensity into a single SVG path so the grid
-    // costs 5 DOM nodes instead of 364, keeping first paint fast on low-end devices.
+    // Batch intensity and missing-data layers separately.
+    const missing: string[] = [];
+    const pending: string[] = [];
     const levelBuckets: string[][] = [[], [], [], [], []];
     for (let w = 0; w < weeks.length; w++) {
       for (let d = 0; d < 7; d++) {
@@ -119,7 +129,10 @@ export function TrafficHeatmap({ daily, fallbackAverage }: { daily?: unknown; fa
         if (cell.future) continue;
         const x = w * STEP;
         const y = d * STEP;
-        levelBuckets[cell.level].push(`M${x} ${y}h${CELL}v${CELL}h-${CELL}z`);
+        const shape = `M${x} ${y}h${CELL}v${CELL}h-${CELL}z`;
+        if (cell.coverage === "missing") missing.push(shape);
+        else if (cell.coverage === "partial" && !cell.estimate) pending.push(shape);
+        else levelBuckets[cell.level].push(shape);
       }
     }
     const levelPaths = levelBuckets
@@ -135,7 +148,9 @@ export function TrafficHeatmap({ daily, fallbackAverage }: { daily?: unknown; fa
       if (v > 0) totalGB += v;
     }
     const hasHistory = recordedDays > 0;
-    const average = hasHistory ? totalGB / recordedDays : (fallbackAverage ?? 0);
+    const average = hasHistory ? totalGB / recordedDays : 0;
+    const estimateCount = [...estimates].filter((day) => day >= startKey && day <= todayKey).length;
+    const todayCell = weeks[WEEKS - 1][mondayOffset];
     const cursorOf = (date: string) => {
       for (let w = 0; w < weeks.length; w++) {
         for (let d = 0; d < 7; d++) {
@@ -144,8 +159,8 @@ export function TrafficHeatmap({ daily, fallbackAverage }: { daily?: unknown; fa
       }
       return { x: 0, y: 0 };
     };
-    return { weeks, monthLabels, levelPaths, cursorOf, hasHistory, average, recordedDays };
-  }, [daily, fallbackAverage]);
+    return { weeks, monthLabels, levelPaths, cursorOf, hasHistory, average, recordedDays, missing: missing.join(""), pending: pending.join(""), estimateCount, todayCell };
+  }, [daily, asOf]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -156,11 +171,22 @@ export function TrafficHeatmap({ daily, fallbackAverage }: { daily?: unknown; fa
     }
   }, [daily]);
 
+  function cellValue(cell: HeatCell) {
+    if (cell.coverage === "missing") return "无记录";
+    if (cell.coverage === "partial" && !cell.estimate) return "已记录起始读数";
+    const amount = cell.gb > 0 && cell.gb < 0.01 ? "<0.01" : cell.gb.toFixed(2);
+    return `${cell.estimate ? "约 " : ""}${amount} GB${cell.coverage === "partial" ? "（部分时段）" : ""}`;
+  }
   const detail = hover
-    ? `${formatDateLabel(hover.date)} · ${hover.coverage === "missing" ? "无采样" : hover.coverage === "partial" ? "采样不完整" : `${hover.gb.toFixed(1)} GB`}`
-    : model.hasHistory
-      ? `日均 ${model.average.toFixed(1)} GB`
-       : fallbackAverage == null ? "积累采样中" : `周期日均 ${fallbackAverage.toFixed(1)} GB`;
+    ? `${formatDateLabel(hover.date)} · ${cellValue(hover)}`
+    : model.todayCell.estimate
+      ? `今日${cellValue(model.todayCell)}`
+      : model.hasHistory
+        ? `日均 ${model.average.toFixed(1)} GB`
+        : model.todayCell.coverage === "partial" ? "已记录起始读数" : "等待首次采样";
+  const note = model.estimateCount > 0
+    ? `含 ${model.estimateCount} 天本机出站估算，云账单优先`
+    : model.hasHistory ? `已记录 ${model.recordedDays} 天` : "每日用量从首次采样开始记录，账期累计无法还原往日明细。";
 
   return (
     <div class="heat">
@@ -200,11 +226,13 @@ export function TrafficHeatmap({ daily, fallbackAverage }: { daily?: unknown; fa
               const day = Math.floor(y / STEP);
               if (week < 0 || week >= WEEKS || day < 0 || day > 6) return;
               const cell = model.weeks[week]?.[day];
-              if (!cell || cell.future) return;
+              if (!cell || cell.future) { setHover(null); return; }
               setHover(cell);
             }}
             onMouseLeave={() => setHover(null)}
           >
+            {model.missing && <path class="heat-missing" d={model.missing} />}
+            {model.pending && <path class="heat-pending" d={model.pending} />}
             {model.levelPaths.map((d) => (
               <path key={d.level} d={d.d} class={`heat-level heat-level-${d.level}`} />
             ))}
@@ -235,9 +263,9 @@ export function TrafficHeatmap({ daily, fallbackAverage }: { daily?: unknown; fa
       </div>
 
       <div class="heat-foot">
-        <span class="small muted">{model.hasHistory ? `已记录 ${model.recordedDays} 天` : "每日消耗自今日起逐日累积"}</span>
+        <span class="small muted">{note}</span>
         <span class="heat-legend small muted" aria-hidden="true">
-          少
+          <i class="heat-cell unobserved" />无记录　少
           <i class="heat-cell level-0" />
           <i class="heat-cell level-1" />
           <i class="heat-cell level-2" />

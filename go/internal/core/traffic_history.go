@@ -25,6 +25,7 @@ type TrafficDaily struct {
 	Date     string  `json:"date"`
 	GB       float64 `json:"gb"`
 	Baseline bool    `json:"baseline,omitempty"`
+	Source   string  `json:"source,omitempty"`
 }
 
 func trafficHistoryPath(dir string) string { return filepath.Join(dir, "traffic_history.json") }
@@ -197,7 +198,7 @@ func UsageFresh(usage map[string]any, host string, now time.Time) bool {
 func TrafficStats(dir string, nodes []Node, usage map[string]any, threshold int, now time.Time) map[string]any {
 	byHost := map[string]any{}
 	var total float64
-	var hasLocal, hasCloud, partial bool
+	var hasLocal, partial bool
 	for _, n := range nodes {
 		hasLocal = hasLocal || n.Local
 		if n.Host == "" || byHost[n.Host] != nil {
@@ -209,7 +210,6 @@ func TrafficStats(dir string, nodes []Node, usage map[string]any, threshold int,
 		fresh := UsageFresh(usage, n.Host, now)
 		var pct any
 		if ok && validUsage(used) {
-			hasCloud = true
 			used = roundGB(used)
 			total += used
 			if limit > 0 {
@@ -220,16 +220,10 @@ func TrafficStats(dir string, nodes []Node, usage map[string]any, threshold int,
 			fresh = false
 		}
 		partial = partial || !fresh
-		byHost[n.Host] = map[string]any{"name": n.Name, "host": n.Host, "used_gb": used, "total_gb": limit, "percent": pct, "stale": !fresh}
+		byHost[n.Host] = map[string]any{"name": n.Name, "host": n.Host, "used_gb": used, "total_gb": limit, "percent": pct, "stale": !fresh, "start": row["start"], "end": row["end"]}
 	}
 	daily := LoadTrafficDaily(dir, now, 371)
 	source := "cloud_api"
-	if hasLocal && !hasCloud {
-		if local := LoadLocalTrafficDaily(dir, now, 371); len(local) > 0 {
-			daily = local
-			source = "local_tx"
-		}
-	}
 	var today any
 	if len(daily) > 0 {
 		last := daily[len(daily)-1]
@@ -237,7 +231,10 @@ func TrafficStats(dir string, nodes []Node, usage map[string]any, threshold int,
 			today = last.GB
 		}
 	}
-	return map[string]any{"ok": true, "_ts": usage["_ts"], "breaker_threshold_pct": threshold, "nodes": byHost,
+	if hasLocal && len(byHost) == 1 {
+		daily, source = displayDaily(dir, now, daily)
+	}
+	return map[string]any{"ok": true, "as_of": now.Format(time.DateOnly), "_ts": usage["_ts"], "breaker_threshold_pct": threshold, "nodes": byHost,
 		"daily": daily, "daily_source": source, "partial": partial,
 		"total": map[string]any{"this_month_gb": roundGB(total), "today_gb": today}}
 }
