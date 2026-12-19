@@ -367,6 +367,28 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     await waitFor(() => expect(container.textContent).toContain("升级完成 (v1.3.0)"), { timeout: 4000 });
   });
 
+  it("renders the traffic usage balance sheet with progress, remaining and per-server rows", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).includes("/api/bootstrap")) return jsonRes(makeBootstrap());
+        return jsonRes({ ok: true });
+      }),
+    );
+    const { container } = render(<DashboardApp />);
+    await waitFor(() => expect(container.querySelector("#quota-summary-banner")).toBeTruthy(), { timeout: 4000 });
+    const usage = container.querySelector("#quota-summary-banner")!;
+    expect(usage.textContent).toContain("流量使用状况");
+    expect(usage.textContent).toContain("120.0");
+    expect(usage.textContent).toContain("/ 500 GB");
+    expect(usage.textContent).toContain("24.0%");
+    expect(usage.textContent).toContain("剩余");
+    expect(usage.textContent).toContain("380.0 GB");
+    expect(usage.textContent).toContain("按服务器");
+    expect(usage.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("24");
+    expect(usage.querySelector(".usage-row-name")?.textContent).toContain("O'Brien's HK");
+  });
+
   it("keeps hero actions merged into connect plus subscription and groups topbar utilities", async () => {
     vi.stubGlobal(
       "fetch",

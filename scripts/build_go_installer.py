@@ -340,7 +340,7 @@ def main(argv=None) -> int:
     p.add_argument("--flat", action="store_true", help="build Option A minimal unversioned product release artifacts")
     p.add_argument("--smoke")
     p.add_argument("--check-repro", action="store_true")
-    p.add_argument("--version", default=os.environ.get("GITHUB_REF_NAME") or "v1.3.1")
+    p.add_argument("--version", default=os.environ.get("GITHUB_REF_NAME") or "v1.3.2")
     p.add_argument("--out-dir", default="dist-installer")
     args = p.parse_args(argv)
 

@@ -1,131 +1,264 @@
 import { Icon } from "@ownline/ui-kit";
 import { getQuotaThreshold } from "@ownline/core-sdk";
-import { loading, nodes, quota, serverViews, settings, traffic } from "./state";
+import { loading, quota, settings, traffic } from "./state";
 
-function renderSparklinePoints(series: number[]): string {
-  if (series.length < 2) return "";
-  const max = Math.max(...series, 1);
-  const w = 300;
-  const h = 36;
-  return series
-    .map((v, i) => {
-      const x = (i / (series.length - 1)) * w;
-      const y = h - (v / max) * (h - 6) - 3;
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
-    })
-    .join(" ");
+interface UsageRow {
+  key: string;
+  name: string;
+  host: string;
+  usedGB: number;
+  totalGB: number;
+  pct: number;
+  status: string;
+  paused: boolean;
+  stale: boolean;
+}
+
+interface TrafficNode {
+  name?: string;
+  host?: string;
+  used_gb?: unknown;
+  total_gb?: unknown;
+}
+
+interface GuardLike {
+  name?: string;
+  ip?: string;
+  host?: string;
+  used_gb?: unknown;
+  total_gb?: unknown;
+  status?: string;
+  paused?: boolean;
+  stale?: boolean;
+  reset_day?: number | null;
+}
+
+function cycleStats(resetDay?: number | null): { elapsedDays: number; daysLeft: number; label: string } {
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const daysInMonth = (y: number, m: number) => new Date(y, m + 1, 0).getDate();
+  let anchor: Date;
+  let next: Date;
+  if (typeof resetDay === "number" && resetDay >= 1 && resetDay <= 31) {
+    const thisDay = Math.min(resetDay, daysInMonth(today.getFullYear(), today.getMonth()));
+    if (today.getDate() >= thisDay) {
+      anchor = new Date(today.getFullYear(), today.getMonth(), thisDay);
+      const ny = today.getMonth() === 11 ? today.getFullYear() + 1 : today.getFullYear();
+      const nm = (today.getMonth() + 1) % 12;
+      next = new Date(ny, nm, Math.min(resetDay, daysInMonth(ny, nm)));
+    } else {
+      const py = today.getMonth() === 0 ? today.getFullYear() - 1 : today.getFullYear();
+      const pm = today.getMonth() === 0 ? 11 : today.getMonth() - 1;
+      anchor = new Date(py, pm, Math.min(resetDay, daysInMonth(py, pm)));
+      next = new Date(today.getFullYear(), today.getMonth(), thisDay);
+    }
+  } else {
+    anchor = new Date(today.getFullYear(), today.getMonth(), 1);
+    next = new Date(today.getFullYear(), today.getMonth() + 1, 1);
+  }
+  const dayMs = 86400000;
+  const elapsedDays = Math.max(1, Math.floor((today.getTime() - anchor.getTime()) / dayMs) + 1);
+  const daysLeft = Math.max(1, Math.ceil((next.getTime() - today.getTime()) / dayMs));
+  return {
+    elapsedDays,
+    daysLeft,
+    label: typeof resetDay === "number" && resetDay >= 1 && resetDay <= 31 ? `每月 ${resetDay} 日重置` : "自然月统计",
+  };
+}
+
+function formatTotal(v: number): string {
+  return Number.isInteger(v) ? v.toFixed(0) : v.toFixed(1);
 }
 
 export function QuotaBanner() {
   const guards = quota.value.guards || [];
   const threshold = getQuotaThreshold(quota.value, settings.value.quota_threshold);
-  const servers = serverViews.value;
-  const lineCount = nodes.value.length;
+  const trafficNodes = (traffic.value.nodes as Record<string, TrafficNode> | undefined) || {};
 
-  const dailyRaw = (traffic.value.daily as Array<{ gb?: number; bytes?: number }> | undefined) || [];
-  const series = dailyRaw.slice(-14).map((d) =>
-    typeof d.gb === "number" ? d.gb : typeof d.bytes === "number" ? d.bytes / 1e9 : 0,
-  );
+  const rows: UsageRow[] = [];
+  for (const g of guards as GuardLike[]) {
+    const used = Number(g.used_gb);
+    const total = Number(g.total_gb);
+    if (!Number.isFinite(used) || !Number.isFinite(total) || total <= 0) continue;
+    const safeUsed = Math.max(0, used);
+    rows.push({
+      key: g.ip || g.host || g.name || `row-${rows.length}`,
+      name: g.name || g.host || g.ip || "服务器",
+      host: g.host || g.ip || "",
+      usedGB: safeUsed,
+      totalGB: total,
+      pct: (safeUsed / total) * 100,
+      status: g.status || "",
+      paused: Boolean(g.paused),
+      stale: Boolean(g.stale),
+    });
+  }
+  if (rows.length === 0) {
+    for (const [host, n] of Object.entries(trafficNodes)) {
+      const used = Number(n.used_gb);
+      const total = Number(n.total_gb);
+      if (!Number.isFinite(used) || !Number.isFinite(total) || total <= 0) continue;
+      const safeUsed = Math.max(0, used);
+      rows.push({
+        key: host || n.name || `row-${rows.length}`,
+        name: n.name || host || "服务器",
+        host,
+        usedGB: safeUsed,
+        totalGB: total,
+        pct: (safeUsed / total) * 100,
+        status: "",
+        paused: false,
+        stale: false,
+      });
+    }
+  }
 
-  if (guards.length === 0 && series.length < 2) {
-    if (!loading.value) return null;
+  if (rows.length === 0) {
+    if (loading.value) {
+      return (
+        <section class="usage-section usage-skeleton" aria-hidden="true">
+          <div class="usage-head">
+            <span class="skel-text" style="width:126px;height:18px" />
+          </div>
+          <div class="usage-body">
+            <div class="usage-primary">
+              <span class="skel-text" style="width:210px;height:38px" />
+              <div class="skel-block" />
+              <div class="usage-kpis">
+                <span class="skel-text" style="width:84px" />
+                <span class="skel-text" style="width:84px" />
+                <span class="skel-text" style="width:84px" />
+              </div>
+            </div>
+            <div class="usage-breakdown">
+              <span class="skel-text" style="width:64px" />
+              <span class="skel-text" style="width:100%" />
+            </div>
+          </div>
+        </section>
+      );
+    }
     return (
-      <section class="quota-band quota-skeleton" aria-hidden="true">
-        <div class="quota-main">
-          <span class="skel-text" style="width:72px" />
-          <span class="skel-text" style="width:190px;height:24px" />
+      <section class="usage-section usage-empty" id="quota-summary-banner" aria-labelledby="usage-title">
+        <div class="usage-head">
+          <h2 class="section-title" id="usage-title">
+            <Icon name="gauge" size={16} />
+            <span>流量使用状况</span>
+          </h2>
         </div>
-        <div class="quota-bar" />
-        <div class="quota-foot">
-          <span class="skel-text" style="width:120px" />
-          <span class="skel-text" style="width:180px" />
-        </div>
+        <p class="small muted usage-empty-text">完成首次用量同步后显示。</p>
       </section>
     );
   }
 
-  const worst = guards.reduce(
-    (acc, g) => ((g.percent ?? 0) > (acc.percent ?? -1) ? g : acc),
-    guards[0] || { name: "", ip: "", status: "ok", percent: 0, used_gb: 0, total_gb: 0 },
-  );
-  const pct = Math.min(100, Math.max(0, Number(worst.percent ?? 0)));
-  const tone = worst.status === "tripped" || worst.paused ? "bad" : pct >= threshold ? "warn" : "";
+  const totalUsed = rows.reduce((sum, r) => sum + r.usedGB, 0);
+  const totalCap = rows.reduce((sum, r) => sum + r.totalGB, 0);
+  const rawPct = totalCap > 0 ? (totalUsed / totalCap) * 100 : 0;
+  const displayPct = Math.max(0, rawPct);
+  const fillRatio = Math.min(1, Math.max(0, rawPct / 100));
+  const resetDay = rows.length > 0 && typeof (guards[0] as GuardLike | undefined)?.reset_day === "number"
+    ? (guards[0] as GuardLike).reset_day
+    : null;
+  const cycle = cycleStats(resetDay);
+  const remaining = totalCap - totalUsed;
+  const avgPerDay = totalUsed / cycle.elapsedDays;
+  const warnAt = Math.max(1, threshold - 10);
 
-  const relayCount = servers.filter((s) => s.primary.role === "relay").length;
-  const exitCount = servers.filter((s) => s.primary.role === "exit").length;
-  const ispCount = servers.filter((s) => Boolean(s.isp?.server)).length;
-
-  const valueText =
-    worst.used_gb != null && worst.total_gb != null
-      ? `${Number(worst.used_gb).toFixed(1)} / ${Number(worst.total_gb).toFixed(0)} GB`
-      : `${pct.toFixed(1)}%`;
+  const rowTone = (r: UsageRow) =>
+    r.paused || r.status === "tripped" ? "bad" : r.status === "warning" || r.pct >= warnAt ? "warn" : "";
+  const tone = rows.some((r) => rowTone(r) === "bad")
+    ? "bad"
+    : rows.some((r) => rowTone(r) === "warn") || displayPct >= warnAt
+      ? "warn"
+      : "";
+  const stale = (quota.value as { usage_fresh?: boolean }).usage_fresh === false || rows.every((r) => r.stale);
+  const thresholdPos = Math.min(100, Math.max(0, threshold));
 
   return (
-    <section class={`quota-band ${tone}`} id="quota-summary-banner" aria-label="流量概览">
-      <div class="quota-main">
-        <span class="quota-label">月度流量</span>
-        <span class="quota-value mono num">
-          {valueText}
-          {worst.used_gb != null && worst.total_gb != null && (
-            <span class="quota-pct num"> {pct.toFixed(1)}%</span>
-          )}
-        </span>
+    <section class="usage-section" id="quota-summary-banner" aria-labelledby="usage-title">
+      <div class="usage-head">
+        <h2 class="section-title" id="usage-title">
+          <Icon name="gauge" size={16} />
+          <span>流量使用状况</span>
+        </h2>
+        {stale && <span class="usage-stale small">用量待刷新</span>}
       </div>
 
-      <div class="quota-bar" aria-hidden="true">
-        <div class={`quota-fill ${tone}`} style={`transform:scaleX(${(pct / 100).toFixed(3)})`} />
-      </div>
+      <div class="usage-body">
+        <div class="usage-primary">
+          <div class="usage-figure">
+            <span class="usage-used mono num">{totalUsed.toFixed(1)}</span>
+            <span class="usage-unit">GB</span>
+            <span class="usage-total mono num">/ {formatTotal(totalCap)} GB</span>
+            <span class={`usage-pct mono num ${tone}`}>{displayPct.toFixed(1)}%</span>
+          </div>
 
-      <div class="quota-foot">
-        <div class="quota-topo small muted">
-          <span class="meta-item">
-            <Icon name="server" size={13} />
-            <span><span class="num">{servers.length}</span> 台服务器</span>
-          </span>
-          {lineCount > servers.length && (
-            <span class="meta-item">
-              <Icon name="globe" size={13} />
-              <span><span class="num">{lineCount}</span> 条线路</span>
-            </span>
-          )}
-          {relayCount > 0 && (
-            <span class="meta-item">
-              <span><span class="num">{relayCount}</span> 中转</span>
-            </span>
-          )}
-          {exitCount > 0 && (
-            <span class="meta-item">
-              <span><span class="num">{exitCount}</span> 落地</span>
-            </span>
-          )}
-          {ispCount > 0 && (
-            <span class="meta-item">
-              <Icon name="home" size={13} />
-              <span><span class="num">{ispCount}</span> 家宽</span>
-            </span>
-          )}
+          <div
+            class="usage-track"
+            role="progressbar"
+            aria-label="月度流量使用进度"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(Math.min(100, displayPct) * 10) / 10}
+          >
+            <div class={`usage-fill ${tone}`} style={`transform:scaleX(${fillRatio.toFixed(4)})`} />
+            <span class="usage-tick" style={`left:${thresholdPos.toFixed(1)}%`} aria-hidden="true" />
+          </div>
+
+          <div class="usage-meta small muted">
+            <span>熔断阈值 <span class="mono num">{threshold}%</span></span>
+            <span>{cycle.label}</span>
+          </div>
+
+          <dl class="usage-kpis">
+            <div class="usage-kpi">
+              <dt>剩余</dt>
+              <dd class={`mono num ${remaining < 0 ? "bad" : ""}`}>
+                {remaining < 0 ? `超 ${Math.abs(remaining).toFixed(1)} GB` : `${remaining.toFixed(1)} GB`}
+              </dd>
+            </div>
+            <div class="usage-kpi">
+              <dt>周期日均</dt>
+              <dd class="mono num">{avgPerDay.toFixed(1)} GB</dd>
+            </div>
+            <div class="usage-kpi">
+              <dt>距重置</dt>
+              <dd class="mono num">{cycle.daysLeft} 天</dd>
+            </div>
+          </dl>
         </div>
-        <div class="quota-facts small muted">
-          <span>
-            阈值 <span class="mono num">{threshold}%</span>
-          </span>
-          {worst.name && <span>最高 <span>{worst.name}</span></span>}
-          {worst.reset_day ? <span>每月 {worst.reset_day} 日重置</span> : null}
+
+        <div class="usage-breakdown">
+          <div class="usage-subhead">
+            <span>按服务器</span>
+            <span class="muted num">{rows.length} 台</span>
+          </div>
+          <div class="usage-rows">
+            {rows.map((r) => {
+              const t = rowTone(r);
+              return (
+                <div class="usage-row" key={r.key}>
+                  <div class="usage-row-head">
+                    <span class="usage-row-name">{r.name}</span>
+                    <span class="usage-row-val mono num">
+                      {r.usedGB.toFixed(1)} / {formatTotal(r.totalGB)} GB
+                    </span>
+                  </div>
+                  <div class="usage-row-bar">
+                    <div class="usage-row-track" aria-hidden="true">
+                      <div
+                        class={`usage-row-fill ${t}`}
+                        style={`transform:scaleX(${Math.min(1, Math.max(0, r.pct / 100)).toFixed(4)})`}
+                      />
+                    </div>
+                    <span class={`usage-row-pct mono num ${t}`}>{r.pct.toFixed(1)}%</span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       </div>
-
-      {series.length >= 2 && (
-        <svg class="spark-svg" viewBox="0 0 300 36" preserveAspectRatio="none" aria-label="近14日流量趋势">
-          <polyline
-            fill="none"
-            stroke="var(--navy)"
-            stroke-width="1.75"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            points={renderSparklinePoints(series)}
-          />
-        </svg>
-      )}
     </section>
   );
 }

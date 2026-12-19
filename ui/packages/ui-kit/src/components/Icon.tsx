@@ -34,6 +34,7 @@ export type IconName =
   | "monitor"
   | "link"
   | "chevron-right"
+  | "gauge"
   | "x";
 
 export function Icon({
