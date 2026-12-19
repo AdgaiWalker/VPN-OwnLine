@@ -72,6 +72,25 @@ export async function refreshBootstrap(): Promise<void> {
   return inFlightRefresh;
 }
 
+export function isNetworkFailure(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /failed to fetch|networkerror|load failed|network request failed|network error/i.test(msg);
+}
+
+// Changes that restart sing-box can drop the very connection that carries the
+// HTTP response, so the request rejects with a network error even though the
+// server already applied the change. Re-read server state for a while to
+// confirm what actually happened instead of reporting a false failure.
+export async function waitForConfirmed(predicate: () => boolean, timeoutMs = 9000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    await refreshBootstrap();
+    if (predicate()) return true;
+  }
+  return false;
+}
+
 export const scene = signal<DashboardScene>("dashboard");
 export const activeModal = signal<ActiveModal>(null);
 export const loading = signal<boolean>(true);

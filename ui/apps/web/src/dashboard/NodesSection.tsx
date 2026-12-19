@@ -5,11 +5,14 @@ import { dashboardApi } from "./api";
 import {
   activeModal,
   expandedNode,
+  isNetworkFailure,
   notify,
+  nodes,
   probeLocalLatency,
   refreshBootstrap,
   scene,
   serverViews,
+  waitForConfirmed,
 } from "./state";
 
 function NodeEditor({ node, onDone }: { node: NodeRecord; onDone: () => void }) {
@@ -96,16 +99,45 @@ export function NodesSection() {
   const toggleHy2 = (s: ServerView) => {
     const n = s.primary;
     const nextEnabled = !s.derived.isHy2Active;
+    const doneMsg = `${n.name} HY2 已${nextEnabled ? "开启" : "关闭"}`;
     return runOp(n.name, "HY2 切换失败", async () => {
-      await dashboardApi.postToggleHy2(n.name, s.host, nextEnabled);
-      return `${n.name} HY2 已${nextEnabled ? "开启" : "关闭"}`;
+      try {
+        await dashboardApi.postToggleHy2(n.name, s.host, nextEnabled);
+        return doneMsg;
+      } catch (err) {
+        if (!isNetworkFailure(err)) throw err;
+        const applied = await waitForConfirmed(() => {
+          const hy2 = nodes.value.find(
+            (x) => x.name === `${n.name}-HY2` || (x.host === n.host && x.type === "hysteria2"),
+          );
+          if (hy2) return hy2.enabled === nextEnabled;
+          const primary = nodes.value.find((x) => x.name === n.name);
+          return Boolean(primary?.hy2_enabled) === nextEnabled;
+        });
+        if (!applied) throw err;
+        return `${doneMsg}（连接重建后已确认）`;
+      }
     });
   };
 
-  const toggleWarp = (n: NodeRecord) => runOp(n.name, "WARP 切换失败", async () => {
-    await dashboardApi.postToggleWarp(n.name, !n.warp_enabled);
-    return `${n.name} WARP 已${n.warp_enabled ? "关闭" : "开启"}`;
-  });
+  const toggleWarp = (n: NodeRecord) => {
+    const nextEnabled = !n.warp_enabled;
+    const doneMsg = `${n.name} WARP 已${n.warp_enabled ? "关闭" : "开启"}`;
+    return runOp(n.name, "WARP 切换失败", async () => {
+      try {
+        await dashboardApi.postToggleWarp(n.name, nextEnabled);
+        return doneMsg;
+      } catch (err) {
+        if (!isNetworkFailure(err)) throw err;
+        const applied = await waitForConfirmed(() => {
+          const cur = nodes.value.find((x) => x.name === n.name);
+          return Boolean(cur?.warp_enabled) === nextEnabled;
+        });
+        if (!applied) throw err;
+        return `${doneMsg}（连接重建后已确认）`;
+      }
+    });
+  };
 
   const checkNode = (n: NodeRecord) => runOp(n.name, "体检失败", async () => {
     const res = await dashboardApi.postVerify(n.name);

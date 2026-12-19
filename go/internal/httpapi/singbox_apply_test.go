@@ -104,6 +104,76 @@ func TestToggleHY2AppliesSingBoxConfigAndRollsBackOnCheckFailure(t *testing.T) {
 	}
 }
 
+func TestApplyLocalSingBoxConfigSurvivesRequestContextCancellation(t *testing.T) {
+	origCheck := singBoxCheckFn
+	origRestart := restartSingBoxFn
+	t.Cleanup(func() {
+		singBoxCheckFn = origCheck
+		restartSingBoxFn = origRestart
+	})
+
+	dir := t.TempDir()
+	sbDir := filepath.Join(dir, "sing-box")
+	provPath := filepath.Join(dir, "prov.json")
+	t.Setenv("OWNLINE_SINGBOX_DIR", sbDir)
+	t.Setenv("OWNLINE_PROVENANCE_PATH", provPath)
+
+	secret, err := provenance.LoadMasterSecret(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.MkdirAll(sbDir, 0o755)
+	initCfg := []byte(`{"inbounds":[{"type":"vless","tls":{"reality":{"private_key":"cGFzc3dvcmQtc2VjcmV0LWtleS0xMjM0NTY3ODkwMTI"}}}]}`)
+	_ = os.WriteFile(filepath.Join(sbDir, "config.json"), initCfg, 0o640)
+	initManifest := provenance.SignProvenance("sv-local", provenance.ComputeConfigSHA256(initCfg), secret, 1700000000, "master")
+	mb, _ := json.Marshal(initManifest)
+	_ = os.WriteFile(provPath, mb, 0o600)
+
+	nm := core.NewNodeManager(dir)
+	_ = nm.Add(core.Node{
+		Name: "sv", Host: "198.51.100.10", Port: 443, Role: "exit", Type: "vless",
+		UUID: "11111111-1111-4111-8111-111111111111", PublicKey: "PUBKEY", ShortID: "abcd1234", SNI: "www.apple.com",
+		Local: true, Enabled: true, ProvenanceID: "sv-local",
+	})
+	srv := NewServer(dir)
+
+	requestCtx, cancel := context.WithCancel(context.Background())
+	singBoxCheckFn = func(ctx context.Context, _, _ string) error {
+		return ctx.Err()
+	}
+	restartSingBoxFn = func(ctx context.Context, _ string) error {
+		// Restarting sing-box drops the browser connection that requested this
+		// change, which cancels the HTTP request context.
+		cancel()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+			return nil
+		}
+	}
+	reqBody, _ := json.Marshal(map[string]any{"name": "sv", "enabled": true})
+	req := httptest.NewRequest(http.MethodPost, "/api/hy2/toggle", bytes.NewReader(reqBody)).WithContext(requestCtx)
+	req.Host = "127.0.0.1:8099"
+	req.Header.Set("Origin", "http://127.0.0.1:8099")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 despite request cancellation during restart, got %d: %s", rec.Code, rec.Body.String())
+	}
+	after, _ := nm.List()
+	enabled := false
+	for _, n := range after {
+		if n.Type == "hysteria2" && n.Enabled {
+			enabled = true
+		}
+	}
+	if !enabled {
+		t.Fatalf("expected HY2 node to stay enabled after request drop, got %+v", after)
+	}
+}
+
 func TestReconcileApplyDetectsDriftAndConvergesAndRepairRestarts(t *testing.T) {
 	origCheck := singBoxCheckFn
 	origRestart := restartSingBoxFn

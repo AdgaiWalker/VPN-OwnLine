@@ -13,7 +13,20 @@ import {
 } from "@ownline/core-sdk";
 import { copyText, dashboardApi } from "./api";
 import { Sheet } from "./Sheet";
-import { activeModal, hasUpdate, logsText, nodes, notify, refreshBootstrap, serverViews, settings, subUrl, user } from "./state";
+import {
+  activeModal,
+  hasUpdate,
+  isNetworkFailure,
+  logsText,
+  nodes,
+  notify,
+  refreshBootstrap,
+  serverViews,
+  settings,
+  subUrl,
+  user,
+  waitForConfirmed,
+} from "./state";
 
 const formVal = (e: Event, k: string) => String(new FormData(e.currentTarget as HTMLFormElement).get(k) || "");
 
@@ -178,7 +191,24 @@ function IspBody({ nodeName, onClose }: { nodeName: string; onClose: () => void 
         );
         await refreshBootstrap();
         onClose();
-      } catch (err) { notify(`保存失败：${err instanceof Error ? err.message : String(err)}`); }
+      } catch (err) {
+        if (isNetworkFailure(err)) {
+          const applied = await waitForConfirmed(() => {
+            const cur = nodes.value.find((n) => n.name === nodeName);
+            return Boolean(
+              cur?.isp &&
+                cur.isp.server === parsed.server &&
+                (cur.isp.server_port || 0) === (parsed.server_port || 0),
+            );
+          });
+          if (applied) {
+            notify(`已为 ${nodeName} 切换并生效家宽出口（连接重建后已确认）`);
+            onClose();
+            return;
+          }
+        }
+        notify(`保存失败：${err instanceof Error ? err.message : String(err)}`);
+      }
     });
   };
 
@@ -192,7 +222,20 @@ function IspBody({ nodeName, onClose }: { nodeName: string; onClose: () => void 
       );
       await refreshBootstrap();
       onClose();
-    } catch (err) { notify(`移除失败：${err instanceof Error ? err.message : String(err)}`); }
+    } catch (err) {
+      if (isNetworkFailure(err)) {
+        const applied = await waitForConfirmed(() => {
+          const cur = nodes.value.find((n) => n.name === nodeName);
+          return !cur?.isp;
+        });
+        if (applied) {
+          notify(`已移除 ${nodeName} 家宽挂载并重载生效（连接重建后已确认）`);
+          onClose();
+          return;
+        }
+      }
+      notify(`移除失败：${err instanceof Error ? err.message : String(err)}`);
+    }
   });
 
   return (
@@ -306,7 +349,7 @@ function SettingsBody({ onClose }: { onClose: () => void }) {
     <>
       <div class="card-subtle">
         <div class="banner-row">
-          <div><strong>系统版本</strong> <span class="tag mono" id="current-version-tag">{settings.value.version || "v1.2.6"}</span></div>
+          <div><strong>系统版本</strong> <span class="tag mono" id="current-version-tag">{settings.value.version || "v1.2.7"}</span></div>
           <button class="btn tiny" type="button" id="btn-check-update" disabled={busy || upd.upgrading} onClick={checkUpd}>检查更新</button>
         </div>
         <div class="small muted" style="margin-top:6px">{upd.status}</div>

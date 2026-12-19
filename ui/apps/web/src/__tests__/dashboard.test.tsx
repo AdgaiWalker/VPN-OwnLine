@@ -221,6 +221,41 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     });
   });
 
+  it("confirms a HY2 toggle that actually landed when restarting sing-box drops the response", async () => {
+    let hy2On = false;
+    let toggles = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes("/api/hy2/toggle")) {
+          toggles += 1;
+          hy2On = Boolean(JSON.parse(String(init?.body || "{}")).enabled);
+          throw new TypeError("Failed to fetch");
+        }
+        if (url.includes("/api/bootstrap")) {
+          const b = makeBootstrap();
+          b.nodes = b.nodes?.map((n) => (n.name === XSS_NAME ? { ...n, hy2_enabled: hy2On } : n));
+          return jsonRes(b);
+        }
+        return jsonRes({ ok: true });
+      }),
+    );
+
+    const { container, getByText } = render(<DashboardApp />);
+    await waitFor(() => expect(container.textContent).toContain("US-Exit-01"));
+    fireEvent.click(container.querySelectorAll("button[aria-expanded]")[0]);
+    fireEvent.click(getByText("开启 HY2"));
+    await waitFor(
+      () => {
+        expect(toggles).toBe(1);
+        expect(container.textContent).toContain("HY2 已开启（连接重建后已确认）");
+      },
+      { timeout: 5000 },
+    );
+    expect(container.textContent).not.toContain("HY2 切换失败");
+  });
+
   it("supports Client Hub links, Account autocomplete=off, Feedback redaction, and SetupView smart paste", async () => {
     const postCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
     vi.stubGlobal(

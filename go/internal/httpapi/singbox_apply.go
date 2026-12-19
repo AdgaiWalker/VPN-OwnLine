@@ -174,6 +174,15 @@ func (s *Server) inspectLocalSingBoxDrift() (status string, diffKeys []string, e
 // applyLocalSingBoxConfig renders, validates via sing-box check -c, verifies/updates HMAC provenance,
 // writes 0640 root:sing-box atomically, and restarts sing-box (rolling back on failure).
 func (s *Server) applyLocalSingBoxConfig(ctx context.Context) error {
+	// Applying a config restarts sing-box, which drops the control connection
+	// that requested it when the operator's browser is connected through this
+	// very node. Detach from the HTTP request cancellation so validation,
+	// provenance signing, restart and rollback still run to completion after
+	// the response is lost.
+	applyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
+	defer cancel()
+	ctx = applyCtx
+
 	desiredBytes, localNodes, err := s.renderDesiredLocalSingBoxConfig()
 	if err != nil {
 		return err
