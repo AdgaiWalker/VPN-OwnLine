@@ -78,32 +78,30 @@ export function QuotaBanner() {
 
       <div class="quota-foot">
         <div class="quota-topo small muted">
-          <span class="meta-item" title="服务器">
+          <span class="meta-item">
             <Icon name="server" size={13} />
-            <span class="num">{servers.length}</span>
+            <span><span class="num">{servers.length}</span> 台服务器</span>
           </span>
           {lineCount > servers.length && (
-            <span class="meta-item" title="线路">
+            <span class="meta-item">
               <Icon name="globe" size={13} />
-              <span class="num">{lineCount}</span>
+              <span><span class="num">{lineCount}</span> 条线路</span>
             </span>
           )}
           {relayCount > 0 && (
             <span class="meta-item">
-              <span class="num">{relayCount}</span>
-              <span>中转</span>
+              <span><span class="num">{relayCount}</span> 中转</span>
             </span>
           )}
           {exitCount > 0 && (
             <span class="meta-item">
-              <span class="num">{exitCount}</span>
-              <span>落地</span>
+              <span><span class="num">{exitCount}</span> 落地</span>
             </span>
           )}
           {ispCount > 0 && (
-            <span class="meta-item" title="家宽">
+            <span class="meta-item">
               <Icon name="home" size={13} />
-              <span class="num">{ispCount}</span>
+              <span><span class="num">{ispCount}</span> 家宽</span>
             </span>
           )}
         </div>
