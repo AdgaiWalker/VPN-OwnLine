@@ -26,7 +26,6 @@ export function Topbar() {
         >
           <BrandMark />
           <span class="brand-title">OwnLine</span>
-          <span class="brand-pill">Evergreen</span>
         </a>
         <div class="topbar-actions">
           <button
@@ -42,42 +41,44 @@ export function Topbar() {
             <span id="status-dot" class={`status-dot ${hs.level === "muted" ? "" : hs.level}`} />
             <span id="status-text">{hs.text}</span>
           </button>
-          <button
-            class="topbar-icon-btn"
-            id="btn-footer-settings"
-            type="button"
-            aria-label="偏好设置"
-            title="偏好设置"
-            onClick={() => {
-              activeModal.value = { kind: "settings" };
-            }}
-          >
-            <Icon name="settings" size={15} />
-            {hasUpdate.value && <span id="settings-update-dot" class="update-dot" />}
-          </button>
-          <button
-            class="topbar-icon-btn"
-            id="btn-footer-feedback"
-            type="button"
-            aria-label="快捷反馈"
-            title="快捷反馈"
-            onClick={() => {
-              activeModal.value = { kind: "feedback" };
-            }}
-          >
-            <Icon name="message-square" size={15} />
-          </button>
-          <a
-            class="topbar-icon-btn"
-            id="btn-topbar-github"
-            href="https://github.com/AdgaiWalker/VPN-OwnLine"
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label="GitHub 仓库"
-            title="GitHub 仓库"
-          >
-            <Icon name="external-link" size={15} />
-          </a>
+          <div class="topbar-group" data-ux-single-stroke="true" role="group" aria-label="工具">
+            <button
+              class="topbar-icon-btn"
+              id="btn-footer-settings"
+              type="button"
+              aria-label="偏好设置"
+              title="偏好设置"
+              onClick={() => {
+                activeModal.value = { kind: "settings" };
+              }}
+            >
+              <Icon name="settings" size={16} />
+              {hasUpdate.value && <span id="settings-update-dot" class="update-dot" />}
+            </button>
+            <button
+              class="topbar-icon-btn"
+              id="btn-footer-feedback"
+              type="button"
+              aria-label="快捷反馈"
+              title="快捷反馈"
+              onClick={() => {
+                activeModal.value = { kind: "feedback" };
+              }}
+            >
+              <Icon name="message-square" size={16} />
+            </button>
+            <a
+              class="topbar-icon-btn"
+              id="btn-topbar-github"
+              href="https://github.com/AdgaiWalker/VPN-OwnLine"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="GitHub 仓库"
+              title="GitHub 仓库"
+            >
+              <Icon name="external-link" size={16} />
+            </a>
+          </div>
           <button
             class="user-pill-btn"
             id="btn-open-account"

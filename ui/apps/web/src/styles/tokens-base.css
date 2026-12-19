@@ -1,9 +1,9 @@
 :root {
   color-scheme: light dark;
   interpolate-size: allow-keywords;
-  --frame-margin-x: clamp(20px, 16vw, 260px);
-  --frame-margin-y: clamp(28px, 5svh, 64px);
-  --section-gap: clamp(28px, 4svh, 44px);
+  --frame-margin-x: clamp(22px, 16.5vw, 320px);
+  --frame-margin-y: clamp(32px, 6svh, 72px);
+  --section-gap: clamp(32px, 5.5svh, 56px);
   --paper: #fbfbfa;
   --canvas-bg: linear-gradient(180deg, #fbfbfa 0%, #fbfbfa 100%);
   --paper-card: #ffffff;

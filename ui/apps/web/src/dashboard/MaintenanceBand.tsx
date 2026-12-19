@@ -154,29 +154,26 @@ export function MaintenanceBand() {
 
   return (
     <details
-      class="card"
+      class="ops-band"
       id="ops-workspace"
       open={opsOpen.value}
       onToggle={(e) => {
         opsOpen.value = (e.currentTarget as HTMLDetailsElement).open;
       }}
     >
-      <summary class="section-head" style="cursor:pointer;margin-bottom:0">
+      <summary class="ops-summary">
         <span class="section-title">
           <Icon name="shield" size={16} />
-          <span>运维、备份与诊断日志</span>
+          <span>运维与诊断</span>
         </span>
-        <span class="small muted">按需展开</span>
+        <Icon name="chevron-right" size={16} className="ops-chevron" />
       </summary>
 
-      <div style="margin-top:16px;display:flex;flex-direction:column;gap:14px">
+      <div class="ops-body">
         <div class="maint-grid">
-          <div class="card-subtle">
-            <div style="font-weight:600;margin-bottom:6px">加密备份与恢复</div>
-            <p class="small muted" style="margin:0 0 10px">
-              使用浏览器端 AES-256-GCM 加密导出节点与配置，口令不上传服务器。
-            </p>
-            <div class="node-actions">
+          <div class="ops-block">
+            <div class="subhead">加密备份</div>
+            <div class="node-actions ops-actions">
               <button
                 class="btn tiny"
                 type="button"
@@ -207,12 +204,12 @@ export function MaintenanceBand() {
             </div>
           </div>
 
-          <div class="card-subtle">
-            <form onSubmit={saveThreshold}>
-              <div style="font-weight:600;margin-bottom:6px">流量熔断阈值与账单核对</div>
+          <div class="ops-block">
+            <form id="quota-form" noValidate onSubmit={saveThreshold}>
+              <div class="subhead">流量与账单</div>
               <div class="field" style="margin-bottom:8px">
                 <label for="quota-threshold-input">
-                  <span>自动熔断比例 (1–100%)</span>
+                  <span>熔断阈值</span>
                   <span class="mono num">{threshold}%</span>
                 </label>
                 <div class="inline-form-row">
@@ -230,8 +227,8 @@ export function MaintenanceBand() {
                 </div>
               </div>
             </form>
-            <form onSubmit={runReconcile} style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line)">
-              <div class="small muted" style="margin-bottom:6px">账单流量核对</div>
+            <form id="billing-reconcile-form" noValidate onSubmit={runReconcile} class="subform">
+              <div class="small muted sublabel">账单核对</div>
               <div class="inline-form-row">
                 <input
                   id="reconcile-official-gb"
@@ -266,22 +263,24 @@ export function MaintenanceBand() {
           </div>
         </div>
 
-        <div class="card-subtle">
-          <div class="section-head">
-            <strong style="font-size:13.5px">控制面诊断日志</strong>
-            <div class="node-actions">
+        <div class="ops-block">
+          <div class="section-head ops-log-head">
+            <strong class="subhead">诊断日志</strong>
+            <div class="node-actions ops-actions">
               <button class="btn tiny" type="button" disabled={busy === "verify"} onClick={() => void runVerify()}>
-                健康自检
+                <Icon name="activity" size={14} />
+                <span>健康自检</span>
               </button>
               <button class="btn tiny" type="button" disabled={busy === "repair"} onClick={() => void runRepair()}>
-                修复重载
+                <Icon name="power" size={14} />
+                <span>修复重载</span>
               </button>
               <button class="btn tiny" type="button" disabled={logsLoading.value} onClick={() => void fetchLogsLazy()}>
-                <Icon name="refresh" size={13} />
+                <Icon name="refresh" size={14} />
                 <span>刷新日志</span>
               </button>
               <button class="btn tiny" type="button" onClick={() => void copyRedactedLogs()}>
-                <Icon name="copy" size={13} />
+                <Icon name="copy" size={14} />
                 <span>复制脱敏日志</span>
               </button>
             </div>
@@ -301,8 +300,8 @@ export function MaintenanceBand() {
           </div>
         </div>
 
-        <details id="panel-onboarding-guide" class="card-subtle">
-          <summary class="small" style="cursor:pointer;font-weight:600">
+        <details id="panel-onboarding-guide" class="ops-guide">
+          <summary class="small" aria-label="客户端与自定义域名安全指引" style="cursor:pointer;font-weight:600">
             客户端与自定义域名安全指引
           </summary>
           <div class="small muted" style="margin-top:8px;display:flex;flex-direction:column;gap:6px">

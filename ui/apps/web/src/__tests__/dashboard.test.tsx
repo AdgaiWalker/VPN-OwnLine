@@ -367,6 +367,29 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     await waitFor(() => expect(container.textContent).toContain("升级完成 (v1.3.0)"));
   });
 
+  it("keeps hero actions merged into connect plus subscription and groups topbar utilities", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).includes("/api/bootstrap")) return jsonRes(makeBootstrap());
+        return jsonRes({ ok: true });
+      }),
+    );
+    const { container } = render(<DashboardApp />);
+    await waitFor(() => expect(container.querySelector("#btn-hero-connect")).toBeTruthy());
+
+    const heroButtons = container.querySelectorAll("#client-ready-box button");
+    expect(heroButtons).toHaveLength(2);
+    expect(container.querySelector("#btn-hero-qr")?.textContent).toContain("订阅");
+
+    fireEvent.click(container.querySelector("#btn-hero-qr")!);
+    await waitFor(() => expect(container.querySelector("#qr-dialog #btn-copy-sub")).toBeTruthy());
+    expect(container.querySelector("#qr-dialog")?.textContent).toContain("订阅与二维码");
+
+    expect(container.querySelectorAll(".topbar-group button, .topbar-group a")).toHaveLength(3);
+    expect(container.querySelector(".topbar-group")?.getAttribute("data-ux-single-stroke")).toBe("true");
+  });
+
   it("folds companion HY2 into one server card and honors real Go wire contracts for ping, verify, repair, reconcile, and node jobs", async () => {
     const postCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
     const svBoot = makeBootstrap({

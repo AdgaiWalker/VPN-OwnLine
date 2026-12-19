@@ -262,7 +262,7 @@ function IspBody({ nodeName, onClose }: { nodeName: string; onClose: () => void 
 }
 
 function SettingsBody({ onClose }: { onClose: () => void }) {
-  const [upd, setUpd] = useState({ status: "点击右侧检查是否有新版本", latest: "", changelog: "", has: false, upgrading: false, domainMsg: "" });
+  const [upd, setUpd] = useState({ status: "", latest: "", changelog: "", has: false, upgrading: false, domainMsg: "" });
   const { busy, run } = useAsyncAction();
   const pollTimer = useRef<number | null>(null);
   const alive = useRef(true);
@@ -349,10 +349,10 @@ function SettingsBody({ onClose }: { onClose: () => void }) {
     <>
       <div class="card-subtle">
         <div class="banner-row">
-          <div><strong>系统版本</strong> <span class="tag mono" id="current-version-tag">{settings.value.version || "v1.2.7"}</span></div>
+          <div><strong>系统版本</strong> <span class="version-tag mono num" id="current-version-tag">{settings.value.version || "v1.2.8"}</span></div>
           <button class="btn tiny" type="button" id="btn-check-update" disabled={busy || upd.upgrading} onClick={checkUpd}>检查更新</button>
         </div>
-        <div class="small muted" style="margin-top:6px">{upd.status}</div>
+        {upd.status && <div class="small muted" style="margin-top:6px">{upd.status}</div>}
         {upd.has && (
           <div style="margin-top:10px">
             {upd.changelog && <div class="small muted" style="margin-bottom:8px">{upd.changelog}</div>}
@@ -360,9 +360,9 @@ function SettingsBody({ onClose }: { onClose: () => void }) {
           </div>
         )}
       </div>
-      <form class="card-subtle" onSubmit={saveDomain}>
+      <form class="card-subtle" id="custom-domain-form" noValidate onSubmit={saveDomain}>
         <div class="field" style="margin-bottom:8px">
-          <label for="custom-domain-input">自定义面板域名（可选）</label>
+          <label for="custom-domain-input">面板域名</label>
           <input id="custom-domain-input" name="domain" type="text" autocomplete="off" defaultValue={settings.value.domain || ""} placeholder="vpn.example.com" />
         </div>
         <div class="banner-row">
@@ -411,7 +411,7 @@ function AccountBody({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <form id="settings-cred-form" autocomplete="off" onSubmit={submit}>
+    <form id="settings-cred-form" noValidate autocomplete="off" onSubmit={submit}>
       <div class="field"><label for="settings-curr-pass">当前密码</label><SecretInput id="settings-curr-pass" name="current" autocomplete="current-password" required /></div>
       <div class="field"><label for="settings-username">新用户名（选填，留空不变）</label><input id="settings-username" name="username" type="text" autocomplete="off" placeholder={user.value} /></div>
       <div class="field">
@@ -476,8 +476,7 @@ function BackupBody({ mode, fileText, onClose }: { mode: "export" | "import"; fi
   };
 
   return (
-    <form onSubmit={submit} autocomplete="off">
-      <p class="small muted" style="margin-top:0">{mode === "export" ? "仅本机 AES-256-GCM 加密，遗失口令无法找回。" : "请输入导出该备份时设置的加密口令。"}</p>
+    <form id="backup-password-form" noValidate onSubmit={submit} autocomplete="off">
       <div class="field"><label for="backup-password">备份口令</label><SecretInput id="backup-password" name="pass" autocomplete="new-password" minLength={10} required /></div>
       {mode === "export" && <div class="field"><label for="backup-confirm">确认备份口令</label><SecretInput id="backup-confirm" name="confirm" autocomplete="new-password" required /></div>}
       {errMsg && <div class="small text-bad" role="status" style="margin-bottom:8px">{errMsg}</div>}
@@ -540,12 +539,14 @@ export function Modals() {
   return (
     <>
       <Sheet id="client-hub-dialog" title="连接本机客户端" icon="zap" open={m?.kind === "client-hub"} onClose={close}><ClientHubBody onClose={close} /></Sheet>
-      <Sheet id="qr-dialog" title="扫码导入订阅" icon="qr" open={m?.kind === "qr"} onClose={close}>
+      <Sheet id="qr-dialog" title="订阅与二维码" icon="qr" open={m?.kind === "qr"} onClose={close}>
         {subUrl.value && <img class="qr-img" src={`/api/qr?url=${encodeURIComponent(subUrl.value)}`} alt="订阅二维码" />}
         <div class="copy-box">{subUrl.value}</div>
         <div class="dialog-actions">
-          <button class="btn tiny" type="button" onClick={() => void copyText(subUrl.value).then((ok) => notify(ok ? "链接已复制" : "请手动复制"))}>复制链接</button>
-          <button class="btn tiny primary" type="button" onClick={close}>完成</button>
+          <button class="btn primary" id="btn-copy-sub" type="button" onClick={() => void copyText(subUrl.value).then((ok) => notify(ok ? "链接已复制" : "请手动复制"))}>
+            <Icon name="copy" size={15} />
+            <span>复制链接</span>
+          </button>
         </div>
       </Sheet>
       <Sheet id="relay-dialog" title={m?.kind === "relay" ? `中转路由 · ${m.nodeName}` : "中转路由"} icon="globe" open={m?.kind === "relay"} onClose={close}>{m?.kind === "relay" && <RelayBody nodeName={m.nodeName} onClose={close} />}</Sheet>

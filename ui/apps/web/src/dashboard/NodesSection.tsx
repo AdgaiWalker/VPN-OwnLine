@@ -44,7 +44,7 @@ function NodeEditor({ node, onDone }: { node: NodeRecord; onDone: () => void }) 
   }
 
   return (
-    <form class="card-subtle" onSubmit={(e) => void save(e)}>
+    <form class="card-subtle" noValidate onSubmit={(e) => void save(e)}>
       <div class="field-row">
         <div class="field">
           <label>节点名称</label>
@@ -179,7 +179,7 @@ export function NodesSection() {
         <h2 class="section-title" id="nodes-heading">
           <Icon name="server" size={16} />
           <span>服务器与线路</span>
-          <span class="tag num">{servers.length} 台</span>
+          <span class="meta-count num">{servers.length} 台</span>
         </h2>
         <div class="node-actions">
           {servers.length >= 2 && (
@@ -306,16 +306,18 @@ export function NodesSection() {
 
                 {isOpen && (
                   <div class="node-drawer">
-                    <div class="node-actions">
+                    <div class="node-actions drawer-actions">
                       <button class="btn tiny" type="button" disabled={isBusy} onClick={() => void checkNode(n)}>
-                        <Icon name="activity" size={13} />
+                        <Icon name="activity" size={14} />
                         <span>节点体检</span>
                       </button>
                       <button class="btn tiny" type="button" disabled={isBusy} onClick={() => void toggleHy2(s)}>
-                        {s.derived.isHy2Active ? "关闭 HY2" : "开启 HY2"}
+                        <Icon name="power" size={14} />
+                        <span>{s.derived.isHy2Active ? "关闭 HY2" : "开启 HY2"}</span>
                       </button>
                       <button class="btn tiny" type="button" disabled={isBusy} onClick={() => void toggleWarp(n)}>
-                        {n.warp_enabled ? "关闭 WARP" : "开启 WARP"}
+                        <Icon name="wifi" size={14} />
+                        <span>{n.warp_enabled ? "关闭 WARP" : "开启 WARP"}</span>
                       </button>
                       {servers.length >= 2 && (
                         <button
@@ -325,7 +327,7 @@ export function NodesSection() {
                             activeModal.value = { kind: "relay", nodeName: n.name };
                           }}
                         >
-                          <Icon name="globe" size={13} />
+                          <Icon name="globe" size={14} />
                           <span>中转路由</span>
                         </button>
                       )}
@@ -336,7 +338,7 @@ export function NodesSection() {
                           activeModal.value = { kind: "isp", nodeName: n.name };
                         }}
                       >
-                        <Icon name="home" size={13} />
+                        <Icon name="home" size={14} />
                         <span>{s.isp?.server ? "切换住宅 IP" : "挂载家宽"}</span>
                       </button>
                       <button
@@ -344,10 +346,12 @@ export function NodesSection() {
                         type="button"
                         onClick={() => setEditingName(editingName === n.name ? "" : n.name)}
                       >
-                        编辑信息
+                        <Icon name="pencil" size={14} />
+                        <span>编辑信息</span>
                       </button>
-                      <button class="btn tiny danger" type="button" disabled={isBusy} onClick={() => requestRemove(s)}>
-                        删除节点
+                      <button class="btn tiny danger drawer-danger" type="button" disabled={isBusy} onClick={() => requestRemove(s)}>
+                        <Icon name="trash-2" size={14} />
+                        <span>删除节点</span>
                       </button>
                     </div>
                     {editingName === n.name && <NodeEditor node={n} onDone={() => setEditingName("")} />}

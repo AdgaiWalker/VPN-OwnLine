@@ -27,6 +27,13 @@ export type IconName =
   | "settings"
   | "smartphone"
   | "upload"
+  | "pencil"
+  | "trash-2"
+  | "power"
+  | "wifi"
+  | "monitor"
+  | "link"
+  | "chevron-right"
   | "x";
 
 export function Icon({
