@@ -25,18 +25,31 @@ function NodeEditor({ node, onDone }: { node: NodeRecord; onDone: () => void }) 
   async function save(e: Event) {
     e.preventDefault();
     setSaving(true);
+    const targetName = name.trim() || node.name;
+    const nextCountry = country.trim();
     try {
       await dashboardApi.postEditNode({
         name: node.name,
-        new_name: name.trim() || node.name,
-        country: country.trim(),
+        new_name: targetName,
+        country: nextCountry,
         expire_at: expireAt.trim(),
         role,
       });
-      notify(`已保存节点 ${name.trim() || node.name}`);
+      notify(`已保存节点 ${targetName}`);
       await refreshBootstrap();
       onDone();
     } catch (err) {
+      if (isNetworkFailure(err)) {
+        const applied = await waitForConfirmed(() => {
+          const cur = nodes.value.find((n) => n.name === targetName);
+          return Boolean(cur) && (cur?.country || "") === nextCountry && cur?.role === role;
+        });
+        if (applied) {
+          notify(`已保存节点 ${targetName}（连接重建后已确认）`);
+          onDone();
+          return;
+        }
+      }
       notify(`保存失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setSaving(false);

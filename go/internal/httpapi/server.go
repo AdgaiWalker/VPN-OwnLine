@@ -31,7 +31,7 @@ import (
 
 const (
 	MaxBodyBytes   = 1_000_000
-	CurrentVersion = "v1.3.0"
+	CurrentVersion = "v1.3.1"
 )
 
 var (
@@ -768,6 +768,19 @@ func (s *Server) handlePostAddNode(w http.ResponseWriter, r *http.Request, body 
 		})
 		return
 	}
+	for _, candidate := range []string{name, name + "-HY2"} {
+		if _, exists, gerr := s.nodes.Get(candidate); gerr != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "failed to inspect existing nodes"})
+			return
+		} else if exists {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"ok":    false,
+				"code":  "NODE_EXISTS",
+				"error": "node name already exists: " + candidate,
+			})
+			return
+		}
+	}
 	secret, _ := provenance.LoadMasterSecret(s.dataDir, true)
 	res, err := sshkit.ProvisionRemoteNode(r.Context(), sshkit.ProvisionNodeRequest{
 		Target: sshkit.Target{
@@ -806,7 +819,15 @@ func (s *Server) handlePostAddNode(w http.ResponseWriter, r *http.Request, body 
 	}
 	if !dryRun {
 		for _, n := range res.Nodes {
-			if err := s.nodes.Upsert(n); err != nil {
+			if err := s.nodes.Add(n); err != nil {
+				if errors.Is(err, core.ErrNodeExists) {
+					writeJSON(w, http.StatusConflict, map[string]any{
+						"ok":    false,
+						"code":  "NODE_EXISTS",
+						"error": "node name already exists: " + n.Name,
+					})
+					return
+				}
 				writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "failed to persist provisioned node"})
 				return
 			}
@@ -833,17 +854,19 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 	var appliedISP *core.ISPConfig
 	var appliedExitIP string
 	updated, err := s.nodes.Edit(name, func(n *core.Node) error {
-		if nn := stringField(body, "new_name"); nn != "" {
+		if nn := stringField(body, "new_name"); nn != "" && nn != n.Name {
 			if len(nn) > 128 || hasControlChars(nn) {
 				return core.ErrInvalidNode
 			}
 			n.Name = nn
+			runtimeAffected = true
 		}
-		if h := stringField(body, "host"); h != "" {
+		if h := stringField(body, "host"); h != "" && h != n.Host {
 			if hasControlChars(h) {
 				return core.ErrInvalidNode
 			}
 			n.Host = h
+			runtimeAffected = true
 		}
 		if rawPort, exists := body["port"]; exists {
 			p, ok := intFromAny(rawPort, n.Port)
@@ -858,10 +881,20 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 		if role := stringField(body, "role"); role != "" {
 			switch role {
 			case "auto", "exit", "relay", "standalone":
-				n.Role = role
+				if n.Role != role {
+					n.Role = role
+					runtimeAffected = true
+				}
 			default:
 				return core.ErrInvalidNode
 			}
+		}
+		if _, exists := body["country"]; exists {
+			c := stringField(body, "country")
+			if len(c) > 64 || hasControlChars(c) {
+				return core.ErrInvalidNode
+			}
+			n.Country = c
 		}
 		if typ := stringField(body, "type"); typ != "" {
 			if n.Type != typ {
@@ -880,7 +913,11 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 			n.Enabled = b
 		}
 		if _, exists := body["display_name"]; exists {
-			n.DisplayName = stringField(body, "display_name")
+			dn := stringField(body, "display_name")
+			if dn != n.DisplayName {
+				n.DisplayName = dn
+				runtimeAffected = true
+			}
 		}
 		if _, exists := body["sni"]; exists {
 			nextSNI := stringField(body, "sni")
@@ -890,7 +927,11 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 			n.SNI = nextSNI
 		}
 		if _, exists := body["exit_country"]; exists {
-			n.ExitCountry = stringField(body, "exit_country")
+			ec := stringField(body, "exit_country")
+			if ec != n.ExitCountry {
+				n.ExitCountry = ec
+				runtimeAffected = true
+			}
 		}
 		if _, exists := body["health"]; exists {
 			n.Health = stringField(body, "health")
@@ -1019,6 +1060,28 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 		}
 		writeJSON(w, code, map[string]any{"ok": false, "error": err.Error()})
 		return
+	}
+	if updated.Name != name {
+		if _, hasCompanion, _ := s.nodes.Get(name + "-HY2"); hasCompanion {
+			newCompanion := updated.Name + "-HY2"
+			if _, cerr := s.nodes.Edit(name+"-HY2", func(cn *core.Node) error {
+				cn.Name = newCompanion
+				return nil
+			}); cerr != nil {
+				// Roll back the primary rename so names stay consistent.
+				_, _ = s.nodes.Edit(updated.Name, func(pn *core.Node) error {
+					pn.Name = name
+					return nil
+				})
+				code := http.StatusBadRequest
+				if errors.Is(cerr, core.ErrNodeExists) {
+					code = http.StatusConflict
+				}
+				writeJSON(w, code, map[string]any{"ok": false, "error": "companion HY2 node rename failed: " + cerr.Error()})
+				return
+			}
+			runtimeAffected = true
+		}
 	}
 	// Host-level residential ISP is shared by all local protocol entries (e.g. VLESS + HY2) on the same host.
 	if ispProvided && updated.Local && updated.Host != "" {
@@ -1338,24 +1401,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.handlePostCloudResetPassword(w, r, body)
 			return
 		case "/removenode", "/delnode":
-			name, _ := body["name"].(string)
-			confirmed, _ := body["cleanup_confirmed"].(bool)
-			err := s.nodes.Remove(strings.TrimSpace(name), confirmed)
-			if err != nil {
-				code := http.StatusBadRequest
-				errCode := "REMOVE_FAILED"
-				if errors.Is(err, core.ErrConfirmationRequired) {
-					code = http.StatusConflict
-					errCode = "CONFIRMATION_REQUIRED"
-				} else if errors.Is(err, core.ErrNodeNotFound) {
-					code = http.StatusNotFound
-					errCode = "NODE_NOT_FOUND"
-				}
-				writeJSON(w, code, map[string]any{"ok": false, "code": errCode, "error": err.Error()})
+			if confirmed, _ := body["cleanup_confirmed"].(bool); !confirmed {
+				writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "code": "CONFIRMATION_REQUIRED", "error": "removing a node requires cleanup_confirmed=true"})
 				return
 			}
-			s.invalidateSubCache()
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+			s.handlePostRemoveNode(w, r, body)
 			return
 		case "/addnode":
 			s.handlePostAddNode(w, r, body)

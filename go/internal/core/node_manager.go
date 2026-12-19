@@ -363,6 +363,66 @@ func (m *NodeManager) Remove(name string, cleanupConfirmed bool) error {
 	return err
 }
 
+// RemoveServer removes the named node together with every protocol entry sharing
+// the same host (for example the companion "<name>-HY2" hysteria2 record), so a
+// grouped server card cannot resurrect itself through a leftover companion.
+func (m *NodeManager) RemoveServer(name string, cleanupConfirmed bool) ([]string, error) {
+	if !cleanupConfirmed {
+		return nil, ErrConfirmationRequired
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, ErrInvalidNode
+	}
+	var removed []string
+	_, err := store.UpdateJSON(m.nodesPath, []Node{}, func(cur []Node) ([]Node, error) {
+		targetHost := ""
+		found := false
+		for _, n := range cur {
+			if n.Name == name {
+				targetHost = strings.TrimSpace(n.Host)
+				found = true
+				break
+			}
+		}
+		if !found {
+			return cur, ErrNodeNotFound
+		}
+		removedNames := map[string]bool{}
+		removedHosts := map[string]bool{}
+		next := make([]Node, 0, len(cur))
+		removed = removed[:0]
+		for _, n := range cur {
+			if n.Name == name || (targetHost != "" && strings.TrimSpace(n.Host) == targetHost) {
+				removed = append(removed, n.Name)
+				removedNames[n.Name] = true
+				if h := strings.ToLower(strings.TrimSpace(n.Host)); h != "" {
+					removedHosts[h] = true
+				}
+				continue
+			}
+			next = append(next, n)
+		}
+		// Clear relay bindings that pointed at the removed server so no dangling
+		// landing target survives in nodes.json or downstream configs.
+		for i := range next {
+			lt := next[i].Landing
+			if lt == nil {
+				continue
+			}
+			if removedNames[lt.Name] || removedHosts[strings.ToLower(strings.TrimSpace(lt.Host))] {
+				next[i].Landing = nil
+				next[i].LandingPolicy = nil
+			}
+		}
+		return next, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return removed, nil
+}
+
 func toLandingTarget(n Node) *LandingTarget {
 	port := n.Port
 	if port <= 0 {

@@ -24,6 +24,7 @@ import (
 var (
 	singBoxCheckFn   = defaultSingBoxCheck
 	restartSingBoxFn = defaultRestartSingBox
+	stopSingBoxFn    = defaultStopSingBox
 )
 
 func defaultSingBoxCheck(ctx context.Context, singBoxDir, cfgPath string) error {
@@ -57,6 +58,21 @@ func defaultRestartSingBox(ctx context.Context, dataDir string) error {
 		}
 	}
 	return provenance.VerifyLocalAndRunSystemctl(ctx, dataDir, "restart", "sing-box")
+}
+
+func defaultStopSingBox(ctx context.Context, dataDir string) error {
+	if os.Getenv("LADDER_SKIP_SYSTEMCTL") == "1" {
+		return nil
+	}
+	if _, err := exec.LookPath("systemctl"); err != nil {
+		return nil
+	}
+	if _, err := os.Stat("/etc/systemd/system/sing-box.service"); err != nil {
+		if _, err2 := os.Stat("/lib/systemd/system/sing-box.service"); err2 != nil {
+			return nil
+		}
+	}
+	return provenance.VerifyLocalAndRunSystemctl(ctx, dataDir, "stop", "sing-box")
 }
 
 func (s *Server) singBoxDirPath() string {

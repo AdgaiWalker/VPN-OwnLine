@@ -174,3 +174,42 @@ func TestRelayBindSwitchUnbindAutoPairAndSettingsSeed(t *testing.T) {
 		t.Fatalf("expected >= 2048-bit RSA key PEM, got %d bytes", len(keyPEM))
 	}
 }
+
+func TestRemoveServerCascadesCompanionProtocolsByHost(t *testing.T) {
+	nm := NewNodeManager(t.TempDir())
+	if err := nm.Add(Node{Name: "sv", Host: "203.0.113.10", Port: 443}); err != nil {
+		t.Fatal(err)
+	}
+	if err := nm.Add(Node{Name: "sv-HY2", Host: "203.0.113.10", Port: 443, Type: "hysteria2"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := nm.Add(Node{Name: "jp", Host: "203.0.113.20", Port: 443}); err != nil {
+		t.Fatal(err)
+	}
+	if err := nm.Add(Node{Name: "relay", Host: "203.0.113.30", Port: 443, Role: "relay", Landing: &LandingTarget{Name: "sv", Host: "203.0.113.10", Port: 443}, LandingPolicy: map[string]any{"active_target": "203.0.113.10"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := nm.RemoveServer("sv", false); !errors.Is(err, ErrConfirmationRequired) {
+		t.Fatalf("expected confirmation guard, got %v", err)
+	}
+	removed, err := nm.RemoveServer("sv", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(removed) != 2 || removed[0] != "sv" || removed[1] != "sv-HY2" {
+		t.Fatalf("expected primary+companion removed, got %v", removed)
+	}
+	nodes, err := nm.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nodes) != 2 || nodes[0].Name != "jp" || nodes[1].Name != "relay" {
+		t.Fatalf("expected different-host nodes to remain, got %+v", nodes)
+	}
+	if nodes[1].Landing != nil || nodes[1].LandingPolicy != nil {
+		t.Fatalf("relay binding to removed server must be cleared, got %+v", nodes[1])
+	}
+	if _, err := nm.RemoveServer("missing", true); !errors.Is(err, ErrNodeNotFound) {
+		t.Fatalf("expected ErrNodeNotFound, got %v", err)
+	}
+}

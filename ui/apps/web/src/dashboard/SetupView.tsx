@@ -19,7 +19,15 @@ export function SetupView() {
   const [direct, setDirect] = useState({ host: "", port: 22, user: "root", name: "" });
   const [tcList, setTcList] = useState<Array<Record<string, unknown>>>([]);
   const [joinCmd, setJoinCmd] = useState("");
+  const [directErr, setDirectErr] = useState("");
+  const [directErrField, setDirectErrField] = useState("");
   const { busy, run } = useAsyncAction();
+
+  function failDirect(field: string, message: string) {
+    setDirectErr(message);
+    setDirectErrField(field);
+    window.setTimeout(() => document.getElementById(field)?.focus(), 0);
+  }
 
   function handleSmartPaste(raw: string) {
     const p = parseServerInput(raw);
@@ -28,14 +36,19 @@ export function SetupView() {
 
   function submitDirect(e: Event) {
     e.preventDefault();
+    setDirectErr("");
+    setDirectErrField("");
     const host = direct.host.trim();
-    if (!host) return notify("请填写服务器 IP 或域名");
+    if (!host) return failDirect("setup-host", "请填写服务器 IP 或域名");
+    const sshPass = formVal(e, "password");
+    const sshKey = formVal(e, "private_key");
+    if (!sshPass.trim() && !sshKey.trim()) return failDirect("setup-password", "请填写 SSH 密码或私钥");
     const body = {
       host,
       ssh_port: Number(direct.port) || 22,
       user: direct.user.trim() || "root",
-      password: formVal(e, "password"),
-      private_key: formVal(e, "private_key"),
+      password: sshPass,
+      private_key: sshKey,
       fingerprint: formVal(e, "fingerprint").trim(),
       name: direct.name.trim() || host,
       role: formVal(e, "role") || "standalone",
@@ -57,7 +70,7 @@ export function SetupView() {
     if (!host) return notify("请先填写目标服务器 IP");
     activeModal.value = {
       kind: "confirm",
-      title: "确认重置云服务器密码",
+      title: "重置云服务器密码",
       message: `将对 ${host} 执行云端密码重置并重启实例，确认继续？`,
       confirmLabel: "确认重置密码",
       danger: true,
@@ -72,6 +85,16 @@ export function SetupView() {
     e.preventDefault();
     const secret_id = formVal(e, "secret_id").trim();
     const secret_key = formVal(e, "secret_key").trim();
+    if (!secret_id) {
+      notify("请填写 SecretId");
+      document.getElementById("tc-secret-id")?.focus();
+      return;
+    }
+    if (!secret_key) {
+      notify("请填写 SecretKey");
+      document.getElementById("tc-secret-key")?.focus();
+      return;
+    }
     const region = formVal(e, "region") || "ap-hongkong";
     void run(async () => {
       try {
@@ -111,18 +134,18 @@ export function SetupView() {
       </div>
 
       {tab === "direct" && (
-        <form id="direct-setup-form" autocomplete="off" onSubmit={submitDirect}>
+        <form id="direct-setup-form" noValidate autocomplete="off" onSubmit={submitDirect}>
           <div class="field">
             <label for="setup-smart-paste">智能粘贴（支持 IP、ssh 命令、多行账号信息）</label>
             <textarea id="setup-smart-paste" rows={2} placeholder="例如：ssh root@203.0.113.10 -p 22" onInput={(e) => handleSmartPaste(e.currentTarget.value)} />
           </div>
           <div class="field-row">
-            <div class="field"><label for="setup-host">公网 IP / 域名</label><input id="setup-host" type="text" required value={direct.host} placeholder="203.0.113.10" onInput={(e) => setDirect((d) => ({ ...d, host: e.currentTarget.value }))} /></div>
+            <div class="field"><label for="setup-host">公网 IP / 域名</label><input id="setup-host" type="text" required aria-invalid={directErrField === "setup-host" ? "true" : undefined} aria-describedby={directErr ? "setup-direct-error" : undefined} value={direct.host} placeholder="203.0.113.10" onInput={(e) => { setDirectErr(""); setDirectErrField(""); setDirect((d) => ({ ...d, host: e.currentTarget.value })); }} /></div>
             <div class="field"><label for="setup-port">SSH 端口</label><input id="setup-port" type="number" min={1} max={65535} value={direct.port} onInput={(e) => setDirect((d) => ({ ...d, port: Number(e.currentTarget.value) || 22 }))} /></div>
             <div class="field"><label for="setup-user">SSH 用户名</label><input id="setup-user" type="text" value={direct.user} onInput={(e) => setDirect((d) => ({ ...d, user: e.currentTarget.value }))} /></div>
           </div>
           <div class="field-row">
-            <div class="field"><label for="setup-password">SSH 密码（仅本次使用，不落盘）</label><SecretInput id="setup-password" name="password" autocomplete="new-password" /></div>
+            <div class="field"><label for="setup-password">SSH 密码（仅本次使用，不落盘）</label><SecretInput id="setup-password" name="password" autocomplete="new-password" invalid={directErrField === "setup-password"} describedBy={directErr ? "setup-direct-error" : undefined} /></div>
             <div class="field"><label for="setup-name">节点备注名（可选）</label><input id="setup-name" type="text" value={direct.name} placeholder="如 HK-01" onInput={(e) => setDirect((d) => ({ ...d, name: e.currentTarget.value }))} /></div>
             <div class="field">
               <label for="setup-role">节点角色</label>
@@ -141,15 +164,16 @@ export function SetupView() {
               <button class="btn tiny danger" type="button" onClick={requestCloudResetPw}>云端重置实例密码</button>
             </div>
           </details>
+          {directErr && <div id="setup-direct-error" class="small text-bad" role="status">{directErr}</div>}
           <div class="dialog-actions"><button class="btn primary" type="submit" id="btn-submit-direct" disabled={busy}>{busy ? "正在提交..." : "一键部署并接入"}</button></div>
         </form>
       )}
 
       {tab === "tencent" && (
-        <form autocomplete="off" onSubmit={discoverTencent}>
+        <form noValidate autocomplete="off" onSubmit={discoverTencent}>
           <p class="small muted" style="margin-top:0">SecretId / SecretKey 仅在当前内存会话用于查询实例，绝不写入磁盘或浏览器存储。</p>
           <div class="field-row">
-            <div class="field"><label for="tc-secret-id">SecretId</label><input id="tc-secret-id" name="secret_id" type="text" required /></div>
+            <div class="field"><label for="tc-secret-id">SecretId</label><input id="tc-secret-id" name="secret_id" type="text" required autocomplete="off" /></div>
             <div class="field"><label for="tc-secret-key">SecretKey</label><SecretInput id="tc-secret-key" name="secret_key" autocomplete="new-password" required /></div>
             <div class="field"><label for="tc-region">地域</label><select id="tc-region" name="region" defaultValue="ap-hongkong">{REGIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></div>
           </div>
@@ -174,7 +198,7 @@ export function SetupView() {
       )}
 
       {tab === "join" && (
-        <form onSubmit={generateJoin}>
+        <form noValidate onSubmit={generateJoin}>
           <p class="small muted" style="margin-top:0">无需向控制面提供 SSH 密码：生成一次性高熵令牌命令，在目标机器终端执行即可自动回连注册。</p>
           <div class="field"><label for="join-node-name">节点名称（可选）</label><input id="join-node-name" name="name" type="text" placeholder="如 JP-Edge-01" /></div>
           <div class="dialog-actions"><button class="btn primary" type="submit" disabled={busy}>{busy ? "生成中..." : "生成一次性入网命令"}</button></div>

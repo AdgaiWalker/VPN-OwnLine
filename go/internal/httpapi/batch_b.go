@@ -241,6 +241,90 @@ func (s *Server) handlePostReconcileApply(w http.ResponseWriter, r *http.Request
 	})
 }
 
+func (s *Server) handlePostRemoveNode(w http.ResponseWriter, r *http.Request, body map[string]any) {
+	name := strings.TrimSpace(stringField(body, "name"))
+	confirmed, _ := body["cleanup_confirmed"].(bool)
+	if !confirmed {
+		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "code": "CONFIRMATION_REQUIRED", "error": "removing a node requires cleanup_confirmed=true"})
+		return
+	}
+	if name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "REMOVE_FAILED", "error": "missing node name"})
+		return
+	}
+	prevNodes, err := s.nodes.List()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	removed, err := s.nodes.RemoveServer(name, true)
+	if err != nil {
+		code := http.StatusBadRequest
+		errCode := "REMOVE_FAILED"
+		if errors.Is(err, core.ErrNodeNotFound) {
+			code = http.StatusNotFound
+			errCode = "NODE_NOT_FOUND"
+		}
+		writeJSON(w, code, map[string]any{"ok": false, "code": errCode, "error": err.Error()})
+		return
+	}
+	removedLocalEnabled := false
+	for _, rn := range removed {
+		for _, n := range prevNodes {
+			if n.Name == rn && n.Local && n.Enabled {
+				removedLocalEnabled = true
+				break
+			}
+		}
+		if removedLocalEnabled {
+			break
+		}
+	}
+	configSync := "remote_manual_required"
+	if removedLocalEnabled {
+		remaining, lerr := s.nodes.List()
+		if lerr != nil {
+			_ = s.nodes.SaveAll(prevNodes)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "failed to verify remaining nodes"})
+			return
+		}
+		stillLocal := false
+		for _, n := range remaining {
+			if n.Local && n.Enabled {
+				stillLocal = true
+				break
+			}
+		}
+		if stillLocal {
+			if aerr := s.applyLocalSingBoxConfig(r.Context()); aerr != nil {
+				_ = s.nodes.SaveAll(prevNodes)
+				writeJSON(w, http.StatusInternalServerError, map[string]any{
+					"ok":    false,
+					"error": "sing-box apply failed (nodes.json rolled back): " + aerr.Error(),
+				})
+				return
+			}
+			configSync = "applied_local"
+		} else {
+			if serr := stopSingBoxFn(r.Context(), s.dataDir); serr != nil {
+				_ = s.nodes.SaveAll(prevNodes)
+				writeJSON(w, http.StatusInternalServerError, map[string]any{
+					"ok":    false,
+					"error": "sing-box stop failed (nodes.json rolled back): " + serr.Error(),
+				})
+				return
+			}
+			configSync = "stopped_local"
+		}
+	}
+	s.invalidateSubCache()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"removed":     removed,
+		"config_sync": configSync,
+	})
+}
+
 func (s *Server) handlePostRestore(w http.ResponseWriter, r *http.Request, body map[string]any) {
 	rawNodes, ok := body["nodes"].([]any)
 	if !ok || len(rawNodes) == 0 {
