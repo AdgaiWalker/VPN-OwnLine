@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"regexp"
-	"strconv"
+
 	"strings"
 	"time"
 
@@ -154,7 +154,11 @@ func (s *Server) handleGetJob(w http.ResponseWriter, r *http.Request, sanitized 
 }
 
 func (s *Server) handlePostPing(w http.ResponseWriter) {
-	nodes, _ := s.nodes.List()
+	nodes, err := s.nodes.List()
+	if err != nil {
+		writeJSON(w, 500, map[string]any{"ok": false, "error": "cannot read node list"})
+		return
+	}
 	status := map[string]any{
 		"_ts": time.Now().UTC().Format(time.RFC3339),
 	}
@@ -176,7 +180,12 @@ func (s *Server) handlePostPing(w http.ResponseWriter) {
 	// Refresh verified egress IP through each distinct residential ISP proxy.
 	probeCtx, probeCancel := context.WithTimeout(context.Background(), 7*time.Second)
 	defer probeCancel()
-	seenISP := map[string]string{}
+	seenISP := map[core.ISPConfig]string{}
+	type result struct {
+		node core.Node
+		ip   string
+	}
+	pending := map[string]result{}
 	var probeDiag []string
 	changed := false
 	for i := range nodes {
@@ -184,7 +193,7 @@ func (s *Server) handlePostPing(w http.ResponseWriter) {
 		if !n.Local || !n.Enabled || n.ISP == nil || strings.TrimSpace(n.ISP.Server) == "" {
 			continue
 		}
-		key := strings.Join([]string{strings.ToLower(n.ISP.Type), n.ISP.Server, strconv.Itoa(n.ISP.ServerPort), n.ISP.Username}, "\x00")
+		key := *n.ISP
 		ip, seen := seenISP[key]
 		if !seen {
 			var diag []string
@@ -195,12 +204,26 @@ func (s *Server) handlePostPing(w http.ResponseWriter) {
 			}
 		}
 		if ip != "" && n.ExitIP != ip {
-			n.ExitIP = ip
-			changed = true
+			pending[n.Name] = result{*n, ip}
 		}
 	}
-	if changed {
-		_ = s.nodes.SaveAll(nodes)
+	if len(pending) > 0 {
+		_, err := s.nodes.Update(func(current []core.Node) ([]core.Node, error) {
+			for i := range current {
+				n := &current[i]
+				v, ok := pending[n.Name]
+				if !ok || !n.Local || !n.Enabled || n.Host != v.node.Host || n.ExitIP != v.node.ExitIP || n.ISP == nil || *n.ISP != *v.node.ISP {
+					continue
+				}
+				n.ExitIP = v.ip
+				changed = true
+			}
+			return current, nil
+		})
+		if err != nil {
+			writeJSON(w, 500, map[string]any{"ok": false, "error": "cannot save probe results"})
+			return
+		}
 	}
 	resp := map[string]any{"ok": true, "status": status, "exit_ip_updated": changed}
 	if len(probeDiag) > 0 {

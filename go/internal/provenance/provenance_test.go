@@ -78,3 +78,41 @@ func TestVerifyTargetPOSIXAndRemoteKernelUpgradeScript(t *testing.T) {
 		t.Fatalf("unexpected upgrade script: %s", script)
 	}
 }
+
+func TestVerifyLocalOwnershipAndDigest(t *testing.T) {
+	d := t.TempDir()
+	key, err := LoadMasterSecret(d, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, cfg := filepath.Join(d, "signed.json"), filepath.Join(d, "config.json")
+	write := func(path string, data []byte) {
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	live := []byte("{}")
+	write(cfg, live)
+	manifest := SignProvenance("local", ComputeConfigSHA256(live), key, 1700000000, "test")
+	valid, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(p, valid)
+	if err := VerifyLocal(d, p, cfg); err != nil {
+		t.Fatal(err)
+	}
+	write(cfg, []byte("{ }"))
+	if VerifyLocal(d, p, cfg) == nil {
+		t.Fatal("changed sing-box configuration accepted")
+	}
+	manifest.Signature = "invalid"
+	bad, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(p, bad)
+	if VerifyLocal(d, p, "") == nil {
+		t.Fatal("Caddy accepted invalid service ownership")
+	}
+}

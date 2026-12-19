@@ -12,6 +12,7 @@ interface HeatCell {
   gb: number;
   level: number;
   future: boolean;
+  coverage: "observed" | "partial" | "missing";
 }
 
 const WEEKS = 52;
@@ -21,8 +22,6 @@ const STEP = CELL + GAP;
 const WIDTH = WEEKS * STEP - GAP;
 const HEIGHT = 7 * STEP - GAP;
 
-const DAY_MS = 86400000;
-
 function isoLocal(d: Date): string {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, "0");
@@ -31,7 +30,7 @@ function isoLocal(d: Date): string {
 }
 
 function addDays(base: Date, delta: number): Date {
-  return new Date(base.getTime() + delta * DAY_MS);
+  return new Date(base.getFullYear(), base.getMonth(), base.getDate() + delta);
 }
 
 function startOfToday(): Date {
@@ -50,8 +49,8 @@ function pointGB(item: DailyPoint): number | null {
   return null;
 }
 
-export function TrafficHeatmap({ daily, fallbackAverage }: { daily?: unknown; fallbackAverage: number }) {
-  const [hover, setHover] = useState<{ date: string; gb: number } | null>(null);
+export function TrafficHeatmap({ daily, fallbackAverage }: { daily?: unknown; fallbackAverage?: number }) {
+  const [hover, setHover] = useState<HeatCell | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const autoScrolled = useRef(false);
 
@@ -100,7 +99,7 @@ export function TrafficHeatmap({ daily, fallbackAverage }: { daily?: unknown; fa
         const future = date.getTime() > today.getTime();
         const gb = future ? 0 : (byDate.get(key) ?? 0);
         const level = !future && gb > 0 && maxGB > 0 ? Math.min(4, Math.max(1, Math.ceil((gb / maxGB) * 4))) : 0;
-        week.push({ date: key, gb, level, future });
+        week.push({ date: key, gb, level, future, coverage: !byDate.has(key) ? "missing" : baselineDates.has(key) ? "partial" : "observed" });
       }
       weeks.push(week);
       const firstReal = week.find((c) => !c.future) ?? week[0];
@@ -135,8 +134,8 @@ export function TrafficHeatmap({ daily, fallbackAverage }: { daily?: unknown; fa
       recordedDays += 1;
       if (v > 0) totalGB += v;
     }
-    const hasHistory = recordedDays > 0 && totalGB > 0;
-    const average = hasHistory ? totalGB / Math.max(1, recordedDays) : fallbackAverage;
+    const hasHistory = recordedDays > 0;
+    const average = hasHistory ? totalGB / recordedDays : (fallbackAverage ?? 0);
     const cursorOf = (date: string) => {
       for (let w = 0; w < weeks.length; w++) {
         for (let d = 0; d < 7; d++) {
@@ -158,10 +157,10 @@ export function TrafficHeatmap({ daily, fallbackAverage }: { daily?: unknown; fa
   }, [daily]);
 
   const detail = hover
-    ? `${formatDateLabel(hover.date)} · ${hover.gb.toFixed(1)} GB`
+    ? `${formatDateLabel(hover.date)} · ${hover.coverage === "missing" ? "无采样" : hover.coverage === "partial" ? "采样不完整" : `${hover.gb.toFixed(1)} GB`}`
     : model.hasHistory
       ? `日均 ${model.average.toFixed(1)} GB`
-      : `周期日均 ${fallbackAverage.toFixed(1)} GB`;
+       : fallbackAverage == null ? "积累采样中" : `周期日均 ${fallbackAverage.toFixed(1)} GB`;
 
   return (
     <div class="heat">
@@ -202,7 +201,7 @@ export function TrafficHeatmap({ daily, fallbackAverage }: { daily?: unknown; fa
               if (week < 0 || week >= WEEKS || day < 0 || day > 6) return;
               const cell = model.weeks[week]?.[day];
               if (!cell || cell.future) return;
-              setHover({ date: cell.date, gb: cell.gb });
+              setHover(cell);
             }}
             onMouseLeave={() => setHover(null)}
           >

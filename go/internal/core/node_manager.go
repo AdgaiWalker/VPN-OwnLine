@@ -181,6 +181,9 @@ func (n *Node) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &rawMap); err != nil {
 		return err
 	}
+	if rawMap == nil {
+		return ErrInvalidNode
+	}
 	for k, v := range rawMap {
 		if _, known := knownNodeKeys[k]; !known {
 			if n.Extra == nil {
@@ -231,6 +234,7 @@ func (n Node) MarshalJSON() ([]byte, error) {
 
 type NodeManager struct {
 	nodesPath string
+	exclusive bool
 }
 
 func NewNodeManager(dataDir string) *NodeManager {
@@ -258,28 +262,52 @@ func (m *NodeManager) Get(name string) (Node, bool, error) {
 	return Node{}, false, nil
 }
 
+// WithExclusive serializes writers across the entire apply/rollback operation.
+// Only use the supplied manager inside fn. Readers keep their short JSON lock.
+func (m *NodeManager) WithExclusive(fn func(*NodeManager) error) error {
+	if m.exclusive {
+		return fn(m)
+	}
+	return store.WithFileLock(m.nodesPath+".operation", func(string) error {
+		return fn(&NodeManager{nodesPath: m.nodesPath, exclusive: true})
+	})
+}
+
 func (m *NodeManager) SaveAll(nodes []Node) error {
 	if nodes == nil {
 		nodes = []Node{}
 	}
-	return store.DumpJSON(m.nodesPath, nodes)
+	_, err := m.Update(func([]Node) ([]Node, error) { return nodes, nil })
+	return err
 }
 
-func (m *NodeManager) Update(fn func([]Node) ([]Node, error)) ([]Node, error) {
-	return store.UpdateJSON(m.nodesPath, []Node{}, fn)
+func (m *NodeManager) Update(fn func([]Node) ([]Node, error)) (nodes []Node, err error) {
+	err = m.WithExclusive(func(tx *NodeManager) error {
+		var e error
+		nodes, e = store.UpdateJSON(tx.nodesPath, []Node{}, fn)
+		return e
+	})
+	return
 }
 
-func (m *NodeManager) Add(node Node) error {
-	if strings.TrimSpace(node.Name) == "" || strings.TrimSpace(node.Host) == "" {
-		return ErrInvalidNode
-	}
-	_, err := store.UpdateJSON(m.nodesPath, []Node{}, func(cur []Node) ([]Node, error) {
-		for _, existing := range cur {
-			if existing.Name == node.Name {
+func (m *NodeManager) Add(node Node) error { return m.AddBatch([]Node{node}) }
+
+func (m *NodeManager) AddBatch(nodes []Node) error {
+	_, err := m.Update(func(cur []Node) ([]Node, error) {
+		names := map[string]bool{}
+		for _, n := range cur {
+			names[n.Name] = true
+		}
+		for _, n := range nodes {
+			if strings.TrimSpace(n.Name) == "" || strings.TrimSpace(n.Host) == "" {
+				return cur, ErrInvalidNode
+			}
+			if names[n.Name] {
 				return cur, ErrNodeExists
 			}
+			names[n.Name] = true
 		}
-		return append(cur, node), nil
+		return append(cur, nodes...), nil
 	})
 	return err
 }
@@ -288,7 +316,7 @@ func (m *NodeManager) Upsert(node Node) error {
 	if node.Name == "" || node.Host == "" {
 		return ErrInvalidNode
 	}
-	_, err := store.UpdateJSON(m.nodesPath, []Node{}, func(cur []Node) ([]Node, error) {
+	_, err := m.Update(func(cur []Node) ([]Node, error) {
 		for i := range cur {
 			if cur[i].Name == node.Name {
 				if len(node.Extra) == 0 && len(cur[i].Extra) > 0 {
@@ -308,7 +336,7 @@ func (m *NodeManager) Edit(name string, mutate func(n *Node) error) (Node, error
 		return Node{}, ErrInvalidNode
 	}
 	var updated Node
-	_, err := store.UpdateJSON(m.nodesPath, []Node{}, func(cur []Node) ([]Node, error) {
+	_, err := m.Update(func(cur []Node) ([]Node, error) {
 		idx := -1
 		for i := range cur {
 			if cur[i].Name == name {
@@ -346,7 +374,7 @@ func (m *NodeManager) Remove(name string, cleanupConfirmed bool) error {
 		return ErrInvalidNode
 	}
 	found := false
-	_, err := store.UpdateJSON(m.nodesPath, []Node{}, func(cur []Node) ([]Node, error) {
+	_, err := m.Update(func(cur []Node) ([]Node, error) {
 		next := make([]Node, 0, len(cur))
 		for _, n := range cur {
 			if n.Name == name {
@@ -375,7 +403,7 @@ func (m *NodeManager) RemoveServer(name string, cleanupConfirmed bool) ([]string
 		return nil, ErrInvalidNode
 	}
 	var removed []string
-	_, err := store.UpdateJSON(m.nodesPath, []Node{}, func(cur []Node) ([]Node, error) {
+	_, err := m.Update(func(cur []Node) ([]Node, error) {
 		targetHost := ""
 		found := false
 		for _, n := range cur {
@@ -445,13 +473,13 @@ func toLandingTarget(n Node) *LandingTarget {
 }
 
 func isExitCandidate(n Node) bool {
-	if n.Type == "hysteria2" || n.Role == "relay" || n.Role == "standalone" {
+	if (n.Type != "" && !strings.EqualFold(n.Type, "vless")) || strings.EqualFold(n.Role, "relay") || strings.EqualFold(n.Role, "standalone") {
 		return false
 	}
 	if strings.EqualFold(n.ExitCountry, "CN") || strings.EqualFold(n.Country, "CN") {
 		return false
 	}
-	return n.Enabled && !n.CleanupPending && n.Host != ""
+	return n.SubscriptionEligible()
 }
 
 func (m *NodeManager) BindRelay(name, target, fallback string) (map[string]any, error) {
@@ -459,7 +487,7 @@ func (m *NodeManager) BindRelay(name, target, fallback string) (map[string]any, 
 		return nil, fmt.Errorf("%w: missing relay target", ErrInvalidNode)
 	}
 	var out map[string]any
-	_, err := store.UpdateJSON(m.nodesPath, []Node{}, func(cur []Node) ([]Node, error) {
+	_, err := m.Update(func(cur []Node) ([]Node, error) {
 		relayIdx := -1
 		targetIdx := -1
 		fbIdx := -1
@@ -469,18 +497,21 @@ func (m *NodeManager) BindRelay(name, target, fallback string) (map[string]any, 
 					relayIdx = i
 				}
 			}
-			if cur[i].Name == target || cur[i].Host == target {
+			if cur[i].Name == target || (cur[i].Host == target && isExitCandidate(cur[i])) {
 				targetIdx = i
 			}
-			if fallback != "" && (cur[i].Name == fallback || cur[i].Host == fallback) {
+			if fallback != "" && (cur[i].Name == fallback || (cur[i].Host == fallback && isExitCandidate(cur[i]))) {
 				fbIdx = i
 			}
 		}
 		if relayIdx < 0 || targetIdx < 0 {
 			return cur, ErrNodeNotFound
 		}
-		if relayIdx == targetIdx {
-			return cur, fmt.Errorf("%w: relay cannot bind to itself", ErrInvalidNode)
+		if !cur[relayIdx].Enabled || !isExitCandidate(cur[targetIdx]) || cur[relayIdx].Host == cur[targetIdx].Host || cur[relayIdx].Type == "hysteria2" || cur[relayIdx].WARPEnabled || cur[relayIdx].ISP != nil {
+			return cur, fmt.Errorf("%w: 请选择其他主机上已启用的 VLESS 出口，且先关闭冲突的出口配置", ErrInvalidNode)
+		}
+		if fallback != "" && (fbIdx < 0 || !isExitCandidate(cur[fbIdx]) || cur[fbIdx].Host == cur[targetIdx].Host || cur[fbIdx].Host == cur[relayIdx].Host) {
+			return cur, ErrInvalidNode
 		}
 		lt := toLandingTarget(cur[targetIdx])
 		cur[relayIdx].Role = "relay"
@@ -511,7 +542,7 @@ func (m *NodeManager) SwitchRelay(name, target string) (map[string]any, error) {
 
 func (m *NodeManager) UnbindRelay(name string) (map[string]any, error) {
 	var out map[string]any
-	_, err := store.UpdateJSON(m.nodesPath, []Node{}, func(cur []Node) ([]Node, error) {
+	_, err := m.Update(func(cur []Node) ([]Node, error) {
 		relayIdx := -1
 		for i := range cur {
 			if (name != "" && cur[i].Name == name) || (name == "" && cur[i].Role == "relay") {
@@ -532,7 +563,7 @@ func (m *NodeManager) UnbindRelay(name string) (map[string]any, error) {
 
 func (m *NodeManager) AutoPairRelay() (map[string]any, error) {
 	var out map[string]any
-	_, err := store.UpdateJSON(m.nodesPath, []Node{}, func(cur []Node) ([]Node, error) {
+	_, err := m.Update(func(cur []Node) ([]Node, error) {
 		relayIdx := -1
 		exits := make([]int, 0)
 		for i := range cur {
@@ -545,6 +576,19 @@ func (m *NodeManager) AutoPairRelay() (map[string]any, error) {
 		if relayIdx < 0 || len(exits) == 0 {
 			out = map[string]any{"ok": true, "paired": false, "message": "no relay and exit pair available"}
 			return cur, nil
+		}
+		if !cur[relayIdx].Enabled || cur[relayIdx].ISP != nil || cur[relayIdx].WARPEnabled {
+			return cur, ErrInvalidNode
+		}
+		eligible := exits[:0]
+		for _, i := range exits {
+			if cur[i].Host != cur[relayIdx].Host {
+				eligible = append(eligible, i)
+			}
+		}
+		exits = eligible
+		if len(exits) == 0 {
+			return cur, ErrInvalidNode
 		}
 		pri := toLandingTarget(cur[exits[0]])
 		cur[relayIdx].Landing = pri
@@ -570,6 +614,9 @@ func (m *NodeManager) AutoPairRelay() (map[string]any, error) {
 
 func (m *NodeManager) ToggleWARP(name string, enabled bool) (map[string]any, error) {
 	updated, err := m.Edit(name, func(n *Node) error {
+		if enabled && (!n.Enabled || n.Landing != nil || n.ISP != nil) {
+			return fmt.Errorf("%w: 请先启用节点并解绑其他出口", ErrInvalidNode)
+		}
 		n.WARPEnabled = enabled
 		if n.WARP == nil {
 			n.WARP = map[string]any{}
@@ -585,7 +632,7 @@ func (m *NodeManager) ToggleWARP(name string, enabled bool) (map[string]any, err
 
 func (m *NodeManager) ToggleHY2(name, host string, enabled bool) (map[string]any, error) {
 	var out map[string]any
-	_, err := store.UpdateJSON(m.nodesPath, []Node{}, func(cur []Node) ([]Node, error) {
+	_, err := m.Update(func(cur []Node) ([]Node, error) {
 		idx := -1
 		for i := range cur {
 			if (name != "" && cur[i].Name == name) || (name == "" && host != "" && cur[i].Host == host && cur[i].Type != "hysteria2") {
@@ -633,4 +680,29 @@ func (m *NodeManager) ToggleHY2(name, host string, enabled bool) (map[string]any
 		return cur, nil
 	})
 	return out, err
+}
+
+func (n Node) QuotaManaged() bool {
+	return n.QuotaControlManaged && n.Source != "external" && n.Source != "reverse_join" && !strings.EqualFold(n.OS, "windows") && !strings.EqualFold(n.SSHUser, "Administrator")
+}
+
+// WARPPort only selects a port on the local machine.
+func (n Node) WARPPort() (int, error) {
+	raw, exists := n.WARP["server_port"]
+	if !exists {
+		return 40000, nil
+	}
+	var port int
+	switch v := raw.(type) {
+	case int:
+		port = v
+	case float64:
+		if v == float64(int(v)) {
+			port = int(v)
+		}
+	}
+	if port < 1 || port > 65535 {
+		return 0, errors.New("无效的 WARP 代理端口")
+	}
+	return port, nil
 }

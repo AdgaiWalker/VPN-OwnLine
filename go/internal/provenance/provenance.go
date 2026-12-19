@@ -288,11 +288,29 @@ func VerifyLocalAndRunSystemctl(ctx context.Context, dataDir, action, service st
 	if service != "sing-box" && service != "caddy" {
 		return errors.New("unsupported service")
 	}
+	configPath := ""
+	if service == "sing-box" {
+		configPath = "/opt/sing-box/config.json"
+	}
+	if err := VerifyLocal(dataDir, ProvenancePathLinux, configPath); err != nil {
+		return err
+	}
+	cctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(cctx, "systemctl", action, service).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("systemctl %s %s failed: %s", action, service, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// VerifyLocal checks the signed ownership record and, for sing-box, the live configuration.
+func VerifyLocal(dataDir, manifestPath, configPath string) error {
 	secret, err := LoadMasterSecret(dataDir, false)
 	if err != nil {
 		return fmt.Errorf("provenance master secret unavailable: %w", err)
 	}
-	rawProv, err := os.ReadFile(ProvenancePathLinux)
+	rawProv, err := os.ReadFile(manifestPath)
 	if err != nil {
 		return fmt.Errorf("provenance manifest missing: %w", err)
 	}
@@ -303,20 +321,14 @@ func VerifyLocalAndRunSystemctl(ctx context.Context, dataDir, action, service st
 	if ok, reason := VerifyProvenance(m, secret); !ok {
 		return errors.New(reason)
 	}
-	if service == "sing-box" {
-		cfgBytes, err := os.ReadFile("/opt/sing-box/config.json")
+	if configPath != "" {
+		cfgBytes, err := os.ReadFile(configPath)
 		if err != nil {
 			return fmt.Errorf("cannot verify sing-box config: %w", err)
 		}
 		if !hmac.Equal([]byte(m.ConfigSHA256), []byte(ComputeConfigSHA256(cfgBytes))) {
 			return errors.New("sing-box config sha256 mismatch with provenance")
 		}
-	}
-	cctx, cancel := context.WithTimeout(ctx, 25*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(cctx, "systemctl", action, service).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("systemctl %s %s failed: %s", action, service, strings.TrimSpace(string(out)))
 	}
 	return nil
 }

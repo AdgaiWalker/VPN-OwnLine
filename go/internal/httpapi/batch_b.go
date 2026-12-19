@@ -241,7 +241,7 @@ func (s *Server) handlePostReconcileApply(w http.ResponseWriter, r *http.Request
 	})
 }
 
-func (s *Server) handlePostRemoveNode(w http.ResponseWriter, r *http.Request, body map[string]any) {
+func (s *Server) handlePostRemoveNode(w http.ResponseWriter, r *http.Request, body map[string]any, tx *core.NodeManager) {
 	name := strings.TrimSpace(stringField(body, "name"))
 	confirmed, _ := body["cleanup_confirmed"].(bool)
 	if !confirmed {
@@ -252,12 +252,12 @@ func (s *Server) handlePostRemoveNode(w http.ResponseWriter, r *http.Request, bo
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "REMOVE_FAILED", "error": "missing node name"})
 		return
 	}
-	prevNodes, err := s.nodes.List()
+	prevNodes, err := tx.List()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	removed, err := s.nodes.RemoveServer(name, true)
+	removed, err := tx.RemoveServer(name, true)
 	if err != nil {
 		code := http.StatusBadRequest
 		errCode := "REMOVE_FAILED"
@@ -282,9 +282,9 @@ func (s *Server) handlePostRemoveNode(w http.ResponseWriter, r *http.Request, bo
 	}
 	configSync := "remote_manual_required"
 	if removedLocalEnabled {
-		remaining, lerr := s.nodes.List()
+		remaining, lerr := tx.List()
 		if lerr != nil {
-			_ = s.nodes.SaveAll(prevNodes)
+			_ = tx.SaveAll(prevNodes)
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "failed to verify remaining nodes"})
 			return
 		}
@@ -297,7 +297,7 @@ func (s *Server) handlePostRemoveNode(w http.ResponseWriter, r *http.Request, bo
 		}
 		if stillLocal {
 			if aerr := s.applyLocalSingBoxConfig(r.Context()); aerr != nil {
-				_ = s.nodes.SaveAll(prevNodes)
+				_ = tx.SaveAll(prevNodes)
 				writeJSON(w, http.StatusInternalServerError, map[string]any{
 					"ok":    false,
 					"error": "sing-box apply failed (nodes.json rolled back): " + aerr.Error(),
@@ -307,7 +307,7 @@ func (s *Server) handlePostRemoveNode(w http.ResponseWriter, r *http.Request, bo
 			configSync = "applied_local"
 		} else {
 			if serr := stopSingBoxFn(r.Context(), s.dataDir); serr != nil {
-				_ = s.nodes.SaveAll(prevNodes)
+				_ = tx.SaveAll(prevNodes)
 				writeJSON(w, http.StatusInternalServerError, map[string]any{
 					"ok":    false,
 					"error": "sing-box stop failed (nodes.json rolled back): " + serr.Error(),
@@ -325,7 +325,7 @@ func (s *Server) handlePostRemoveNode(w http.ResponseWriter, r *http.Request, bo
 	})
 }
 
-func (s *Server) handlePostRestore(w http.ResponseWriter, r *http.Request, body map[string]any) {
+func (s *Server) handlePostRestore(w http.ResponseWriter, r *http.Request, body map[string]any, tx *core.NodeManager) {
 	rawNodes, ok := body["nodes"].([]any)
 	if !ok || len(rawNodes) == 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "backup must contain a non-empty nodes array"})
@@ -366,7 +366,7 @@ func (s *Server) handlePostRestore(w http.ResponseWriter, r *http.Request, body 
 		restoredToken = tok
 		hasToken = true
 	}
-	prevNodes, err := s.nodes.List()
+	prevNodes, err := tx.List()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -377,7 +377,7 @@ func (s *Server) handlePostRestore(w http.ResponseWriter, r *http.Request, body 
 			nodesUnchanged = bytes.Equal(prevJSON, restoredJSON)
 		}
 	}
-	if err := s.nodes.SaveAll(restored); err != nil {
+	if err := tx.SaveAll(restored); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -395,7 +395,7 @@ func (s *Server) handlePostRestore(w http.ResponseWriter, r *http.Request, body 
 		configSync = "unchanged_local"
 	} else if hasLocalEnabled {
 		if aerr := s.applyLocalSingBoxConfig(r.Context()); aerr != nil {
-			_ = s.nodes.SaveAll(prevNodes)
+			_ = tx.SaveAll(prevNodes)
 			writeJSON(w, http.StatusInternalServerError, map[string]any{
 				"ok":    false,
 				"error": "sing-box apply failed (nodes.json rolled back): " + aerr.Error(),
@@ -406,7 +406,7 @@ func (s *Server) handlePostRestore(w http.ResponseWriter, r *http.Request, body 
 	}
 	if hasToken {
 		if _, err := s.settings.SetSubToken(restoredToken); err != nil {
-			_ = s.nodes.SaveAll(prevNodes)
+			_ = tx.SaveAll(prevNodes)
 			if hasLocalEnabled {
 				_ = s.applyLocalSingBoxConfig(r.Context())
 			}

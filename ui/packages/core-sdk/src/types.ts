@@ -108,6 +108,7 @@ export interface QuotaGuardItem {
   source?: string;
   control_supported?: boolean;
   paused?: boolean;
+  pending?: "stop" | "start" | "";
   reset_day?: number | string | null;
 }
 

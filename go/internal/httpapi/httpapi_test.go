@@ -78,6 +78,9 @@ func TestHTTPContractsAndGuards(t *testing.T) {
 }
 
 func TestExpandedControlPlaneEndpoints(t *testing.T) {
+	previousProbe := exitProbeFn
+	exitProbeFn = func(context.Context, *core.ISPConfig) (string, []string) { return "", nil }
+	t.Cleanup(func() { exitProbeFn = previousProbe })
 	dir := t.TempDir()
 	srv := NewServer(dir)
 

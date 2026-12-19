@@ -1,7 +1,9 @@
 package httpapi
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/json"
 	"fmt"
 	"math"
 	"net"
@@ -14,12 +16,13 @@ import (
 	"time"
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/guard"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/render"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
 )
 
 var (
-	clashUARe = regexp.MustCompile(`(?i)(clash|mihomo|stash|flclash|verge)`)
+	clashUARe  = regexp.MustCompile(`(?i)(clash|mihomo|stash|flclash|verge)`)
 	caddySubRe = regexp.MustCompile(`/s/([0-9a-fA-F]{8,64})`)
 )
 
@@ -151,21 +154,41 @@ func (s *Server) computeUserInfoHeader(nodes []core.Node, usage map[string]any) 
 	return fmt.Sprintf("upload=0; download=%d; total=%d", usedBytes, totalBytes)
 }
 
-func (s *Server) subCacheKey(format, profile string) string {
-	statSig := func(p string) string {
-		st, err := os.Stat(p)
-		if err != nil {
-			return "0:0"
-		}
-		return fmt.Sprintf("%d:%d", st.ModTime().UnixNano(), st.Size())
+func (s *Server) subscriptionNodes(nodes []core.Node, usage, status map[string]any) ([]core.Node, error) {
+	state, err := store.LoadJSON(filepath.Join(s.dataDir, "quota_state.json"), struct {
+		Stopped []string `json:"stopped_ips"`
+	}{})
+	if err != nil {
+		return nil, err
 	}
-	return strings.Join([]string{
-		format,
-		profile,
-		statSig(s.nodes.NodesPath()),
-		statSig(filepath.Join(s.dataDir, "usage.json")),
-		statSig(s.settings.SettingsPath()),
-	}, "|")
+	blocked, failed := map[string]bool{}, map[string]bool{}
+	for _, host := range state.Stopped {
+		blocked[host] = true
+	}
+	paused := guard.IsQuotaPaused()
+	threshold := float64(s.quotaThreshold())
+	now := time.Now()
+	checkStatus := core.UsageFresh(status, "", now)
+	for _, n := range nodes {
+		if n.Local && paused {
+			blocked[n.Host] = true
+		}
+		if n.QuotaManaged() && core.UsageFresh(usage, n.Host, now) {
+			row, _ := usage[n.Host].(map[string]any)
+			used, _ := row["used"].(float64)
+			total, _ := row["total"].(float64)
+			if total > 0 && used*100 >= total*threshold {
+				blocked[n.Host] = true
+			}
+		}
+		if checkStatus {
+			st, _ := status[n.Name].(map[string]any)
+			if ok, known := st["ok"].(bool); known && !ok {
+				failed[n.Name] = true
+			}
+		}
+	}
+	return core.SubscriptionNodes(nodes, blocked, failed), nil
 }
 
 func (s *Server) invalidateSubCache() {
@@ -208,14 +231,29 @@ func (s *Server) handleGetSubscription(w http.ResponseWriter, r *http.Request) {
 	}
 
 	profile := strings.TrimSpace(r.URL.Query().Get("profile"))
-	cacheKey := s.subCacheKey(format, profile)
+	all, err := s.nodes.List()
+	if err != nil {
+		writeJSON(w, 503, map[string]any{"ok": false, "error": "node state unavailable"})
+		return
+	}
+	usage, usageErr := store.LoadJSON(filepath.Join(s.dataDir, "usage.json"), map[string]any{})
+	status, _ := store.LoadJSON(filepath.Join(s.dataDir, "status.json"), map[string]any{})
+	nodes, err := s.subscriptionNodes(all, usage, status)
+	if err != nil || usageErr != nil || len(nodes) == 0 {
+		writeJSON(w, 503, map[string]any{"ok": false, "error": "no available subscription nodes"})
+		return
+	}
+	// The eligible set can change without nodes.json changing, including on TTL expiry.
+	raw, err := json.Marshal(nodes)
+	if err != nil {
+		writeJSON(w, 500, map[string]any{"ok": false, "error": "invalid subscription data"})
+		return
+	}
+	cacheKey := fmt.Sprintf("%s|%s|%x", format, profile, sha256.Sum256(raw))
 
 	s.subCacheMu.RLock()
 	cached, hit := s.subCache[cacheKey]
 	s.subCacheMu.RUnlock()
-
-	nodes, _ := s.nodes.List()
-	usage, _ := store.LoadJSON(filepath.Join(s.dataDir, "usage.json"), map[string]any{})
 
 	var body []byte
 	var contentType string

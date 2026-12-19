@@ -1,7 +1,9 @@
 package store
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,7 +28,7 @@ func memLock(absPath string) *sync.Mutex {
 
 func isSensitive(path string) bool {
 	low := strings.ToLower(filepath.Base(path))
-	if low == "settings.json" || low == "tc.json" {
+	if low == "settings.json" || low == "tc.json" || low == "nodes.json" {
 		return true
 	}
 	for _, tok := range []string{"secret", "token", "cred"} {
@@ -73,7 +75,9 @@ func AtomicWriteFile(path string, data []byte, perm os.FileMode) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	_ = os.Chmod(tmpName, perm)
+	if err := os.Chmod(tmpName, perm); err != nil {
+		return err
+	}
 	if err := os.Rename(tmpName, abs); err != nil {
 		return err
 	}
@@ -142,22 +146,31 @@ func writeAtomic(abs string, value any) error {
 	return nil
 }
 
+// readJSON runs under the caller's file lock. Only absence permits initialization.
+func readJSON[T any](path string, fallback T) (T, error) {
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return fallback, nil
+	}
+	if err != nil {
+		return fallback, err
+	}
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return fallback, errors.New("unexpected null JSON document")
+	}
+	var parsed T
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return fallback, err
+	}
+	return parsed, nil
+}
+
 func LoadJSON[T any](path string, fallback T) (T, error) {
 	out := fallback
 	err := withLock(path, func(abs string) error {
-		raw, err := os.ReadFile(abs)
-		if err != nil {
-			if os.IsNotExist(err) {
-				return nil
-			}
-			return err
-		}
-		var parsed T
-		if err := json.Unmarshal(raw, &parsed); err != nil {
-			return nil
-		}
-		out = parsed
-		return nil
+		var err error
+		out, err = readJSON(abs, fallback)
+		return err
 	})
 	return out, err
 }
@@ -171,12 +184,9 @@ func DumpJSON(path string, value any) error {
 func UpdateJSON[T any](path string, fallback T, mutate func(cur T) (T, error)) (T, error) {
 	var updated T
 	err := withLock(path, func(abs string) error {
-		cur := fallback
-		if raw, err := os.ReadFile(abs); err == nil {
-			var parsed T
-			if json.Unmarshal(raw, &parsed) == nil {
-				cur = parsed
-			}
+		cur, err := readJSON(abs, fallback)
+		if err != nil {
+			return err
 		}
 		next, err := mutate(cur)
 		if err != nil {

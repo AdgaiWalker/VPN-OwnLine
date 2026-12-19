@@ -33,7 +33,7 @@ func defaultSingBoxCheck(ctx context.Context, singBoxDir, cfgPath string) error 
 		if p, lerr := exec.LookPath("sing-box"); lerr == nil {
 			bin = p
 		} else {
-			return nil
+			return errors.New("sing-box binary unavailable")
 		}
 	}
 	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -50,11 +50,11 @@ func defaultRestartSingBox(ctx context.Context, dataDir string) error {
 		return nil
 	}
 	if _, err := exec.LookPath("systemctl"); err != nil {
-		return nil
+		return errors.New("systemctl unavailable")
 	}
 	if _, err := os.Stat("/etc/systemd/system/sing-box.service"); err != nil {
 		if _, err2 := os.Stat("/lib/systemd/system/sing-box.service"); err2 != nil {
-			return nil
+			return errors.New("sing-box.service unavailable")
 		}
 	}
 	return provenance.VerifyLocalAndRunSystemctl(ctx, dataDir, "restart", "sing-box")
@@ -65,11 +65,11 @@ func defaultStopSingBox(ctx context.Context, dataDir string) error {
 		return nil
 	}
 	if _, err := exec.LookPath("systemctl"); err != nil {
-		return nil
+		return errors.New("systemctl unavailable")
 	}
 	if _, err := os.Stat("/etc/systemd/system/sing-box.service"); err != nil {
 		if _, err2 := os.Stat("/lib/systemd/system/sing-box.service"); err2 != nil {
-			return nil
+			return errors.New("sing-box.service unavailable")
 		}
 	}
 	return provenance.VerifyLocalAndRunSystemctl(ctx, dataDir, "stop", "sing-box")
@@ -204,7 +204,9 @@ func (s *Server) applyLocalSingBoxConfig(ctx context.Context) error {
 		return err
 	}
 	sbDir := s.singBoxDirPath()
-	if err := os.MkdirAll(sbDir, 0o755); err != nil {
+	livePath := filepath.Join(sbDir, "config.json")
+	provPath := s.provenanceFilePath()
+	if err := provenance.VerifyLocal(s.dataDir, provPath, livePath); err != nil {
 		return err
 	}
 
@@ -244,63 +246,52 @@ func (s *Server) applyLocalSingBoxConfig(ctx context.Context) error {
 		return err
 	}
 
-	livePath := filepath.Join(sbDir, "config.json")
-	prevCfg, hadPrevCfgErr := os.ReadFile(livePath)
-	hadPrevCfg := hadPrevCfgErr == nil
-
-	provPath := s.provenanceFilePath()
-	prevProv, hadPrevProvErr := os.ReadFile(provPath)
-	hadPrevProv := hadPrevProvErr == nil
-
-	// Verify existing provenance when both master_secret and provenance manifest exist.
-	secret, secErr := provenance.LoadMasterSecret(s.dataDir, false)
-	var existingManifest provenance.Manifest
-	if secErr == nil && hadPrevProv {
-		if json.Unmarshal(prevProv, &existingManifest) == nil {
-			if ok, reason := provenance.VerifyProvenance(existingManifest, secret); !ok {
-				return fmt.Errorf("provenance check failed before config apply: %s", reason)
-			}
-		}
-	}
-
-	if err := store.AtomicWriteFile(livePath, desiredBytes, 0o640); err != nil {
+	// Verify the exact bytes that will be used for rollback and signing.
+	prevCfg, err := os.ReadFile(livePath)
+	if err != nil {
 		return err
 	}
-	chownRootGroup(livePath, "sing-box")
-
-	// Re-sign provenance manifest with new config SHA256 so VerifyLocalAndRunSystemctl passes.
-	if secErr == nil && len(secret) > 0 {
-		nodeID := existingManifest.NodeID
-		if nodeID == "" {
-			for _, n := range localNodes {
-				if n.ProvenanceID != "" {
-					nodeID = n.ProvenanceID
-					break
-				}
-				if n.Host != "" {
-					nodeID = n.Host
-				}
-			}
-		}
-		if nodeID != "" {
-			newManifest := provenance.SignProvenance(nodeID, provenance.ComputeConfigSHA256(desiredBytes), secret, existingManifest.InstalledAt, existingManifest.MasterID)
-			if mb, merr := json.MarshalIndent(newManifest, "", "  "); merr == nil {
-				_ = os.MkdirAll(filepath.Dir(provPath), 0o755)
-				_ = store.AtomicWriteFile(provPath, append(mb, '\n'), 0o600)
-			}
-		}
+	prevProv, err := os.ReadFile(provPath)
+	if err != nil {
+		return err
 	}
-
+	secret, err := provenance.LoadMasterSecret(s.dataDir, false)
+	if err != nil {
+		return err
+	}
+	var prior provenance.Manifest
+	if err := json.Unmarshal(prevProv, &prior); err != nil {
+		return err
+	}
+	if ok, _ := provenance.VerifyProvenance(prior, secret); !ok || prior.ConfigSHA256 != provenance.ComputeConfigSHA256(prevCfg) {
+		return errors.New("live configuration no longer matches the signed manifest")
+	}
+	next := provenance.SignProvenance(prior.NodeID, provenance.ComputeConfigSHA256(desiredBytes), secret, prior.InstalledAt, prior.MasterID)
+	manifest, err := json.MarshalIndent(next, "", "  ")
+	if err != nil {
+		return err
+	}
+	writeConfig := func(data []byte) error {
+		if err := store.AtomicWriteFile(livePath, data, 0o640); err != nil {
+			return err
+		}
+		chownRootGroup(livePath, "sing-box")
+		return nil
+	}
+	if err := writeConfig(desiredBytes); err != nil {
+		return err
+	}
+	if err := store.AtomicWriteFile(provPath, append(manifest, '\n'), 0o600); err != nil {
+		return errors.Join(err, writeConfig(prevCfg))
+	}
 	if err := restartSingBoxFn(ctx, s.dataDir); err != nil {
-		// Roll back config and provenance on restart failure.
-		if hadPrevCfg {
-			_ = store.AtomicWriteFile(livePath, prevCfg, 0o640)
-			chownRootGroup(livePath, "sing-box")
+		rollback := errors.Join(writeConfig(prevCfg), store.AtomicWriteFile(provPath, prevProv, 0o600))
+		if rollback == nil {
+			rollback = restartSingBoxFn(ctx, s.dataDir)
 		}
-		if hadPrevProv {
-			_ = store.AtomicWriteFile(provPath, prevProv, 0o600)
+		if rollback != nil {
+			return fmt.Errorf("restart and recovery failed: %w", errors.Join(err, rollback))
 		}
-		_ = restartSingBoxFn(ctx, s.dataDir)
 		return fmt.Errorf("sing-box restart failed (rolled back): %w", err)
 	}
 	return nil
@@ -325,28 +316,52 @@ func (s *Server) hasAffectedLocalNode(name, host string) bool {
 	return false
 }
 
-func (s *Server) mutateAndSyncSingBox(w http.ResponseWriter, r *http.Request, name, host string, mutate func() (map[string]any, error)) {
-	prevNodes, _ := s.nodes.List()
-	res, err := mutate()
+func (s *Server) withNodeWrite(w http.ResponseWriter, fn func(*core.NodeManager)) {
+	err := s.nodes.WithExclusive(func(tx *core.NodeManager) error { fn(tx); return nil })
 	if err != nil {
-		mapNodeMgrErr(w, err)
-		return
+		writeJSON(w, 500, map[string]any{"ok": false, "error": "cannot lock node data"})
 	}
-	if s.hasAffectedLocalNode(name, host) {
-		if aerr := s.applyLocalSingBoxConfig(r.Context()); aerr != nil {
-			_ = s.nodes.SaveAll(prevNodes)
-			writeJSON(w, http.StatusInternalServerError, map[string]any{
-				"ok":    false,
-				"error": "sing-box apply failed (nodes.json rolled back): " + aerr.Error(),
-			})
+}
+
+func (s *Server) mutateAndSyncSingBox(w http.ResponseWriter, r *http.Request, name, host string, mutate func(*core.NodeManager) (map[string]any, error)) {
+	s.withNodeWrite(w, func(tx *core.NodeManager) {
+		prevNodes, readErr := tx.List()
+		if readErr != nil {
+			writeJSON(w, 500, map[string]any{"ok": false, "error": "cannot read nodes"})
 			return
 		}
-		res["config_sync"] = "applied_local"
-	} else {
-		res["config_sync"] = "remote_manual_required"
-	}
-	s.invalidateSubCache()
-	writeJSON(w, http.StatusOK, res)
+		res, err := mutate(tx)
+		if err != nil {
+			mapNodeMgrErr(w, err)
+			return
+		}
+		if name == "" && host == "" {
+			name, _ = res["node"].(string)
+			if paired, known := res["paired"].(bool); known && !paired {
+				res["config_sync"] = "unchanged"
+				writeJSON(w, 200, res)
+				return
+			}
+		}
+		if s.hasAffectedLocalNode(name, host) {
+			if aerr := s.applyLocalSingBoxConfig(r.Context()); aerr != nil {
+				if err := tx.SaveAll(prevNodes); err != nil {
+					writeJSON(w, 500, map[string]any{"ok": false, "error": "apply and node rollback failed"})
+					return
+				}
+				writeJSON(w, http.StatusInternalServerError, map[string]any{
+					"ok":    false,
+					"error": "sing-box apply failed (nodes.json rolled back): " + aerr.Error(),
+				})
+				return
+			}
+			res["config_sync"] = "applied_local"
+		} else {
+			res["config_sync"] = "remote_manual_required"
+		}
+		s.invalidateSubCache()
+		writeJSON(w, http.StatusOK, res)
+	})
 }
 
 func (s *Server) handlePostCloudResetPassword(w http.ResponseWriter, r *http.Request, body map[string]any) {
@@ -354,9 +369,10 @@ func (s *Server) handlePostCloudResetPassword(w http.ResponseWriter, r *http.Req
 	if ip == "" {
 		ip = stringField(body, "host")
 	}
-	newPass := stringField(body, "password")
-	if newPass == "" {
-		newPass = "OwnLine#" + randomHexID(8)
+	newPass, _ := body["password"].(string)
+	if strings.TrimSpace(newPass) == "" || hasControlChars(newPass) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "NEW_PASSWORD_REQUIRED", "error": "请先设置新的云服务器密码"})
+		return
 	}
 	sid := stringField(body, "secret_id")
 	skey := stringField(body, "secret_key")

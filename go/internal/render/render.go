@@ -379,7 +379,20 @@ func RenderSingBoxConfig(nodes []core.Node, opts SingBoxOptions) ([]byte, error)
 		"inbounds": inbounds,
 	}
 
-	if isp != nil {
+	egress, err := explicitEgress(valid, isp)
+	if err != nil {
+		return nil, err
+	}
+	if egress != nil {
+		tag := egress["tag"].(string)
+		cfg["outbounds"] = []map[string]any{egress}
+		cfg["dns"] = map[string]any{"servers": []map[string]any{bootstrapDNS, buildDoHServer("egress-dns", tag)}, "final": "egress-dns", "strategy": "ipv4_only"}
+		rules := []map[string]any{{"action": "sniff"}, {"protocol": "dns", "action": "hijack-dns"}}
+		if tag == "warp-out" {
+			rules = append(rules, map[string]any{"network": "udp", "action": "reject"})
+		}
+		cfg["route"] = map[string]any{"default_domain_resolver": map[string]any{"server": "bootstrap-dns"}, "rules": rules, "final": tag}
+	} else if isp != nil {
 		ispOut, err := buildISPOutbound(isp)
 		if err != nil {
 			return nil, err
@@ -405,9 +418,8 @@ func RenderSingBoxConfig(nodes []core.Node, opts SingBoxOptions) ([]byte, error)
 					{"domain_keyword": kw, "server": "isp-dns", "strategy": "ipv4_only"},
 					{"domain_suffix": suf, "server": "isp-dns", "strategy": "ipv4_only"},
 				},
-				"final":             "exit-dns",
-				"strategy":          "ipv4_only",
-				"independent_cache": true,
+				"final":    "exit-dns",
+				"strategy": "ipv4_only",
 			}
 			cfg["outbounds"] = []map[string]any{ispOut, directOutbound}
 			rules := []map[string]any{
@@ -461,9 +473,8 @@ func RenderSingBoxConfig(nodes []core.Node, opts SingBoxOptions) ([]byte, error)
 					buildDoHServer("isp-dns", "isp-out"),
 					bootstrapDNS,
 				},
-				"final":             "isp-dns",
-				"strategy":          "ipv4_only",
-				"independent_cache": true,
+				"final":    "isp-dns",
+				"strategy": "ipv4_only",
 			}
 			cfg["outbounds"] = []map[string]any{ispOut}
 			rules := []map[string]any{
@@ -489,9 +500,8 @@ func RenderSingBoxConfig(nodes []core.Node, opts SingBoxOptions) ([]byte, error)
 				buildDoHServer("exit-dns", ""),
 				bootstrapDNS,
 			},
-			"final":             "exit-dns",
-			"strategy":          "ipv4_only",
-			"independent_cache": true,
+			"final":    "exit-dns",
+			"strategy": "ipv4_only",
 		}
 		cfg["outbounds"] = []map[string]any{directOutbound}
 		cfg["route"] = map[string]any{
@@ -520,7 +530,7 @@ func RenderClashYAML(nodes []core.Node) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load ai domains: %w", err)
 	}
-	valid := filterRenderableNodes(nodes)
+	valid := filterRenderableNodes(core.SubscriptionNodes(nodes, nil, nil))
 	if len(valid) == 0 {
 		return nil, errors.New("no enabled renderable nodes for clash yaml")
 	}
@@ -759,7 +769,7 @@ func RenderShadowrocketConf(nodes []core.Node) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load ai domains: %w", err)
 	}
-	valid := filterRenderableNodes(nodes)
+	valid := filterRenderableNodes(core.SubscriptionNodes(nodes, nil, nil))
 	cidrs, domHosts := collectDirectTargets(valid, "IP-CIDR6")
 
 	lines := []string{
@@ -816,7 +826,7 @@ func RenderShadowrocketConf(nodes []core.Node) ([]byte, error) {
 
 // NodeURI formats a single renderable node as a standard vless:// or hysteria2:// URI.
 func NodeURI(n core.Node) string {
-	if !isRenderableNode(n) {
+	if !isRenderableNode(n) || !n.SubscriptionEligible() {
 		return ""
 	}
 	host := bareHost(n.Host)
@@ -857,7 +867,7 @@ func NodeURI(n core.Node) string {
 // RenderV2RayBase64 renders all renderable nodes as a base64-encoded newline-separated URI list.
 func RenderV2RayBase64(nodes []core.Node) string {
 	uris := make([]string, 0, len(nodes))
-	for _, n := range nodes {
+	for _, n := range core.SubscriptionNodes(nodes, nil, nil) {
 		if u := NodeURI(n); u != "" {
 			uris = append(uris, u)
 		}

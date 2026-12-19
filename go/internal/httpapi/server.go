@@ -300,33 +300,18 @@ func (s *Server) handleGetRelayStatus(w http.ResponseWriter) {
 		activeTarget = v
 	} else if relay != nil && relay.Landing != nil && relay.Landing.Host != "" {
 		activeTarget = relay.Landing.Host
-	} else if pri != nil {
-		activeTarget = pri["host"]
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":             true,
-		"configured":     relay != nil,
+		"configured":     relay != nil && relay.Landing != nil,
 		"node":           relayName,
 		"landing_policy": lp,
 		"primary":        viewTarget(pri),
 		"fallback":       viewTarget(fb),
 		"active_target":  activeTarget,
-		"auto_failover":  pri != nil && fb != nil,
+		"auto_failover":  false,
 	})
-}
-
-func usageIsFresh(usage map[string]any) bool {
-	tsStr, _ := usage["_ts"].(string)
-	if tsStr == "" {
-		return false
-	}
-	ts, err := time.Parse(time.RFC3339, tsStr)
-	if err != nil {
-		return false
-	}
-	diff := time.Since(ts).Seconds()
-	return diff >= -300 && diff <= 30*60
 }
 
 func (s *Server) buildQuotaGuardPayload() map[string]any {
@@ -343,10 +328,11 @@ func (s *Server) buildQuotaGuardPayload() map[string]any {
 
 	tripPct := s.quotaThreshold()
 	warnPct := tripPct - 10
-	if warnPct < 0 {
-		warnPct = 0
+	if warnPct < 1 {
+		warnPct = 1
 	}
-	fresh := usageIsFresh(usage)
+	now := time.Now()
+	fresh := core.UsageFresh(usage, "", now)
 	hostPaused := guard.IsQuotaPaused()
 
 	nodes, _ := s.nodes.List()
@@ -366,17 +352,30 @@ func (s *Server) buildQuotaGuardPayload() map[string]any {
 	for _, ip := range hostOrder {
 		hnodes := byHost[ip]
 		first := hnodes[0]
+		local := false
+		for _, n := range hnodes {
+			local = local || n.Local
+		}
+		pending, _ := qState["pending"].(string)
+		if !local {
+			pending = ""
+		}
+		paused := stopped[ip] || (local && hostPaused && pending != "stop")
+		hostFresh := core.UsageFresh(usage, ip, now)
+		if !hostFresh {
+			fresh = false
+		}
 		rawU, _ := usage[ip].(map[string]any)
 
 		var usedGB, totalGB, pct any
 		status := "unknown"
-		if fresh && rawU != nil {
+		if hostFresh && rawU != nil {
 			uVal, uOK := rawU["used"].(float64)
 			tVal, tOK := rawU["total"].(float64)
 			if uOK && tOK && uVal >= 0 && tVal > 0 && !math.IsNaN(uVal) && !math.IsNaN(tVal) {
 				usedGB = uVal
 				totalGB = tVal
-				ev := guard.EvaluateQuotaWithSentinel(int64(uVal*1073741824), int64(tVal*1073741824), float64(warnPct), float64(tripPct))
+				ev := guard.EvaluateQuota(int64(uVal*1073741824), int64(tVal*1073741824), float64(warnPct), float64(tripPct))
 				pct = math.Round(ev.Percent*10) / 10
 				if ev.State == "ok" {
 					status = "normal"
@@ -384,6 +383,9 @@ func (s *Server) buildQuotaGuardPayload() map[string]any {
 					status = ev.State
 				}
 			}
+		}
+		if paused {
+			status = "tripped"
 		}
 		src := "cloud_api"
 		if rawU != nil {
@@ -393,7 +395,7 @@ func (s *Server) buildQuotaGuardPayload() map[string]any {
 		}
 		ctrlSupported := true
 		for _, n := range hnodes {
-			if !n.QuotaControlManaged || n.Source == "external" || n.Source == "reverse_join" {
+			if !n.QuotaManaged() {
 				ctrlSupported = false
 				break
 			}
@@ -405,10 +407,11 @@ func (s *Server) buildQuotaGuardPayload() map[string]any {
 			"total_gb":          totalGB,
 			"percent":           pct,
 			"status":            status,
-			"stale":             !fresh,
+			"stale":             !hostFresh,
 			"source":            src,
 			"control_supported": ctrlSupported,
-			"paused":            stopped[ip] || hostPaused,
+			"paused":            paused,
+			"pending":           pending,
 			"reset_day":         first.ResetDay,
 		})
 	}
@@ -781,7 +784,11 @@ func (s *Server) handlePostAddNode(w http.ResponseWriter, r *http.Request, body 
 			return
 		}
 	}
-	secret, _ := provenance.LoadMasterSecret(s.dataDir, true)
+	secret, secretErr := provenance.LoadMasterSecret(s.dataDir, true)
+	if secretErr != nil {
+		writeJSON(w, 500, map[string]any{"ok": false, "error": "cannot load controller provenance key"})
+		return
+	}
 	res, err := sshkit.ProvisionRemoteNode(r.Context(), sshkit.ProvisionNodeRequest{
 		Target: sshkit.Target{
 			Host:        host,
@@ -805,8 +812,10 @@ func (s *Server) handlePostAddNode(w http.ResponseWriter, r *http.Request, body 
 	if err != nil {
 		status := http.StatusInternalServerError
 		code := "PROVISION_FAILED"
+		fp := ""
 		var prob *sshkit.Problem
 		if errors.As(err, &prob) {
+			fp = prob.Fingerprint
 			if prob.Status > 0 {
 				status = prob.Status
 			}
@@ -814,23 +823,17 @@ func (s *Server) handlePostAddNode(w http.ResponseWriter, r *http.Request, body 
 				code = prob.Code
 			}
 		}
-		writeJSON(w, status, map[string]any{"ok": false, "code": code, "error": err.Error()})
+		writeJSON(w, status, map[string]any{"ok": false, "code": code, "error": err.Error(), "fingerprint": fp})
 		return
 	}
 	if !dryRun {
-		for _, n := range res.Nodes {
-			if err := s.nodes.Add(n); err != nil {
-				if errors.Is(err, core.ErrNodeExists) {
-					writeJSON(w, http.StatusConflict, map[string]any{
-						"ok":    false,
-						"code":  "NODE_EXISTS",
-						"error": "node name already exists: " + n.Name,
-					})
-					return
-				}
-				writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "failed to persist provisioned node"})
+		if err := s.nodes.AddBatch(res.Nodes); err != nil {
+			if errors.Is(err, core.ErrNodeExists) {
+				writeJSON(w, 409, map[string]any{"ok": false, "code": "NODE_EXISTS", "error": "provisioned node name conflict"})
 				return
 			}
+			writeJSON(w, 500, map[string]any{"ok": false, "error": "failed to persist provisioned nodes"})
+			return
 		}
 		s.invalidateSubCache()
 	}
@@ -842,18 +845,22 @@ func stringField(m map[string]any, key string) string {
 	return strings.TrimSpace(v)
 }
 
-func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body map[string]any) {
+func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body map[string]any, tx *core.NodeManager) {
 	name := stringField(body, "name")
 	if name == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "missing node name"})
 		return
 	}
-	prevNodes, _ := s.nodes.List()
+	prevNodes, readErr := tx.List()
+	if readErr != nil {
+		writeJSON(w, 500, map[string]any{"ok": false, "error": "cannot read nodes"})
+		return
+	}
 	ispProvided := false
 	runtimeAffected := false
 	var appliedISP *core.ISPConfig
 	var appliedExitIP string
-	updated, err := s.nodes.Edit(name, func(n *core.Node) error {
+	updated, err := tx.Edit(name, func(n *core.Node) error {
 		if nn := stringField(body, "new_name"); nn != "" && nn != n.Name {
 			if len(nn) > 128 || hasControlChars(nn) {
 				return core.ErrInvalidNode
@@ -1062,14 +1069,14 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 		return
 	}
 	if updated.Name != name {
-		if _, hasCompanion, _ := s.nodes.Get(name + "-HY2"); hasCompanion {
+		if _, hasCompanion, _ := tx.Get(name + "-HY2"); hasCompanion {
 			newCompanion := updated.Name + "-HY2"
-			if _, cerr := s.nodes.Edit(name+"-HY2", func(cn *core.Node) error {
+			if _, cerr := tx.Edit(name+"-HY2", func(cn *core.Node) error {
 				cn.Name = newCompanion
 				return nil
 			}); cerr != nil {
 				// Roll back the primary rename so names stay consistent.
-				_, _ = s.nodes.Edit(updated.Name, func(pn *core.Node) error {
+				_, _ = tx.Edit(updated.Name, func(pn *core.Node) error {
 					pn.Name = name
 					return nil
 				})
@@ -1085,7 +1092,7 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 	}
 	// Host-level residential ISP is shared by all local protocol entries (e.g. VLESS + HY2) on the same host.
 	if ispProvided && updated.Local && updated.Host != "" {
-		if all, lerr := s.nodes.List(); lerr == nil {
+		if all, lerr := tx.List(); lerr == nil {
 			changedSibling := false
 			for i := range all {
 				if all[i].Local && all[i].Host == updated.Host && all[i].Name != updated.Name {
@@ -1100,8 +1107,8 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 				}
 			}
 			if changedSibling {
-				if serr := s.nodes.SaveAll(all); serr != nil {
-					_ = s.nodes.SaveAll(prevNodes)
+				if serr := tx.SaveAll(all); serr != nil {
+					_ = tx.SaveAll(prevNodes)
 					writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": serr.Error()})
 					return
 				}
@@ -1112,7 +1119,7 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 	if runtimeAffected {
 		if updated.Local {
 			if aerr := s.applyLocalSingBoxConfig(r.Context()); aerr != nil {
-				_ = s.nodes.SaveAll(prevNodes)
+				_ = tx.SaveAll(prevNodes)
 				writeJSON(w, http.StatusInternalServerError, map[string]any{
 					"ok":    false,
 					"error": "sing-box apply failed (nodes.json rolled back): " + aerr.Error(),
@@ -1309,10 +1316,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.handlePostQuotaReconcile(w, body)
 			return
 		case "/reconcile/apply":
-			s.handlePostReconcileApply(w, r, body)
+			s.withNodeWrite(w, func(*core.NodeManager) { s.handlePostReconcileApply(w, r, body) })
 			return
 		case "/restore":
-			s.handlePostRestore(w, r, body)
+			s.withNodeWrite(w, func(tx *core.NodeManager) { s.handlePostRestore(w, r, body, tx) })
 			return
 		case "/render":
 			s.invalidateSubCache()
@@ -1345,42 +1352,64 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "/relay/switch":
 			name := stringField(body, "name")
 			target := stringField(body, "target")
-			s.mutateAndSyncSingBox(w, r, name, "", func() (map[string]any, error) {
-				return s.nodes.SwitchRelay(name, target)
+			s.mutateAndSyncSingBox(w, r, name, "", func(tx *core.NodeManager) (map[string]any, error) {
+				return tx.SwitchRelay(name, target)
 			})
 			return
 		case "/relay/bind":
 			name := stringField(body, "name")
 			target := stringField(body, "target")
 			fallback := stringField(body, "fallback")
-			s.mutateAndSyncSingBox(w, r, name, "", func() (map[string]any, error) {
-				return s.nodes.BindRelay(name, target, fallback)
+			s.mutateAndSyncSingBox(w, r, name, "", func(tx *core.NodeManager) (map[string]any, error) {
+				return tx.BindRelay(name, target, fallback)
 			})
 			return
 		case "/relay/unbind":
 			name := stringField(body, "name")
-			s.mutateAndSyncSingBox(w, r, name, "", func() (map[string]any, error) {
-				return s.nodes.UnbindRelay(name)
+			s.mutateAndSyncSingBox(w, r, name, "", func(tx *core.NodeManager) (map[string]any, error) {
+				return tx.UnbindRelay(name)
 			})
 			return
 		case "/relay/auto-pair", "/api/relay/auto-pair":
-			s.mutateAndSyncSingBox(w, r, "", "", func() (map[string]any, error) {
-				return s.nodes.AutoPairRelay()
+			s.mutateAndSyncSingBox(w, r, "", "", func(tx *core.NodeManager) (map[string]any, error) {
+				return tx.AutoPairRelay()
 			})
 			return
 		case "/hy2/toggle":
 			name := stringField(body, "name")
 			host := stringField(body, "host")
 			enabled, _ := body["enabled"].(bool)
-			s.mutateAndSyncSingBox(w, r, name, host, func() (map[string]any, error) {
-				return s.nodes.ToggleHY2(name, host, enabled)
+			s.mutateAndSyncSingBox(w, r, name, host, func(tx *core.NodeManager) (map[string]any, error) {
+				return tx.ToggleHY2(name, host, enabled)
 			})
 			return
 		case "/warp/toggle", "/node/warp/toggle":
 			name := stringField(body, "name")
 			enabled, _ := body["enabled"].(bool)
-			s.mutateAndSyncSingBox(w, r, name, "", func() (map[string]any, error) {
-				return s.nodes.ToggleWARP(name, enabled)
+			s.mutateAndSyncSingBox(w, r, name, "", func(tx *core.NodeManager) (map[string]any, error) {
+				n, found, err := tx.Get(name)
+				if err != nil {
+					return nil, err
+				}
+				if !found {
+					return nil, core.ErrNodeNotFound
+				}
+				if !n.Local {
+					return nil, errors.New("远端 WARP 需要在目标主机配置并验证")
+				}
+				if enabled {
+					if n.Landing != nil || n.ISP != nil || !n.Enabled {
+						return nil, errors.New("请先启用节点并解绑其他出口")
+					}
+					port, err := n.WARPPort()
+					if err != nil {
+						return nil, err
+					}
+					if err := verifyWARPFn(r.Context(), port); err != nil {
+						return nil, err
+					}
+				}
+				return tx.ToggleWARP(name, enabled)
 			})
 			return
 		case "/resetpw":
@@ -1405,13 +1434,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "code": "CONFIRMATION_REQUIRED", "error": "removing a node requires cleanup_confirmed=true"})
 				return
 			}
-			s.handlePostRemoveNode(w, r, body)
+			s.withNodeWrite(w, func(tx *core.NodeManager) { s.handlePostRemoveNode(w, r, body, tx) })
 			return
 		case "/addnode":
 			s.handlePostAddNode(w, r, body)
 			return
 		case "/editnode":
-			s.handlePostEditNode(w, r, body)
+			s.withNodeWrite(w, func(tx *core.NodeManager) { s.handlePostEditNode(w, r, body, tx) })
 			return
 		case "/feedback":
 			s.handlePostFeedback(w, body)

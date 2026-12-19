@@ -3,8 +3,9 @@ package scheduler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"math"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -43,6 +44,7 @@ type Scheduler struct {
 	nodes    *core.NodeManager
 	settings *core.SettingsStore
 	wg       sync.WaitGroup
+	usageMu  sync.Mutex
 }
 
 func New(opts Options) *Scheduler {
@@ -224,6 +226,23 @@ func (s *Scheduler) controlSingBox(ctx context.Context, action string) error {
 // refreshes usage.json + servers.json + traffic_stats.json honestly, and enforces the quota circuit breaker.
 // It NEVER fabricates a fresh _ts when cloud queries fail.
 func (s *Scheduler) RunUsageRefreshOnce(ctx context.Context) {
+	s.usageMu.Lock()
+	defer s.usageMu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
+	nodes, err := s.nodes.List()
+	if err != nil {
+		return
+	}
+	for _, n := range nodes {
+		if n.Local {
+			if err := core.RecordLocalTrafficSample(s.opts.DataDir, core.ReadInterfaceTxCounters(), time.Now()); err != nil {
+				log.Print("local traffic sample write failed")
+			}
+			break
+		}
+	}
 	tc, err := store.LoadJSON(filepath.Join(s.opts.DataDir, "tc.json"), map[string]any{})
 	sid, _ := tc["secret_id"].(string)
 	skey, _ := tc["secret_key"].(string)
@@ -252,21 +271,31 @@ func (s *Scheduler) RunUsageRefreshOnce(ctx context.Context) {
 		return
 	}
 
-	nowTS := time.Now().UTC().Format(time.RFC3339)
-	existing, _ := store.LoadJSON(filepath.Join(s.opts.DataDir, "usage.json"), map[string]any{})
-	if existing == nil {
-		existing = map[string]any{}
-	}
-	for ip, entry := range usageEntries {
-		if prev, ok := existing[ip].(map[string]any); ok {
-			if exp, ok2 := prev["expire"].(string); ok2 && exp != "" && entry["expire"] == nil {
-				entry["expire"] = exp
+	now := time.Now()
+	nowTS := now.UTC().Format(time.RFC3339)
+	existing, err := store.UpdateJSON(filepath.Join(s.opts.DataDir, "usage.json"), map[string]any{}, func(cur map[string]any) (map[string]any, error) {
+		// Preserve the original observation time when another region succeeds.
+		for _, v := range cur {
+			if row, ok := v.(map[string]any); ok && row["_ts"] == nil {
+				row["_ts"] = cur["_ts"]
 			}
 		}
-		existing[ip] = entry
+		for ip, entry := range usageEntries {
+			if prev, ok := cur[ip].(map[string]any); ok {
+				if exp, _ := prev["expire"].(string); exp != "" && entry["expire"] == nil {
+					entry["expire"] = exp
+				}
+			}
+			entry["_ts"] = nowTS
+			cur[ip] = entry
+		}
+		cur["_ts"] = nowTS
+		return cur, nil
+	})
+	if err != nil {
+		log.Print("cloud usage write failed")
+		return
 	}
-	existing["_ts"] = nowTS
-	_ = store.DumpJSON(filepath.Join(s.opts.DataDir, "usage.json"), existing)
 
 	if len(servers) > 0 {
 		_ = store.DumpJSON(filepath.Join(s.opts.DataDir, "servers.json"), map[string]any{
@@ -275,91 +304,96 @@ func (s *Scheduler) RunUsageRefreshOnce(ctx context.Context) {
 		})
 	}
 
-	// Write accurate structured traffic_stats.json matching /api/traffic/stats schema.
-	nodes, _ := s.nodes.List()
 	threshold := s.quotaThreshold()
-	byNode := map[string]any{}
-	var totalMonth float64
-	seen := map[string]bool{}
-	for _, n := range nodes {
-		if n.Host == "" || seen[n.Host] {
-			continue
-		}
-		seen[n.Host] = true
-		var usedGB, totalGB float64
-		var pct any
-		if rawU, ok := existing[n.Host].(map[string]any); ok {
-			if u, ok := rawU["used"].(float64); ok && u >= 0 {
-				usedGB = math.Round(u*100) / 100
-				totalMonth += usedGB
-			}
-			if tot, ok := rawU["total"].(float64); ok && tot > 0 {
-				totalGB = math.Round(tot*100) / 100
-				pct = math.Round((usedGB/totalGB)*1000) / 10
-			}
-		}
-		byNode[n.Host] = map[string]any{
-			"name":     n.Name,
-			"host":     n.Host,
-			"used_gb":  usedGB,
-			"total_gb": totalGB,
-			"percent":  pct,
-		}
+	if err := core.RecordHostTraffic(s.opts.DataDir, nodes, usageEntries, now); err != nil {
+		log.Print("traffic history write failed")
 	}
-	_ = store.DumpJSON(filepath.Join(s.opts.DataDir, "traffic_stats.json"), map[string]any{
-		"ok":                    true,
-		"_ts":                   nowTS,
-		"breaker_threshold_pct": threshold,
-		"nodes":                 byNode,
-		"total": map[string]any{
-			"this_month_gb": math.Round(totalMonth*100) / 100,
-			"today_gb":      0.0,
-		},
-	})
-	// Record the same node-aggregated monthly total the API exposes so daily
-	// heatmap deltas stay consistent across scheduler and read-time snapshots.
-	_ = core.RecordTrafficSnapshot(s.opts.DataDir, totalMonth, time.Now())
-
-	// Enforce local quota circuit breaker if local managed node exceeds threshold.
-	s.enforceLocalQuotaBreaker(ctx, nodes, existing, threshold)
+	stats := core.TrafficStats(s.opts.DataDir, nodes, existing, threshold, now)
+	if err := store.DumpJSON(filepath.Join(s.opts.DataDir, "traffic_stats.json"), stats); err != nil {
+		log.Print("traffic summary write failed")
+	}
+	fresh := map[string]any{}
+	for host, row := range usageEntries {
+		fresh[host] = row
+	}
+	if err := s.enforceLocalQuotaBreaker(ctx, nodes, fresh, threshold); err != nil {
+		log.Print("quota transition failed, will retry on fresh usage")
+	}
 }
 
-func (s *Scheduler) enforceLocalQuotaBreaker(ctx context.Context, nodes []core.Node, usage map[string]any, tripPct int) {
-	warnPct := tripPct - 10
-	if warnPct < 1 {
-		warnPct = 1
-	}
-	var localNode *core.Node
-	for i := range nodes {
-		if nodes[i].Local && nodes[i].QuotaControlManaged && nodes[i].Source != "external" && nodes[i].Source != "reverse_join" {
-			localNode = &nodes[i]
+type quotaState struct {
+	Stopped []string `json:"stopped_ips"`
+	Pending string   `json:"pending,omitempty"`
+}
+
+func (s *Scheduler) enforceLocalQuotaBreaker(ctx context.Context, nodes []core.Node, usage map[string]any, tripPct int) error {
+	warnPct := max(1, tripPct-10)
+	var host string
+	for _, n := range nodes {
+		if n.Local && n.QuotaManaged() && n.Host != "" {
+			host = n.Host
 			break
 		}
 	}
-	if localNode == nil || localNode.Host == "" {
-		return
+	row, ok := usage[host].(map[string]any)
+	if host == "" || !ok {
+		return nil
 	}
-	rawU, ok := usage[localNode.Host].(map[string]any)
-	if !ok {
-		return
+	used, uok := row["used"].(float64)
+	limit, lok := row["total"].(float64)
+	if !uok || !lok || used < 0 || limit <= 0 {
+		return nil
 	}
-	uVal, uOK := rawU["used"].(float64)
-	tVal, tOK := rawU["total"].(float64)
-	if !uOK || !tOK || tVal <= 0 || uVal < 0 {
-		return
-	}
-	ev := guard.EvaluateQuotaWithSentinel(int64(uVal*1073741824), int64(tVal*1073741824), float64(warnPct), float64(tripPct), s.opts.QuotaSentinelPath)
-	qsPath := filepath.Join(s.opts.DataDir, "quota_state.json")
-	if ev.ShouldPause && !guard.IsQuotaPaused(s.opts.QuotaSentinelPath) {
-		_ = os.MkdirAll(filepath.Dir(s.opts.QuotaSentinelPath), 0o755)
-		_ = store.AtomicWriteFile(s.opts.QuotaSentinelPath, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o644)
-		_ = s.controlSingBox(ctx, "stop")
-		_ = store.DumpJSON(qsPath, map[string]any{"stopped_ips": []string{localNode.Host}})
-	} else if !ev.ShouldPause && ev.Percent < float64(warnPct) && guard.IsQuotaPaused(s.opts.QuotaSentinelPath) {
-		_ = os.Remove(s.opts.QuotaSentinelPath)
-		_ = s.controlSingBox(ctx, "start")
-		_ = store.DumpJSON(qsPath, map[string]any{"stopped_ips": []string{}})
-	}
+	// The sentinel describes the last action, not the desired state.
+	ev := guard.EvaluateQuota(int64(used*1073741824), int64(limit*1073741824), float64(warnPct), float64(tripPct))
+	flag := s.opts.QuotaSentinelPath
+	statePath := filepath.Join(s.opts.DataDir, "quota_state.json")
+	return store.WithFileLock(statePath+".transition", func(string) error {
+		state, err := store.LoadJSON(statePath, quotaState{})
+		if err != nil {
+			return err
+		}
+		paused := guard.IsQuotaPaused(flag)
+		stopped := false
+		for _, ip := range state.Stopped {
+			if ip == host {
+				stopped = true
+			}
+		}
+		setFlag := func() error {
+			return store.AtomicWriteFile(flag, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o644)
+		}
+		if ev.ShouldPause || (ev.Percent >= float64(warnPct) && (paused || stopped || state.Pending == "stop")) {
+			if stopped && paused && state.Pending == "" {
+				return nil
+			}
+			state.Pending = "stop"
+			if err := store.DumpJSON(statePath, state); err != nil {
+				return err
+			}
+			if err := setFlag(); err != nil {
+				return err
+			}
+			if err := s.controlSingBox(ctx, "stop"); err != nil {
+				return err
+			}
+			return store.DumpJSON(statePath, quotaState{Stopped: []string{host}})
+		}
+		if ev.Percent >= float64(warnPct) || (!paused && !stopped && state.Pending == "") {
+			return nil
+		}
+		state.Pending = "start"
+		if err := store.DumpJSON(statePath, state); err != nil {
+			return err
+		}
+		if err := os.Remove(flag); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if err := s.controlSingBox(ctx, "start"); err != nil {
+			return errors.Join(err, setFlag())
+		}
+		return store.DumpJSON(statePath, quotaState{Stopped: []string{}})
+	})
 }
 
 // RunIPCheckOnce queries real IP health metadata for enabled nodes and updates iphealth.json ONLY when a real lookup succeeds.

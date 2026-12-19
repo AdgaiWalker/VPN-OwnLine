@@ -119,7 +119,7 @@ function ClientHubBody({ onClose }: { onClose: () => void }) {
 function RelayBody({ nodeName, onClose }: { nodeName: string; onClose: () => void }) {
   const servers = serverViews.value;
   const cur = servers.find((s) => s.primary.name === nodeName)?.primary || nodes.value.find((n) => n.name === nodeName);
-  const candidates = servers.map((s) => s.primary).filter((n) => n.name !== nodeName);
+  const candidates = servers.map((s) => s.primary).filter((n) => n.name !== nodeName && n.host !== cur?.host && n.enabled && n.role === "exit" && n.type !== "hysteria2");
   const { busy, run } = useAsyncAction();
 
   const onSave = (e: Event) => {
@@ -128,13 +128,10 @@ function RelayBody({ nodeName, onClose }: { nodeName: string; onClose: () => voi
     if (!target) return;
     void run(async () => {
       try {
-        if (cur?.landing?.host && cur.landing.host !== target) {
-          await dashboardApi.postRelaySwitch(nodeName, target);
-          notify(`${nodeName} 已切换落地至 ${target}`);
-        } else {
-          await dashboardApi.postRelayBind(nodeName, target);
-          notify(`${nodeName} 已绑定落地 ${target}`);
-        }
+        const result = cur?.landing?.host
+          ? await dashboardApi.postRelaySwitch(nodeName, target)
+          : await dashboardApi.postRelayBind(nodeName, target);
+        notify(result.config_sync === "applied_local" ? `${nodeName} 已绑定落地 ${target}` : "绑定已保存，远端仍需手动应用");
         await refreshBootstrap();
         onClose();
       } catch (err) {
@@ -145,8 +142,8 @@ function RelayBody({ nodeName, onClose }: { nodeName: string; onClose: () => voi
 
   const unbind = () => void run(async () => {
     try {
-      await dashboardApi.postRelayUnbind(nodeName);
-      notify(`${nodeName} 已解绑中转`);
+      const result = await dashboardApi.postRelayUnbind(nodeName);
+      notify(result.config_sync === "applied_local" ? `${nodeName} 已解绑中转` : "解绑已保存，远端仍需手动应用");
       await refreshBootstrap();
       onClose();
     } catch (err) {
@@ -158,7 +155,7 @@ function RelayBody({ nodeName, onClose }: { nodeName: string; onClose: () => voi
     <form onSubmit={onSave}>
       <div class="field">
         <label for="relay-target-select">选择落地出口节点</label>
-        <select id="relay-target-select" name="target" defaultValue={cur?.landing?.host || candidates[0]?.name || ""}>
+        <select id="relay-target-select" name="target" defaultValue={candidates.find((n) => n.host === cur?.landing?.host)?.name || candidates[0]?.name || ""}>
           {candidates.map((c) => <option key={c.name} value={c.name}>{c.name} ({c.host || c.ip || ""})</option>)}
         </select>
       </div>
@@ -558,7 +555,7 @@ export function Modals() {
       <Sheet id="confirm-dialog" title={m?.kind === "confirm" ? m.title : "确认操作"} icon="alert" open={m?.kind === "confirm"} onClose={close}>
         {m?.kind === "confirm" && (
           <>
-            <p class="small muted" style="margin:0">{m.message}</p>
+            <p class="small muted" style="margin:0;overflow-wrap:anywhere;white-space:pre-line">{m.message}</p>
             <div class="dialog-actions">
               <button class="btn tiny" type="button" disabled={busy} onClick={close}>取消</button>
               <button class={`btn tiny ${m.danger ? "danger" : "primary"}`} type="button" disabled={busy} onClick={() => void run(async () => {

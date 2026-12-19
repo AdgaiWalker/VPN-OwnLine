@@ -213,3 +213,50 @@ func TestRemoveServerCascadesCompanionProtocolsByHost(t *testing.T) {
 		t.Fatalf("expected ErrNodeNotFound, got %v", err)
 	}
 }
+
+func TestAddBatchRejectsCompanionConflictAtomically(t *testing.T) {
+	nm := NewNodeManager(t.TempDir())
+	if err := nm.Add(Node{Name: "new-HY2", Host: "prior"}); err != nil {
+		t.Fatal(err)
+	}
+	err := nm.AddBatch([]Node{{Name: "new", Host: "next"}, {Name: "new-HY2", Host: "next"}})
+	if !errors.Is(err, ErrNodeExists) {
+		t.Fatalf("unexpected batch outcome: %v", err)
+	}
+	nodes, err := nm.List()
+	if err != nil || len(nodes) != 1 || nodes[0].Host != "prior" {
+		t.Fatal("partial node batch was committed")
+	}
+}
+
+func TestWriterCannotBeLostDuringRollback(t *testing.T) {
+	d := t.TempDir()
+	nm, other := NewNodeManager(d), NewNodeManager(d)
+	if err := nm.Add(Node{Name: "original", Host: "before"}); err != nil {
+		t.Fatal(err)
+	}
+	ready := make(chan struct{})
+	done := make(chan error, 1)
+	err := nm.WithExclusive(func(tx *NodeManager) error {
+		before, err := tx.List()
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Edit("original", func(n *Node) error { n.Host = "pending"; return nil }); err != nil {
+			return err
+		}
+		go func() { close(ready); done <- other.Add(Node{Name: "added", Host: "concurrent"}) }()
+		<-ready
+		return tx.SaveAll(before)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	nodes, err := nm.List()
+	if err != nil || len(nodes) != 2 || nodes[0].Host != "before" || nodes[1].Name != "added" {
+		t.Fatal("rollback lost concurrent update")
+	}
+}

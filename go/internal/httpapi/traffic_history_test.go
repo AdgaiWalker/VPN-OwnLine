@@ -30,12 +30,16 @@ func TestTrafficStatsDailyDeltasIgnoreUnmanagedUsageHosts(t *testing.T) {
 	now := time.Now()
 	yesterday := now.AddDate(0, 0, -1).Format("2006-01-02")
 	today := now.Format("2006-01-02")
-	hist := map[string]any{"days": map[string]float64{yesterday: 100.0}}
-	rawHist, _ := json.Marshal(hist)
-	if err := os.WriteFile(filepath.Join(dir, "traffic_history.json"), rawHist, 0o600); err != nil {
+	// Only the sampler writes history. An unrelated cloud host must not enter the delta.
+	nodes, err := srv.nodes.List()
+	if err != nil {
 		t.Fatal(err)
 	}
-
+	for off, used := range map[int]float64{-1: 100, 0: 125.5} {
+		if err := core.RecordHostTraffic(dir, nodes, map[string]map[string]any{"203.0.113.10": {"used": used}, "198.51.100.99": {"used": 999.0}}, now.AddDate(0, 0, off)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/traffic/stats", nil))
 	if rec.Code != http.StatusOK {

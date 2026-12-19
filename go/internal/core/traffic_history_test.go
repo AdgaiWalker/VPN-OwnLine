@@ -41,3 +41,40 @@ func TestTrafficDailyDeltasAndCycleReset(t *testing.T) {
 		t.Fatalf("maxDays window must tail-slice, got %+v", got)
 	}
 }
+
+func TestHostHistoryNeverSplitsLegacyAggregateOrBridgesGaps(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC)
+	nodes := []Node{{Host: "a", Local: true}, {Host: "b", QuotaControlManaged: true}}
+	if err := RecordTrafficSnapshot(dir, 190, now.AddDate(0, 0, -1)); err != nil {
+		t.Fatal(err)
+	}
+	sample := func(day int, entries map[string]map[string]any) {
+		if err := RecordHostTraffic(dir, nodes, entries, now.AddDate(0, 0, day)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sample(0, map[string]map[string]any{"a": {"used": 2.0}, "b": {"used": 105.0}})
+	sample(1, map[string]map[string]any{"a": {"used": 3.0}})
+	sample(3, map[string]map[string]any{"a": {"used": 4.0}, "b": {"used": 115.0}})
+	points := LoadTrafficDaily(dir, now.AddDate(0, 0, 3), 371)
+	if len(points) != 4 {
+		t.Fatalf("history size %d", len(points))
+	}
+	for _, p := range points {
+		if !p.Baseline || p.GB == 107 {
+			t.Fatalf("unexpected complete day: %+v", p)
+		}
+	}
+	if total := TrafficStats(dir, nodes, nil, 85, now)["total"].(map[string]any); total["today_gb"] != nil {
+		t.Error("partial day cannot have an exact total")
+	}
+}
+
+func TestPartialRefreshCannotMakeOldUsageFresh(t *testing.T) {
+	now := time.Now()
+	usage := map[string]any{"_ts": now.Format(time.RFC3339), "old": map[string]any{"_ts": now.Add(-time.Hour).Format(time.RFC3339)}, "new": map[string]any{"_ts": now.Format(time.RFC3339)}}
+	if UsageFresh(usage, "old", now) || !UsageFresh(usage, "new", now) || UsageFresh(usage, "missing", now) {
+		t.Fatal("freshness must be per host")
+	}
+}

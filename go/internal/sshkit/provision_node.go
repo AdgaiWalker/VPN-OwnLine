@@ -1,16 +1,21 @@
 package sshkit
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"path"
+	"io"
 	"strings"
 	"time"
 
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/assets"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/contracts"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/provenance"
@@ -23,7 +28,7 @@ type ProvisionNodeRequest struct {
 	Creds           Credentials
 	Name            string
 	Port            int
-	Role            string // "exit" | "relay" | "auto"
+	Role            string // "exit" | "relay" | "auto" | "standalone"
 	SNI             string
 	UUID            string
 	RealityPrivKey  string
@@ -75,8 +80,8 @@ func ProvisionRemoteNode(ctx context.Context, req ProvisionNodeRequest) (Provisi
 	if role == "" || role == "auto" {
 		role = "exit"
 	}
-	if role != "exit" && role != "relay" {
-		return ProvisionNodeResult{}, &Problem{Code: "INVALID_ROLE", Message: "role must be exit, relay, or auto", Status: 400}
+	if role != "exit" && role != "relay" && role != "standalone" {
+		return ProvisionNodeResult{}, &Problem{Code: "INVALID_ROLE", Message: "role must be exit, relay, standalone, or auto", Status: 400}
 	}
 
 	useSudo := norm.Username != "root"
@@ -94,12 +99,33 @@ func ProvisionRemoteNode(ctx context.Context, req ProvisionNodeRequest) (Provisi
 	if err != nil {
 		return ProvisionNodeResult{}, &Problem{Code: "PREFLIGHT_PARSE_FAILED", Message: err.Error(), Status: 500}
 	}
+	check := BuildCheckResult(norm, cli.Fingerprint, cli.HostKeyType, cli.HostKeyB64, pfInfo)
+	if check["ready_for_install"] != true {
+		return ProvisionNodeResult{}, &Problem{Code: "PREFLIGHT_REJECTED", Message: fmt.Sprint(check["message"]), Status: 409}
+	}
 	goArch := normalizeGoArch(pfInfo.Architecture)
 
 	if req.DryRun {
 		return ProvisionNodeResult{OK: true, DryRun: true, Architecture: goArch, Role: role}, nil
 	}
 
+	if len(req.MasterSecret) == 0 {
+		return ProvisionNodeResult{}, fmt.Errorf("missing controller provenance key")
+	}
+	unit, err := singBoxUnit()
+	if err != nil {
+		return ProvisionNodeResult{}, err
+	}
+	if req.RealityPrivKey == "" && req.RealityPubKey == "" {
+		key, err := ecdh.X25519().GenerateKey(rand.Reader)
+		if err != nil {
+			return ProvisionNodeResult{}, err
+		}
+		req.RealityPrivKey = base64.RawURLEncoding.EncodeToString(key.Bytes())
+		req.RealityPubKey = base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes())
+	} else if req.RealityPrivKey == "" || req.RealityPubKey == "" {
+		return ProvisionNodeResult{}, fmt.Errorf("incomplete REALITY keypair")
+	}
 	lockRes, err := cli.Run(ctx, wrapSudo("mkdir /run/ownline-node-install.lock", useSudo), nil, nil)
 	if err != nil || lockRes.ExitCode != 0 {
 		return ProvisionNodeResult{}, &Problem{Code: "LOCK_BUSY", Message: "another node install is already running on target", Status: 409}
@@ -204,36 +230,48 @@ func ProvisionRemoteNode(ctx context.Context, req ProvisionNodeRequest) (Provisi
 	}
 	cfgB64 := base64.StdEncoding.EncodeToString(cfgBytes)
 
-	var provB64 string
-	if len(req.MasterSecret) > 0 {
-		man := provenance.SignProvenance(norm.Address, provenance.ComputeConfigSHA256(cfgBytes), req.MasterSecret, time.Now().Unix(), "ownlined")
-		manBytes, _ := json.Marshal(man)
-		provB64 = base64.StdEncoding.EncodeToString(manBytes)
+	man := provenance.SignProvenance(norm.Address, provenance.ComputeConfigSHA256(cfgBytes), req.MasterSecret, time.Now().Unix(), "ownlined")
+	manBytes, err := json.Marshal(man)
+	if err != nil {
+		return ProvisionNodeResult{}, err
 	}
+	provB64 := base64.StdEncoding.EncodeToString(manBytes)
 
-	installScript := fmt.Sprintf(`set -eu
+	installScript := installGuardShell + fmt.Sprintf(`umask 077
+[ ! -e /etc/sing-box/.evergreen-provenance.json ] && [ ! -L /etc/sing-box/.evergreen-provenance.json ] || exit 3
+[ "$(sha256sum %s | awk '{print $1}')" = %s ] || exit 4
 mkdir -p /opt/sing-box /etc/sing-box
-tar xzf %s -C /opt/sing-box --strip-components=1 && rm -f %s
+tar xzf %s -C /opt/sing-box --strip-components=1 --no-same-owner
+rm -f %s
 getent group sing-box >/dev/null || groupadd --system sing-box
 getent passwd sing-box >/dev/null || useradd --system --gid sing-box --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin sing-box
+chown root:sing-box /opt/sing-box/sing-box
 chmod 755 /opt/sing-box /opt/sing-box/sing-box
+if [ -f /opt/sing-box/libcronet.so ]; then chown root:sing-box /opt/sing-box/libcronet.so; chmod 644 /opt/sing-box/libcronet.so; fi
 printf '%%s' %s | base64 -d > /opt/sing-box/config.json
 chown root:sing-box /opt/sing-box/config.json && chmod 640 /opt/sing-box/config.json
-`, ShellQuote(remoteArchive), ShellQuote(remoteArchive), ShellQuote(cfgB64))
+`, ShellQuote(remoteArchive), ShellQuote(expectedSHA), ShellQuote(remoteArchive), ShellQuote(remoteArchive), ShellQuote(cfgB64))
 	if certB64 != "" && keyB64 != "" {
 		installScript += fmt.Sprintf(`printf '%%s' %s | base64 -d > /opt/sing-box/hy2.crt
 printf '%%s' %s | base64 -d > /opt/sing-box/hy2.key
 chown root:sing-box /opt/sing-box/hy2.key /opt/sing-box/hy2.crt && chmod 640 /opt/sing-box/hy2.key && chmod 644 /opt/sing-box/hy2.crt
 `, ShellQuote(certB64), ShellQuote(keyB64))
 	}
-	if provB64 != "" {
-		installScript += fmt.Sprintf("printf '%%s' %s | base64 -d > /etc/sing-box/.evergreen-provenance.json && chmod 600 /etc/sing-box/.evergreen-provenance.json\n", ShellQuote(provB64))
-	}
-	installScript += "/opt/sing-box/sing-box check -c /opt/sing-box/config.json && systemctl daemon-reload && systemctl enable --now sing-box && echo PROVISION_OK\n"
+	installScript += fmt.Sprintf("printf '%%s' %s | base64 -d > /etc/sing-box/.evergreen-provenance.json && chmod 600 /etc/sing-box/.evergreen-provenance.json\n", ShellQuote(provB64))
+	installScript += fmt.Sprintf(`printf '%%s' %s | base64 -d > /etc/systemd/system/sing-box.service
+chmod 644 /etc/systemd/system/sing-box.service
+touch /var/log/sing-box.log
+chown sing-box:sing-box /var/log/sing-box.log
+chmod 640 /var/log/sing-box.log
+/opt/sing-box/sing-box check -c /opt/sing-box/config.json
+systemctl daemon-reload
+systemctl enable --now sing-box
+systemctl is-active --quiet sing-box
+echo PROVISION_OK
+`, ShellQuote(base64.StdEncoding.EncodeToString(unit)))
 
-	outRes, err := cli.Run(ctx, wrapSudo(installScript, useSudo), nil, nil)
+	outRes, err := cli.Run(ctx, wrapSudo("sh -s", useSudo), []byte(installScript), nil)
 	if err != nil || outRes.ExitCode != 0 || !strings.Contains(outRes.Stdout, "PROVISION_OK") {
-		_ = path.Base(remoteArchive)
 		return ProvisionNodeResult{}, &Problem{Code: "PROVISION_FAILED", Message: "remote sing-box provisioning failed", Status: 500}
 	}
 
@@ -244,4 +282,23 @@ chown root:sing-box /opt/sing-box/hy2.key /opt/sing-box/hy2.crt && chmod 640 /op
 		nodesToRender[i].Health = "unknown"
 	}
 	return ProvisionNodeResult{OK: true, Architecture: goArch, Role: role, Nodes: nodesToRender}, nil
+}
+
+// Use the same versioned service definition as the blank-host installer.
+func singBoxUnit() ([]byte, error) {
+	gz, err := gzip.NewReader(bytes.NewReader(assets.DeployPayloadTarGz()))
+	if err != nil {
+		return nil, err
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	for {
+		h, err := tr.Next()
+		if err != nil {
+			return nil, fmt.Errorf("read embedded sing-box unit: %w", err)
+		}
+		if h.Name == "deploy/systemd/sing-box.service" && h.Typeflag == tar.TypeReg && h.Size > 0 && h.Size < 65536 {
+			return io.ReadAll(tr)
+		}
+	}
 }

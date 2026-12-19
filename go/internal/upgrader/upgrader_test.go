@@ -183,6 +183,20 @@ func TestUpgradeKernelDryRunQuotaAndRollback(t *testing.T) {
 		t.Fatalf("dry-run mutated live binary: %q", string(b))
 	}
 
+	secret, err := provenance.LoadMasterSecret(td, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := filepath.Join(td, "manifest.json")
+	signed := provenance.SignProvenance("test", provenance.ComputeConfigSHA256([]byte("{}")), secret, 1700000000, "test")
+	raw, err := json.Marshal(signed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifest, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	restarts := 0
 	// Restart failure must restore OLD-CADDY.
 	_, err = UpgradeKernel(context.Background(), KernelOptions{
 		Component:       "caddy",
@@ -195,19 +209,23 @@ func TestUpgradeKernelDryRunQuotaAndRollback(t *testing.T) {
 		OverrideVersion: "2.10.2",
 		OverrideMember:  "caddy",
 		AllowCustomHost: true,
-		Authorize:       func(context.Context) error { return nil },
+		DataDir:         td,
+		manifestPath:    manifest,
 		Runner: func(_ context.Context, name string, args ...string) ([]byte, error) {
 			if len(args) > 0 && args[0] == "version" {
 				return []byte("v2.10.2"), nil
 			}
 			if name == "systemctl" && len(args) > 0 && args[0] == "restart" {
-				return []byte("boom"), errors.New("restart failed")
+				restarts++
+				if restarts == 1 {
+					return []byte("boom"), errors.New("restart failed")
+				}
 			}
 			return []byte("ok"), nil
 		},
 	})
-	if err == nil {
-		t.Fatal("expected error on restart failure")
+	if err == nil || restarts != 2 {
+		t.Fatalf("expected verified restart and rollback, got %d attempts, error %v", restarts, err)
 	}
 	if b, _ := os.ReadFile(caddyBin); string(b) != "OLD-CADDY" {
 		t.Fatalf("expected OLD-CADDY restored after restart failure, got %q", string(b))
@@ -248,7 +266,6 @@ func TestUninstallRequiresProvenanceAndSupportsDryRun(t *testing.T) {
 		t.Fatalf("expected provenance error on tampered config, got %v", err)
 	}
 }
-
 
 func makeMultiTarGz(t *testing.T, files map[string][]byte) []byte {
 	t.Helper()
@@ -382,7 +399,7 @@ func TestUpgradeReleaseAssetValidationAndPruning(t *testing.T) {
 	brokenSum := sha256.Sum256(brokenBundle)
 
 	goodBundle := makeMultiTarGz(t, map[string][]byte{
-		"web/index.html":              []byte(`<html><link rel="stylesheet" href="/assets/tokens-new123.css"><script type="module" src="/assets/vendor-new123.js"></script></html>`),
+		"web/index.html":               []byte(`<html><link rel="stylesheet" href="/assets/tokens-new123.css"><script type="module" src="/assets/vendor-new123.js"></script></html>`),
 		"web/assets/tokens-new123.css": []byte(`body{color:#111}`),
 		"web/assets/vendor-new123.js":  []byte(`console.log("ok")`),
 		"web/assets/icons/logo.svg":    []byte(`<svg>v2</svg>`),

@@ -34,6 +34,7 @@ type KernelOptions struct {
 	Caddyfile       string
 	DataDir         string
 	QuotaPauseFlag  string
+	manifestPath    string
 	StatusFile      string
 	DryRun          bool
 	OverrideURL     string // optional for httptest unit tests
@@ -44,7 +45,6 @@ type KernelOptions struct {
 	AllowCustomHost bool
 	HTTPClient      *http.Client
 	Runner          CommandRunner
-	Authorize       func(ctx context.Context) error
 }
 
 // KernelResult captures the result of a kernel upgrade or dry-run.
@@ -229,16 +229,24 @@ func UpgradeKernel(ctx context.Context, opts KernelOptions) (KernelResult, error
 		return res, nil
 	}
 
-	// Mandatory provenance verification before mutating live binary / restarting service.
-	if opts.Authorize != nil {
-		if err := opts.Authorize(ctx); err != nil {
-			writeUpgradeStatus(opts.StatusFile, map[string]any{"ok": false, "status": "failed", "component": comp, "error": err.Error()})
-			return KernelResult{}, err
+	manifest := opts.manifestPath
+	if manifest == "" {
+		manifest = provenance.ProvenancePathLinux
+	}
+	config := ""
+	if comp == "sing-box" {
+		config = filepath.Join(opts.SingBoxDir, "config.json")
+	}
+	authorize := func() error { return provenance.VerifyLocal(opts.DataDir, manifest, config) }
+	if err := authorize(); err != nil {
+		writeUpgradeStatus(opts.StatusFile, map[string]any{"ok": false, "status": "failed", "component": comp, "error": err.Error()})
+		return KernelResult{}, fmt.Errorf("provenance authorization failed: %w", err)
+	}
+	restart := func() ([]byte, error) {
+		if err := authorize(); err != nil {
+			return []byte("provenance check failed"), err
 		}
-	} else {
-		if _, err := provenance.LoadMasterSecret(opts.DataDir, false); err != nil {
-			return KernelResult{}, fmt.Errorf("provenance authorization failed: %w", err)
-		}
+		return opts.Runner(ctx, "systemctl", "restart", serviceName)
 	}
 
 	hadPrev := false
@@ -261,10 +269,10 @@ func UpgradeKernel(ctx context.Context, opts KernelOptions) (KernelResult, error
 	}
 
 	if !quotaPaused {
-		if out, rerr := opts.Runner(ctx, "systemctl", "restart", serviceName); rerr != nil {
+		if out, rerr := restart(); rerr != nil {
 			if hadPrev {
 				_ = os.Rename(prevPath, livePath)
-				_, _ = opts.Runner(ctx, "systemctl", "restart", serviceName)
+				_, _ = restart()
 			}
 			err = fmt.Errorf("kernel upgrade failed; previous %s restored: %s", comp, strings.TrimSpace(string(out)))
 			writeUpgradeStatus(opts.StatusFile, map[string]any{"ok": false, "status": "failed", "component": comp, "error": err.Error()})
@@ -273,7 +281,7 @@ func UpgradeKernel(ctx context.Context, opts KernelOptions) (KernelResult, error
 		if out, aerr := opts.Runner(ctx, "systemctl", "is-active", "--quiet", serviceName); aerr != nil {
 			if hadPrev {
 				_ = os.Rename(prevPath, livePath)
-				_, _ = opts.Runner(ctx, "systemctl", "restart", serviceName)
+				_, _ = restart()
 			}
 			err = fmt.Errorf("service %s not active after upgrade; previous binary restored: %s", serviceName, strings.TrimSpace(string(out)))
 			writeUpgradeStatus(opts.StatusFile, map[string]any{"ok": false, "status": "failed", "component": comp, "error": err.Error()})

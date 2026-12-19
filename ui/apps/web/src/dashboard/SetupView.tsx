@@ -42,6 +42,7 @@ export function SetupView() {
     if (!host) return failDirect("setup-host", "请填写服务器 IP 或域名");
     const sshPass = formVal(e, "password");
     const sshKey = formVal(e, "private_key");
+    if (sshPass && sshKey.trim()) return failDirect("setup-key", "SSH 密码和私钥请只填写一项");
     if (!sshPass.trim() && !sshKey.trim()) return failDirect("setup-password", "请填写 SSH 密码或私钥");
     const body = {
       host,
@@ -51,23 +52,44 @@ export function SetupView() {
       private_key: sshKey,
       fingerprint: formVal(e, "fingerprint").trim(),
       name: direct.name.trim() || host,
-      role: formVal(e, "role") || "standalone",
+      role: formVal(e, "role") || "exit",
     };
     const formEl = e.currentTarget as HTMLFormElement;
-    void run(async () => {
+    const submit = async (confirmed = false) => {
       try {
         const res = await dashboardApi.postAddNode(body);
         formEl.reset();
         if (res.job_id) trackInstallJob(res.job_id, `正在接入 ${body.name}`, true);
-        notify(res.message || "已提交节点部署任务");
+        notify(res.message || (res.job_id ? "已提交节点部署任务" : "节点已接入"));
         scene.value = "dashboard";
-      } catch (err) { notify(`接入失败：${err instanceof Error ? err.message : String(err)}`); }
-    });
+      } catch (err) {
+        const data = (err as { data?: { code?: string; fingerprint?: string } })?.data;
+        if (!confirmed && data?.code === "HOST_KEY_CONFIRMATION" && data.fingerprint) {
+          const fp = data.fingerprint;
+          activeModal.value = {
+            kind: "confirm",
+            title: "核对 SSH 主机指纹",
+            message: `请通过云控制台核对 ${body.host}:${body.ssh_port} 的指纹，确认一致后再部署。\n${fp}`,
+            confirmLabel: "指纹一致，继续部署",
+            onConfirm: () => { body.fingerprint = fp; return submit(true); },
+          };
+          return;
+        }
+        failDirect("setup-host", `接入失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    };
+    void run(() => submit());
   }
 
-  function requestCloudResetPw() {
+  function requestCloudResetPw(e: Event) {
+    e.preventDefault();
+    setDirectErr("");
     const host = direct.host.trim();
-    if (!host) return notify("请先填写目标服务器 IP");
+    if (!host) return failDirect("setup-host", "请先填写目标服务器 IP");
+    const password = formVal(e, "reset_password");
+    if (!password.trim()) return failDirect("reset-new-password", "请设置新的云服务器密码");
+    if (password !== formVal(e, "reset_repeat")) return failDirect("reset-repeat-password", "两次输入的新密码不一致");
+    (e.currentTarget as HTMLFormElement).reset();
     activeModal.value = {
       kind: "confirm",
       title: "重置云服务器密码",
@@ -75,8 +97,8 @@ export function SetupView() {
       confirmLabel: "确认重置密码",
       danger: true,
       onConfirm: async () => {
-        const res = await dashboardApi.postResetPw({ host, confirm: true });
-        notify(res.message || "已提交云端密码重置请求");
+        const res = await dashboardApi.postResetPw({ host, password, confirm: true });
+        notify(res.ok ? "已提交云端密码重置请求" : "云端重置请求未成功");
       },
     };
   }
@@ -149,24 +171,37 @@ export function SetupView() {
             <div class="field"><label for="setup-name">节点备注名（可选）</label><input id="setup-name" type="text" value={direct.name} placeholder="如 HK-01" onInput={(e) => setDirect((d) => ({ ...d, name: e.currentTarget.value }))} /></div>
             <div class="field">
               <label for="setup-role">节点角色</label>
-              <select id="setup-role" name="role" defaultValue="standalone">
-                <option value="standalone">直连 (standalone)</option>
+              <select id="setup-role" name="role" defaultValue="exit">
+                <option value="exit">直连出口 (exit)</option>
                 <option value="relay">中转入口 (relay)</option>
-                <option value="exit">落地出口 (exit)</option>
+                <option value="standalone">独立主机（不加入订阅）</option>
               </select>
             </div>
           </div>
           <details style="margin-bottom:12px">
-            <summary class="small muted" style="cursor:pointer">高级选项（SSH 私钥 / TOFU 指纹校验 / 云端重置密码）</summary>
+            <summary class="small muted" style="cursor:pointer">高级选项（SSH 私钥 / 主机指纹）</summary>
             <div style="margin-top:10px">
-              <div class="field"><label for="setup-key">SSH 私钥（可选，优先于密码）</label><textarea id="setup-key" name="private_key" rows={3} placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" /></div>
+              <div class="field"><label for="setup-key">SSH 私钥（与密码二选一）</label><textarea id="setup-key" name="private_key" rows={3} placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" /></div>
               <div class="field"><label for="setup-fp">TOFU 主机指纹 SHA256（可选）</label><input id="setup-fp" name="fingerprint" type="text" placeholder="SHA256:..." /></div>
-              <button class="btn tiny danger" type="button" onClick={requestCloudResetPw}>云端重置实例密码</button>
             </div>
           </details>
           {directErr && <div id="setup-direct-error" class="small text-bad" role="status">{directErr}</div>}
           <div class="dialog-actions"><button class="btn primary" type="submit" id="btn-submit-direct" disabled={busy}>{busy ? "正在提交..." : "一键部署并接入"}</button></div>
         </form>
+      )}
+
+      {tab === "direct" && (
+        <details>
+          <summary class="small muted" style="cursor:pointer">云端重置实例密码</summary>
+          <form id="cloud-reset-form" noValidate autocomplete="off" onSubmit={requestCloudResetPw}>
+            <p class="small muted">仅用于已关联的腾讯云实例。请先保存新密码，重置会中断现有连接。</p>
+              <div class="field-row">
+                <div class="field"><label for="reset-new-password">云服务器新密码</label><SecretInput id="reset-new-password" name="reset_password" autocomplete="new-password" /></div>
+                <div class="field"><label for="reset-repeat-password">再次输入新密码</label><SecretInput id="reset-repeat-password" name="reset_repeat" autocomplete="new-password" /></div>
+              </div>
+            <button class="btn tiny danger" type="submit" disabled={busy}>核对重置请求</button>
+          </form>
+        </details>
       )}
 
       {tab === "tencent" && (

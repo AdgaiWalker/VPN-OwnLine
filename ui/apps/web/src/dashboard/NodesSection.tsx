@@ -137,18 +137,9 @@ export function NodesSection() {
     const nextEnabled = !n.warp_enabled;
     const doneMsg = `${n.name} WARP 已${n.warp_enabled ? "关闭" : "开启"}`;
     return runOp(n.name, "WARP 切换失败", async () => {
-      try {
-        await dashboardApi.postToggleWarp(n.name, nextEnabled);
-        return doneMsg;
-      } catch (err) {
-        if (!isNetworkFailure(err)) throw err;
-        const applied = await waitForConfirmed(() => {
-          const cur = nodes.value.find((x) => x.name === n.name);
-          return Boolean(cur?.warp_enabled) === nextEnabled;
-        });
-        if (!applied) throw err;
-        return `${doneMsg}（连接重建后已确认）`;
-      }
+      const res = await dashboardApi.postToggleWarp(n.name, nextEnabled);
+      if (res.config_sync !== "applied_local") return "WARP 尚未在目标服务器生效";
+      return doneMsg;
     });
   };
 
@@ -260,7 +251,7 @@ export function NodesSection() {
                             {proto}
                           </span>
                         ))}
-                        {n.warp_enabled && <span class="tag ok">WARP</span>}
+                        {n.warp_enabled && <span class="tag">WARP 配置</span>}
                         {s.isp?.server && (
                           <span class="tag ok" title={ipTitle || "已挂载静态住宅 IP 出口"}>
                             住宅 IP

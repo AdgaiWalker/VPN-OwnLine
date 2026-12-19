@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -83,6 +82,14 @@ func (s *Server) buildNodesEnriched() ([]map[string]any, error) {
 	usageMap, _ := store.LoadJSON(filepath.Join(s.dataDir, "usage.json"), map[string]any{})
 	ipHealthMap, _ := store.LoadJSON(filepath.Join(s.dataDir, "iphealth.json"), map[string]any{})
 
+	visible := map[string]bool{}
+	eligible, err := s.subscriptionNodes(nodes, usageMap, statusMap)
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range eligible {
+		visible[n.Name] = true
+	}
 	out := make([]map[string]any, 0, len(nodes))
 	for _, n := range nodes {
 		raw, err := json.Marshal(n)
@@ -121,7 +128,7 @@ func (s *Server) buildNodesEnriched() ([]map[string]any, error) {
 		} else if !n.Enabled {
 			lcState = "disabled"
 		}
-		lcObj := map[string]any{"state": lcState, "in_subscription": n.Enabled && !n.CleanupPending}
+		lcObj := map[string]any{"state": lcState, "in_subscription": visible[n.Name]}
 		if n.ExpireAt != "" {
 			lcObj["expire_at"] = n.ExpireAt
 		}
@@ -177,53 +184,14 @@ func (s *Server) handleGetBootstrap(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) computeTrafficStats() map[string]any {
-	usage, _ := store.LoadJSON(filepath.Join(s.dataDir, "usage.json"), map[string]any{})
-	nodes, _ := s.nodes.List()
-	threshold := s.quotaThreshold()
-
-	byNode := map[string]any{}
-	var totalThisMonth float64
-	seen := map[string]bool{}
-	for _, n := range nodes {
-		if n.Host == "" || seen[n.Host] {
-			continue
-		}
-		seen[n.Host] = true
-		rawU, _ := usage[n.Host].(map[string]any)
-		var usedGB, totalGB float64
-		var pct any
-		if rawU != nil {
-			if u, ok := rawU["used"].(float64); ok && !math.IsNaN(u) && u >= 0 {
-				usedGB = math.Round(u*100) / 100
-				totalThisMonth += usedGB
-			}
-			if t, ok := rawU["total"].(float64); ok && !math.IsNaN(t) && t > 0 {
-				totalGB = math.Round(t*100) / 100
-				pct = math.Round((usedGB/totalGB)*1000) / 10
-			}
-		}
-		byNode[n.Host] = map[string]any{
-			"name":     n.Name,
-			"host":     n.Host,
-			"used_gb":  usedGB,
-			"total_gb": totalGB,
-			"percent":  pct,
-		}
+	usage, err := store.LoadJSON(filepath.Join(s.dataDir, "usage.json"), map[string]any{})
+	nodes, nodeErr := s.nodes.List()
+	stats := core.TrafficStats(s.dataDir, nodes, usage, s.quotaThreshold(), time.Now())
+	if err != nil || nodeErr != nil {
+		stats["ok"] = false
+		stats["partial"] = true
 	}
-	// Record an idempotent daily snapshot on read too, so the daily-consumption
-	// heatmap starts accumulating even before the next background usage refresh.
-	_ = core.RecordTrafficSnapshot(s.dataDir, totalThisMonth, time.Now())
-	daily := core.LoadTrafficDaily(s.dataDir, time.Now(), 371)
-	return map[string]any{
-		"ok":                    true,
-		"breaker_threshold_pct": threshold,
-		"nodes":                 byNode,
-		"daily":                 daily,
-		"total": map[string]any{
-			"this_month_gb": math.Round(totalThisMonth*100) / 100,
-			"today_gb":      0.0,
-		},
-	}
+	return stats
 }
 
 func (s *Server) handleGetTrafficStats(w http.ResponseWriter) {
@@ -443,8 +411,11 @@ func (s *Server) handleGetBackupWithLinks(w http.ResponseWriter) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	links := make([]string, 0, len(nodes))
-	for _, n := range nodes {
+	usage, _ := store.LoadJSON(filepath.Join(s.dataDir, "usage.json"), map[string]any{})
+	status, _ := store.LoadJSON(filepath.Join(s.dataDir, "status.json"), map[string]any{})
+	eligible, _ := s.subscriptionNodes(nodes, usage, status)
+	links := make([]string, 0, len(eligible))
+	for _, n := range eligible {
 		if u := render.NodeURI(n); u != "" {
 			links = append(links, u)
 		}

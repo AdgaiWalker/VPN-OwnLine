@@ -126,6 +126,8 @@ export const healthSummary = computed(() => {
   if (loading.value && nodes.value.length === 0) return { level: "muted" as const, text: "连接中..." };
   const servers = serverViews.value;
   if (servers.length === 0) return { level: "warn" as const, text: "未接入节点" };
+  const pending = quota.value.guards?.find((g) => g.pending)?.pending;
+  if (pending) return { level: "bad" as const, text: pending === "stop" ? "熔断停服待确认" : "服务恢复待确认" };
   const tripped = (quota.value.guards || []).some((g) => g.status === "tripped" || g.paused);
   if (tripped) return { level: "bad" as const, text: "流量已熔断" };
   const warn = (quota.value.guards || []).some((g) => g.status === "warning");

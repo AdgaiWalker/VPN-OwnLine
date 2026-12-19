@@ -253,31 +253,28 @@ func (s *Server) handlePostNodeJoin(w http.ResponseWriter, r *http.Request, body
 	}
 	hy2Pass := stringField(body, "hy2_password")
 	entry := core.Node{
-		Name:        name,
-		Type:        "vless",
-		Role:        role,
-		Host:        host,
-		Port:        port,
-		UUID:        stringField(body, "uuid"),
-		PublicKey:   stringField(body, "pbk"),
-		ShortID:     stringField(body, "sid"),
-		SNI:         sni,
-		Network:     "tcp",
-		Flow:        "xtls-rprx-vision",
-		Status:      "unknown",
-		Source:      "reverse_join",
-		Health:      "unknown",
-		Enabled:     true,
-		JoinedAt:    time.Now().Unix(),
-		HY2Enabled:  hy2Pass != "" && role != "relay",
-		Landing:     rec.Landing,
+		Name:       name,
+		Type:       "vless",
+		Role:       role,
+		Host:       host,
+		Port:       port,
+		UUID:       stringField(body, "uuid"),
+		PublicKey:  stringField(body, "pbk"),
+		ShortID:    stringField(body, "sid"),
+		SNI:        sni,
+		Network:    "tcp",
+		Flow:       "xtls-rprx-vision",
+		Status:     "unknown",
+		Source:     "reverse_join",
+		Health:     "unknown",
+		Enabled:    true,
+		JoinedAt:   time.Now().Unix(),
+		HY2Enabled: hy2Pass != "" && role != "relay",
+		Landing:    rec.Landing,
 	}
-	if err := s.nodes.Add(entry); err != nil {
-		mapNodeMgrErr(w, err)
-		return
-	}
+	records := []core.Node{entry}
 	if hy2Pass != "" && role != "relay" {
-		_ = s.nodes.Add(core.Node{
+		records = append(records, core.Node{
 			Name:         name + "-HY2",
 			Type:         "hysteria2",
 			Role:         role,
@@ -291,6 +288,10 @@ func (s *Server) handlePostNodeJoin(w http.ResponseWriter, r *http.Request, body
 			Health:       "unknown",
 			JoinedAt:     time.Now().Unix(),
 		})
+	}
+	if err := s.nodes.AddBatch(records); err != nil {
+		mapNodeMgrErr(w, err)
+		return
 	}
 	s.invalidateSubCache()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "node": entry, "message": "node joined"})

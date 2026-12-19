@@ -444,6 +444,8 @@ func runRenderCompat(outDir string) error {
 			PBK: "cHVibGljLWtleS1mb3ItdGVzdC0xMjM0NTY3ODkwMTI", SID: "abcd1234", SNI: "www.apple.com",
 		},
 	}
+	warp := vless
+	warp.WARPEnabled = true
 	ispSocks := &core.ISPConfig{Type: "socks", Server: "127.0.0.1", ServerPort: 11080, Username: "u", Password: "p"}
 	ispHTTP := &core.ISPConfig{Type: "http", Server: "127.0.0.1", ServerPort: 13128, Username: "u", Password: "p"}
 	cases := []struct {
@@ -457,6 +459,7 @@ func runRenderCompat(outDir string) error {
 		{"go-isp-http-fail-closed.json", []core.Node{vless}, render.SingBoxOptions{ISP: ispHTTP, FailClosedISP: true}},
 		{"go-isp-ai-only.json", []core.Node{vless}, render.SingBoxOptions{ISP: ispSocks, AIOnlyISP: true}},
 		{"go-relay-chain.json", []core.Node{relay}, render.SingBoxOptions{}},
+		{"go-warp-proxy.json", []core.Node{warp}, render.SingBoxOptions{}},
 	}
 	for _, tc := range cases {
 		cfg, err := render.RenderSingBoxConfig(tc.nodes, tc.opts)

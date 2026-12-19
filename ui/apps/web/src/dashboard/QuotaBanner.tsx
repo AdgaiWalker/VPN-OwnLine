@@ -16,6 +16,7 @@ interface UsageRow {
 }
 
 interface TrafficNode {
+  stale?: boolean;
   name?: string;
   host?: string;
   used_gb?: unknown;
@@ -111,7 +112,7 @@ export function QuotaBanner() {
         pct: (safeUsed / total) * 100,
         status: "",
         paused: false,
-        stale: false,
+        stale: Boolean(n.stale),
       });
     }
   }
@@ -143,7 +144,17 @@ export function QuotaBanner() {
             <span>流量使用状况</span>
           </h2>
         </div>
-        <p class="small muted usage-empty-text">完成首次用量同步后显示。</p>
+        {traffic.value.daily_source === "local_tx" && Array.isArray(traffic.value.daily) && traffic.value.daily.length > 0 ? (
+          <>
+            <p class="small muted">本机网卡发出流量估算，包含其他应用流量。云账单和配额尚未同步。</p>
+            <TrafficHeatmap daily={traffic.value.daily} />
+          </>
+        ) : (
+          <>
+            <p class="small muted usage-empty-text">等待云账单同步，暂时无法判断配额。</p>
+            {Array.isArray(traffic.value.daily) && traffic.value.daily.length > 0 && <TrafficHeatmap daily={traffic.value.daily} />}
+          </>
+        )}
       </section>
     );
   }
@@ -167,7 +178,7 @@ export function QuotaBanner() {
     : rows.some((r) => rowTone(r) === "warn") || displayPct >= warnAt
       ? "warn"
       : "";
-  const stale = (quota.value as { usage_fresh?: boolean }).usage_fresh === false || rows.every((r) => r.stale);
+  const stale = (quota.value as { usage_fresh?: boolean }).usage_fresh === false || traffic.value.partial === true || rows.some((r) => r.stale);
   const thresholdPos = Math.min(100, Math.max(0, threshold));
   const ratioStyle = `transform:scaleX(${fillRatio.toFixed(4)})`;
 

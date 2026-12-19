@@ -87,7 +87,7 @@ func startFakeSSHServer(t *testing.T, wantPass string, handler func(cmd string, 
 								cmd := string(req.Payload[4 : 4+l])
 								_ = req.Reply(true, nil)
 								var stdinBuf bytes.Buffer
-								if strings.Contains(cmd, "cat >") || strings.Contains(cmd, "tar xzf") || strings.Contains(cmd, "--setup-stdin") {
+								if strings.Contains(cmd, "sh -s") || strings.Contains(cmd, "cat >") || strings.Contains(cmd, "tar xzf") || strings.Contains(cmd, "--setup-stdin") {
 									_, _ = io.Copy(&stdinBuf, channel)
 								}
 								rc, out, errOut := handler(cmd, stdinBuf.Bytes())

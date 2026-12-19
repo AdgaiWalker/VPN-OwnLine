@@ -206,7 +206,7 @@ func TestReconcileApplyDetectsDriftAndConvergesAndRepairRestarts(t *testing.T) {
 	t.Setenv("OWNLINE_SINGBOX_DIR", sbDir)
 	t.Setenv("OWNLINE_PROVENANCE_PATH", filepath.Join(dir, "prov.json"))
 	_ = os.MkdirAll(sbDir, 0o755)
-	_ = store.AtomicWriteFile(filepath.Join(sbDir, "config.json"), []byte(`{"inbounds":[]}`), 0o640)
+	seedOwnedConfig(t, dir, sbDir, []byte(`{"inbounds":[]}`))
 
 	nm := core.NewNodeManager(dir)
 	_ = nm.Add(core.Node{
@@ -383,5 +383,24 @@ func TestEditNodeISPSyncsSiblingsAppliesSingBoxAndReportsControllable(t *testing
 	cfgCleared, _ := os.ReadFile(filepath.Join(sbDir, "config.json"))
 	if strings.Contains(string(cfgCleared), `"203.0.113.88"`) {
 		t.Fatalf("expected old ISP removed from config.json:\n%s", cfgCleared)
+	}
+}
+
+func seedOwnedConfig(t *testing.T, dir, sbDir string, config []byte) {
+	t.Helper()
+	secret, err := provenance.LoadMasterSecret(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := provenance.SignProvenance("test-owner", provenance.ComputeConfigSHA256(config), secret, 1700000000, "test")
+	b, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AtomicWriteFile(filepath.Join(sbDir, "config.json"), config, 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AtomicWriteFile(filepath.Join(dir, "prov.json"), b, 0600); err != nil {
+		t.Fatal(err)
 	}
 }

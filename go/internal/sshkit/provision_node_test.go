@@ -21,7 +21,11 @@ func TestProvisionRemoteNodePureGoSSH(t *testing.T) {
 			return 0, "", ""
 		case strings.Contains(cmd, "curl -fsSL"):
 			return 0, "", ""
-		case strings.Contains(cmd, "PROVISION_OK"):
+		case strings.Contains(cmd, "sh -s"):
+			script := string(stdin)
+			if !strings.Contains(script, "/etc/systemd/system/sing-box.service") || !strings.Contains(script, "systemctl is-active --quiet sing-box") || !strings.Contains(script, "PROVISION_OK") {
+				return 1, "", "incomplete service install"
+			}
 			sawProvision = true
 			return 0, "PROVISION_OK\n", ""
 		default:
@@ -39,19 +43,20 @@ func TestProvisionRemoteNodePureGoSSH(t *testing.T) {
 			Username:    "root",
 			Fingerprint: srv.fingerprint,
 		},
-		Creds:          Credentials{Password: "test-pass"},
-		Name:           "tokyo-1",
-		Port:           443,
-		Role:           "exit",
-		RealityPrivKey: "cGFzc3dvcmQtc2VjcmV0LWtleS0xMjM0NTY3ODkwMTI",
-		RealityPubKey:  "cHVibGljLWtleS1mb3ItdGVzdC0xMjM0NTY3ODkwMTI",
-		MasterSecret:   []byte("0123456789abcdef0123456789abcdef"),
+		Creds:        Credentials{Password: "test-pass"},
+		Name:         "tokyo-1",
+		Port:         443,
+		Role:         "exit",
+		MasterSecret: []byte("0123456789abcdef0123456789abcdef"),
 	})
 	if err != nil {
 		t.Fatalf("ProvisionRemoteNode failed: %v", err)
 	}
 	if !res.OK || len(res.Nodes) != 2 || !sawLock || !sawUnlock || !sawProvision {
 		t.Fatalf("unexpected result: %+v lock=%v unlock=%v prov=%v", res, sawLock, sawUnlock, sawProvision)
+	}
+	if len(res.Nodes[0].PublicKey) != 43 {
+		t.Fatal("missing generated REALITY public key")
 	}
 	if res.Nodes[0].PrivateKey != "" {
 		t.Fatal("private key must not be returned in node records")

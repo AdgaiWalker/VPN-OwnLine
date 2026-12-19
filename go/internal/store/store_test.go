@@ -81,3 +81,23 @@ func TestAtomicStoreConcurrentLockExclusivity(t *testing.T) {
 		t.Fatalf("expected %d under exclusive lock, got %d", workers*perWorker, got["count"])
 	}
 }
+
+func TestUpdateRefusesUnreadableOrMalformedDocuments(t *testing.T) {
+	for _, raw := range []string{"{", "null", "", "[]"} {
+		path := filepath.Join(t.TempDir(), "settings.json")
+		if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := UpdateJSON(path, map[string]any{}, func(v map[string]any) (map[string]any, error) {
+			t.Fatal("mutator reached on invalid input")
+			return v, nil
+		})
+		if err == nil {
+			t.Fatal("missing decode error")
+		}
+		after, err := os.ReadFile(path)
+		if err != nil || string(after) != raw {
+			t.Fatal("original input lost")
+		}
+	}
+}
