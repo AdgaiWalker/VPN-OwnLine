@@ -138,7 +138,7 @@ export function NodesSection() {
     const doneMsg = `${n.name} WARP 已${n.warp_enabled ? "关闭" : "开启"}`;
     return runOp(n.name, "WARP 切换失败", async () => {
       const res = await dashboardApi.postToggleWarp(n.name, nextEnabled);
-      if (res.config_sync !== "applied_local") return "WARP 尚未在目标服务器生效";
+      if (res.config_sync !== "applied_local" && res.config_sync !== "applied_remote") return "WARP 尚未在目标服务器生效";
       return doneMsg;
     });
   };

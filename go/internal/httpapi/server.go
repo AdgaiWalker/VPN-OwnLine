@@ -31,7 +31,7 @@ import (
 
 const (
 	MaxBodyBytes   = 1_000_000
-	CurrentVersion = "v1.3.8"
+	CurrentVersion = "v1.3.9"
 )
 
 var (
@@ -78,6 +78,8 @@ type Server struct {
 	tickets       map[string]checkedTicket
 	jobsMu        sync.Mutex
 	jobs          map[string]*nodeJob
+	remoteSSHMu   sync.Mutex
+	remoteSSH     map[string]remoteSSHCred
 }
 
 func NewServer(dataDir string) *Server {
@@ -835,6 +837,21 @@ func (s *Server) handlePostAddNode(w http.ResponseWriter, r *http.Request, body 
 			writeJSON(w, 500, map[string]any{"ok": false, "error": "failed to persist provisioned nodes"})
 			return
 		}
+		// Keep the SSH credential in memory only for this process. Remote
+		// edits need it to re-apply a rendered config without asking the
+		// operator to paste the key again. It is deliberately never written
+		// to nodes.json, settings.json, logs, or API responses.
+		s.rememberRemoteSSHCred(host, sshkit.Target{
+			Host:        host,
+			Address:     host,
+			Port:        sshPort,
+			Username:    sshUser,
+			Fingerprint: fp,
+		}, sshkit.Credentials{
+			Password:   pass,
+			PrivateKey: privKey,
+			Passphrase: passphrase,
+		})
 		s.invalidateSubCache()
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -1090,12 +1107,15 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 			runtimeAffected = true
 		}
 	}
-	// Host-level residential ISP is shared by all local protocol entries (e.g. VLESS + HY2) on the same host.
-	if ispProvided && updated.Local && updated.Host != "" {
+	// Host-level residential ISP is shared by all managed protocol entries
+	// (e.g. VLESS + HY2) on the same host. This includes SSH-managed remote
+	// nodes: both protocol records must describe the same egress before a
+	// host-level apply can render a consistent config.
+	if ispProvided && updated.Host != "" {
 		if all, lerr := tx.List(); lerr == nil {
 			changedSibling := false
 			for i := range all {
-				if all[i].Local && all[i].Host == updated.Host && all[i].Name != updated.Name {
+				if all[i].Source != "external" && strings.EqualFold(strings.TrimSpace(all[i].Host), strings.TrimSpace(updated.Host)) && all[i].Name != updated.Name {
 					if appliedISP != nil {
 						ispCopy := *appliedISP
 						all[i].ISP = &ispCopy
@@ -1128,7 +1148,21 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 			}
 			resp["config_sync"] = "applied_local"
 		} else {
-			resp["config_sync"] = "remote_manual_required"
+			applied, aerr := s.applyRemoteHostConfig(r.Context(), tx, updated)
+			if aerr != nil {
+				_ = tx.SaveAll(prevNodes)
+				writeJSON(w, http.StatusBadGateway, map[string]any{
+					"ok":    false,
+					"error": "remote sing-box apply failed (nodes.json rolled back): " + aerr.Error(),
+				})
+				return
+			}
+			if applied {
+				resp["config_sync"] = "applied_remote"
+			} else {
+				resp["config_sync"] = "remote_manual_required"
+				resp["config_sync_reason"] = "该远程节点的 SSH 凭据已不在当前进程内存中；请重新连接 SSH 或手动应用配置。"
+			}
 		}
 	}
 	s.invalidateSubCache()

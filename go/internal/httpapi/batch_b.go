@@ -318,6 +318,14 @@ func (s *Server) handlePostRemoveNode(w http.ResponseWriter, r *http.Request, bo
 		}
 	}
 	s.invalidateSubCache()
+	for _, removedName := range removed {
+		for _, old := range prevNodes {
+			if old.Name == removedName {
+				s.forgetRemoteSSHCred(old.Host)
+				break
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":          true,
 		"removed":     removed,

@@ -180,6 +180,7 @@ func (s *Server) handleGetBootstrap(w http.ResponseWriter, r *http.Request) {
 		"quota":             s.buildQuotaGuardPayload(),
 		"status":            statusMap,
 		"traffic":           s.computeTrafficStats(),
+		"remote_apply":      s.loadRemoteApplyState(),
 	})
 }
 

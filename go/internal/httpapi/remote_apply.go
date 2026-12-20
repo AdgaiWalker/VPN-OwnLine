@@ -1,0 +1,349 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/provenance"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/render"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/sshkit"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
+)
+
+// remoteSSHCred is an in-memory credential for a managed remote node. The key
+// is deliberately never serialized: nodes.json already strips SSH secrets.
+// Keeping it only for the lifetime of the process lets an edit made in the
+// same session be applied automatically, while a process restart degrades to
+// the explicit remote_manual_required response.
+type remoteSSHCred struct {
+	Target sshkit.Target
+	Creds  sshkit.Credentials
+}
+
+type remoteApplyRecord struct {
+	AppliedAt      string `json:"applied_at"`
+	ConfigSHA256   string `json:"config_sha256"`
+	EgressIP       string `json:"egress_ip,omitempty"`
+	EgressVerified bool   `json:"egress_verified"`
+}
+
+func (s *Server) remoteApplyStatePath() string {
+	return filepath.Join(s.dataDir, "remote_apply_state.json")
+}
+
+func (s *Server) loadRemoteApplyState() map[string]remoteApplyRecord {
+	state, _ := store.LoadJSON(s.remoteApplyStatePath(), map[string]remoteApplyRecord{})
+	if state == nil {
+		state = map[string]remoteApplyRecord{}
+	}
+	return state
+}
+
+func (s *Server) recordRemoteApply(host, sha, egressIP string) {
+	_, _ = store.UpdateJSON(s.remoteApplyStatePath(), map[string]remoteApplyRecord{}, func(cur map[string]remoteApplyRecord) (map[string]remoteApplyRecord, error) {
+		if cur == nil {
+			cur = map[string]remoteApplyRecord{}
+		}
+		cur[remoteHostKey(host)] = remoteApplyRecord{
+			AppliedAt:      time.Now().UTC().Format(time.RFC3339),
+			ConfigSHA256:   sha,
+			EgressIP:       egressIP,
+			EgressVerified: egressIP != "",
+		}
+		return cur, nil
+	})
+}
+
+// Tests replace these to avoid opening a real SSH connection.
+var (
+	remoteReadSingBoxConfigFn  = readRemoteSingBoxConfig
+	remoteWriteSingBoxConfigFn = writeRemoteSingBoxConfig
+	remoteVerifyEgressFn       = verifyRemoteEgress
+)
+
+func remoteHostKey(host string) string {
+	return strings.ToLower(strings.TrimSpace(host))
+}
+
+func (s *Server) rememberRemoteSSHCred(host string, target sshkit.Target, creds sshkit.Credentials) {
+	if strings.TrimSpace(host) == "" || (creds.Password == "" && strings.TrimSpace(creds.PrivateKey) == "") {
+		return
+	}
+	s.remoteSSHMu.Lock()
+	defer s.remoteSSHMu.Unlock()
+	if s.remoteSSH == nil {
+		s.remoteSSH = make(map[string]remoteSSHCred)
+	}
+	s.remoteSSH[remoteHostKey(host)] = remoteSSHCred{Target: target, Creds: creds}
+}
+
+func (s *Server) remoteSSHCredFor(host string) (remoteSSHCred, bool) {
+	s.remoteSSHMu.Lock()
+	defer s.remoteSSHMu.Unlock()
+	cred, ok := s.remoteSSH[remoteHostKey(host)]
+	return cred, ok
+}
+
+func (s *Server) forgetRemoteSSHCred(host string) {
+	s.remoteSSHMu.Lock()
+	defer s.remoteSSHMu.Unlock()
+	delete(s.remoteSSH, remoteHostKey(host))
+}
+
+func remoteSudoPrefix(username string) string {
+	if strings.TrimSpace(username) == "root" {
+		return ""
+	}
+	return "sudo -n "
+}
+
+func readRemoteSingBoxConfig(ctx context.Context, target sshkit.Target, creds sshkit.Credentials) ([]byte, error) {
+	cli, err := sshkit.DialSSH(ctx, target, creds)
+	if err != nil {
+		return nil, err
+	}
+	defer cli.Close()
+	res, err := cli.Run(ctx, remoteSudoPrefix(target.Username)+"cat /opt/sing-box/config.json", nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	if res.ExitCode != 0 || strings.TrimSpace(res.Stdout) == "" {
+		return nil, fmt.Errorf("read remote sing-box config failed: exit=%d %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+	}
+	return []byte(res.Stdout), nil
+}
+
+func writeRemoteSingBoxConfig(ctx context.Context, target sshkit.Target, creds sshkit.Credentials, cfg, manifest []byte) error {
+	cli, err := sshkit.DialSSH(ctx, target, creds)
+	if err != nil {
+		return err
+	}
+	defer cli.Close()
+	cfgB64 := base64.StdEncoding.EncodeToString(cfg)
+	manCmd := ""
+	if len(manifest) > 0 {
+		manB64 := base64.StdEncoding.EncodeToString(manifest)
+		manCmd = fmt.Sprintf("printf '%%s' '%s' | base64 -d > /etc/sing-box/.evergreen-provenance.json && chmod 600 /etc/sing-box/.evergreen-provenance.json\n", manB64)
+	}
+	script := fmt.Sprintf(`set -eu
+cfg=/opt/sing-box/config.json
+tmp=$(mktemp /opt/sing-box/.config.apply.XXXXXX)
+prev=$(mktemp /tmp/ownline-singbox-prev.XXXXXX)
+trap 'rm -f "$tmp" "$prev"' EXIT
+cp -p "$cfg" "$prev"
+printf '%%s' '%s' | base64 -d > "$tmp"
+chown root:sing-box "$tmp"
+chmod 0640 "$tmp"
+/opt/sing-box/sing-box check -c "$tmp"
+if ! install -o root -g sing-box -m 0640 "$tmp" "$cfg"; then
+  cp -p "$prev" "$cfg"
+  systemctl restart sing-box >/dev/null 2>&1 || true
+  exit 1
+fi
+%sif ! systemctl restart sing-box; then
+  cp -p "$prev" "$cfg"
+  systemctl restart sing-box >/dev/null 2>&1 || true
+  exit 1
+fi
+if ! systemctl is-active --quiet sing-box; then
+  cp -p "$prev" "$cfg"
+  systemctl restart sing-box >/dev/null 2>&1 || true
+  exit 1
+fi
+echo OWNLINE_APPLY_OK
+`, cfgB64, manCmd)
+	cmd := "sh -s"
+	if p := strings.TrimSpace(remoteSudoPrefix(target.Username)); p != "" {
+		cmd = p + "bash -c 'sh -s'"
+	}
+	res, err := cli.Run(ctx, cmd, []byte(script), nil)
+	if err != nil {
+		return err
+	}
+	if res.ExitCode != 0 || !strings.Contains(res.Stdout, "OWNLINE_APPLY_OK") {
+		detail := strings.TrimSpace(res.Stderr)
+		if len(detail) > 600 {
+			detail = detail[:600]
+		}
+		return fmt.Errorf("remote apply failed: exit=%d %s", res.ExitCode, detail)
+	}
+	return nil
+}
+
+// applyRemoteHostConfig renders the desired config for all enabled managed
+// nodes on one remote host and pushes it over SSH. It returns false without
+// an error when no in-memory SSH credential is available, which is the
+// deliberate manual fallback.
+func (s *Server) applyRemoteHostConfig(ctx context.Context, tx *core.NodeManager, updated core.Node) (bool, error) {
+	if updated.Local || updated.Source == "external" {
+		return false, nil
+	}
+	host := strings.TrimSpace(updated.Host)
+	if host == "" {
+		return false, nil
+	}
+	cred, ok := s.remoteSSHCredFor(host)
+	if !ok {
+		return false, nil
+	}
+	applyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 120*time.Second)
+	defer cancel()
+	ctx = applyCtx
+
+	all, err := tx.List()
+	if err != nil {
+		return true, err
+	}
+	var hostNodes []core.Node
+	for _, n := range all {
+		if !n.Local && n.Enabled && n.Source != "external" && strings.EqualFold(strings.TrimSpace(n.Host), host) {
+			hostNodes = append(hostNodes, n)
+		}
+	}
+	if len(hostNodes) == 0 {
+		return true, fmt.Errorf("no enabled managed nodes on host %s", host)
+	}
+
+	live, err := remoteReadSingBoxConfigFn(ctx, cred.Target, cred.Creds)
+	if err != nil {
+		return true, fmt.Errorf("read remote config: %w", err)
+	}
+	livePriv := extractLiveRealityPrivateKey(live)
+	var opts render.SingBoxOptions
+	for i := range hostNodes {
+		if strings.EqualFold(hostNodes[i].Type, "hysteria2") {
+			if hostNodes[i].CertPath == "" {
+				hostNodes[i].CertPath = "/opt/sing-box/hy2.crt"
+			}
+			if hostNodes[i].KeyPath == "" {
+				hostNodes[i].KeyPath = "/opt/sing-box/hy2.key"
+			}
+		} else if hostNodes[i].PrivateKey == "" && livePriv != "" {
+			hostNodes[i].PrivateKey = livePriv
+		}
+		if hostNodes[i].ISP != nil && opts.ISP == nil {
+			opts.ISP = hostNodes[i].ISP
+		}
+	}
+	rendered, err := render.RenderSingBoxConfig(hostNodes, opts)
+	if err != nil {
+		return true, fmt.Errorf("render remote config: %w", err)
+	}
+	secret, err := provenance.LoadMasterSecret(s.dataDir, false)
+	if err != nil {
+		return true, fmt.Errorf("load provenance secret: %w", err)
+	}
+	manifest := provenance.SignProvenance(host, provenance.ComputeConfigSHA256(rendered), secret, time.Now().Unix(), "ownlined")
+	mb, err := json.Marshal(manifest)
+	if err != nil {
+		return true, err
+	}
+	if err := remoteWriteSingBoxConfigFn(ctx, cred.Target, cred.Creds, rendered, mb); err != nil {
+		return true, fmt.Errorf("remote sing-box apply: %w", err)
+	}
+	var probeNode *core.Node
+	for i := range hostNodes {
+		if hostNodes[i].Enabled && strings.EqualFold(hostNodes[i].Type, "vless") {
+			probeNode = &hostNodes[i]
+			break
+		}
+	}
+	expectedIP := strings.TrimSpace(updated.ExitIP)
+	if expectedIP == "" && probeNode != nil && probeNode.ISP != nil {
+		expectedIP = strings.TrimSpace(probeNode.ISP.Server)
+	}
+	if probeNode != nil && expectedIP != "" {
+		if vErr := remoteVerifyEgressFn(ctx, cred.Target, cred.Creds, *probeNode, expectedIP); vErr != nil {
+			prevManifest := provenance.SignProvenance(host, provenance.ComputeConfigSHA256(live), secret, time.Now().Unix(), "ownlined")
+			prevMB, _ := json.Marshal(prevManifest)
+			rollbackErr := remoteWriteSingBoxConfigFn(ctx, cred.Target, cred.Creds, live, prevMB)
+			if rollbackErr != nil {
+				return true, fmt.Errorf("egress verification failed: %v; rollback also failed: %v", vErr, rollbackErr)
+			}
+			return true, fmt.Errorf("egress verification failed (rolled back): %w", vErr)
+		}
+	}
+	s.recordRemoteApply(host, provenance.ComputeConfigSHA256(rendered), expectedIP)
+	return true, nil
+}
+
+// verifyRemoteEgress starts a short-lived local sing-box client on the node
+// using its freshly-applied VLESS inbound, sends one request through the
+// actual proxy path, and asserts that the observed exit IP is the expected
+// residential IP. This closes the gap between "port reachable" and "egress
+// really works".
+func verifyRemoteEgress(ctx context.Context, target sshkit.Target, creds sshkit.Credentials, n core.Node, expectedIP string) error {
+	if strings.TrimSpace(n.UUID) == "" || strings.TrimSpace(n.PublicKey) == "" || n.Port <= 0 {
+		return fmt.Errorf("node has no usable VLESS parameters for egress probe")
+	}
+	listenPort := 20000 + int(time.Now().UnixNano()%20000)
+	probe := map[string]any{
+		"log": map[string]any{"level": "error"},
+		"inbounds": []any{map[string]any{
+			"type": "socks", "tag": "probe-in", "listen": "127.0.0.1", "listen_port": listenPort,
+		}},
+		"outbounds": []any{map[string]any{
+			"type": "vless", "tag": "probe-out", "server": "127.0.0.1", "server_port": n.Port,
+			"uuid": n.UUID, "flow": "xtls-rprx-vision",
+			"tls": map[string]any{
+				"enabled": true, "server_name": n.SNI,
+				"utls":    map[string]any{"enabled": true, "fingerprint": "chrome"},
+				"reality": map[string]any{"enabled": true, "public_key": n.PublicKey, "short_id": n.ShortID},
+			},
+		}},
+		"route": map[string]any{"final": "probe-out", "rules": []any{map[string]any{"action": "sniff"}}},
+	}
+	probeJSON, err := json.Marshal(probe)
+	if err != nil {
+		return err
+	}
+	probeB64 := base64.StdEncoding.EncodeToString(probeJSON)
+	script := fmt.Sprintf(`set -eu
+cfg=$(mktemp /tmp/ownline-egress.XXXXXX.json)
+log=/tmp/ownline-egress.$$.log
+printf '%%s' '%s' | base64 -d > "$cfg"
+/opt/sing-box/sing-box check -c "$cfg" >/dev/null
+/opt/sing-box/sing-box run -c "$cfg" >"$log" 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true; rm -f "$cfg" "$log"' EXIT
+i=0
+while [ "$i" -lt 25 ]; do
+  if got=$(curl -fsS --max-time 8 --socks5-hostname 127.0.0.1:%d https://api.ipify.org 2>/dev/null); then
+    echo "$got"
+    exit 0
+  fi
+  kill -0 "$pid" 2>/dev/null || { cat "$log" >&2; exit 1; }
+  i=$((i+1))
+  sleep 0.4
+done
+cat "$log" >&2
+exit 1
+`, probeB64, listenPort)
+	cli, err := sshkit.DialSSH(ctx, target, creds)
+	if err != nil {
+		return err
+	}
+	defer cli.Close()
+	res, err := cli.Run(ctx, "sh -s", []byte(script), nil)
+	if err != nil {
+		return err
+	}
+	if res.ExitCode != 0 {
+		detail := strings.TrimSpace(res.Stderr)
+		if len(detail) > 500 {
+			detail = detail[:500]
+		}
+		return fmt.Errorf("egress probe failed: exit=%d %s", res.ExitCode, detail)
+	}
+	got := strings.TrimSpace(res.Stdout)
+	if got != strings.TrimSpace(expectedIP) {
+		return fmt.Errorf("egress IP mismatch: got %q want %q", got, expectedIP)
+	}
+	return nil
+}

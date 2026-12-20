@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -189,7 +190,7 @@ func TestSubscriptionCacheFollowsPauseAndRecovery(t *testing.T) {
 				t.Fatalf("%s status %d", format, rec.Code)
 			}
 			body := rec.Body.String()
-			if format == "v2ray" {
+			if format == "v2ray" || format == "shadowrocket" {
 				decoded, err := base64.StdEncoding.DecodeString(body)
 				if err != nil {
 					t.Fatal(err)
@@ -210,4 +211,37 @@ func TestSubscriptionCacheFollowsPauseAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(true)
+}
+
+func TestShadowrocketSubscriptionUsesVersionedURIsNotIncompleteConf(t *testing.T) {
+	dir := t.TempDir()
+	srv := NewServer(dir)
+	if _, err := srv.settings.SetSubToken("test-shadowrocket"); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.nodes.Add(core.Node{
+		Name: "oregon", Host: "192.0.2.10", Port: 443, Role: "exit", Type: "vless",
+		UUID: "11111111-1111-4111-8111-111111111111", PublicKey: "pubkey", ShortID: "abcd1234",
+		SNI: "www.apple.com", Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest("GET", "/s/test-shadowrocket", nil)
+	req.Header.Set("User-Agent", "Shadowrocket/2.2.0 CFNetwork/1496.0.7 Darwin/23.4.0")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("shadowrocket status %d: %s", rec.Code, rec.Body.String())
+	}
+	decoded, err := base64.StdEncoding.DecodeString(rec.Body.String())
+	if err != nil {
+		t.Fatalf("shadowrocket UA must receive the base64 URI list, not the rule-only .conf: %v", err)
+	}
+	if !strings.Contains(string(decoded), "vless://") || !strings.Contains(string(decoded), "192.0.2.10") {
+		t.Fatalf("shadowrocket URI list missing node: %s", decoded)
+	}
+	if strings.Contains(string(decoded), "[General]") {
+		t.Fatalf("must not return a .conf with no [Proxy] section to Shadowrocket")
+	}
 }

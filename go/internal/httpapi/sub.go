@@ -221,13 +221,17 @@ func (s *Server) handleGetSubscription(w http.ResponseWriter, r *http.Request) {
 	case strings.HasSuffix(cleanPath, "/clash") || target == "clash":
 		format = "clash"
 	case strings.HasSuffix(cleanPath, "/shadowrocket") || strings.HasSuffix(cleanPath, "/sr") || strings.HasSuffix(cleanPath, "/sr.conf") || target == "shadowrocket" || target == "sr":
-		format = "shadowrocket"
+		// Shadowrocket accepts the standard base64 VLESS/Hysteria2 URI list.
+		// The .conf formatter is rule-only and has no [Proxy] section, so serving
+		// it to Shadowrocket produces "cannot get subscription nodes". Keep the
+		// legacy URLs working by returning the URI list they can actually parse.
+		format = "v2ray"
 	case strings.HasSuffix(cleanPath, "/v2ray") || target == "v2ray":
 		format = "v2ray"
 	case clashUARe.MatchString(ua):
 		format = "clash"
 	case strings.Contains(strings.ToLower(ua), "shadowrocket"):
-		format = "shadowrocket"
+		format = "v2ray"
 	}
 
 	profile := strings.TrimSpace(r.URL.Query().Get("profile"))

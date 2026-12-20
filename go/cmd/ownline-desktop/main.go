@@ -14,7 +14,7 @@ import (
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/vault"
 )
 
-const Version = "v1.3.8"
+const Version = "v1.3.9"
 
 // App exposes Wails-bindable methods for ui/apps/desktop.
 type App struct {

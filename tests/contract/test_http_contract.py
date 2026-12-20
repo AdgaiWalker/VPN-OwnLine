@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import http.client
+import base64
 import json
 import sys
 import tempfile
@@ -223,7 +224,8 @@ class BlackBoxHTTPContractTests(unittest.TestCase):
 
                     st, _, raw = _req(host, port, "GET", f"/s/{sub_tok}/shadowrocket")
                     self.assertEqual(st, 200, f"{target} /s/<tok>/shadowrocket")
-                    self.assertIn("[General]", raw.decode("utf-8"), f"{target} shadowrocket missing [General]")
+                    decoded = base64.b64decode(raw.strip()).decode("utf-8")
+                    self.assertIn("vless://", decoded, f"{target} shadowrocket must receive a parseable URI list")
 
                     # 2. Batch A read-only routes
                     for path in ("/api/servers.json", "/api/quota.json", "/api/usage.json", "/api/traffic_stats.json", "/api/traffic/stats", "/api/logs", "/api/feedback/summary", "/api/feedback/analysis", "/api/reconcile/status", "/api/system/dependencies"):

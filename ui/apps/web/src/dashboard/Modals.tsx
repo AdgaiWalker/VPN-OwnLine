@@ -29,6 +29,7 @@ import {
 } from "./state";
 
 const formVal = (e: Event, k: string) => String(new FormData(e.currentTarget as HTMLFormElement).get(k) || "");
+const syncApplied = (mode: unknown) => mode === "applied_local" || mode === "applied_remote";
 
 function isIosClient(): boolean {
   if (typeof navigator === "undefined") return false;
@@ -131,7 +132,7 @@ function RelayBody({ nodeName, onClose }: { nodeName: string; onClose: () => voi
         const result = cur?.landing?.host
           ? await dashboardApi.postRelaySwitch(nodeName, target)
           : await dashboardApi.postRelayBind(nodeName, target);
-        notify(result.config_sync === "applied_local" ? `${nodeName} 已绑定落地 ${target}` : "绑定已保存，远端仍需手动应用");
+        notify(syncApplied(result.config_sync) ? `${nodeName} 已绑定落地 ${target}` : "绑定已保存，远端仍需手动应用");
         await refreshBootstrap();
         onClose();
       } catch (err) {
@@ -143,7 +144,7 @@ function RelayBody({ nodeName, onClose }: { nodeName: string; onClose: () => voi
   const unbind = () => void run(async () => {
     try {
       const result = await dashboardApi.postRelayUnbind(nodeName);
-      notify(result.config_sync === "applied_local" ? `${nodeName} 已解绑中转` : "解绑已保存，远端仍需手动应用");
+      notify(syncApplied(result.config_sync) ? `${nodeName} 已解绑中转` : "解绑已保存，远端仍需手动应用");
       await refreshBootstrap();
       onClose();
     } catch (err) {
@@ -182,9 +183,9 @@ function IspBody({ nodeName, onClose }: { nodeName: string; onClose: () => void 
       try {
         const res = await dashboardApi.postEditNode({ name: nodeName, isp: parsed });
         notify(
-          res.config_sync === "applied_local"
+          syncApplied(res.config_sync)
             ? `已为 ${nodeName} 切换并生效家宽出口`
-            : `已为 ${nodeName} 挂载家宽出口`,
+            : `已保存 ${nodeName} 的家宽配置，但远端尚未应用：${String(res.config_sync_reason || "请登录该节点手动应用")}`,
         );
         await refreshBootstrap();
         onClose();
@@ -213,9 +214,9 @@ function IspBody({ nodeName, onClose }: { nodeName: string; onClose: () => void 
     try {
       const res = await dashboardApi.postEditNode({ name: nodeName, isp: null });
       notify(
-        res.config_sync === "applied_local"
+        syncApplied(res.config_sync)
           ? `已移除 ${nodeName} 家宽挂载并重载生效`
-          : `已移除 ${nodeName} 家宽挂载`,
+          : `已移除 ${nodeName} 家宽挂载，但远端尚未应用`,
       );
       await refreshBootstrap();
       onClose();
@@ -346,7 +347,7 @@ function SettingsBody({ onClose }: { onClose: () => void }) {
     <>
       <div class="card-subtle">
         <div class="banner-row">
-          <div><strong>系统版本</strong> <span class="version-tag mono num" id="current-version-tag">{settings.value.version || "v1.3.8"}</span></div>
+          <div><strong>系统版本</strong> <span class="version-tag mono num" id="current-version-tag">{settings.value.version || "v1.3.9"}</span></div>
           <button class="btn tiny" type="button" id="btn-check-update" disabled={busy || upd.upgrading} onClick={checkUpd}>检查更新</button>
         </div>
         {upd.status && <div class="small muted" style="margin-top:6px">{upd.status}</div>}
