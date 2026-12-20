@@ -98,3 +98,9 @@ URI 列表，这个列表没有缺失问题。
   无凭据时保持 `remote_manual_required`。
 - 更新 Shadowrocket HTTP 契约测试为 base64 URI 列表。
 - `./scripts/test.sh` 全部通过（91 项）。
+
+### v1.3.10 修正
+
+- 给本机节点设置 ISP 时同时关闭同主机所有节点遗留的 WARP 状态（`warp_enabled=false`，`warp.enabled=false`），不再让 WARP 与 ISP 共存。
+- 清空 ISP 后节点直接出口，不再恢复一个可能未连接的 WARP 默认值；需要 WARP 时重新开启并通过实时 WARP 检测。
+- 回归：`TestISPSwitchClearsWARPAndClearingISPFallsBackDirect`。

@@ -31,7 +31,7 @@ import (
 
 const (
 	MaxBodyBytes   = 1_000_000
-	CurrentVersion = "v1.3.9"
+	CurrentVersion = "v1.3.10"
 )
 
 var (
@@ -1049,6 +1049,19 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 			} else {
 				return core.ErrInvalidNode
 			}
+			// ISP and WARP are mutually exclusive host egresses. Accepting an
+			// ISP edit on a node that used to have WARP used to leave
+			// warp_enabled=true behind. After later clearing the ISP, the
+			// renderer then routed traffic to an unverified WARP proxy and the
+			// node returned TLS_CONNECT failures. Changing the ISP takes over
+			// the egress choice; WARP must be re-enabled explicitly (with its
+			// live verification) if the operator wants it back.
+			if n.WARPEnabled || n.WARP != nil {
+				n.WARPEnabled = false
+				if n.WARP != nil {
+					n.WARP["enabled"] = false
+				}
+			}
 		}
 		if rawNK, exists := body["newkey"]; exists {
 			if nk, ok := rawNK.(bool); ok && nk {
@@ -1116,6 +1129,13 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 			changedSibling := false
 			for i := range all {
 				if all[i].Source != "external" && strings.EqualFold(strings.TrimSpace(all[i].Host), strings.TrimSpace(updated.Host)) && all[i].Name != updated.Name {
+					if all[i].WARPEnabled || all[i].WARP != nil {
+						all[i].WARPEnabled = false
+						if all[i].WARP != nil {
+							all[i].WARP["enabled"] = false
+						}
+						changedSibling = true
+					}
 					if appliedISP != nil {
 						ispCopy := *appliedISP
 						all[i].ISP = &ispCopy
