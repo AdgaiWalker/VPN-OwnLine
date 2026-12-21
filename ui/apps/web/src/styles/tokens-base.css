@@ -65,7 +65,7 @@
 .ico { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 html { background: var(--paper); color: var(--ink); font: 400 15.5px/1.6 var(--font); -webkit-font-smoothing: antialiased; }
 body { margin: 0; padding-block: var(--frame-margin-y); padding-inline: var(--frame-margin-x); background-color: var(--paper); background-image: var(--canvas-bg); background-repeat: no-repeat; background-size: 100% 720px; color: var(--ink); min-height: 100vh; min-block-size: 100svh; overflow-x: clip; }
-:where(button, a, input, summary):focus-visible { outline: 2px solid var(--navy); outline-offset: 2px; }
+:where(button, a, input, textarea, summary):focus-visible { outline: 2px solid var(--navy); outline-offset: 2px; }
 details::details-content { overflow: clip; contain: layout; }
 details:not([open])::details-content { block-size: 0; }
 @media (prefers-reduced-motion: no-preference) {
@@ -75,7 +75,13 @@ details:not([open])::details-content { block-size: 0; }
 .evergreen-icon { width: 26px; height: 26px; border-radius: 7px; background: var(--btn-primary-bg); color: var(--accent-fg); display: inline-flex; align-items: center; justify-content: center; flex: none; }
 .brand-title { font-size: 15.5px; font-weight: 650; }
 .pw-wrap, .pwd-wrap { position: relative; display: flex; align-items: center; }
-.pw-wrap input { padding-inline-end: 46px; }
+.pw-wrap input, .pw-wrap textarea { padding-inline-end: 46px; }
+.pw-wrap textarea.secret-masked { -webkit-text-security: disc; }
+@supports not (-webkit-text-security: disc) {
+  .pw-wrap textarea.secret-masked { color: transparent; text-shadow: 0 0 9px var(--ink); caret-color: var(--ink); }
+  .pw-wrap textarea.secret-masked::placeholder { color: var(--ink-muted); text-shadow: none; }
+}
+.pw-wrap.is-multiline .pw-toggle { top: 3px; }
 .pwd-wrap input { padding-right: 38px; }
 .pw-toggle, .pwd-eye { position: absolute; inset-inline-end: 4px; width: 38px; height: 38px; display: inline-flex; align-items: center; justify-content: center; background: transparent; border: 0; border-radius: 6px; color: var(--ink-muted); cursor: pointer; transition: background-color var(--dur-micro) var(--ease-standard), color var(--dur-micro) var(--ease-standard); }
 .pw-toggle:hover, .pwd-eye:hover { background: var(--paper-card-subtle); color: var(--ink); }

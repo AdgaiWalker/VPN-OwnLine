@@ -85,6 +85,8 @@ describe("parseServerBundle & PEM key detection", () => {
       "-----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIFDjBABgkqhkiG9w0BBQ0wMzAbBgkqhkiG9w0BBQwwDgQI\n-----END ENCRYPTED PRIVATE KEY-----";
 
     expect(hasSSHPrivateKeyHeader(plainOpenSsh)).toBe(true);
+    expect(hasSSHPrivateKeyHeader(plainOpenSsh.replace(/\n/g, "\r\n"))).toBe(true);
+    expect(hasSSHPrivateKeyHeader(plainOpenSsh.replace(/\n/g, ""))).toBe(false);
     expect(isSSHPrivateKeyEncrypted(plainOpenSsh)).toBe(false);
     expect(isSSHPrivateKeyEncrypted(encOpenSsh)).toBe(true);
     expect(isSSHPrivateKeyEncrypted(encPkcs8)).toBe(true);

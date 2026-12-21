@@ -110,7 +110,7 @@ export function LocalVaultApp() {
 
   function handleSshHostInput(val: string) {
     const bundle = parseServerBundle(val);
-    if (bundle.isBundle) {
+    if (bundle.isBundle && (val.includes("\n") || bundle.privateKey || bundle.password)) {
       patch({
         sshHost: bundle.normalizedAddress || bundle.host,
         ...(bundle.privateKey ? { sshKey: bundle.privateKey, sshCred: "", needPassphrase: isSSHPrivateKeyEncrypted(bundle.privateKey) } : {}),
@@ -136,6 +136,9 @@ export function LocalVaultApp() {
     if (!req.id || !req.slot) return;
     let payload: Record<string, unknown> = {};
     if (req.slot === "ssh") {
+      if (!f.sshKey && /-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----/.test(f.sshCred)) {
+        return fail("vault-ssh-credential", "检测到 SSH 私钥缺少换行符，请粘贴保留原始换行的完整多行私钥。");
+      }
       if (!f.sshKey && hasSSHPrivateKeyHeader(f.sshCred)) return fail("vault-ssh-credential", "请在凭据栏粘贴完整的 SSH 私钥。");
       const spec = parseSSHAddressSpec(f.sshHost.trim());
       if (!f.sshHost.trim() || !spec.validPort || !spec.host) {
@@ -226,20 +229,25 @@ export function LocalVaultApp() {
 
           <form id="vault-form" noValidate autocomplete="off" onSubmit={onSubmit}>
             <div id="slot-ssh" hidden={req.slot !== "ssh"}>
-              <label for="vault-ssh-host">服务器地址（支持 ip:port 或粘贴整段信息）</label>
+              <label for="vault-ssh-host">服务器地址（支持 IPv4、user@host:port 或粘贴整段信息）</label>
               <input
                 id="vault-ssh-host"
                 type="text"
                 autocomplete="off"
                 spellcheck={false}
                 placeholder="root@203.0.113.10:22"
+                aria-describedby="vault-ssh-host-hint"
                 value={f.sshHost}
                 aria-invalid={status.invalid === "vault-ssh-host" ? "true" : undefined}
                 onInput={(e) => handleSshHostInput(e.currentTarget.value)}
               />
+              <p id="vault-ssh-host-hint" class="field-note">默认用户名 root、端口 22；GCP、Oracle Cloud、腾讯云 Ubuntu 镜像请填写 ubuntu@IP。</p>
               <label for="vault-ssh-credential">服务器密码或 SSH 私钥</label>
               <SecretInput
                 id="vault-ssh-credential"
+                required={!f.sshKey}
+                multiline
+                rows={1}
                 placeholder={f.sshKey ? "已检测到 SSH 私钥" : "输入密码或粘贴整段 SSH 私钥"}
                 value={f.sshCred}
                 invalid={status.invalid === "vault-ssh-credential"}

@@ -25,11 +25,12 @@ fieldset { border: 0; padding: 0; margin: 0; }
 label { display: block; font-size: 13px; font-weight: 600; margin: 14px 0 6px; }
 label input { margin-top: 6px; }
 .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
-input { width: 100%; min-height: 44px; padding: 10px 12px; border: 1px solid var(--line-input); border-radius: 8px; font: inherit; font-size: 14.5px; background: transparent; color: var(--ink); }
-input:focus { outline: none; border-color: var(--ink); background: var(--paper-card); }
-:is(input:user-invalid, input[aria-invalid="true"]) { border-color: var(--bad); background-color: var(--danger-bg); }
+input, textarea { width: 100%; min-height: 44px; padding: 10px 12px; border: 1px solid var(--line-input); border-radius: 8px; font: inherit; font-size: 14.5px; background: transparent; color: var(--ink); }
+textarea { resize: vertical; line-height: 1.5; }
+input:focus, textarea:focus { outline: none; border-color: var(--ink); background: var(--paper-card); }
+:is(input:user-invalid, input[aria-invalid="true"], textarea:user-invalid, textarea[aria-invalid="true"]) { border-color: var(--bad); background-color: var(--danger-bg); }
 .secret-field { position: relative; display: flex; align-items: center; }
-.secret-field input { padding-inline-end: 46px; margin-top: 0; }
+.secret-field input, .secret-field textarea { padding-inline-end: 46px; margin-top: 0; }
 @media (pointer: coarse) { button, a.primary-link { min-height: 44px; } }
 button, a.primary-link { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 10px 20px; border-radius: 999px; border: 0; background: var(--btn-primary-bg); color: var(--accent-fg); font: 600 14.5px var(--font); cursor: pointer; text-decoration: none; }
 button:hover:not(:disabled), a.primary-link:hover { background: var(--btn-primary-hover); }

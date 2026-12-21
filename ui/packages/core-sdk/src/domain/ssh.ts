@@ -23,7 +23,7 @@ interface ParsedServerBundle {
   isBundle: boolean;
 }
 
-const PEM_HEADER_RE = /-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----/;
+const PEM_HEADER_RE = /-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----[ \t]*\r?\n/;
 const PEM_BLOCK_RE =
   /-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z0-9]+ )?PRIVATE KEY-----/;
 const MASKED_PWD_RE =

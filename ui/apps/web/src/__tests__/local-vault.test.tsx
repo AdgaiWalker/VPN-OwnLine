@@ -40,8 +40,9 @@ describe("LocalVaultApp", () => {
     });
 
     const host = container.querySelector("#vault-ssh-host") as HTMLInputElement;
-    const cred = container.querySelector("#vault-ssh-credential") as HTMLInputElement;
+    const cred = container.querySelector("#vault-ssh-credential") as HTMLTextAreaElement;
     const form = container.querySelector("#vault-form") as HTMLFormElement;
+    expect(cred.tagName).toBe("TEXTAREA");
 
     fireEvent.input(host, { target: { value: "203.0.113.10:99999" } });
     fireEvent.submit(form);
@@ -104,12 +105,15 @@ describe("LocalVaultApp", () => {
     await waitFor(() => expect((container.querySelector("#vault-card") as HTMLElement)?.hidden).toBe(false));
 
     const host = container.querySelector("#vault-ssh-host") as HTMLInputElement;
-    const cred = container.querySelector("#vault-ssh-credential") as HTMLInputElement;
+    const cred = container.querySelector("#vault-ssh-credential") as HTMLTextAreaElement;
     fireEvent.input(host, { target: { value: "203.0.113.10:99999" } });
     fireEvent.submit(container.querySelector("#vault-form") as HTMLFormElement);
     expect(container.querySelector("#vault-status")?.getAttribute("data-kind")).toBe("error");
 
     fireEvent.input(host, { target: { value: "203.0.113.10" } });
+    fireEvent.input(cred, { target: { value: "-----BEGIN OPENSSH PRIVATE KEY-----abc-----END OPENSSH PRIVATE KEY-----" } });
+    expect((container.querySelector("#vault-ssh-key-status") as HTMLElement)?.hidden).toBe(true);
+
     fireEvent.input(cred, { target: { value: "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----" } });
     expect((container.querySelector("#vault-ssh-key-status") as HTMLElement)?.hidden).toBe(false);
 

@@ -41,7 +41,7 @@ export function LocalSetupApp() {
   const [status, setStatus] = useState<{ text: string; kind: "" | "error"; guide?: string }>({ text: "", kind: "" });
   const [ssh, setSsh] = useState({ host: "", cred: "", key: "", passphrase: "", needPass: false, selectedName: "", selectedAddr: "" });
   const [tc, setTc] = useState<{ id: string; key: string; list: TencentInstance[]; failed: boolean }>({ id: "", key: "", list: [], failed: false });
-  const [checkState, setCheckState] = useState({ fp: "", token: "", target: "", checking: false });
+  const [checkState, setCheckState] = useState({ fp: "", hostKeyType: "", fpTarget: "", token: "", target: "", checking: false });
   const [job, setJob] = useState<JobStatus | null>(null);
   const [diag, setDiag] = useState<{ events: string[]; updateText: string; probeOut: string; probing: boolean }>({
     events: [],
@@ -100,7 +100,7 @@ export function LocalSetupApp() {
 
   function onHostInput(val: string) {
     const b = parseServerBundle(val);
-    if (b.isBundle) {
+    if (b.isBundle && (val.includes("\n") || b.privateKey || b.password)) {
       setSsh((s) => ({
         ...s,
         host: b.normalizedAddress || b.host,
@@ -174,18 +174,23 @@ export function LocalSetupApp() {
       setStatus({ text: !spec.validPort ? "SSH 端口须为 1–65535 的整数。" : "请填写有效的服务器公网 IPv4 地址。", kind: "error", guide: "missing_host" });
       return;
     }
+    if (!ssh.key && /-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----/.test(ssh.cred)) {
+      setStatus({ text: "检测到 SSH 私钥缺少换行符，请粘贴保留原始换行的完整多行私钥。", kind: "error", guide: "missing_pwd" });
+      return;
+    }
     if (!ssh.key && !ssh.cred.trim()) {
       setStatus({ text: "请输入服务器密码或粘贴 SSH 私钥。", kind: "error", guide: "missing_pwd" });
       return;
     }
 
+    const addrLabel = `${spec.username}@${spec.host}:${spec.port}`;
     await run(async () => {
       const ctrl = new AbortController();
       checkCtrlRef.current = ctrl;
       const timer = setTimeout(() => ctrl.abort(), 90000);
       setCheckState((c) => ({ ...c, checking: true }));
       setStatus({ text: "正在连接服务器并预检环境...", kind: "" });
-      logEv(`check ${spec.username}@${spec.host}:${spec.port}`);
+      logEv(`check ${addrLabel}`);
       try {
         const res = await requestJson<{
           check_token?: string;
@@ -209,6 +214,8 @@ export function LocalSetupApp() {
         }
         setCheckState({
           fp: trustFingerprint,
+          hostKeyType: "",
+          fpTarget: addrLabel,
           token: res.check_token || "",
           target: `${r.username || spec.username}@${r.address || spec.host}:${r.ssh_port || spec.port} (${r.os || "Linux"} ${r.version || ""})`.trim(),
           checking: false,
@@ -217,9 +224,15 @@ export function LocalSetupApp() {
         setView("confirm");
       } catch (err) {
         if (ctrl.signal.aborted) return;
-        const e2 = err as Error & { status?: number; data?: { code?: string; fingerprint?: string; message?: string } };
+        const e2 = err as Error & { status?: number; data?: { code?: string; fingerprint?: string; host_key_type?: string; message?: string } };
         if (e2.status === 409 && e2.data?.code === "HOST_KEY_CONFIRMATION" && e2.data.fingerprint) {
-          setCheckState((c) => ({ ...c, fp: e2.data!.fingerprint!, checking: false }));
+          setCheckState((c) => ({
+            ...c,
+            fp: e2.data!.fingerprint!,
+            hostKeyType: e2.data!.host_key_type || "",
+            fpTarget: addrLabel,
+            checking: false,
+          }));
           setStatus({ text: "", kind: "" });
           setView("fingerprint");
           return;
@@ -308,7 +321,7 @@ export function LocalSetupApp() {
           <BrandMark />
           <span class="brand-title">OwnLine</span>
         </div>
-        <span id="header-stage-label">{view === "preview" ? "" : view === "job" ? "安装进度" : "服务器配置"}</span>
+        <span id="header-stage-label">{view === "preview" ? "" : view === "job" ? "安装进度" : view === "stopped" ? "服务已关闭" : "服务器配置"}</span>
       </header>
 
       <div class="stage-card">
@@ -340,8 +353,9 @@ export function LocalSetupApp() {
           <fieldset id="connection-fields" aria-label="连接信息">
             <label id="server-address" for="setup-host">
               服务器地址
-              <input id="setup-host" name="host" required placeholder="公网 IPv4，如 203.0.113.10" autocomplete="off" autocapitalize="none" spellcheck={false} value={ssh.host} onInput={(e) => onHostInput(e.currentTarget.value)} />
+              <input id="setup-host" name="host" required placeholder="如 203.0.113.10 或 ubuntu@203.0.113.10:22" autocomplete="off" autocapitalize="none" spellcheck={false} aria-describedby="setup-host-hint" value={ssh.host} onInput={(e) => onHostInput(e.currentTarget.value)} />
             </label>
+            <p id="setup-host-hint" class="field-note">支持 IPv4 或 user@host:port（默认用户名 root；GCP、Oracle Cloud、腾讯云 Ubuntu 镜像请填写 ubuntu@IP）。</p>
             <div id="selected-instance" class="target-card" hidden={!ssh.selectedName}>
               <div>
                 <strong id="selected-name">{ssh.selectedName}</strong>
@@ -350,7 +364,7 @@ export function LocalSetupApp() {
               <button id="change-instance" type="button" class="text-button" onClick={() => { setSsh((s) => ({ ...s, selectedName: "", selectedAddr: "" })); setCvmMode(true); }}>更换实例</button>
             </div>
             <label for="ssh-credential">服务器密码或 SSH 私钥</label>
-            <SecretInput id="ssh-credential" name="password" required placeholder={ssh.key ? "已检测到 SSH 私钥" : "输入密码或粘贴整段 SSH 私钥"} value={ssh.cred} onInput={onCredInput} />
+            <SecretInput id="ssh-credential" name="password" required={!ssh.key} multiline rows={1} placeholder={ssh.key ? "已检测到 SSH 私钥" : "输入密码或粘贴整段 SSH 私钥"} value={ssh.cred} onInput={onCredInput} />
             <div id="ssh-key-status" class="key-status-row" hidden={!ssh.key}>
               <span>已检测到 SSH 私钥</span>
               <button id="clear-ssh-key" type="button" class="text-button" onClick={clearSshKey}>清除私钥</button>
@@ -393,7 +407,7 @@ export function LocalSetupApp() {
           </div>
         </section>
 
-        <FingerprintPanel hidden={view !== "fingerprint"} fingerprint={checkState.fp} busy={busy} onTrust={() => void runCheck(checkState.fp)} onReject={() => setView("connect")} />
+        <FingerprintPanel hidden={view !== "fingerprint"} fingerprint={checkState.fp} hostKeyType={checkState.hostKeyType} target={checkState.fpTarget} busy={busy} onTrust={() => void runCheck(checkState.fp)} onReject={() => setView("connect")} />
         <ConfirmationPanel hidden={view !== "confirm"} target={checkState.target} busy={busy} onInstall={() => void onStartInstall()} onEdit={() => setView("connect")} />
         <ProgressAndDeliveryPanel
           hidden={view !== "job"}
@@ -420,9 +434,14 @@ export function LocalSetupApp() {
           </div>
         )}
 
-        {view === "stopped" && <p class="field-note">本地向导服务已关闭，可以安全关闭此标签页。</p>}
+        {view === "stopped" && (
+          <section id="stopped-panel">
+            <h2 id="stopped-title">本地向导服务已关闭</h2>
+            <p class="field-note">本地向导服务已关闭，可以安全关闭此标签页。</p>
+          </section>
+        )}
 
-        <details id="setup-diagnostics" class="guide-disclosure">
+        <details id="setup-diagnostics" class="guide-disclosure" hidden={view === "stopped"}>
           <summary>查看连接诊断与端口自检</summary>
           <div class="guide-body">
             <div class="actions">
@@ -438,12 +457,12 @@ export function LocalSetupApp() {
 
       <footer>
         <div class="footer-left">
-          <button id="check-update" type="button" class="text-button" onClick={() => void onCheckUpdate()}>
+          <button id="check-update" type="button" class="text-button" hidden={view === "stopped"} disabled={view === "stopped"} onClick={() => void onCheckUpdate()}>
             <Icon name="refresh" size={14} /><span>检查更新</span>
           </button>
-          <span id="update-status">{diag.updateText}</span>
+          <span id="update-status" hidden={view === "stopped"}>{diag.updateText}</span>
         </div>
-        <button id="quit" type="button" class="text-button" onClick={() => void onQuit()}>关闭本地服务</button>
+        <button id="quit" type="button" class="text-button" hidden={view === "stopped"} disabled={view === "stopped"} onClick={() => void onQuit()}>关闭本地服务</button>
       </footer>
     </main>
   );

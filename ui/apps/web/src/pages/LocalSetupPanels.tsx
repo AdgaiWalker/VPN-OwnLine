@@ -37,9 +37,10 @@ export function PreviewPanel({
   return (
     <section id="experience-preview" class="experience-preview" hidden={hidden}>
       <h1 id="preview-title">OwnLine</h1>
+      <p id="preview-subtitle" class="field-note">连接你的云服务器，自动部署个人加密网络并签发 HTTPS 证书。</p>
       <button id="start-setup" type="button" onClick={onStart}>
         <Icon name="zap" size={16} />
-        <span>连接本机</span>
+        <span>连接我的服务器</span>
       </button>
       <div class="preview-quiet-links">
         <button id="preview-copy-link" type="button" class="text-button" onClick={onStart}>
@@ -91,26 +92,48 @@ export function PreviewPanel({
   );
 }
 
+function formatHostKeyType(raw?: string): string {
+  const s = (raw || "").trim();
+  if (!s) return "";
+  const low = s.toLowerCase();
+  if (low.includes("ed25519")) return "ED25519";
+  if (low.includes("ecdsa")) return "ECDSA";
+  if (low.includes("rsa")) return "RSA";
+  return s.toUpperCase();
+}
+
 export function FingerprintPanel({
   hidden,
   fingerprint,
+  hostKeyType,
+  target,
   busy,
   onTrust,
   onReject,
 }: {
   hidden: boolean;
   fingerprint: string;
+  hostKeyType?: string;
+  target?: string;
   busy: boolean;
   onTrust: () => void;
   onReject: () => void;
 }) {
+  const algo = formatHostKeyType(hostKeyType);
   return (
     <section id="fingerprint" hidden={hidden}>
       <h2 id="fingerprint-title">
         <Icon name="shield" size={18} />
         <span>首次连接服务器，请核对主机指纹</span>
       </h2>
-      <p class="field-note">确认指纹与云控制台一致后，点击信任并继续预检。</p>
+      {(target || algo) && (
+        <p id="fingerprint-meta" class="field-note">
+          {target && <span id="fingerprint-target">{target}</span>}
+          {target && algo && " · "}
+          {algo && <span id="fingerprint-key-type">{`算法：${algo}`}</span>}
+        </p>
+      )}
+      <p class="field-note">可在云控制台查看主机指纹，或在终端执行 ssh-keyscan 比对（不同算法指纹值不同）。</p>
       <pre id="fingerprint-value">{fingerprint}</pre>
       <div class="actions">
         <button id="trust-host" type="button" disabled={busy} onClick={onTrust}>信任并继续</button>
@@ -140,7 +163,9 @@ export function ConfirmationPanel({
         <span>预检通过，确认开始安装</span>
       </h2>
       <div id="target" class="target-card"><strong>{target}</strong></div>
-      <p id="install-scope" class="field-note">将安装 sing-box、Caddy 与 OwnLine 控制面并自动签发 HTTPS 证书。</p>
+      <p id="install-scope" class="field-note">
+        将安装 sing-box、Caddy 与 OwnLine 控制面，自动生成 sslip.io 域名并签发 HTTPS 证书。请确认云防火墙已放行 22/80/443/8443 TCP 与 443 UDP 端口。
+      </p>
       <div class="actions">
         <button id="install" type="button" disabled={busy} onClick={onInstall}>开始安装</button>
         <button id="edit-connection" type="button" class="secondary" disabled={busy} onClick={onEdit}>修改信息</button>
@@ -170,14 +195,17 @@ export function ProgressAndDeliveryPanel({
     }
   }
   const isDone = job?.state === "done" || job?.state === "succeeded";
+  const stageLabel = job?.stage_label || job?.stage || "";
+  const summaryText = job?.message && job.message !== stageLabel ? job.message : (!stageLabel ? "正在执行部署阶段..." : "");
 
   return (
     <section id="progress" hidden={hidden}>
       <h2 id="progress-title">{attention ? "安装需要核对" : isDone ? "安装已完成" : "正在安装 OwnLine..."}</h2>
-      <p id="progress-summary" class="field-note">{job?.message || job?.stage_label || "正在执行部署阶段..."}</p>
+      <p id="progress-summary" class="field-note" hidden={!summaryText}>{summaryText}</p>
       <div class="field-note">
-        <span id="progress-stage">{job?.stage_label || job?.stage || ""}</span>{" "}
-        <span id="progress-time">{job?.elapsed_seconds != null ? fmtDur(job.elapsed_seconds) : ""}</span>
+        <span id="progress-stage">{stageLabel ? (isDone ? `已完成阶段：${stageLabel}` : stageLabel) : ""}</span>
+        {stageLabel && job?.elapsed_seconds != null && " · "}
+        <span id="progress-time">{job?.elapsed_seconds != null ? `总耗时 ${fmtDur(job.elapsed_seconds)}` : ""}</span>
       </div>
       <ul id="progress-stages" class="guide-list">
         {(job?.stages || []).map((st) => (

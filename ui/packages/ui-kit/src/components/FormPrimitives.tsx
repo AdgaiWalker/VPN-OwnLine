@@ -14,6 +14,8 @@ export function SecretInput({
   value,
   invalid,
   describedBy,
+  multiline = false,
+  rows = 1,
   showLabel = "显示密码",
   hideLabel = "隐藏密码",
   onInput,
@@ -28,27 +30,61 @@ export function SecretInput({
   value?: string;
   invalid?: boolean;
   describedBy?: string;
+  multiline?: boolean;
+  rows?: number;
   showLabel?: string;
   hideLabel?: string;
   onInput?: (val: string) => void;
 }) {
   const [shown, setShown] = useState(false);
   return (
-    <div class="pw-wrap">
-      <input
-        ref={inputRef}
-        id={id}
-        name={name || id}
-        type={shown ? "text" : "password"}
-        autocomplete={autocomplete}
-        minLength={minLength}
-        required={required}
-        placeholder={placeholder}
-        value={value}
-        aria-invalid={invalid ? "true" : undefined}
-        aria-describedby={describedBy}
-        onInput={onInput ? (e) => onInput(e.currentTarget.value) : undefined}
-      />
+    <div class={multiline ? "pw-wrap is-multiline" : "pw-wrap"}>
+      {multiline ? (
+        <textarea
+          id={id}
+          name={name || id}
+          rows={rows}
+          autocomplete={autocomplete}
+          autocapitalize="none"
+          spellcheck={false}
+          minLength={minLength}
+          required={required}
+          placeholder={placeholder}
+          value={value}
+          class={shown ? undefined : "secret-masked"}
+          aria-invalid={invalid ? "true" : undefined}
+          aria-describedby={describedBy}
+          onInput={onInput ? (e) => onInput(e.currentTarget.value) : undefined}
+          onKeyDown={(e) => {
+            if (
+              e.key === "Enter" &&
+              !e.shiftKey &&
+              !e.isComposing &&
+              !e.currentTarget.value.includes("\n") &&
+              !/-----BEGIN /i.test(e.currentTarget.value) &&
+              typeof e.currentTarget.form?.requestSubmit === "function"
+            ) {
+              e.preventDefault();
+              e.currentTarget.form.requestSubmit();
+            }
+          }}
+        />
+      ) : (
+        <input
+          ref={inputRef}
+          id={id}
+          name={name || id}
+          type={shown ? "text" : "password"}
+          autocomplete={autocomplete}
+          minLength={minLength}
+          required={required}
+          placeholder={placeholder}
+          value={value}
+          aria-invalid={invalid ? "true" : undefined}
+          aria-describedby={describedBy}
+          onInput={onInput ? (e) => onInput(e.currentTarget.value) : undefined}
+        />
+      )}
       <button
         type="button"
         class="pw-toggle"
