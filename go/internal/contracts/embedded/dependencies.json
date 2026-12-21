@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-14",
+  "updated_at": "2026-12-21",
   "components": {
     "sing-box": {
       "repo": "SagerNet/sing-box",
-      "version": "1.14.4",
+      "version": "1.14.10",
       "min_compatible_version": "1.11.0",
       "binary_path": "/opt/sing-box/sing-box",
       "service_name": "sing-box",
@@ -12,13 +12,13 @@
       "url_template": "https://github.com/SagerNet/sing-box/releases/download/v{version}/sing-box-{version}-linux-{arch}.tar.gz",
       "archive_member_template": "sing-box-{version}-linux-{arch}/sing-box",
       "checksums": {
-        "amd64": "699a1b510aa4396b2176d32d1181920399ebf1e267835da6f3b598d0f7c24968",
-        "arm64": "436441f76ee2f7fe21b5b2d426d3cb261a480455a704865789ad533e4273ec26"
+        "amd64": "735c69efe07748af75f29ab5cb6c75b233980cc8591cb8439b037e2d1d1d00ef",
+        "arm64": "93eb704158172adbc85b44670a3dc547db43efd4613a99400e84fdc079de7578"
       }
     },
     "caddy": {
       "repo": "caddyserver/caddy",
-      "version": "2.10.2",
+      "version": "2.11.9",
       "min_compatible_version": "2.8.0",
       "binary_path": "/usr/local/bin/caddy",
       "service_name": "caddy",
@@ -26,8 +26,8 @@
       "url_template": "https://github.com/caddyserver/caddy/releases/download/v{version}/caddy_{version}_linux_{arch}.tar.gz",
       "archive_member_template": "caddy",
       "checksums": {
-        "amd64": "747df7ee74de188485157a383633a1a963fd9233b71fbb4a69ddcbcc589ce4e2cc82dacf5dbbe136cb51d17e14c59daeb5d9bc92487610b0f3b93680b2646546",
-        "arm64": "6ce061a690312ab38367df3c5d5f89a2e4a263e7300d300d87356211bb81e79b15933e6d6203e03fbf26f15cc0311f264805f336147dbdd24938d84b57a4421c"
+        "amd64": "0e85544340290a16ce4bfb76fe7d65e9de1bf3a6e67f5ccfff30b30d27ea4c73e078077b7bf3e58ae60b6b12e44327705287059c775bca5782e8ee85ea7edd75",
+        "arm64": "9e5e76d7888542924de2c25353ae87c5f77e2a22c5b1198633cae13688922282e05383d142599205c88d8d80eee5e967d291214d7abce4835329a191b20dd6e0"
       }
     }
   }
