@@ -4,13 +4,49 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
+import subprocess
+import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 from scripts import build_go_installer
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+class GoInstallerZipPackagingTests(unittest.TestCase):
+    def test_zip_add_file_sets_unix_create_system_and_s_ifreg_mode(self):
+        with tempfile.TemporaryDirectory(prefix="ownline-zip-mode-test-") as td:
+            tp = Path(td)
+            exec_src = tp / "bin_exec"
+            data_src = tp / "Info.plist"
+            exec_src.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            data_src.write_text("<plist/>\n", encoding="utf-8")
+            os.chmod(exec_src, 0o644)
+            zip_path = tp / "sample.zip"
+            with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                build_go_installer._zip_add_file(zf, exec_src, "OwnLine-Setup.app/Contents/MacOS/OwnLine-Setup", executable=True)
+                build_go_installer._zip_add_file(zf, data_src, "OwnLine-Setup.app/Contents/Info.plist", executable=False)
+
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                exec_info = zf.getinfo("OwnLine-Setup.app/Contents/MacOS/OwnLine-Setup")
+                data_info = zf.getinfo("OwnLine-Setup.app/Contents/Info.plist")
+                self.assertEqual(exec_info.create_system, 3)
+                self.assertEqual(exec_info.external_attr >> 16, stat.S_IFREG | 0o755)
+                self.assertEqual(data_info.create_system, 3)
+                self.assertEqual(data_info.external_attr >> 16, stat.S_IFREG | 0o644)
+
+            if sys.platform == "darwin" and shutil.which("ditto"):
+                extract_dir = tp / "extracted"
+                subprocess.run(["ditto", "-x", "-k", str(zip_path), str(extract_dir)], check=True)
+                extracted_exec = extract_dir / "OwnLine-Setup.app" / "Contents" / "MacOS" / "OwnLine-Setup"
+                extracted_data = extract_dir / "OwnLine-Setup.app" / "Contents" / "Info.plist"
+                self.assertEqual(stat.S_IMODE(extracted_exec.stat().st_mode), 0o755)
+                self.assertTrue(os.access(extracted_exec, os.X_OK))
+                self.assertEqual(stat.S_IMODE(extracted_data.stat().st_mode), 0o644)
 
 
 @unittest.skipUnless(shutil.which("go"), "Go toolchain required")
@@ -32,6 +68,25 @@ class GoInstallerBuilderTests(unittest.TestCase):
             self.assertTrue(zip_path.is_file(), res)
             # Compressed release package must stay compact (target <= 8 MB for dual-binary archive, single binary .gz <= 5 MB).
             self.assertLessEqual(zip_path.stat().st_size, 12 * 1024 * 1024, res)
+            if goos == "darwin" and shutil.which("ditto") and shutil.which("codesign"):
+                with zipfile.ZipFile(zip_path, "r") as zf:
+                    exec_info = zf.getinfo("OwnLine-Setup.app/Contents/MacOS/OwnLine-Setup")
+                    self.assertEqual(exec_info.create_system, 3)
+                    self.assertEqual(exec_info.external_attr >> 16, stat.S_IFREG | 0o755)
+                    self.assertIn("OwnLine-Setup.app/Contents/_CodeSignature/CodeResources", zf.namelist())
+                extract_dir = out_dir / "extracted_target"
+                subprocess.run(["ditto", "-x", "-k", str(zip_path), str(extract_dir)], check=True)
+                extracted_app = extract_dir / "OwnLine-Setup.app"
+                extracted_bin = extracted_app / "Contents" / "MacOS" / "OwnLine-Setup"
+                self.assertEqual(stat.S_IMODE(extracted_bin.stat().st_mode), 0o755)
+                subprocess.run(["codesign", "--verify", "--deep", "--strict", str(extracted_app)], check=True)
+                sig_info = subprocess.run(
+                    ["codesign", "-dv", str(extracted_app)],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                self.assertIn("Identifier=com.evergreen.ownline.setup", sig_info.stdout + sig_info.stderr)
 
             smoke = build_go_installer.smoke_test_binary(out_dir)
             self.assertTrue(smoke["ok"], smoke)
@@ -50,8 +105,36 @@ class GoInstallerBuilderTests(unittest.TestCase):
             out_dir = Path(td)
             if goos == "darwin" and shutil.which("lipo"):
                 res = build_go_installer.build_flat_release(goos="darwin", goarch="universal", version="v1.2.0", out_dir=out_dir)
-                self.assertEqual(Path(res["artifact"]).name, "OwnLine-Setup-macOS.zip")
-                self.assertTrue(Path(res["artifact"]).is_file())
+                artifact = Path(res["artifact"])
+                self.assertEqual(artifact.name, "OwnLine-Setup-macOS.zip")
+                self.assertTrue(artifact.is_file())
+                with zipfile.ZipFile(artifact, "r") as zf:
+                    exec_info = zf.getinfo("OwnLine-Setup.app/Contents/MacOS/OwnLine-Setup")
+                    plist_info = zf.getinfo("OwnLine-Setup.app/Contents/Info.plist")
+                    code_res_info = zf.getinfo("OwnLine-Setup.app/Contents/_CodeSignature/CodeResources")
+                    self.assertEqual(exec_info.create_system, 3)
+                    self.assertEqual(exec_info.external_attr >> 16, stat.S_IFREG | 0o755)
+                    self.assertEqual(plist_info.create_system, 3)
+                    self.assertEqual(plist_info.external_attr >> 16, stat.S_IFREG | 0o644)
+                    self.assertEqual(code_res_info.create_system, 3)
+                    self.assertEqual(code_res_info.external_attr >> 16, stat.S_IFREG | 0o644)
+                if shutil.which("ditto") and shutil.which("codesign"):
+                    extract_dir = out_dir / "extracted"
+                    subprocess.run(["ditto", "-x", "-k", str(artifact), str(extract_dir)], check=True)
+                    extracted_app = extract_dir / "OwnLine-Setup.app"
+                    extracted_bin = extracted_app / "Contents" / "MacOS" / "OwnLine-Setup"
+                    self.assertEqual(stat.S_IMODE(extracted_bin.stat().st_mode), 0o755)
+                    self.assertTrue(os.access(extracted_bin, os.X_OK))
+                    subprocess.run(["codesign", "--verify", "--deep", "--strict", str(extracted_app)], check=True)
+                    sig_info = subprocess.run(
+                        ["codesign", "-dv", str(extracted_app)],
+                        capture_output=True,
+                        text=True,
+                        check=True,
+                    )
+                    sig_text = sig_info.stdout + sig_info.stderr
+                    self.assertIn("Identifier=com.evergreen.ownline.setup", sig_text)
+                    self.assertIn("Signature=adhoc", sig_text)
             else:
                 res = build_go_installer.build_flat_release(goos="linux", goarch="amd64", version="v1.2.0", out_dir=out_dir)
                 self.assertEqual(Path(res["artifact"]).name, "OwnLine-Setup-Linux")

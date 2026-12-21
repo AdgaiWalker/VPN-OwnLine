@@ -9,6 +9,7 @@ import json
 import os
 import platform
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -60,9 +61,23 @@ def _zip_add_file(zf: zipfile.ZipFile, src: Path, arcname: str, executable: bool
     zi = zipfile.ZipInfo(arcname)
     zi.compress_type = zipfile.ZIP_DEFLATED
     zi.date_time = (2026, 1, 1, 0, 0, 0)
-    mode = 0o755 if executable else 0o644
+    zi.create_system = 3
+    mode = (stat.S_IFREG | 0o755) if executable else (stat.S_IFREG | 0o644)
     zi.external_attr = (mode & 0xFFFF) << 16
     zf.writestr(zi, src.read_bytes())
+
+
+def _codesign_macos_app(app_dir: Path) -> None:
+    subprocess.run(["codesign", "--force", "--sign", "-", str(app_dir)], check=True)
+
+
+def _zip_add_app_bundle(zf: zipfile.ZipFile, app_dir: Path) -> None:
+    prefix = app_dir.name
+    for path in sorted(app_dir.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(app_dir).as_posix()
+        _zip_add_file(zf, path, f"{prefix}/{rel}", executable=(rel == "Contents/MacOS/OwnLine-Setup"))
 
 
 def _render_info_plist(version: str) -> str:
@@ -125,9 +140,10 @@ def build_target(*, goos: str, goarch: str, version: str, out_dir: Path) -> dict
             _go_build("./cmd/ownline", cli_bin, goos=goos, goarch=goarch, ldflags="-s -w")
             plist.parent.mkdir(parents=True, exist_ok=True)
             plist.write_text(_render_info_plist(version), encoding="utf-8")
+            if host_os == "darwin":
+                _codesign_macos_app(app_dir)
             with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-                _zip_add_file(zf, gui_bin, "OwnLine-Setup.app/Contents/MacOS/OwnLine-Setup", executable=True)
-                _zip_add_file(zf, plist, "OwnLine-Setup.app/Contents/Info.plist", executable=False)
+                _zip_add_app_bundle(zf, app_dir)
                 _zip_add_file(zf, cli_bin, "ownline", executable=True)
             if is_host:
                 dst_app = out_dir / "OwnLine-Setup.app"
@@ -179,10 +195,11 @@ def build_flat_release(*, goos: str, goarch: str, version: str, out_dir: Path) -
             subprocess.run(["lipo", "-create", str(arm_bin), str(amd_bin), "-output", str(gui_bin)], check=True)
             os.chmod(gui_bin, 0o755)
             plist.write_text(_render_info_plist(version), encoding="utf-8")
+            if host_os == "darwin":
+                _codesign_macos_app(app_dir)
             artifact = out_dir / "OwnLine-Setup-macOS.zip"
             with zipfile.ZipFile(artifact, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-                _zip_add_file(zf, gui_bin, "OwnLine-Setup.app/Contents/MacOS/OwnLine-Setup", executable=True)
-                _zip_add_file(zf, plist, "OwnLine-Setup.app/Contents/Info.plist", executable=False)
+                _zip_add_app_bundle(zf, app_dir)
             if host_os == "darwin":
                 dst_app = out_dir / "OwnLine-Setup.app"
                 if dst_app.exists():
