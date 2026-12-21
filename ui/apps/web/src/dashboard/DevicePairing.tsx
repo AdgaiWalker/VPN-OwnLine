@@ -9,6 +9,7 @@ interface DeviceStatus {
   expires_at: number;
   route_available: boolean;
   subscription_fetched: boolean;
+  fetched_at?: number;
   client_confirmed: boolean;
   import_confirmed_at?: number;
   permission_confirmed_at?: number;
@@ -29,10 +30,7 @@ function stateLabel(d: DeviceStatus) {
   }
   if (d.phase === "pairing_created") return "等待扫码";
   if (d.phase === "challenge_pending") return "正在核对出口";
-  if (d.client_confirmed) return "用户已确认开启，出口待验证";
-  if (d.permission_confirmed_at) return "等待手机确认隧道已开启";
-  if (d.import_confirmed_at) return "等待手机确认系统授权";
-  if (d.subscription_fetched) return "已获取订阅，等待手机确认";
+  if (d.subscription_fetched) return "已获取订阅，出口待验证";
   return "已配对，等待导入";
 }
 
@@ -136,18 +134,26 @@ export function DevicePairing({ initialId }: { initialId?: string }) {
           {focused.phase !== "pairing_created" && (
             <>
               <dl class="device-evidence">
+                <div class="pair-row" key="subscription">
+                  <dt>订阅拉取</dt>
+                  <dd>{focused.subscription_fetched ? (focused.fetched_at ? `已拉取 · ${timeLabel(focused.fetched_at)}` : "已拉取") : "待拉取"}</dd>
+                </div>
+                <div class="pair-row" key="egress">
+                  <dt>浏览器出口</dt>
+                  <dd>{focused.egress_verified && focused.verified_at && focused.verified_until && focused.verified_until * 1000 > Date.now() ? `已验证 · ${timeLabel(focused.verified_at)}` : "待验证"}</dd>
+                </div>
                 {([
                   ["Shadowrocket 导入", focused.import_confirmed_at],
                   ["iOS VPN 授权", focused.permission_confirmed_at],
                   ["隧道开启", focused.tunnel_confirmed_at],
-                ] as const).map(([name, timestamp]) => (
+                ] as const).filter(([, timestamp]) => Boolean(timestamp)).map(([name, timestamp]) => (
                   <div class="pair-row" key={name}>
                     <dt>{name}</dt>
-                    <dd>{timestamp ? `用户确认 · ${timeLabel(timestamp)}` : "待用户确认"}</dd>
+                    <dd>{`用户确认 · ${timeLabel(timestamp as number)}`}</dd>
                   </div>
                 ))}
               </dl>
-              <p class="small muted">请在原配对浏览器确认各步骤并验证出口。出口验证仅反映本次请求，结果保留 5 分钟。</p>
+              <p class="small muted">导入 Shadowrocket 并打开连接后，在原配对浏览器点击「验证本次出口」即可。结果保留 5 分钟。</p>
             </>
           )}
           <button type="button" class="btn tiny danger" disabled={busy} onClick={() => setRevoke(selected)}>撤销设备订阅</button>

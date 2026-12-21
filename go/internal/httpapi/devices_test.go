@@ -216,7 +216,6 @@ func TestDeviceCodeDoesNotPersistGrantWithoutPublicOrigin(t *testing.T) {
 func confirmMobile(t *testing.T, s *Server, id string, cookie *http.Cookie) {
 	t.Helper()
 	body := map[string]any{"device_id": id, "confirm": true}
-	deviceJSON(t, deviceHTTP(s, "/s/device/challenge", directSource, body, cookie), 404)
 	body["step"] = "tunnel"
 	deviceJSON(t, deviceHTTP(s, "/s/device/acknowledge", directSource, body, cookie), 404)
 	for _, step := range []string{"import", "permission", "tunnel"} {
@@ -312,6 +311,27 @@ func TestDeviceProofNoSourceChangeAndProxySpoofing(t *testing.T) {
 	s.ServeHTTP(rec, r)
 	if rec.Code != 403 {
 		t.Fatal("foreign origin accepted")
+	}
+}
+
+func TestDeviceChallengeWithoutManualCheckboxes(t *testing.T) {
+	s := deviceServer(t)
+	id, cookie, feed := claimTestPhone(t, s, "job_direct_probe", directSource)
+	req := map[string]any{"device_id": id, "confirm": true}
+	// Still blocked before the subscription feed is fetched.
+	deviceJSON(t, deviceHTTP(s, "/s/device/challenge", directSource, req, cookie), 404)
+	if w := deviceHTTP(s, feed, directSource, nil, nil); w.Code != 200 {
+		t.Fatal("expected device subscription")
+	}
+	ch := deviceJSON(t, deviceHTTP(s, "/s/device/challenge", directSource, req, cookie), 200)
+	if ch["phase"] != "challenge_pending" || ch["client_confirmed"] != false || ch["egress_verified"] != false {
+		t.Fatal("challenge should not fabricate manual confirmations or egress proof")
+	}
+	proved := deviceJSON(t, deviceHTTP(s, "/s/device/prove", selectedExit, map[string]any{
+		"device_id": id, "challenge": ch["challenge"],
+	}, cookie), 200)
+	if proved["phase"] != "egress_verified" || proved["egress_verified"] != true || proved["client_confirmed"] != false {
+		t.Fatal("direct exit proof failed without manual checkboxes")
 	}
 }
 

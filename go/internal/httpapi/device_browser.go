@@ -197,7 +197,9 @@ func (s *Server) handleDeviceBrowser(w http.ResponseWriter, r *http.Request, pat
 				return nil, errDeviceMissing
 			}
 		case "/s/device/challenge":
-			if !enabled || d.Fetched == 0 || d.Acknowledged == 0 || body["confirm"] != true {
+			// Subscription fetch plus a fresh browser exit match proves the setup
+			// end-to-end without blocking behind redundant manual checkboxes.
+			if !enabled || d.Fetched == 0 || body["confirm"] != true {
 				return nil, errDeviceMissing
 			}
 			challenge = deviceSecret(32)

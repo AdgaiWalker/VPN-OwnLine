@@ -65,9 +65,11 @@ describe("Device pairing", () => {
       return ok({ok:true});
     }));
     const {container}=render(<DashboardApp />);
-    await waitFor(() => expect(container.textContent).toContain("等待手机确认系统授权"),{timeout:4000});
+    await waitFor(() => expect(container.textContent).toContain("已获取订阅，出口待验证"),{timeout:4000});
     expect(location.hash).toBe("");
-    expect(container.textContent).toContain("待用户确认");
+    expect(container.textContent).toContain("已拉取");
+    expect(container.textContent).toContain("待验证");
+    expect(container.textContent).not.toContain("待用户确认");
     expect(container.textContent).not.toContain("浏览器出口已验证");
     expect(container.innerHTML).not.toContain("fixture-marker");
     expect(calls.some(url => url.includes("fixture-marker") || url==="/api/devices/code")).toBe(false);
