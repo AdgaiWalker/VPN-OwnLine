@@ -2,7 +2,7 @@
 
 > **纯 Go 零依赖 · 2 分钟帮小白搭建安全、可控、便宜的专属出海节点。**  
 > **核心成本**：搭建普通节点每年仅需 **0 ~ 99 元**（服务器可完全白嫖），在此基础上只需再加 **约 95 元/年**（约 13 美元）挂载美国家宽 IP，即可升级为彻底防封的家庭住宅节点。  
-> **核心优势**：客户端安装器与服务器控制面 **100% 纯 Golang 静态编译（6.7 ~ 7.6 MiB）**，全程零 Python、零第三方运行库；资产 100% 自有，独享原生纯净 IP，非合租、非机场，一个私有网页多端同步。
+> **核心优势**：客户端安装器与服务器控制面 **100% 纯 Golang 静态编译（安装器约 7.1 ~ 9.0 MiB）**，全程零 Python、零第三方运行库；资产 100% 自有，独享原生纯净 IP，非合租、非机场，一个私有网页多端同步。
 
 [![Release](https://img.shields.io/github/v/release/AdgaiWalker/VPN-OwnLine?label=Release&color=blue)](https://github.com/AdgaiWalker/VPN-OwnLine/releases/latest)
 [![Runtime: Pure Go](https://img.shields.io/badge/Runtime-Pure%20Go%20(Zero%20Python)-00ADD8.svg)](https://github.com/AdgaiWalker/VPN-OwnLine/releases/latest)
@@ -20,7 +20,7 @@ flowchart LR
     Client["你的手机 / 电脑\n(小火箭 / FlClash)"] -->|"VLESS Reality / Hysteria2 加密"| Server["你的独立云服务器\n(ownlined + sing-box + Caddy)"] -->|"原生纯净出口"| Out["Google / ChatGPT / GitHub"]
 ```
 
-* **极简零依赖（Pure Go 静态单文件）**：本机装机端与服务端控制面 `ownlined` 均由 Go 静态编译，无 Python、无虚拟环境、无运行时依赖下载；下载 7 MiB 压缩包解压双击即弹网页。
+* **极简零依赖（Pure Go 静态单文件）**：本机装机端与服务端控制面 `ownlined` 均由 Go 静态编译，无 Python、无虚拟环境、无运行时依赖下载；下载约 7 ~ 9 MiB 安装包解压双击即弹网页。
 * **安全透明（官方原版核心 + 零数据收集）**：数据面仅安装官方原版 [sing-box](https://github.com/SagerNet/sing-box) 与 [Caddy](https://github.com/caddyserver/caddy) 并强制 SHA256/SHA512 校验；不记录上网历史，密码与密钥物理不出机。
 * **资产自有与自愈（一个网页多端同步）**：服务器 100% 归你所有，自带 85% 流量超额熔断、20 秒升级故障自动回滚、双协议（VLESS Reality + Hysteria2）与家宽断流 0 泄露保护。
 

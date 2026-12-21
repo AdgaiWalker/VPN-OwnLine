@@ -78,7 +78,7 @@ export function DashboardApp() {
         <span>Evergreen</span>
         <span>OwnLine</span>
         <span class="mono" id="footer-version-tag">
-          {settings.value.version || "v1.3.11"}
+          {settings.value.version || "v1.3.12"}
         </span>
       </footer>
       {Modals && <Modals />}
