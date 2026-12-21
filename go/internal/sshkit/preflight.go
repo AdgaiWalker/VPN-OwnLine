@@ -3,6 +3,7 @@ package sshkit
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -46,9 +47,41 @@ printf 'OS_ID=%s\nOS_VER=%s\nARCH=%s\nIS_ROOT=%s\nSUDO_OK=%s\nMID=%s\nSYSTEMD=%s
 `
 
 var (
-	machineIDRe = regexp.MustCompile(`^[a-f0-9]{32}$`)
-	safeTokenRe = regexp.MustCompile(`^[A-Za-z0-9._-]{0,64}$`)
+	machineIDRe      = regexp.MustCompile(`^[a-f0-9]{32}$`)
+	safeTokenRe      = regexp.MustCompile(`^[A-Za-z0-9._-]{0,64}$`)
+	redactANSISeqRe  = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
+	redactControlRe  = regexp.MustCompile(`[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+`)
+	redactPEMRe      = regexp.MustCompile(`(?is)-----BEGIN [^-]+-----.*?(?:-----END [^-]+-----|$)`)
+	redactKeyLineRe  = regexp.MustCompile(`(?i)(?:ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-nistp(?:256|384|521))\s+[A-Za-z0-9+/=]{16,}`)
+	redactSubURLRe   = regexp.MustCompile(`https?://\S+/s/\S+`)
+	redactBearerRe   = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+`)
+	redactSecretKVRe = regexp.MustCompile(`(?i)(password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|token|api[_-]?key)\s*[:=]\s*\S+`)
+	redactHandleRe   = regexp.MustCompile(`\b(?:vh|chk)_[A-Za-z0-9_-]+`)
+	redactLongTokRe  = regexp.MustCompile(`[A-Za-z0-9+/_=-]{40,}`)
+	redactSpacesRe   = regexp.MustCompile(`\s+`)
+	loginAsUserRe    = regexp.MustCompile(`(?i)please login as the user ["']([a-zA-Z_][a-zA-Z0-9_-]{0,31})["']`)
 )
+
+// SanitizeRemoteError strips keys, tokens, secret values, subscription URLs,
+// ANSI escapes, and control characters from remote command output, then caps length.
+func SanitizeRemoteError(raw string) string {
+	s := redactPEMRe.ReplaceAllString(raw, "[redacted-key]")
+	s = redactANSISeqRe.ReplaceAllString(s, "")
+	s = redactControlRe.ReplaceAllString(s, " ")
+	s = redactSubURLRe.ReplaceAllString(s, "[redacted-url]")
+	s = redactBearerRe.ReplaceAllString(s, "Bearer [redacted]")
+	s = redactSecretKVRe.ReplaceAllString(s, "$1=[redacted]")
+	s = redactKeyLineRe.ReplaceAllString(s, "[redacted-key]")
+	s = redactHandleRe.ReplaceAllString(s, "[redacted]")
+	s = redactLongTokRe.ReplaceAllString(s, "[redacted]")
+	s = strings.TrimSpace(redactSpacesRe.ReplaceAllString(s, " "))
+	const maxRunes = 200
+	runes := []rune(s)
+	if len(runes) > maxRunes {
+		s = string(runes[:maxRunes]) + "..."
+	}
+	return s
+}
 
 type PreflightInfo struct {
 	OS                 string
@@ -173,7 +206,7 @@ func BuildCheckResult(target Target, fp, hkType, hkB64 string, info PreflightInf
 		"ssh_port":            target.Port,
 		"username":            target.Username,
 		"fingerprint":         fp,
-		"host_key_type":       hkType,
+		"host_key_type":       FormatHostKeyType(hkType),
 		"host_key":            hkB64,
 		"machine_id":          info.MachineID,
 		"os":                  info.OS,
@@ -201,7 +234,19 @@ func probeOnceController(ctx context.Context, target Target, creds Credentials) 
 
 	res, err := cli.Run(ctx, "sh -c "+ShellQuote(PosixPreflightScript), nil, nil)
 	if err != nil || res.ExitCode != 0 {
-		return nil, &Problem{Code: "REMOTE_CHECK_FAILED", Message: "远程预检命令执行失败。", Status: 502}
+		detail := SanitizeRemoteError(res.Stderr)
+		if detail == "" && res.ExitCode != 0 && !strings.Contains(res.Stdout, "OS_ID=") {
+			detail = SanitizeRemoteError(res.Stdout)
+		}
+		msg := "远程预检命令执行失败。"
+		if detail != "" {
+			if m := loginAsUserRe.FindStringSubmatch(detail); len(m) == 2 && validUserRe.MatchString(m[1]) {
+				msg = fmt.Sprintf("远程预检命令执行失败：%s（请将 SSH 用户名改为 %s 后重试）", detail, m[1])
+			} else {
+				msg = fmt.Sprintf("远程预检命令执行失败：%s", detail)
+			}
+		}
+		return nil, &Problem{Code: "REMOTE_CHECK_FAILED", Message: msg, Status: 502}
 	}
 	info, err := ParsePosixPreflight(res.Stdout)
 	if err != nil {

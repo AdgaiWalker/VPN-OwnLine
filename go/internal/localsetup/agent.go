@@ -69,10 +69,10 @@ func (s *Server) handleAgentCheck(w http.ResponseWriter, r *http.Request, body m
 			s.reject(w, 409, "TARGET_CHANGED")
 			return
 		}
-		s.approve(w, body, "fingerprint", subject, prob.Fingerprint)
+		s.approve(w, body, "fingerprint", subject, prob.Fingerprint, sshkit.FormatHostKeyType(prob.HostKeyType))
 		return
 	}
-	fp, approved := s.approve(w, body, "fingerprint", subject, "")
+	fp, approved := s.approve(w, body, "fingerprint", subject, "", "")
 	if !approved {
 		return
 	}
@@ -101,18 +101,34 @@ func (s *Server) handleAgentCheck(w http.ResponseWriter, r *http.Request, body m
 		s.reject(w, 409, "PREFLIGHT_NOT_READY")
 		return
 	}
-	s.writeJSON(w, 200, map[string]any{"ok": true, "code": "SSH_READY", "check_token": checked["check_token"], "target_digest": digest, "fingerprint_verified": true, "ready_for_install": true})
+	resp := map[string]any{"ok": true, "code": "SSH_READY", "check_token": checked["check_token"], "target_digest": digest, "fingerprint_verified": true, "ready_for_install": true}
+	if details, ok := checked["result"].(map[string]any); ok {
+		if hkType := sshkit.FormatHostKeyType(textField(details, "host_key_type")); hkType != "" {
+			resp["host_key_type"] = hkType
+		}
+	}
+	s.writeJSON(w, 200, resp)
 }
 
 func (s *Server) checkFailure(w http.ResponseWriter, err error) {
 	var p *sshkit.Problem
 	if errors.As(err, &p) {
 		switch p.Code {
-		case "HOST_KEY_CHANGED", "SSH_AUTH_FAILED", "SSH_TIMEOUT", "SSH_UNAVAILABLE", "REMOTE_CHECK_FAILED", "INVALID_KEY", "INVALID_HOST", "INVALID_USERNAME", "INVALID_PORT":
-			s.reject(w, 409, p.Code)
+		case "HOST_KEY_CHANGED", "SSH_AUTH_FAILED", "SSH_TIMEOUT", "SSH_UNAVAILABLE", "REMOTE_CHECK_FAILED", "SSH_KEY_INVALID", "INVALID_HOST", "INVALID_USERNAME", "INVALID_PORT":
+			s.Diag.Emit("ssh_check_failed", map[string]any{"code": p.Code})
+			status := 409
+			if p.Code == "SSH_KEY_INVALID" {
+				status = 400
+			}
+			out := map[string]any{"ok": false, "code": p.Code}
+			if p.Message != "" {
+				out["message"] = p.Message
+			}
+			s.writeJSON(w, status, out)
 			return
 		}
 	}
+	s.Diag.Emit("ssh_check_failed", map[string]any{"code": "SSH_CHECK_FAILED"})
 	s.reject(w, 409, "SSH_CHECK_FAILED")
 }
 
@@ -132,13 +148,14 @@ func (s *Server) handleAgentInstall(w http.ResponseWriter, body map[string]any) 
 		return
 	}
 	target := ct.target
+	hostKeyType := ct.hostKeyType
 	sess.mu.Unlock()
 	subject := fmt.Sprintf("%s@%s:%d", target.Username, target.Host, target.Port)
 	if expected := textField(body, "target_digest"); expected != "" && expected != shaDigest(subject+"\x00"+target.Fingerprint) {
 		s.reject(w, 409, "TARGET_CHANGED")
 		return
 	}
-	if !s.requireApproval(w, body, "install", subject, target.Fingerprint) {
+	if !s.requireApproval(w, body, "install", subject, target.Fingerprint, hostKeyType) {
 		return
 	}
 	if err := sess.start(tok, b); err != nil {
@@ -270,7 +287,7 @@ func (s *Server) handleExecution(w http.ResponseWriter, r *http.Request, body ma
 		s.reject(w, 409, "PANEL_TARGET_CHANGED")
 		return
 	}
-	if !s.requireApproval(w, body, "apply", client.Origin, "") {
+	if !s.requireApproval(w, body, "apply", client.Origin, "", "") {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)

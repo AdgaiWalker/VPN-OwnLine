@@ -27,6 +27,7 @@ type Server struct {
 	installWorkflow InstallWorkflow
 	approvals       approvalStore
 	openLocal       func(string)
+	noBrowser       bool
 	panelTransport  http.RoundTripper
 	Guard           *Guard
 	Session         *Session
@@ -46,6 +47,7 @@ type InstallWorkflowFactory func(StateInfo, func(string)) InstallWorkflow
 type ServerOptions struct {
 	// Test fixtures inject an isolated browser and a local TLS trust root.
 	OpenLocal       func(string)
+	NoBrowser       bool
 	PanelTransport  http.RoundTripper
 	Port            int
 	Token           string
@@ -105,14 +107,17 @@ func NewServer(opts ServerOptions) (*Server, error) {
 	if openLocal == nil && IsGUIAvailable() {
 		openLocal = OpenBrowser
 	}
+	diag := NewDiagLogger(opts.DiagLogPath)
+	sess.SetDiag(diag)
 	s := &Server{
 		approvals:      approvalStore{pending: make(map[string]*approval), now: time.Now},
 		openLocal:      openLocal,
+		noBrowser:      opts.NoBrowser,
 		panelTransport: opts.PanelTransport,
 		Guard:          guard,
 		Session:        sess,
 		Vault:          v,
-		Diag:           NewDiagLogger(opts.DiagLogPath),
+		Diag:           diag,
 		Version:        ver,
 		UpdateChecker:  upd,
 		Capabilities:   caps,
@@ -149,6 +154,7 @@ func (s *Server) Close() error {
 		s.Session.cancel()
 	}
 	clear(s.Session.targets)
+	clear(s.Session.trustedHosts)
 	s.Session.receipt = nil
 	s.Session.mu.Unlock()
 	s.approvals.mu.Lock()
@@ -170,7 +176,7 @@ func (s *Server) writeHTML(w http.ResponseWriter, r *http.Request, data []byte, 
 	h.Set("Content-Security-Policy", CSPHeader)
 	h.Set("Cache-Control", "no-cache, private")
 	if setCookie {
-		h.Set("Set-Cookie", "ownline_setup="+s.Guard.Token+"; HttpOnly; SameSite=Strict; Path=/")
+		h.Set("Set-Cookie", s.Guard.CookieName()+"="+s.Guard.Token+"; HttpOnly; SameSite=Strict; Path=/")
 	}
 	if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm == etag {
 		w.WriteHeader(http.StatusNotModified)
@@ -200,7 +206,7 @@ func (s *Server) writeResp(w http.ResponseWriter, status int, data []byte, conte
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Content-Security-Policy", CSPHeader)
 	if setCookie {
-		h.Set("Set-Cookie", "ownline_setup="+s.Guard.Token+"; HttpOnly; SameSite=Strict; Path=/")
+		h.Set("Set-Cookie", s.Guard.CookieName()+"="+s.Guard.Token+"; HttpOnly; SameSite=Strict; Path=/")
 	}
 	w.WriteHeader(status)
 	_, _ = w.Write(data)
@@ -554,15 +560,27 @@ func (s *Server) handlePostCheck(w http.ResponseWriter, ctx context.Context, bod
 			resp := map[string]any{"code": p.Code, "message": p.Message}
 			if p.Code == "HOST_KEY_CONFIRMATION" {
 				resp["fingerprint"] = p.Fingerprint
+				if hk := sshkit.FormatHostKeyType(p.HostKeyType); hk != "" {
+					resp["host_key_type"] = hk
+				}
+			} else {
+				if p.Code == "HOST_KEY_CHANGED" {
+					if hk := sshkit.FormatHostKeyType(p.HostKeyType); hk != "" {
+						resp["host_key_type"] = hk
+					}
+				}
+				s.Diag.Emit("ssh_check_failed", map[string]any{"code": p.Code})
 			}
 			s.writeJSON(w, p.Status, resp)
 			return
 		}
 		var ie *InstallError
 		if errors.As(err, &ie) {
+			s.Diag.Emit("ssh_check_failed", map[string]any{"code": "SSH_CHECK_BUSY"})
 			s.writeJSON(w, http.StatusConflict, map[string]any{"message": ie.Message})
 			return
 		}
+		s.Diag.Emit("ssh_check_failed", map[string]any{"code": "SSH_CHECK_FAILED"})
 		s.writeJSON(w, http.StatusInternalServerError, map[string]any{"message": "连接或检查未完成，请核对服务器信息。"})
 		return
 	}

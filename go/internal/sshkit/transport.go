@@ -25,6 +25,25 @@ type Problem struct {
 	Message     string
 	Status      int
 	Fingerprint string
+	HostKeyType string
+}
+
+// FormatHostKeyType maps an SSH wire key type (e.g. "ssh-ed25519") to a
+// concise display label (e.g. "ED25519", "ECDSA", "RSA").
+func FormatHostKeyType(keyType string) string {
+	kt := strings.ToLower(strings.TrimSpace(keyType))
+	switch {
+	case kt == ssh.KeyAlgoED25519 || kt == ssh.KeyAlgoSKED25519 || strings.HasPrefix(kt, "ssh-ed25519"):
+		return "ED25519"
+	case strings.HasPrefix(kt, "ecdsa-sha2-") || strings.HasPrefix(kt, "sk-ecdsa-sha2-"):
+		return "ECDSA"
+	case kt == ssh.KeyAlgoRSA || kt == ssh.KeyAlgoRSASHA256 || kt == ssh.KeyAlgoRSASHA512 || strings.HasPrefix(kt, "ssh-rsa"):
+		return "RSA"
+	case kt == "":
+		return ""
+	default:
+		return strings.ToUpper(kt)
+	}
 }
 
 func (p *Problem) Error() string {
@@ -141,8 +160,17 @@ func DialSSH(ctx context.Context, rawTarget Target, creds Credentials) (*Client,
 		User:    target.Username,
 		Auth:    authMethods,
 		Timeout: 15 * time.Second,
+		HostKeyAlgorithms: []string{
+			ssh.KeyAlgoED25519,
+			ssh.KeyAlgoECDSA256,
+			ssh.KeyAlgoECDSA384,
+			ssh.KeyAlgoECDSA521,
+			ssh.KeyAlgoRSASHA256,
+			ssh.KeyAlgoRSASHA512,
+		},
 		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
 			fp := ssh.FingerprintSHA256(key)
+			hkLabel := FormatHostKeyType(key.Type())
 			mu.Lock()
 			capturedFP = fp
 			capturedType = key.Type()
@@ -154,6 +182,7 @@ func DialSSH(ctx context.Context, rawTarget Target, creds Credentials) (*Client,
 					Message:     "首次连接，请核对服务器 SSH 指纹后再继续。",
 					Status:      409,
 					Fingerprint: fp,
+					HostKeyType: hkLabel,
 				}
 				return hostKeyErr
 			}
@@ -163,6 +192,7 @@ func DialSSH(ctx context.Context, rawTarget Target, creds Credentials) (*Client,
 					Message:     "服务器 SSH 指纹发生变化，已中止连接。",
 					Status:      409,
 					Fingerprint: fp,
+					HostKeyType: hkLabel,
 				}
 				return hostKeyErr
 			}

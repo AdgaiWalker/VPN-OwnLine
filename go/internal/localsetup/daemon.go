@@ -103,7 +103,7 @@ func ProbeRunningDaemon(statePath string) *StateInfo {
 	if err != nil {
 		return nil
 	}
-	req.Header.Set("Cookie", "ownline_setup="+st.Token)
+	req.Header.Set("Cookie", CookieNameForPort(st.Port)+"="+st.Token)
 	resp, err := cli.Do(req)
 	if err != nil {
 		return nil
@@ -184,6 +184,7 @@ func RunUI(opts RunOptions) int {
 
 	srv, err := NewServer(ServerOptions{
 		Port:            opts.Port,
+		NoBrowser:       opts.NoBrowser,
 		Version:         opts.Version,
 		DiagLogPath:     diagPath,
 		OpenLocal:       opts.OpenBrowser,

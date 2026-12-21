@@ -13,9 +13,23 @@ import (
 const CSPHeader = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
 
 type Guard struct {
+	Port   int
 	Host   string
 	Origin string
 	Token  string
+}
+
+const legacyCookieName = "ownline_setup"
+
+func CookieNameForPort(port int) string {
+	return fmt.Sprintf("ownline_setup_%d", port)
+}
+
+func (g *Guard) CookieName() string {
+	if g.Port > 0 {
+		return CookieNameForPort(g.Port)
+	}
+	return legacyCookieName
 }
 
 func NewGuard(port int, token string) (*Guard, error) {
@@ -29,6 +43,7 @@ func NewGuard(port int, token string) (*Guard, error) {
 	}
 	host := fmt.Sprintf("127.0.0.1:%d", port)
 	return &Guard{
+		Port:   port,
 		Host:   host,
 		Origin: "http://" + host,
 		Token:  token,
@@ -58,7 +73,12 @@ func (g *Guard) Allowed(r *http.Request, mutation, protected bool) bool {
 	if !mutation && !protected {
 		return true
 	}
-	c, err := r.Cookie("ownline_setup")
+	if c, err := r.Cookie(g.CookieName()); err == nil && c != nil {
+		return subtle.ConstantTimeCompare([]byte(c.Value), []byte(g.Token)) == 1
+	}
+	// Accept the legacy non-port-scoped cookie only when the port-scoped cookie
+	// is absent so direct CLI/script callers keep working without browser collisions.
+	c, err := r.Cookie(legacyCookieName)
 	if err != nil || c == nil {
 		return false
 	}

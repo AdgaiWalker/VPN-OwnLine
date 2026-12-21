@@ -43,7 +43,7 @@ func (s *Server) handleDeviceBridge(w http.ResponseWriter, r *http.Request, body
 	method, path := http.MethodGet, "/api/devices/status?id="+url.QueryEscape(id)
 	var payload any
 	if pair {
-		if !s.requireApproval(w, body, "pair", auth["dashboard_url"], "") {
+		if !s.requireApproval(w, body, "pair", auth["dashboard_url"], "", "") {
 			return
 		}
 		method, path = http.MethodPost, "/api/devices/pair"

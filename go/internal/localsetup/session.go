@@ -4,8 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -43,12 +46,13 @@ type jobBinding struct {
 }
 
 type checkedTarget struct {
-	binding   jobBinding
-	target    sshkit.Target
-	creds     sshkit.Credentials
-	machineID string
-	arch      string
-	createdAt time.Time
+	binding     jobBinding
+	target      sshkit.Target
+	creds       sshkit.Credentials
+	hostKeyType string
+	machineID   string
+	arch        string
+	createdAt   time.Time
 }
 
 type stageEntry struct {
@@ -60,14 +64,45 @@ type Session struct {
 	binding jobBinding
 	cancel  context.CancelFunc
 	// The browser receipt is private, only a typed projection is sent in Status.
-	receipt   map[string]any
-	mu        sync.Mutex
-	checker   func(context.Context, sshkit.Target, sshkit.Credentials, bool) (map[string]any, error)
-	installer func(context.Context, sshkit.InstallRequest, func(string)) (sshkit.InstallResult, error)
-	targets   map[string]*checkedTarget
-	state     map[string]any
-	history   []stageEntry
-	finished  *time.Time
+	receipt      map[string]any
+	mu           sync.Mutex
+	checker      func(context.Context, sshkit.Target, sshkit.Credentials, bool) (map[string]any, error)
+	installer    func(context.Context, sshkit.InstallRequest, func(string)) (sshkit.InstallResult, error)
+	targets      map[string]*checkedTarget
+	trustedHosts map[string]string
+	hostKeyType  string
+	diag         *DiagLogger
+	state        map[string]any
+	history      []stageEntry
+	finished     *time.Time
+}
+
+func hostTrustKey(t sshkit.Target) string {
+	return strings.ToLower(t.Host) + "\x00" + strings.ToLower(t.Address) + "\x00" + strconv.Itoa(t.Port)
+}
+
+func hostKeyAccepted(err error) bool {
+	if err == nil {
+		return true
+	}
+	var p *sshkit.Problem
+	if !errors.As(err, &p) {
+		return false
+	}
+	switch p.Code {
+	case "REMOTE_CHECK_FAILED", "REMOTE_RESPONSE_INVALID", "SSH_AUTH_FAILED":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Session) SetDiag(d *DiagLogger) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.diag == nil {
+		s.diag = d
+	}
 }
 
 func NewSession(
@@ -81,10 +116,11 @@ func NewSession(
 		installer = sshkit.InstallController
 	}
 	return &Session{
-		checker:   checker,
-		installer: installer,
-		targets:   make(map[string]*checkedTarget),
-		state:     map[string]any{"state": "idle"},
+		checker:      checker,
+		installer:    installer,
+		targets:      make(map[string]*checkedTarget),
+		trustedHosts: make(map[string]string),
+		state:        map[string]any{"state": "idle"},
 	}
 }
 
@@ -124,7 +160,36 @@ func (s *Session) check(ctx context.Context, target sshkit.Target, creds sshkit.
 	}
 	s.mu.Unlock()
 
+	var trustKey, suppliedFP string
+	if binding.jobID == "" {
+		if norm, nerr := sshkit.NormalizeTarget(target); nerr == nil {
+			trustKey = hostTrustKey(norm)
+			if norm.Fingerprint == "" {
+				s.mu.Lock()
+				if saved := s.trustedHosts[trustKey]; saved != "" {
+					target.Fingerprint = saved
+				}
+				s.mu.Unlock()
+			} else {
+				suppliedFP = norm.Fingerprint
+			}
+		}
+	}
+
 	res, err := s.checker(ctx, target, creds, autoUser)
+	if binding.jobID == "" && trustKey != "" && suppliedFP != "" && hostKeyAccepted(err) {
+		fpMatched := err != nil
+		if err == nil {
+			fpMatched = res["fingerprint"] == suppliedFP
+		}
+		if fpMatched {
+			s.mu.Lock()
+			if _, exists := s.trustedHosts[trustKey]; exists || len(s.trustedHosts) < 128 {
+				s.trustedHosts[trustKey] = suppliedFP
+			}
+			s.mu.Unlock()
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -146,6 +211,8 @@ func (s *Session) check(ctx context.Context, target sshkit.Target, creds sshkit.
 		if fp, ok := res["fingerprint"].(string); ok && fp != "" {
 			pinned.Fingerprint = fp
 		}
+		rawHKType, _ := res["host_key_type"].(string)
+		hkType := sshkit.FormatHostKeyType(rawHKType)
 		mid, _ := res["machine_id"].(string)
 		arch, _ := res["architecture"].(string)
 		s.mu.Lock()
@@ -154,12 +221,13 @@ func (s *Session) check(ctx context.Context, target sshkit.Target, creds sshkit.
 			return nil, &InstallError{Message: "预检已达上限或安装任务已存在"}
 		}
 		s.targets[tok] = &checkedTarget{
-			binding:   binding,
-			target:    pinned,
-			creds:     creds,
-			machineID: mid,
-			arch:      arch,
-			createdAt: time.Now(),
+			binding:     binding,
+			target:      pinned,
+			creds:       creds,
+			hostKeyType: hkType,
+			machineID:   mid,
+			arch:        arch,
+			createdAt:   time.Now(),
 		}
 		s.mu.Unlock()
 		time.AfterFunc(15*time.Minute, func() { s.mu.Lock(); delete(s.targets, tok); s.mu.Unlock() })
@@ -190,6 +258,7 @@ func (s *Session) start(token string, binding jobBinding) error {
 	}
 	clear(s.targets)
 	s.binding = binding
+	s.hostKeyType = ct.hostKeyType
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Minute)
 	s.cancel = cancel
 	s.state = map[string]any{"state": "running"}
@@ -216,34 +285,51 @@ func (s *Session) runInstall(ctx context.Context, ct *checkedTarget, cancel cont
 
 	now := time.Now()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.finished = &now
 	s.cancel = nil
 	s.receipt = res.Delivery
 	s.state = map[string]any{"state": "attention", "remote_may_have_changed": true}
-	if ctx.Err() != nil {
-		s.state["error_code"] = "INSTALL_CANCELLED"
+	lastCode := "recheck"
+	elapsedSec := 0
+	if len(s.history) > 0 {
+		lastCode = s.history[len(s.history)-1].code
+		elapsedSec = maxInt(0, int(now.Sub(s.history[0].started).Seconds()))
+	}
+	finalState := "attention"
+	finalCode := ""
+	switch {
+	case ctx.Err() != nil:
+		finalCode = "INSTALL_CANCELLED"
 		if ctx.Err() == context.DeadlineExceeded {
-			s.state["error_code"] = "INSTALL_TIMEOUT"
+			finalCode = "INSTALL_TIMEOUT"
 		}
+		s.state["error_code"] = finalCode
 		s.state["message"] = "本地任务已停止。远端可能已发生变更，请先核对现有服务，不要重复安装。"
-		return
-	}
-	if err != nil {
-		lastCode := "recheck"
-		if len(s.history) > 0 {
-			lastCode = s.history[len(s.history)-1].code
-		}
-		s.state["error_code"] = "INSTALL_FAILED"
+	case err != nil:
+		finalCode = "INSTALL_FAILED"
+		s.state["error_code"] = finalCode
 		s.state["message"] = fmt.Sprintf("在“%s”阶段未完成，请核对服务器状态，不要重复安装。", stageLabels[lastCode])
-		return
-	}
-	if !res.Verified || res.Delivery["https_ok"] != true || res.Delivery["login_ok"] != true || res.Delivery["subscription_ok"] != true {
-		s.state["error_code"] = "DELIVERY_UNVERIFIED"
+	case !res.Verified || res.Delivery["https_ok"] != true || res.Delivery["login_ok"] != true || res.Delivery["subscription_ok"] != true:
+		finalCode = "DELIVERY_UNVERIFIED"
+		s.state["error_code"] = finalCode
 		s.state["message"] = "服务器已启动，面板或订阅仍待验证。请先保存初始密码，确认证书和访问权限后重试，不要重复安装。"
-		return
+	default:
+		finalState = "done"
+		s.state = map[string]any{"state": "done"}
 	}
-	s.state = map[string]any{"state": "done"}
+	diag := s.diag
+	s.mu.Unlock()
+	if diag != nil {
+		detail := map[string]any{
+			"state":           finalState,
+			"stage":           lastCode,
+			"elapsed_seconds": elapsedSec,
+		}
+		if finalCode != "" {
+			detail["code"] = finalCode
+		}
+		diag.Emit("install_done", detail)
+	}
 }
 
 func (s *Session) privateReceipt() (jobBinding, map[string]any) {
@@ -262,6 +348,9 @@ func (s *Session) Status() map[string]any {
 	if s.binding.jobID != "" {
 		out["job_id"] = s.binding.jobID
 		out["plan_digest"] = s.binding.digest
+	}
+	if s.hostKeyType != "" {
+		out["host_key_type"] = s.hostKeyType
 	}
 	if v := s.receipt; v != nil {
 		d := map[string]any{}

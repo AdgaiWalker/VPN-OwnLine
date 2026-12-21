@@ -18,7 +18,7 @@ def _req(origin: str, method: str, path: str, *, token: str = "", body: dict | N
     conn = http.client.HTTPConnection(u.hostname, u.port, timeout=5.0)
     hdrs = {"Host": u.netloc}
     if token:
-        hdrs["Cookie"] = f"ownline_setup={token}"
+        hdrs["Cookie"] = f"ownline_setup_{u.port}={token}"
     if origin_hdr is not None:
         hdrs["Origin"] = origin_hdr
     raw = None
@@ -47,10 +47,10 @@ class BlackBoxLocalSetupContractTests(unittest.TestCase):
                     origin, token = info["origin"], info["token"]
                     u = urllib.parse.urlsplit(origin)
 
-                    # 1. GET / sets HttpOnly ownline_setup cookie and serves local-setup.html
+                    # 1. GET / sets HttpOnly port-scoped ownline_setup_<port> cookie and serves local-setup.html
                     st, hdrs, raw = _req(origin, "GET", "/")
                     self.assertEqual(st, 200, target)
-                    self.assertIn("ownline_setup=", hdrs.get("set-cookie", ""), target)
+                    self.assertIn(f"ownline_setup_{u.port}=", hdrs.get("set-cookie", ""), target)
                     self.assertIn('id="no-server-guide"', raw.decode("utf-8", "replace"), target)
 
                     # 2. GET /vault serves local-vault.html

@@ -104,12 +104,12 @@ func syntheticCheck(_ context.Context, target sshkit.Target, creds sshkit.Creden
 		return nil, errors.New("wrong fixture target")
 	}
 	if target.Fingerprint == "" {
-		return nil, &sshkit.Problem{Code: "HOST_KEY_CONFIRMATION", Fingerprint: fpFixture, Status: 409}
+		return nil, &sshkit.Problem{Code: "HOST_KEY_CONFIRMATION", Fingerprint: fpFixture, HostKeyType: "ED25519", Status: 409}
 	}
 	if target.Fingerprint != fpFixture {
-		return nil, &sshkit.Problem{Code: "HOST_KEY_CHANGED", Status: 409}
+		return nil, &sshkit.Problem{Code: "HOST_KEY_CHANGED", HostKeyType: "ED25519", Status: 409}
 	}
-	return testObj{"ready_for_install": true, "fingerprint": fpFixture, "machine_id": "test", "address": "node.invalid", "architecture": "x86_64"}, nil
+	return testObj{"ready_for_install": true, "fingerprint": fpFixture, "host_key_type": "ssh-ed25519", "machine_id": "test", "address": "node.invalid", "architecture": "x86_64"}, nil
 }
 
 func (f *localFixture) checked() testObj {
@@ -117,11 +117,11 @@ func (f *localFixture) checked() testObj {
 	body := f.checkRequest()
 	pending := f.request("/api/agent/check", body, 202)
 	card := f.card()
-	if pending["approval_id"] != card["id"] || pending["proof"] != nil || pending["requires_confirmation"] != true || pending["code"] != "FINGERPRINT_CONFIRMATION_REQUIRED" {
+	if pending["approval_id"] != card["id"] || pending["proof"] != nil || pending["requires_confirmation"] != true || pending["code"] != "FINGERPRINT_CONFIRMATION_REQUIRED" || pending["host_key_type"] != "ED25519" {
 		f.t.Fatal("unsafe approval response")
 	}
 	view := f.request("/api/approval/view", card, 200)
-	if view["subject"] != "operator@node.invalid:2222" || view["fingerprint"] != fpFixture {
+	if view["subject"] != "operator@node.invalid:2222" || view["fingerprint"] != fpFixture || view["host_key_type"] != "ED25519" {
 		f.t.Fatal("confirmation is missing identity")
 	}
 	body["approval_id"] = card["id"]
@@ -133,7 +133,7 @@ func (f *localFixture) checked() testObj {
 	f.request("/api/agent/check", body, 409)
 	body["plan_digest"] = testPlan
 	result := f.request("/api/agent/check", body, 200)
-	if result["code"] != "SSH_READY" || result["target_digest"] != shaDigest("operator@node.invalid:2222\x00"+fpFixture) {
+	if result["code"] != "SSH_READY" || result["host_key_type"] != "ED25519" || result["target_digest"] != shaDigest("operator@node.invalid:2222\x00"+fpFixture) {
 		f.t.Fatal("preflight missing target binding")
 	}
 	if len(f.Vault.ListSummaries()) != 0 {
@@ -213,6 +213,9 @@ func TestAgentApprovalReceiptAndDelivery(t *testing.T) {
 			raw, _ := os.ReadFile(f.log)
 			if strings.Contains(string(raw), hiddenMarker) {
 				t.Fatal("diagnostic log contains sensitive content")
+			}
+			if !strings.Contains(string(raw), `"event":"install_done"`) {
+				t.Fatalf("missing install_done diag event: %s", raw)
 			}
 		})
 	}
@@ -354,5 +357,21 @@ func TestAgentApplyUsesApprovedPanelAndRestrictsPlan(t *testing.T) {
 			t.Fatal("missing panel evidence")
 		}
 		f.request(path, b, 409)
+	}
+}
+
+func TestAgentSSHKeyInvalidPropagationAndDiag(t *testing.T) {
+	sess := NewSession(func(_ context.Context, _ sshkit.Target, _ sshkit.Credentials, _ bool) (testObj, error) {
+		return nil, &sshkit.Problem{Code: "SSH_KEY_INVALID", Message: "SSH 私钥解析失败，请核对私钥格式或口令。", Status: 400}
+	}, nil)
+	f := newLocalFixture(t, sess, nil)
+	b := f.checkRequest()
+	got := f.request("/api/agent/check", b, 400)
+	if got["code"] != "SSH_KEY_INVALID" || got["ok"] != false || !strings.Contains(fmt.Sprint(got["message"]), "私钥") {
+		t.Fatalf("expected SSH_KEY_INVALID propagation with Chinese message, got %+v", got)
+	}
+	raw, _ := os.ReadFile(f.log)
+	if !strings.Contains(string(raw), `"event":"ssh_check_failed"`) || !strings.Contains(string(raw), `"SSH_KEY_INVALID"`) {
+		t.Fatalf("expected ssh_check_failed diag event, got %s", raw)
 	}
 }
