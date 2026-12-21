@@ -49,7 +49,7 @@ export function HeroConnect() {
         <div class="hero-head">
           <div>
             <h1 class="hero-title" id="serving-node-title">
-              {ready ? "专线已就绪" : loading.value ? "正在连接控制面..." : "开始接入你的第一台服务器"}
+              {ready ? "订阅已就绪" : loading.value ? "正在连接控制面..." : "开始接入你的第一台服务器"}
             </h1>
             {(domain || loadError.value || (loading.value && !ready)) && (
               <div class="hero-meta" id="serving-node-ip" aria-hidden={loading.value && !ready ? "true" : undefined}>
@@ -85,7 +85,7 @@ export function HeroConnect() {
               id="btn-hero-qr"
               class="btn hero-secondary"
               type="button"
-              aria-label="订阅链接与二维码"
+              aria-label="订阅链接与二维码" title="配对 iPhone 或复制订阅"
               onClick={() => {
                 activeModal.value = { kind: "qr" };
               }}

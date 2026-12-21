@@ -24,28 +24,39 @@ import (
 )
 
 type Server struct {
-	Guard         *Guard
-	Session       *Session
-	Vault         *vault.BlindVault
-	Diag          *DiagLogger
-	Version       string
-	UpdateChecker func(force bool) map[string]any
-	Capabilities  func() []map[string]any
-	OnQuit        func()
-	httpSrv       *http.Server
-	listener      net.Listener
+	installWorkflow InstallWorkflow
+	approvals       approvalStore
+	openLocal       func(string)
+	panelTransport  http.RoundTripper
+	Guard           *Guard
+	Session         *Session
+	Vault           *vault.BlindVault
+	Diag            *DiagLogger
+	Version         string
+	UpdateChecker   func(force bool) map[string]any
+	Capabilities    func() []map[string]any
+	OnQuit          func()
+	httpSrv         *http.Server
+	listener        net.Listener
 }
 
+type InstallWorkflow func(context.Context, map[string]any) (int, any)
+type InstallWorkflowFactory func(StateInfo, func(string)) InstallWorkflow
+
 type ServerOptions struct {
-	Port          int
-	Token         string
-	Version       string
-	DiagLogPath   string
-	Session       *Session
-	Vault         *vault.BlindVault
-	UpdateChecker func(force bool) map[string]any
-	Capabilities  func() []map[string]any
-	OnQuit        func()
+	// Test fixtures inject an isolated browser and a local TLS trust root.
+	OpenLocal       func(string)
+	PanelTransport  http.RoundTripper
+	Port            int
+	Token           string
+	Version         string
+	DiagLogPath     string
+	Session         *Session
+	Vault           *vault.BlindVault
+	UpdateChecker   func(force bool) map[string]any
+	Capabilities    func() []map[string]any
+	OnQuit          func()
+	InstallWorkflow InstallWorkflowFactory
 }
 
 func DefaultCapabilitySpecs() []map[string]any {
@@ -70,7 +81,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 	}
 	ver := opts.Version
 	if ver == "" {
-		ver = "v1.3.10"
+		ver = "v1.3.11"
 	}
 	sess := opts.Session
 	if sess == nil {
@@ -90,16 +101,27 @@ func NewServer(opts ServerOptions) (*Server, error) {
 	if caps == nil {
 		caps = DefaultCapabilitySpecs
 	}
+	openLocal := opts.OpenLocal
+	if openLocal == nil && IsGUIAvailable() {
+		openLocal = OpenBrowser
+	}
 	s := &Server{
-		Guard:         guard,
-		Session:       sess,
-		Vault:         v,
-		Diag:          NewDiagLogger(opts.DiagLogPath),
-		Version:       ver,
-		UpdateChecker: upd,
-		Capabilities:  caps,
-		OnQuit:        opts.OnQuit,
-		listener:      ln,
+		approvals:      approvalStore{pending: make(map[string]*approval), now: time.Now},
+		openLocal:      openLocal,
+		panelTransport: opts.PanelTransport,
+		Guard:          guard,
+		Session:        sess,
+		Vault:          v,
+		Diag:           NewDiagLogger(opts.DiagLogPath),
+		Version:        ver,
+		UpdateChecker:  upd,
+		Capabilities:   caps,
+		OnQuit:         opts.OnQuit,
+		listener:       ln,
+	}
+	if opts.InstallWorkflow != nil {
+		state := StateInfo{Origin: guard.Origin, Port: actualPort, Token: guard.Token}
+		s.installWorkflow = opts.InstallWorkflow(state, openLocal)
 	}
 	s.httpSrv = &http.Server{
 		Handler:           s,
@@ -122,6 +144,16 @@ func (s *Server) Serve() error {
 
 func (s *Server) Close() error {
 	s.Vault.ClearAll()
+	s.Session.mu.Lock()
+	if s.Session.cancel != nil {
+		s.Session.cancel()
+	}
+	clear(s.Session.targets)
+	s.Session.receipt = nil
+	s.Session.mu.Unlock()
+	s.approvals.mu.Lock()
+	clear(s.approvals.pending)
+	s.approvals.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	return s.httpSrv.Shutdown(ctx)
@@ -192,7 +224,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
-	protected := path != "/" && path != "/vault"
+	protected := path != "/" && path != "/vault" && path != "/approval"
 	if !s.Guard.Allowed(r, false, protected) {
 		s.writeJSON(w, http.StatusForbidden, map[string]any{"message": "本地会话校验失败，请从启动入口重新打开。"})
 		return
@@ -202,7 +234,9 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
 		s.writeHTML(w, r, assets.LocalSetupHTML(), true)
 	case "/vault":
 		s.writeHTML(w, r, assets.LocalVaultHTML(), true)
-	case "/api/status":
+	case "/approval":
+		s.writeResp(w, 200, []byte(approvalPage), "text/html; charset=utf-8", true)
+	case "/api/status", "/api/agent/status":
 		s.writeJSON(w, http.StatusOK, s.Session.Status())
 	case "/api/update":
 		forceStr := strings.ToLower(r.URL.Query().Get("force"))
@@ -269,6 +303,25 @@ func (s *Server) handlePost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch path {
+	case "/api/agent/install-workflow":
+		if s.installWorkflow == nil {
+			s.reject(w, http.StatusNotFound, "INSTALL_WORKFLOW_UNAVAILABLE")
+			return
+		}
+		status, result := s.installWorkflow(r.Context(), body)
+		s.writeJSON(w, status, result)
+	case "/api/agent/check":
+		s.handleAgentCheck(w, r, body)
+	case "/api/agent/install":
+		s.handleAgentInstall(w, body)
+	case "/api/agent/cancel":
+		s.handleAgentCancel(w, body)
+	case "/api/agent/devices/pair", "/api/agent/devices/status":
+		s.handleDeviceBridge(w, r, body)
+	case "/api/approval/view", "/api/approval/decide":
+		s.handleDecision(w, body, path == "/api/approval/decide")
+	case "/api/delivery/open":
+		s.openDelivery(w)
 	case "/api/ux/episode":
 		det, err := ValidateUXEpisode(body)
 		if err != nil {
@@ -326,8 +379,11 @@ func (s *Server) handlePost(w http.ResponseWriter, r *http.Request) {
 		for k, v := range rawP {
 			if sv, ok := v.(string); ok {
 				payload[k] = sv
-			} else if fv, ok := v.(float64); ok {
+			} else if fv, ok := v.(float64); ok && k == "ssh_port" && fv == float64(int(fv)) {
 				payload[k] = strconv.Itoa(int(fv))
+			} else if k == "ssh_port" {
+				s.writeJSON(w, 400, map[string]any{"code": "VAULT_SSH_PORT_INVALID"})
+				return
 			}
 		}
 		res, err := s.Vault.SubmitRequest(rid, payload)
@@ -360,29 +416,8 @@ func (s *Server) handlePost(w http.ResponseWriter, r *http.Request) {
 			cleared = s.Vault.ClearAll()
 		}
 		s.writeJSON(w, http.StatusOK, map[string]any{"cleared": cleared})
-	case "/api/capabilities/run":
-		name, _ := body["name"].(string)
-		if strings.TrimSpace(name) == "" {
-			s.writeJSON(w, http.StatusBadRequest, map[string]any{"code": "CAPABILITY_NAME_REQUIRED", "message": "缺少能力模块名称。"})
-			return
-		}
-		dryRun, _ := body["dry_run"].(bool)
-		if dryRun {
-			s.writeJSON(w, http.StatusOK, map[string]any{"ok": true, "dry_run": true, "capability": name})
-			return
-		}
-		s.writeJSON(w, http.StatusNotImplemented, map[string]any{"code": "CAPABILITY_NOT_READY", "message": "能力模块远端执行将在控制面切流后启用。"})
-	case "/api/topology/apply":
-		if body["plan"] == nil {
-			s.writeJSON(w, http.StatusBadRequest, map[string]any{"message": "请求内容无效。"})
-			return
-		}
-		dryRun, _ := body["dry_run"].(bool)
-		if dryRun {
-			s.writeJSON(w, http.StatusOK, map[string]any{"ok": true, "dry_run": true})
-			return
-		}
-		s.writeJSON(w, http.StatusNotImplemented, map[string]any{"code": "TOPOLOGY_APPLY_NOT_READY", "message": "拓扑编排远端执行将在控制面切流后启用。"})
+	case "/api/capabilities/run", "/api/topology/apply":
+		s.handleExecution(w, r, body, path == "/api/capabilities/run")
 	case "/api/quit":
 		if s.Session.Status()["state"] == "running" {
 			s.writeJSON(w, http.StatusConflict, map[string]any{"message": "安装正在进行，请保持启动窗口运行"})
@@ -470,6 +505,19 @@ func (s *Server) handlePostCheck(w http.ResponseWriter, ctx context.Context, bod
 		if err != nil {
 			s.writeVaultErr(w, err)
 			return
+		}
+		for _, k := range []string{"host", "username", "password", "private_key", "passphrase"} {
+			if value, exists := body[k]; exists && value != "" && (k != "host" && k != "username" || value != borrowed[k]) {
+				s.reject(w, 400, "VAULT_TARGET_OVERRIDE")
+				return
+			}
+		}
+		if raw, exists := body["ssh_port"]; exists {
+			p, _ := strconv.Atoi(borrowed["ssh_port"])
+			if raw != float64(p) {
+				s.reject(w, 409, "VAULT_TARGET_OVERRIDE")
+				return
+			}
 		}
 		for k, v := range borrowed {
 			merged[k] = v

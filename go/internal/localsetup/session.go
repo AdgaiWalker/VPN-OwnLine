@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"net"
 	"sync"
 	"time"
 
@@ -37,7 +38,12 @@ var stageOrder = []string{
 	"server_verify", "delivery_verify", "cleanup",
 }
 
+type jobBinding struct {
+	jobID, digest string
+}
+
 type checkedTarget struct {
+	binding   jobBinding
 	target    sshkit.Target
 	creds     sshkit.Credentials
 	machineID string
@@ -51,13 +57,17 @@ type stageEntry struct {
 }
 
 type Session struct {
-	mu       sync.Mutex
-	checker  func(context.Context, sshkit.Target, sshkit.Credentials, bool) (map[string]any, error)
+	binding jobBinding
+	cancel  context.CancelFunc
+	// The browser receipt is private, only a typed projection is sent in Status.
+	receipt   map[string]any
+	mu        sync.Mutex
+	checker   func(context.Context, sshkit.Target, sshkit.Credentials, bool) (map[string]any, error)
 	installer func(context.Context, sshkit.InstallRequest, func(string)) (sshkit.InstallResult, error)
-	targets  map[string]*checkedTarget
-	state    map[string]any
-	history  []stageEntry
-	finished *time.Time
+	targets   map[string]*checkedTarget
+	state     map[string]any
+	history   []stageEntry
+	finished  *time.Time
 }
 
 func NewSession(
@@ -103,6 +113,10 @@ func (s *Session) Report(stage string) {
 }
 
 func (s *Session) Check(ctx context.Context, target sshkit.Target, creds sshkit.Credentials, autoUser bool) (map[string]any, error) {
+	return s.check(ctx, target, creds, autoUser, jobBinding{})
+}
+
+func (s *Session) check(ctx context.Context, target sshkit.Target, creds sshkit.Credentials, autoUser bool, binding jobBinding) (map[string]any, error) {
 	s.mu.Lock()
 	if s.state["state"] == "running" {
 		s.mu.Unlock()
@@ -116,6 +130,9 @@ func (s *Session) Check(ctx context.Context, target sshkit.Target, creds sshkit.
 	}
 	out := map[string]any{"result": res}
 	if res["ready_for_install"] == true {
+		if binding.jobID != "" && (target.Fingerprint == "" || target.Fingerprint != res["fingerprint"]) {
+			return nil, &InstallError{Message: "主机身份未确认"}
+		}
 		buf := make([]byte, 16)
 		_, _ = rand.Read(buf)
 		tok := hex.EncodeToString(buf)
@@ -132,7 +149,12 @@ func (s *Session) Check(ctx context.Context, target sshkit.Target, creds sshkit.
 		mid, _ := res["machine_id"].(string)
 		arch, _ := res["architecture"].(string)
 		s.mu.Lock()
+		if len(s.targets) >= 32 || s.state["state"] != "idle" {
+			s.mu.Unlock()
+			return nil, &InstallError{Message: "预检已达上限或安装任务已存在"}
+		}
 		s.targets[tok] = &checkedTarget{
+			binding:   binding,
 			target:    pinned,
 			creds:     creds,
 			machineID: mid,
@@ -140,38 +162,49 @@ func (s *Session) Check(ctx context.Context, target sshkit.Target, creds sshkit.
 			createdAt: time.Now(),
 		}
 		s.mu.Unlock()
+		time.AfterFunc(15*time.Minute, func() { s.mu.Lock(); delete(s.targets, tok); s.mu.Unlock() })
 		out["check_token"] = tok
 	}
 	return out, nil
 }
 
 func (s *Session) Start(token string) error {
+	return s.start(token, jobBinding{})
+}
+
+func (s *Session) start(token string, binding jobBinding) error {
 	s.mu.Lock()
 	if s.state["state"] != "idle" {
 		s.mu.Unlock()
 		return &InstallError{Message: "已有安装任务，请查看原任务状态"}
 	}
 	ct, ok := s.targets[token]
+	if ok && ct.binding != binding {
+		s.mu.Unlock()
+		return &InstallError{Message: "预检令牌不属于本任务"}
+	}
 	if !ok || time.Since(ct.createdAt) > 15*time.Minute {
 		delete(s.targets, token)
 		s.mu.Unlock()
 		return &InstallError{Message: "安装令牌无效或已过期，请重新检查服务器"}
 	}
-	delete(s.targets, token)
+	clear(s.targets)
+	s.binding = binding
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Minute)
+	s.cancel = cancel
 	s.state = map[string]any{"state": "running"}
 	s.history = []stageEntry{{code: "recheck", started: time.Now()}}
 	s.finished = nil
 	s.mu.Unlock()
 
-	go s.runInstall(ct)
+	go s.runInstall(ctx, ct, cancel)
 	return nil
 }
 
-func (s *Session) runInstall(ct *checkedTarget) {
+func (s *Session) runInstall(ctx context.Context, ct *checkedTarget, cancel context.CancelFunc) {
 	defer func() {
 		ct.creds = sshkit.Credentials{}
 	}()
-	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Minute)
 	defer cancel()
 
 	res, err := s.installer(ctx, sshkit.InstallRequest{
@@ -184,24 +217,39 @@ func (s *Session) runInstall(ct *checkedTarget) {
 	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err != nil || !res.Verified {
+	s.finished = &now
+	s.cancel = nil
+	s.receipt = res.Delivery
+	s.state = map[string]any{"state": "attention", "remote_may_have_changed": true}
+	if ctx.Err() != nil {
+		s.state["error_code"] = "INSTALL_CANCELLED"
+		if ctx.Err() == context.DeadlineExceeded {
+			s.state["error_code"] = "INSTALL_TIMEOUT"
+		}
+		s.state["message"] = "本地任务已停止。远端可能已发生变更，请先核对现有服务，不要重复安装。"
+		return
+	}
+	if err != nil {
 		lastCode := "recheck"
 		if len(s.history) > 0 {
 			lastCode = s.history[len(s.history)-1].code
 		}
-		s.state = map[string]any{
-			"state":      "attention",
-			"error_code": "INSTALL_FAILED",
-			"message":    fmt.Sprintf("在“%s”阶段未完成：执行或验收未通过。请检查服务器原任务；不要重复安装。", stageLabels[lastCode]),
-		}
-		s.finished = &now
+		s.state["error_code"] = "INSTALL_FAILED"
+		s.state["message"] = fmt.Sprintf("在“%s”阶段未完成，请核对服务器状态，不要重复安装。", stageLabels[lastCode])
 		return
 	}
-	s.state = map[string]any{
-		"state":    "done",
-		"delivery": res.Delivery,
+	if !res.Verified || res.Delivery["https_ok"] != true || res.Delivery["login_ok"] != true || res.Delivery["subscription_ok"] != true {
+		s.state["error_code"] = "DELIVERY_UNVERIFIED"
+		s.state["message"] = "服务器已启动，面板或订阅仍待验证。请先保存初始密码，确认证书和访问权限后重试，不要重复安装。"
+		return
 	}
-	s.finished = &now
+	s.state = map[string]any{"state": "done"}
+}
+
+func (s *Session) privateReceipt() (jobBinding, map[string]any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.binding, s.receipt
 }
 
 func (s *Session) Status() map[string]any {
@@ -210,6 +258,27 @@ func (s *Session) Status() map[string]any {
 	out := make(map[string]any, len(s.state)+5)
 	for k, v := range s.state {
 		out[k] = v
+	}
+	if s.binding.jobID != "" {
+		out["job_id"] = s.binding.jobID
+		out["plan_digest"] = s.binding.digest
+	}
+	if v := s.receipt; v != nil {
+		d := map[string]any{}
+		for _, k := range []string{"https_ok", "login_ok", "subscription_ok", "panel_change_required"} {
+			d[k] = v[k] == true
+		}
+		if raw, ok := v["dashboard_url"].(string); ok {
+			if origin, e := sshkit.PanelOrigin(raw); e == nil {
+				d["dashboard_url"] = origin + "/"
+			}
+		}
+		if ip, ok := v["ip"].(string); ok && net.ParseIP(ip) != nil {
+			d["ip"] = ip
+		}
+		pw, _ := v["password"].(string)
+		d["can_collect"] = pw != ""
+		out["delivery"] = d
 	}
 	if len(s.history) > 0 {
 		now := time.Now()

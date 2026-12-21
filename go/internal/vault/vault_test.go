@@ -68,3 +68,47 @@ func TestVaultClearAll(t *testing.T) {
 		t.Fatalf("expected empty vault after ClearAll")
 	}
 }
+
+func TestVaultBindsSSHEndpoint(t *testing.T) {
+	v := New()
+	for _, p := range []string{"0", "99999", "-4", "22.1"} {
+		if _, err := v.CreateHandle(SlotSSH, map[string]string{"host": "example.invalid", "ssh_port": p, "password": "fixture"}); err == nil {
+			t.Fatal("invalid port accepted")
+		}
+	}
+	h, err := v.CreateHandle(SlotSSH, map[string]string{"host": "example.invalid", "ssh_port": "2222", "password": "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := v.Borrow(h.Handle, SlotSSH)
+	if err != nil || b["ssh_port"] != "2222" || h.Summary["ssh_port"] != 2222 {
+		t.Fatal("SSH port was lost")
+	}
+	if _, err := v.CreateHandle(SlotPanelAuth, map[string]string{"dashboard_url": "https://example.invalid/s/marker", "password": "fixture"}); err == nil {
+		t.Fatal("non-origin URL accepted")
+	}
+}
+
+func TestConcurrentSubmissionCreatesOneHandle(t *testing.T) {
+	v := New()
+	r, err := v.CreateRequest(SlotSSH, "", "", 60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan bool, 16)
+	for i := 0; i < 16; i++ {
+		go func() {
+			_, err := v.SubmitRequest(r["request_id"].(string), map[string]string{"host": "example.invalid", "password": "fixture"})
+			result <- err == nil
+		}()
+	}
+	accepted := 0
+	for i := 0; i < 16; i++ {
+		if <-result {
+			accepted++
+		}
+	}
+	if accepted != 1 || len(v.ListSummaries()) != 1 {
+		t.Fatal("multiple handles issued from a single credential request")
+	}
+}

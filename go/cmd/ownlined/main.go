@@ -29,7 +29,7 @@ import (
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/upgrader"
 )
 
-const Version = "v1.3.10"
+const Version = "v1.3.11"
 
 func defaultDataDir(flagVal string) string {
 	if strings.TrimSpace(flagVal) != "" {

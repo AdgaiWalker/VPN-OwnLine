@@ -421,6 +421,9 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     fireEvent.click(container.querySelector("#btn-hero-qr")!);
     await waitFor(() => expect(container.querySelector("#qr-dialog #btn-copy-sub")).toBeTruthy(), { timeout: 4000 });
     expect(container.querySelector("#qr-dialog")?.textContent).toContain("订阅与二维码");
+    const genericSubscription = container.querySelector("#qr-dialog .legacy-sub summary")!;
+    fireEvent.click(genericSubscription);
+    await waitFor(() => expect(container.querySelector("#qr-dialog .legacy-sub img")?.getAttribute("src")).toBe("/api/qr?url=https%3A%2F%2Fvpn.example.com%2Fs%2Ftok-test-12345678"));
 
     expect(container.querySelectorAll(".topbar-group button, .topbar-group a")).toHaveLength(3);
     expect(container.querySelector(".topbar-group")?.getAttribute("data-ux-single-stroke")).toBe("true");

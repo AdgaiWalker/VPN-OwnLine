@@ -1,0 +1,6 @@
+# Merge only this section into a trusted Codex configuration.
+[mcp_servers.ownline]
+command = "/absolute/path/to/ownline"
+args = ["mcp"]
+startup_timeout_sec = 15
+tool_timeout_sec = 60

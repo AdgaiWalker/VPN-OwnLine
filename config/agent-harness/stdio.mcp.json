@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "ownline": {
+      "type": "stdio",
+      "command": "/absolute/path/to/ownline",
+      "args": ["mcp"]
+    }
+  }
+}

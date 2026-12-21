@@ -31,7 +31,7 @@ import (
 
 const (
 	MaxBodyBytes   = 1_000_000
-	CurrentVersion = "v1.3.10"
+	CurrentVersion = "v1.3.11"
 )
 
 var (
@@ -1193,6 +1193,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rawPath := strings.TrimRight(r.URL.Path, "/")
 	norm := NormalizeAPIPath(r.URL.Path)
 
+	// Only these isolated endpoints are reachable through Caddy's public
+	// subscription route. Administrative device operations stay behind /api.
+	if strings.HasPrefix(rawPath, "/s/device/") {
+		s.handleDeviceBrowser(w, r, rawPath)
+		return
+	}
+
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		switch norm {
 		case "/ping":
@@ -1231,6 +1238,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 
 		switch norm {
+		case "/devices", "/devices/status":
+			s.handleGetDevices(w, r, norm == "/devices/status")
+			return
 		case "/status.json", "/servers.json", "/usage.json", "/quota.json", "/traffic_stats.json":
 			s.handleGetSnapshotJSON(w, norm[1:])
 			return
@@ -1354,6 +1364,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		switch norm {
+		case "/devices/pair":
+			s.handlePostPair(w, body)
+			return
+		case "/devices/code":
+			s.handlePostDeviceCode(w, r, body)
+			return
+		case "/devices/revoke":
+			s.handlePostDeviceRevoke(w, body)
+			return
 		case "/password/change", "/credentials/change":
 			s.handlePostPasswordChange(w, r, body)
 			return

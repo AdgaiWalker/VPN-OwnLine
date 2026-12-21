@@ -13,6 +13,7 @@ import {
 } from "@ownline/core-sdk";
 import { copyText, dashboardApi } from "./api";
 import { Sheet } from "./Sheet";
+import { DevicePairing } from "./DevicePairing";
 import {
   activeModal,
   hasUpdate,
@@ -347,7 +348,7 @@ function SettingsBody({ onClose }: { onClose: () => void }) {
     <>
       <div class="card-subtle">
         <div class="banner-row">
-          <div><strong>系统版本</strong> <span class="version-tag mono num" id="current-version-tag">{settings.value.version || "v1.3.10"}</span></div>
+          <div><strong>系统版本</strong> <span class="version-tag mono num" id="current-version-tag">{settings.value.version || "v1.3.11"}</span></div>
           <button class="btn tiny" type="button" id="btn-check-update" disabled={busy || upd.upgrading} onClick={checkUpd}>检查更新</button>
         </div>
         {upd.status && <div class="small muted" style="margin-top:6px">{upd.status}</div>}
@@ -529,6 +530,27 @@ function FeedbackBody({ onClose }: { onClose: () => void }) {
   );
 }
 
+function LegacySubscription() {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <details class="legacy-sub" onToggle={e => setExpanded(e.currentTarget.open)}>
+      <summary>通用订阅 · 其他客户端</summary>
+      {expanded && subUrl.value && (
+        <>
+          <img class="qr-img" src={`/api/qr?url=${encodeURIComponent(subUrl.value)}`} alt="通用订阅二维码" />
+          <div class="copy-box">{maskSubUrl(subUrl.value)}</div>
+        </>
+      )}
+      <div class="dialog-actions">
+        <button class="btn primary" id="btn-copy-sub" type="button" onClick={() => void copyText(subUrl.value).then((ok) => notify(ok ? "链接已复制" : "请手动复制"))}>
+          <Icon name="copy" size={15} />
+          <span>复制链接</span>
+        </button>
+      </div>
+    </details>
+  );
+}
+
 export function Modals() {
   const m = activeModal.value;
   const close = () => { activeModal.value = null; };
@@ -538,14 +560,8 @@ export function Modals() {
     <>
       <Sheet id="client-hub-dialog" title="连接本机客户端" icon="zap" open={m?.kind === "client-hub"} onClose={close}><ClientHubBody onClose={close} /></Sheet>
       <Sheet id="qr-dialog" title="订阅与二维码" icon="qr" open={m?.kind === "qr"} onClose={close}>
-        {subUrl.value && <img class="qr-img" src={`/api/qr?url=${encodeURIComponent(subUrl.value)}`} alt="订阅二维码" />}
-        <div class="copy-box">{subUrl.value}</div>
-        <div class="dialog-actions">
-          <button class="btn primary" id="btn-copy-sub" type="button" onClick={() => void copyText(subUrl.value).then((ok) => notify(ok ? "链接已复制" : "请手动复制"))}>
-            <Icon name="copy" size={15} />
-            <span>复制链接</span>
-          </button>
-        </div>
+        {m?.kind === "qr" && <DevicePairing key={m.deviceId || "list"} initialId={m.deviceId} />}
+        <LegacySubscription />
       </Sheet>
       <Sheet id="relay-dialog" title={m?.kind === "relay" ? `中转路由 · ${m.nodeName}` : "中转路由"} icon="globe" open={m?.kind === "relay"} onClose={close}>{m?.kind === "relay" && <RelayBody nodeName={m.nodeName} onClose={close} />}</Sheet>
       <Sheet id="isp-dialog" title={m?.kind === "isp" ? `挂载家宽 · ${m.nodeName}` : "挂载家宽"} icon="home" open={m?.kind === "isp"} onClose={close}>{m?.kind === "isp" && <IspBody nodeName={m.nodeName} onClose={close} />}</Sheet>

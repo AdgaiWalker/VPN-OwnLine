@@ -291,3 +291,16 @@ dialog.sheet::backdrop { background: rgba(17, 19, 21, 0.38); backdrop-filter: bl
   .usage-aside { flex-direction: row; align-items: baseline; gap: 12px; padding-bottom: 0; }
   .usage-kpis { gap: 14px 24px; }
 }
+
+.device-pair { display: grid; gap: 14px; }
+.device-pair p { margin: 0; line-height: 1.6; }
+.pair-row { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 14px; }
+.pair-row select { max-width: 100%; width: auto; min-width: 0; flex: 0 1 46%; }
+.device-line { background: transparent; border: 0; border-top: 1px solid var(--line); color: var(--ink); padding: 14px 0 0; cursor: pointer; font-family: inherit; }
+.device-line:hover { color: var(--navy); }
+.legacy-sub { border-top: 1px solid var(--line); padding-top: 15px; }
+.legacy-sub summary { cursor: pointer; font-size: 13px; color: var(--ink-muted); }
+.legacy-sub[open] summary, .legacy-sub img { margin-bottom: 14px; }
+.legacy-sub .dialog-actions { margin-top: 12px; }
+.device-evidence { display: grid; gap: 7px; margin: 0; }
+.device-evidence dd { margin: 0; color: var(--ink-muted); font-size: 13px; font-variant-numeric: tabular-nums; }

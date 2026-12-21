@@ -16,7 +16,7 @@ export interface JobStatus {
   elapsed_seconds?: number;
   stages?: JobStage[];
   message?: string;
-  delivery?: { dashboard_url?: string; temp_password?: string };
+  delivery?: { dashboard_url?: string; https_ok?: boolean; login_ok?: boolean; subscription_ok?: boolean; can_collect?: boolean };
 }
 
 function fmtDur(sec?: number): string {
@@ -152,19 +152,28 @@ export function ConfirmationPanel({
 export function ProgressAndDeliveryPanel({
   hidden,
   job,
+  onCollect,
 }: {
   hidden: boolean;
   job: JobStatus | null;
+  onCollect: () => Promise<unknown>;
 }) {
-  const [reveal, setReveal] = useState(false);
-  const [pwCopied, setPwCopied] = useState("");
+  const [notice, setNotice] = useState("");
   const url = job?.delivery?.dashboard_url || "";
-  const pw = job?.delivery?.temp_password || "";
+  const attention = job?.state === "attention" || job?.state === "failed";
+  async function openDelivery() {
+    try {
+      await onCollect();
+      setNotice("请在本机新打开的页面领取初始密码。");
+    } catch {
+      setNotice("无法打开领取页。请在有浏览器的本机重试，暂时不要关闭安装服务。");
+    }
+  }
   const isDone = job?.state === "done" || job?.state === "succeeded";
 
   return (
     <section id="progress" hidden={hidden}>
-      <h2 id="progress-title">{isDone ? "安装已完成" : "正在安装 OwnLine..."}</h2>
+      <h2 id="progress-title">{attention ? "安装需要核对" : isDone ? "安装已完成" : "正在安装 OwnLine..."}</h2>
       <p id="progress-summary" class="field-note">{job?.message || job?.stage_label || "正在执行部署阶段..."}</p>
       <div class="field-note">
         <span id="progress-stage">{job?.stage_label || job?.stage || ""}</span>{" "}
@@ -178,29 +187,22 @@ export function ProgressAndDeliveryPanel({
           </li>
         ))}
       </ul>
-      <div id="delivery" hidden={!isDone || !url}>
-        <h3 id="delivery-title">管理后台已就绪</h3>
-        <a id="dashboard" class="primary-link" href={url || "#"} target="_blank" rel="noopener noreferrer" hidden={!url}>
-          <Icon name="external-link" size={15} />
-          <span>打开管理后台</span>
-        </a>
-        {pw && (
-          <div class="actions">
-            <code id="initial-password">{reveal ? pw : "••••••••••••"}</code>
-            <button id="reveal" type="button" class="secondary" onClick={() => setReveal((v) => !v)}>
-              {reveal ? "隐藏密码" : "显示初始密码"}
-            </button>
-            <button
-              id="copy-password"
-              type="button"
-              class="secondary"
-              onClick={() => void copyText(pw).then((ok) => setPwCopied(ok ? "已复制" : "请手动复制"))}
-            >
-              复制密码
-            </button>
-            <span id="copy-password-status" class="field-note">{pwCopied}</span>
-          </div>
-        )}
+      <div id="delivery" hidden={!job?.delivery}>
+        <h3 id="delivery-title">{isDone ? "管理后台已就绪" : "保留安装结果，请勿重复安装"}</h3>
+        <p class="field-note">
+          HTTPS {job?.delivery?.https_ok ? "已验证" : "待验证"} · 登录 {job?.delivery?.login_ok ? "已验证" : "待验证"} · 订阅 {job?.delivery?.subscription_ok ? "已验证" : "待验证"}
+        </p>
+        {url && <p class="field-note">{url}</p>}
+        <div class="actions">
+          {job?.delivery?.can_collect && <button id="reveal" type="button" onClick={() => void openDelivery()}>领取初始密码</button>}
+          {url && job?.delivery?.https_ok && (
+            <a id="dashboard" class="primary-link" href={url} target="_blank" rel="noopener noreferrer">
+              <Icon name="external-link" size={15} />
+              <span>打开管理后台</span>
+            </a>
+          )}
+        </div>
+        <p class="field-note" role="status">{notice}</p>
       </div>
       <div id="startup-fallback" hidden={!isDone || Boolean(url)}>
         <p class="field-note">安装已完成，但未检测到自动返回的控制台地址，请查看启动窗口或终端输出。</p>

@@ -73,7 +73,7 @@ export function LocalSetupApp() {
         setJob(s);
         setView("job");
         setStatus((cur) => (cur.text === STATUS_UNAVAILABLE ? { text: "", kind: "" } : cur));
-        if (s.state === "done" || s.state === "succeeded" || s.state === "failed") {
+        if (s.state === "done" || s.state === "succeeded" || s.state === "failed" || s.state === "attention") {
           shouldContinue = false;
         }
       } else {
@@ -189,7 +189,7 @@ export function LocalSetupApp() {
       try {
         const res = await requestJson<{
           check_token?: string;
-          result?: { username?: string; address?: string; ssh_port?: number; os?: string; version?: string };
+          result?: { message?: string; username?: string; address?: string; ssh_port?: number; os?: string; version?: string };
         }>("/api/check", {
           method: "POST",
           signal: ctrl.signal,
@@ -198,10 +198,15 @@ export function LocalSetupApp() {
             username: spec.username,
             ssh_port: spec.port,
             ...(ssh.key ? { private_key: ssh.key, ...(ssh.passphrase ? { passphrase: ssh.passphrase } : {}) } : { password: ssh.cred }),
-            ...(trustFingerprint ? { trusted_fingerprint: trustFingerprint } : {}),
+            ...(trustFingerprint ? { fingerprint: trustFingerprint } : {}),
           },
         });
         const r = res.result || {};
+        if (!res.check_token) {
+          setStatus({ text: r.message || "预检未通过，未执行安装。", kind: "error" });
+          setView("connect");
+          return;
+        }
         setCheckState({
           fp: trustFingerprint,
           token: res.check_token || "",
@@ -233,7 +238,7 @@ export function LocalSetupApp() {
     await run(async () => {
       setStatus({ text: "正在启动安装任务...", kind: "" });
       try {
-        await requestJson("/api/install", { method: "POST", body: { check_token: checkState.token }, timeoutMs: 15000 });
+        await requestJson("/api/install", { method: "POST", body: { check_token: checkState.token, confirm: true }, timeoutMs: 15000 });
         setSsh((s) => ({ ...s, cred: "", key: "", passphrase: "", needPass: false }));
         setStatus({ text: "", kind: "" });
         setView("job");
@@ -390,7 +395,11 @@ export function LocalSetupApp() {
 
         <FingerprintPanel hidden={view !== "fingerprint"} fingerprint={checkState.fp} busy={busy} onTrust={() => void runCheck(checkState.fp)} onReject={() => setView("connect")} />
         <ConfirmationPanel hidden={view !== "confirm"} target={checkState.target} busy={busy} onInstall={() => void onStartInstall()} onEdit={() => setView("connect")} />
-        <ProgressAndDeliveryPanel hidden={view !== "job"} job={job} />
+        <ProgressAndDeliveryPanel
+          hidden={view !== "job"}
+          job={job}
+          onCollect={() => requestJson("/api/delivery/open", { method: "POST", body: {}, timeoutMs: 10000 })}
+        />
 
         <p id="status" data-kind={status.kind || undefined} role="status" hidden={!status.text}>{status.text}</p>
 

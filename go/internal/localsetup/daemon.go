@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -91,16 +90,19 @@ func ProbeRunningDaemon(statePath string) *StateInfo {
 	if err := json.Unmarshal(raw, &st); err != nil || st.Origin == "" || st.Token == "" {
 		return nil
 	}
-	u, err := url.Parse(st.Origin)
-	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" {
+	// Accept only the exact origin emitted by WriteStateFile, never URL
+	// credentials, an alternate authority, query, fragment or subpath.
+	if st.Port < 1 || st.Port > 65535 || st.Origin != fmt.Sprintf("http://127.0.0.1:%d", st.Port) || strings.ContainsAny(st.Token, ";\r\n") {
 		return nil
 	}
-	cli := &http.Client{Timeout: 1500 * time.Millisecond}
+	cli := &http.Client{
+		Timeout: 1500 * time.Millisecond, Transport: &http.Transport{DisableKeepAlives: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	req, err := http.NewRequest(http.MethodGet, strings.TrimRight(st.Origin, "/")+"/api/status", nil)
 	if err != nil {
 		return nil
 	}
-	req.Host = u.Host
 	req.Header.Set("Cookie", "ownline_setup="+st.Token)
 	resp, err := cli.Do(req)
 	if err != nil {
@@ -146,13 +148,14 @@ func OpenBrowser(targetURL string) {
 }
 
 type RunOptions struct {
-	Port        int
-	NoBrowser   bool
-	ForceNew    bool
-	StateFile   string
-	DiagLog     string
-	Version     string
-	OpenBrowser func(string)
+	Port            int
+	NoBrowser       bool
+	ForceNew        bool
+	StateFile       string
+	DiagLog         string
+	Version         string
+	OpenBrowser     func(string)
+	InstallWorkflow InstallWorkflowFactory
 }
 
 func RunUI(opts RunOptions) int {
@@ -180,10 +183,12 @@ func RunUI(opts RunOptions) int {
 	}
 
 	srv, err := NewServer(ServerOptions{
-		Port:        opts.Port,
-		Version:     opts.Version,
-		DiagLogPath: diagPath,
-		OnQuit:      func() { RemoveOwnStateFile(statePath) },
+		Port:            opts.Port,
+		Version:         opts.Version,
+		DiagLogPath:     diagPath,
+		OpenLocal:       opts.OpenBrowser,
+		OnQuit:          func() { RemoveOwnStateFile(statePath) },
+		InstallWorkflow: opts.InstallWorkflow,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "启动本地安装服务失败: %v\n", err)

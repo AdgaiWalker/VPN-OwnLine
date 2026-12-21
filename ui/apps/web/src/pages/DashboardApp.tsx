@@ -33,7 +33,16 @@ export function DashboardApp() {
   useEffect(() => {
     hydrateFromSwr();
     void refreshBootstrap();
-    return startLiveSync();
+    const openDevice = () => {
+      const match = /^#device=([a-f0-9]{32})$/.exec(window.location.hash);
+      if (!match) return;
+      activeModal.value = {kind: "qr", deviceId: match[1]};
+      history.replaceState(null, "", window.location.pathname + window.location.search);
+    };
+    openDevice();
+    window.addEventListener("hashchange", openDevice);
+    const stop = startLiveSync();
+    return () => { window.removeEventListener("hashchange", openDevice); stop(); };
   }, []);
 
   const SetupView = useLazyComponent(scene.value === "setup", loadSetup, () => {
@@ -69,7 +78,7 @@ export function DashboardApp() {
         <span>Evergreen</span>
         <span>OwnLine</span>
         <span class="mono" id="footer-version-tag">
-          {settings.value.version || "v1.3.10"}
+          {settings.value.version || "v1.3.11"}
         </span>
       </footer>
       {Modals && <Modals />}

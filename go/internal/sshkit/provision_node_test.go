@@ -8,7 +8,7 @@ import (
 )
 
 func TestProvisionRemoteNodePureGoSSH(t *testing.T) {
-	var sawLock, sawUnlock, sawProvision bool
+	var sawLock, sawUnlock, sawProvision, sawTuning bool
 	srv := startFakeSSHServer(t, "test-pass", func(cmd string, stdin []byte) (int, string, string) {
 		switch {
 		case strings.Contains(cmd, "ARCH=$(uname -m"):
@@ -26,7 +26,13 @@ func TestProvisionRemoteNodePureGoSSH(t *testing.T) {
 			if !strings.Contains(script, "/etc/systemd/system/sing-box.service") || !strings.Contains(script, "systemctl is-active --quiet sing-box") || !strings.Contains(script, "PROVISION_OK") {
 				return 1, "", "incomplete service install"
 			}
+			if !strings.Contains(script, "net.ipv4.tcp_congestion_control = bbr") ||
+				!strings.Contains(script, "/etc/sysctl.d/99-ownline-net.conf") ||
+				!strings.Contains(script, "/etc/modules-load.d/bbr.conf") {
+				return 1, "", "missing network tuning"
+			}
 			sawProvision = true
+			sawTuning = true
 			return 0, "PROVISION_OK\n", ""
 		default:
 			return 0, "", ""
@@ -52,8 +58,8 @@ func TestProvisionRemoteNodePureGoSSH(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ProvisionRemoteNode failed: %v", err)
 	}
-	if !res.OK || len(res.Nodes) != 2 || !sawLock || !sawUnlock || !sawProvision {
-		t.Fatalf("unexpected result: %+v lock=%v unlock=%v prov=%v", res, sawLock, sawUnlock, sawProvision)
+	if !res.OK || len(res.Nodes) != 2 || !sawLock || !sawUnlock || !sawProvision || !sawTuning {
+		t.Fatalf("unexpected result: %+v lock=%v unlock=%v prov=%v tune=%v", res, sawLock, sawUnlock, sawProvision, sawTuning)
 	}
 	if len(res.Nodes[0].PublicKey) != 43 {
 		t.Fatal("missing generated REALITY public key")

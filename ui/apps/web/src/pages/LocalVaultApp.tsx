@@ -303,7 +303,7 @@ export function LocalVaultApp() {
             </div>
 
             <div id="slot-panel_auth" hidden={req.slot !== "panel_auth"}>
-              <label for="vault-panel-url">控制台地址（可选）</label>
+              <label for="vault-panel-url">控制台地址（验证或设备接入时必填）</label>
               <input id="vault-panel-url" type="url" value={f.panelUrl} onInput={(e) => patch({ panelUrl: e.currentTarget.value })} />
               <label for="vault-panel-user">登录用户名</label>
               <input id="vault-panel-user" type="text" autocomplete="off" value={f.panelUser} onInput={(e) => patch({ panelUser: e.currentTarget.value })} />

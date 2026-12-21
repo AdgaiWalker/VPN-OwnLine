@@ -1,14 +1,11 @@
 package main
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,13 +15,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/assets"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/agent"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/contracts"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/localsetup"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/mcpserver"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/sshkit"
 )
 
-const Version = "v1.3.10"
+const Version = "v1.3.11"
 
 type eventSpec struct {
 	Code     string
@@ -416,57 +414,8 @@ func appendDiagEvent(event string, detail map[string]any) {
 	_, _ = f.Write(append(b, '\n'))
 }
 
-func redactMap(in map[string]any) map[string]any {
-	out := make(map[string]any, len(in))
-	for k, v := range in {
-		low := strings.ToLower(strings.TrimSpace(k))
-		if _, secret := forbiddenSecretKeys[low]; secret {
-			out[k] = "[REDACTED]"
-			continue
-		}
-		if sub, ok := v.(map[string]any); ok {
-			out[k] = redactMap(sub)
-		} else {
-			out[k] = v
-		}
-	}
-	return out
-}
-
 func readRecentLogs(limit int) []map[string]any {
-	if limit < 1 {
-		limit = 1
-	}
-	if limit > 200 {
-		limit = 200
-	}
-	logPath := strings.TrimSpace(os.Getenv("OWNLINE_DIAG_LOG"))
-	if logPath == "" {
-		return []map[string]any{}
-	}
-	f, err := os.Open(logPath)
-	if err != nil {
-		return []map[string]any{}
-	}
-	defer f.Close()
-
-	events := make([]map[string]any, 0, limit)
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 512*1024)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
-		}
-		var item map[string]any
-		if err := json.Unmarshal([]byte(line), &item); err == nil && item != nil {
-			events = append(events, redactMap(item))
-		}
-	}
-	if len(events) > limit {
-		events = events[len(events)-limit:]
-	}
-	return events
+	return agent.SafeEvents(localsetup.NewDiagLogger(localsetup.DefaultDiagLogPath()).ReadRecent(limit))
 }
 
 func parsePortSpecs(raw string) ([]sshkit.PortSpec, error) {
@@ -508,7 +457,7 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 		args = args[1:]
 	}
 	if len(args) == 0 {
-		return emitError(stdout, "CLI_MISSING_COMMAND", "usage: ownline <doctor|plan|events|errors|parse-paste|probe-ports|vault|cap|apply|logs|status|update-check|version> [--json]")
+		return emitError(stdout, "CLI_MISSING_COMMAND", "usage: ownline <doctor|mcp|plan|events|errors|parse-paste|probe-ports|vault|install|cap|apply|logs|status|update-check|version> [--json]")
 	}
 	cmd := args[0]
 	rest := args[1:]
@@ -523,27 +472,10 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 		if err := fs.Parse(rest); err != nil {
 			return emitError(stdout, "CLI_INVALID_ARGS", err.Error())
 		}
-		ob, obErr := contracts.LoadOnboarding()
-		cat, errErr := contracts.LoadErrors()
-		deps, depsErr := contracts.LoadDependencies()
-		bundleReady := len(assets.LocalSetupHTML()) > 0 && len(assets.LocalVaultHTML()) > 0 && len(assets.DeployPayloadTarGz()) > 0
-		ok := obErr == nil && errErr == nil && depsErr == nil && len(ob.VPSOptions) > 0 && len(cat.Errors) > 0 && len(deps.Components) >= 2 && bundleReady
-		statePath := localsetup.DefaultStatePath()
-		res := map[string]any{
-			"ok":              ok,
-			"platform":        runtime.GOOS,
-			"arch":            runtime.GOARCH,
-			"runtime":         "go",
-			"go_version":      runtime.Version(),
-			"version":         Version,
-			"frozen":          true,
-			"bundle_ready":    bundleReady,
-			"ca_bundle_ready": true,
-			"gui_available":   localsetup.IsGUIAvailable(),
-			"contracts_ready": ok,
-			"daemon_running":  localsetup.ProbeRunningDaemon(statePath) != nil,
-			"diag_log":        localsetup.DefaultDiagLogPath(),
-		}
+		res := agent.Doctor(Version)
+		ok := res["ok"] == true
+		bundleReady := res["bundle_ready"] == true
+		res["diag_log"] = localsetup.DefaultDiagLogPath()
 		if *checkUpdate {
 			res["update"] = map[string]any{"ok": true, "current_version": Version, "has_update": false, "offline": true}
 		}
@@ -577,12 +509,13 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 			*noBrowser = true
 		}
 		return localsetup.RunUI(localsetup.RunOptions{
-			Port:      *port,
-			NoBrowser: *noBrowser,
-			ForceNew:  *forceNew,
-			StateFile: *stateFile,
-			DiagLog:   *diagLog,
-			Version:   Version,
+			Port:            *port,
+			NoBrowser:       *noBrowser,
+			ForceNew:        *forceNew,
+			StateFile:       *stateFile,
+			DiagLog:         *diagLog,
+			Version:         Version,
+			InstallWorkflow: cliInstallWorkflow(*stateFile),
 		})
 
 	case "stop":
@@ -602,6 +535,29 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 			return emitError(stdout, "DAEMON_STOP_FAILED", fmt.Sprintf("关闭失败 (status=%d)", code))
 		}
 		emitJSON(stdout, map[string]any{"ok": true, "stopped": true, "detail": resp})
+		return 0
+
+	case "mcp":
+		// Only protocol frames may reach stdout. The explicit mock mode is kept
+		// for offline contract tests. The default path uses the local live Agent.
+		mock := len(rest) == 1 && rest[0] == "--mock"
+		readOnly := len(rest) == 1 && rest[0] == "--read-only"
+		if (len(rest) != 0 && !mock && !readOnly) || globalJSON {
+			fmt.Fprintln(os.Stderr, "usage: ownline mcp [--mock|--read-only]")
+			return 2
+		}
+		var server *mcpserver.Server
+		if mock {
+			server = mcpserver.NewServer(Version, agent.MockReadOnly{})
+		} else if readOnly {
+			server = mcpserver.NewReadOnlyLiveServer(Version, localAgent().ReadOnlyExecutor())
+		} else {
+			server = mcpserver.NewLiveServer(Version, localAgent())
+		}
+		if err := server.Serve(context.Background(), stdin, stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "ownline mcp: stdio session failed")
+			return 1
+		}
 		return 0
 
 	case "plan":
@@ -626,12 +582,23 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 			if msg, ok := assertNoRawSecrets(trimmed, "intent"); !ok {
 				return emitError(stdout, "RAW_SECRET_FORBIDDEN", msg)
 			}
+			suggestion := localAgent().Execute(context.Background(), "plan_intent", agent.Input{Intent: trimmed})
+			plan, _ := suggestion.State["plan"].(agent.Plan)
+			if plan.Goal == "pair_device" || plan.Goal == "connect_existing_node" || plan.Goal == "inspect" {
+				slots := []string{"panel_auth"}
+				if plan.Goal == "inspect" {
+					slots = nil
+				}
+				emitJSON(stdout, map[string]any{"ok": true, "preset": plan.Goal, "matched_by": "goal", "title": "复用现有资源，按需验证", "plan": plan, "required_vault_slots": slots, "apply_plan_template": map[string]any{"verify": map[string]any{"panel_handle": "<vh_panel_auth>"}}})
+				return 0
+			}
 			presetID, matchedBy := resolveIntentPreset(trimmed)
 			chosen := presets[presetID]
 			out := map[string]any{
 				"ok":             true,
 				"preset":         presetID,
 				"matched_by":     matchedBy,
+				"plan":           plan,
 				"onboarding_ref": "contracts/onboarding.json",
 				"security_note":  "所有敏感凭据必须通过 ownline vault request 获取句柄，禁止传入明文。",
 			}
@@ -844,9 +811,20 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 		fs.SetOutput(io.Discard)
 		token := fs.String("check-token", "", "check token")
 		confirm := fs.Bool("confirm", false, "explicit confirm")
+		step := fs.String("step", "", "job-backed install step: prepare, check or start")
+		jobID := fs.String("job-id", "", "existing install job ID")
 		_ = fs.Bool("json", true, "json output")
-		if err := fs.Parse(rest); err != nil || strings.TrimSpace(*token) == "" {
-			return emitError(stdout, "CLI_INVALID_ARGS", "specify --check-token")
+		if err := fs.Parse(rest); err != nil || fs.NArg() != 0 {
+			return emitError(stdout, "CLI_INVALID_ARGS", "安装参数无效。")
+		}
+		if *step != "" || *jobID != "" {
+			if *token != "" || *confirm {
+				return emitError(stdout, "CLI_INVALID_ARGS", "任务安装通过本机页面确认，不能传入 --check-token 或 --confirm。")
+			}
+			return runTrackedInstall(stdout, *step, *jobID)
+		}
+		if strings.TrimSpace(*token) == "" {
+			return emitError(stdout, "CLI_INVALID_ARGS", "指定 --step prepare 启动任务安装，或为旧入口指定 --check-token。")
 		}
 		st, err := ensureLocalDaemon()
 		if err != nil {
@@ -882,6 +860,8 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 	case "apply":
 		fs := flag.NewFlagSet("apply", flag.ContinueOnError)
 		fs.SetOutput(io.Discard)
+		jobID := fs.String("job-id", "", "existing job ID")
+		approvalID := fs.String("approval-id", "", "local approval request ID")
 		planFile := fs.String("plan", "", "path to plan JSON file")
 		planJSON := fs.String("plan-json", "", "inline plan JSON")
 		dryRun := fs.Bool("dry-run", false, "validate and simulate plan without mutating remote hosts")
@@ -918,7 +898,7 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 			})
 			return 0
 		}
-		return emitError(stdout, "DAEMON_NOT_RUNNING", "live apply requires a running local daemon or --dry-run")
+		return applyPanel(stdout, plan, *jobID, *approvalID)
 
 	case "logs":
 		fs := flag.NewFlagSet("logs", flag.ContinueOnError)
@@ -933,18 +913,28 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 
 	case "status":
 		fs := flag.NewFlagSet("status", flag.ContinueOnError)
+		jobID := fs.String("job-id", "", "job ID")
 		fs.SetOutput(io.Discard)
 		_ = fs.Bool("json", true, "json output")
 		if err := fs.Parse(rest); err != nil {
 			return emitError(stdout, "CLI_INVALID_ARGS", err.Error())
 		}
+		if *jobID != "" {
+			r := localAgent().Execute(context.Background(), "status", agent.Input{JobID: *jobID})
+			emitJSON(stdout, r)
+			if !r.OK {
+				return 1
+			}
+			return 0
+		}
 		statePath := localsetup.DefaultStatePath()
 		st := localsetup.ProbeRunningDaemon(statePath)
 		if st != nil {
-			_, resp := daemonGet(st, "/api/status")
-			resp["ok"] = true
-			resp["daemon_running"] = true
-			emitJSON(stdout, resp)
+			code, resp := daemonGet(st, "/api/status")
+			if code != 200 {
+				return emitError(stdout, "STATUS_UNAVAILABLE", "无法核对本机安装状态。")
+			}
+			emitJSON(stdout, agent.SafeStatus(resp))
 			return 0
 		}
 		_, err := os.Stat(statePath)
@@ -991,42 +981,11 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 }
 
 func daemonGet(st *localsetup.StateInfo, path string) (int, map[string]any) {
-	cli := &http.Client{Timeout: 15 * time.Second}
-	req, err := http.NewRequest(http.MethodGet, strings.TrimRight(st.Origin, "/")+path, nil)
-	if err != nil {
-		return 0, map[string]any{"ok": false, "error": err.Error()}
-	}
-	req.Header.Set("Cookie", "ownline_setup="+st.Token)
-	resp, err := cli.Do(req)
-	if err != nil {
-		return 0, map[string]any{"ok": false, "error": err.Error()}
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
-	out := map[string]any{}
-	_ = json.Unmarshal(raw, &out)
-	return resp.StatusCode, out
+	return agent.LocalRequest(context.Background(), st, path, nil)
 }
 
-func daemonPost(st *localsetup.StateInfo, path string, body any) (int, map[string]any) {
-	b, _ := json.Marshal(body)
-	cli := &http.Client{Timeout: 60 * time.Second}
-	req, err := http.NewRequest(http.MethodPost, strings.TrimRight(st.Origin, "/")+path, bytes.NewReader(b))
-	if err != nil {
-		return 0, map[string]any{"ok": false, "error": err.Error()}
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Origin", st.Origin)
-	req.Header.Set("Cookie", "ownline_setup="+st.Token)
-	resp, err := cli.Do(req)
-	if err != nil {
-		return 0, map[string]any{"ok": false, "error": err.Error()}
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
-	out := map[string]any{}
-	_ = json.Unmarshal(raw, &out)
-	return resp.StatusCode, out
+func daemonPost(st *localsetup.StateInfo, path string, body map[string]any) (int, map[string]any) {
+	return agent.LocalRequest(context.Background(), st, path, body)
 }
 
 func ensureLocalDaemon() (*localsetup.StateInfo, error) {

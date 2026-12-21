@@ -20,7 +20,7 @@ type DashboardScene = "dashboard" | "setup";
 type ActiveModal =
   | null
   | { kind: "client-hub" }
-  | { kind: "qr" }
+  | { kind: "qr"; deviceId?: string }
   | { kind: "relay"; nodeName: string }
   | { kind: "isp"; nodeName: string }
   | { kind: "settings" }

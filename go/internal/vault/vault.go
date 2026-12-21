@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -160,7 +161,15 @@ func validateSlot(slot string, payload map[string]string) (map[string][]byte, ma
 		if key != "" && (!pemHead.MatchString(key) || !pemFoot.MatchString(key)) {
 			return nil, nil, &VaultError{Code: "VAULT_SSH_KEY_INVALID", Message: "incomplete PEM private key", Status: 400}
 		}
-		sec := map[string][]byte{"host": []byte(host), "username": []byte(user)}
+		port := 22
+		if raw := strings.TrimSpace(payload["ssh_port"]); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n < 1 || n > 65535 {
+				return nil, nil, &VaultError{Code: "VAULT_SSH_PORT_INVALID", Message: "invalid SSH port", Status: 400}
+			}
+			port = n
+		}
+		sec := map[string][]byte{"host": []byte(host), "username": []byte(user), "ssh_port": []byte(strconv.Itoa(port))}
 		authType := "password"
 		if key != "" {
 			sec["private_key"] = []byte(key)
@@ -171,7 +180,7 @@ func validateSlot(slot string, payload map[string]string) (map[string][]byte, ma
 		} else {
 			sec["password"] = []byte(pw)
 		}
-		return sec, map[string]any{"host": host, "username": user, "auth_type": authType}, nil
+		return sec, map[string]any{"host": host, "username": user, "auth_type": authType, "ssh_port": port}, nil
 
 	case SlotTencentAPI:
 		sid := strings.TrimSpace(payload["secret_id"])
@@ -211,7 +220,7 @@ func validateSlot(slot string, payload map[string]string) (map[string][]byte, ma
 		dash := strings.TrimSpace(payload["dashboard_url"])
 		if dash != "" {
 			u, err := url.Parse(dash)
-			if err != nil || u.Host == "" || (u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1"))) {
+			if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") || (u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1"))) {
 				return nil, nil, &VaultError{Code: "VAULT_DASHBOARD_URL_INVALID", Message: "dashboard_url must be https://", Status: 400}
 			}
 		}
@@ -241,14 +250,18 @@ func (v *BlindVault) purgeLocked(now time.Time) {
 }
 
 func (v *BlindVault) CreateHandle(slot string, payload map[string]string) (HandleSummary, error) {
-	sec, summary, err := validateSlot(slot, payload)
-	if err != nil {
-		return HandleSummary{}, err
-	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	now := v.nowFn()
 	v.purgeLocked(now)
+	return v.createHandleLocked(slot, payload, now)
+}
+
+func (v *BlindVault) createHandleLocked(slot string, payload map[string]string, now time.Time) (HandleSummary, error) {
+	sec, summary, err := validateSlot(slot, payload)
+	if err != nil {
+		return HandleSummary{}, err
+	}
 	if len(v.handles) >= v.maxHandles {
 		for _, b := range sec {
 			clear(b)
@@ -419,20 +432,14 @@ func (v *BlindVault) SubmitRequest(requestID string, payload map[string]string) 
 		v.mu.Unlock()
 		return nil, &VaultError{Code: "VAULT_REQUEST_NOT_PENDING", Message: fmt.Sprintf("凭据请求状态无效: %s", st), Status: 409}
 	}
-	slot := req.slot
-	v.mu.Unlock()
-
-	h, err := v.CreateHandle(slot, payload)
+	defer v.mu.Unlock()
+	h, err := v.createHandleLocked(req.slot, payload, now)
 	if err != nil {
 		return nil, err
 	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if cur, exists := v.requests[req.id]; exists {
-		cur.state = "submitted"
-		cur.handle = h.Handle
-		cur.summary = cloneSummary(h.Summary)
-	}
+	req.state = "submitted"
+	req.handle = h.Handle
+	req.summary = cloneSummary(h.Summary)
 	return map[string]any{
 		"handle":             h.Handle,
 		"slot":               h.Slot,

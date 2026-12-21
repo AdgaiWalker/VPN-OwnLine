@@ -1,0 +1,236 @@
+package localsetup
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/json"
+	"net/http"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Only the per-request browser fragment carries the capability to decide.
+// The MCP-visible identifier is a lookup key and cannot approve an action.
+type approval struct {
+	id, action, subject, fingerprint, jobID, planDigest string
+	proofHash, payloadHash                              [32]byte
+	expires                                             time.Time
+	decision                                            string
+}
+type approvalStore struct {
+	mu      sync.Mutex
+	pending map[string]*approval
+	now     func() time.Time
+}
+
+var jobPattern = regexp.MustCompile(`^job_[0-9a-f]{32}$`)
+var digestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+func textField(m map[string]any, k string) string { v, _ := m[k].(string); return v }
+func bindingOf(body map[string]any) (jobBinding, bool) {
+	b := jobBinding{textField(body, "job_id"), textField(body, "plan_digest")}
+	return b, jobPattern.MatchString(b.jobID) && digestPattern.MatchString(b.digest)
+}
+func (s *Server) reject(w http.ResponseWriter, status int, code string) {
+	s.writeJSON(w, status, map[string]any{"ok": false, "code": code})
+}
+
+func (a *approvalStore) purgeLocked() {
+	now := a.now()
+	for id, x := range a.pending {
+		if !now.Before(x.expires) {
+			delete(a.pending, id)
+		}
+	}
+}
+
+func approvalPayload(body map[string]any, action, subject string) [32]byte {
+	payload := make(map[string]any, len(body))
+	for k, v := range body {
+		if k != "approval_id" {
+			payload[k] = v
+		}
+	}
+	b, _ := json.Marshal([]any{action, subject, payload})
+	return sha256.Sum256(b)
+}
+
+func (s *Server) requireApproval(w http.ResponseWriter, body map[string]any, action, subject, fp string) bool {
+	_, ok := s.approve(w, body, action, subject, fp)
+	return ok
+}
+
+func (s *Server) approve(w http.ResponseWriter, body map[string]any, action, subject, fp string) (string, bool) {
+	b, ok := bindingOf(body)
+	if !ok {
+		s.reject(w, 400, "INVALID_JOB")
+		return "", false
+	}
+	if s.openLocal == nil {
+		s.reject(w, 409, "APPROVAL_UI_UNAVAILABLE")
+		return "", false
+	}
+	if _, ok := body["confirm"]; ok {
+		s.reject(w, 400, "INVALID_APPROVAL")
+		return "", false
+	}
+	hash := approvalPayload(body, action, subject)
+	a := &s.approvals
+	a.mu.Lock()
+	a.purgeLocked()
+	id := textField(body, "approval_id")
+	x := a.pending[id]
+	var link string
+	if id == "" {
+		// A repeated request while the browser is open returns the same pending
+		// identifier. Omission of the identifier can never consume an approval.
+		for _, entry := range a.pending {
+			if entry.payloadHash == hash && entry.decision == "" && entry.fingerprint == fp {
+				x = entry
+				break
+			}
+		}
+		if x == nil {
+			if len(a.pending) >= 32 {
+				a.mu.Unlock()
+				s.reject(w, 429, "APPROVAL_LIMIT")
+				return "", false
+			}
+			proof := rand.Text()
+			x = &approval{id: rand.Text(), action: action, subject: subject, fingerprint: fp, jobID: b.jobID, planDigest: b.digest, proofHash: sha256.Sum256([]byte(proof)), payloadHash: hash, expires: a.now().Add(5 * time.Minute)}
+			a.pending[x.id] = x
+			link = s.Guard.Origin + "/approval#" + x.id + "." + proof
+		}
+	} else {
+		if x == nil {
+			a.mu.Unlock()
+			s.reject(w, 409, "APPROVAL_EXPIRED")
+			return "", false
+		}
+		if x.payloadHash != hash || (fp != "" && x.fingerprint != fp) {
+			a.mu.Unlock()
+			s.reject(w, 409, "APPROVAL_MISMATCH")
+			return "", false
+		}
+		if x.decision != "" {
+			delete(a.pending, id)
+			a.mu.Unlock()
+			if x.decision != "approve" {
+				s.reject(w, 403, "APPROVAL_DENIED")
+				return "", false
+			}
+			return x.fingerprint, true
+		}
+	}
+	pendingID := x.id
+	expiration := x.expires.Unix()
+	a.mu.Unlock()
+	if link != "" {
+		s.openLocal(link)
+	}
+	s.writeJSON(w, 202, map[string]any{"ok": true, "code": strings.ToUpper(action) + "_CONFIRMATION_REQUIRED", "requires_confirmation": true, "approval_id": pendingID, "expires_at": expiration})
+	return "", false
+}
+
+func (s *Server) openDelivery(w http.ResponseWriter) {
+	_, d := s.Session.privateReceipt()
+	if textField(d, "password") == "" || s.openLocal == nil {
+		s.reject(w, 409, "RECEIPT_UNAVAILABLE")
+		return
+	}
+	// The browser proof is single-use. A newly opened page supersedes the old one.
+	a := &s.approvals
+	a.mu.Lock()
+	a.purgeLocked()
+	for id, x := range a.pending {
+		if x.action == "receipt" {
+			delete(a.pending, id)
+		}
+	}
+	proof := rand.Text()
+	x := &approval{id: rand.Text(), action: "receipt", subject: textField(d, "dashboard_url"), proofHash: sha256.Sum256([]byte(proof)), expires: a.now().Add(2 * time.Minute)}
+	a.pending[x.id] = x
+	a.mu.Unlock()
+	s.openLocal(s.Guard.Origin + "/approval#" + x.id + "." + proof)
+	s.writeJSON(w, 202, map[string]any{"ok": true, "code": "RECEIPT_OPENED"})
+}
+
+func (s *Server) handleDecision(w http.ResponseWriter, body map[string]any, decide bool) {
+	a := &s.approvals
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.purgeLocked()
+	id := textField(body, "id")
+	x := a.pending[id]
+	h := sha256.Sum256([]byte(textField(body, "proof")))
+	if x == nil || x.decision != "" || subtle.ConstantTimeCompare(x.proofHash[:], h[:]) != 1 {
+		s.reject(w, 403, "INVALID_BROWSER_PROOF")
+		return
+	}
+	if !decide {
+		s.writeJSON(w, 200, map[string]any{"ok": true, "action": x.action, "subject": x.subject, "fingerprint": x.fingerprint, "job_id": x.jobID, "plan_digest": x.planDigest, "expires_at": x.expires.Unix()})
+		return
+	}
+	decision := textField(body, "decision")
+	if decision != "approve" && decision != "deny" {
+		s.reject(w, 400, "INVALID_DECISION")
+		return
+	}
+	x.decision = decision
+	if x.action == "receipt" {
+		delete(a.pending, id)
+		if decision == "approve" {
+			_, d := s.Session.privateReceipt()
+			if textField(d, "dashboard_url") != x.subject || textField(d, "password") == "" {
+				s.reject(w, 409, "RECEIPT_UNAVAILABLE")
+				return
+			}
+			s.writeJSON(w, 200, map[string]any{"ok": true, "initial": textField(d, "password")})
+			return
+		}
+	}
+	s.writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+const approvalPage = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OwnLine 本机确认</title>
+<style>
+:root{font:16px/1.6 system-ui,sans-serif;color-scheme:light dark}body{max-width:34rem;margin:12vh auto;padding:0 1.5rem}
+small{opacity:.75}h1{font-size:1.55rem}pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:1rem;border:1px solid #8886;border-radius:12px}
+button{padding:.7rem 1.2rem;border:0;border-radius:.6rem;cursor:pointer;font:inherit;margin-right:.5rem}#yes{background:#166749;color:white}
+</style><main><small>OwnLine · 本机授权</small><h1 id="title">正在核对请求</h1><p id="hint"></p><pre id="details" hidden></pre>
+<section id="actions" hidden><button id="yes">确认</button><button id="no">拒绝</button></section><p id="result" role="status"></p></main>
+<script>
+const [id,proof]=location.hash.slice(1).split(".");
+history.replaceState(null,"","/approval");
+const el=id=>document.getElementById(id);
+const copy={
+ fingerprint:["核对 SSH 主机指纹","请与云控制台或其他可信来源核对。确认后仅登录并预检，不会安装。","信任此指纹"],
+ install:["在此服务器安装 OwnLine","将安装节点与管理后台，修改服务和防火墙。确认目标为空白测试服务器后再继续。","确认安装"],
+ pair:["授权一台新设备","允许在该面板创建一次性配对，扫码者可使用你的线路。请只向自己的设备展示二维码。","允许配对"],
+ apply:["验证面板与订阅","仅在你指定的面板检查登录状态、节点和订阅是否可用。","确认验证"],
+ receipt:["领取初始密码","请本人在本机保存密码。请勿发给 AI，证书未通过验证时请勿在远端输入密码。","显示一次"],
+};
+async function post(path,decision){
+ const resp=await fetch(path,{method:"POST",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({id,proof,decision})});
+ if(!resp.ok)throw Error();return resp.json()
+}
+function expired(){el("title").textContent="请求无效或已过期";el("actions").hidden=true;el("details").hidden=true;el("hint").textContent="请回到原任务重新申请。"}
+async function decide(decision){
+ el("actions").hidden=true;
+ try{const r=await post("/api/approval/decide",decision);
+ if(r.initial){el("details").textContent=r.initial;el("hint").textContent="请保存初始密码。此页面将在一分钟后清除显示。";setTimeout(()=>{el("details").textContent="已清除"},60000)}
+ else {el("hint").textContent=decision==="approve"?"已确认，请回到原任务继续。":"已拒绝。";el("details").hidden=true}}
+ catch{expired()}}
+post("/api/approval/view").then(v=>{
+ const [title,hint,button]=copy[v.action];
+ el("title").textContent=title;el("hint").textContent=hint;el("yes").textContent=button;
+ el("details").textContent=[v.subject,v.fingerprint,v.job_id&&"任务 "+v.job_id,v.plan_digest&&"计划 "+v.plan_digest,"到期 "+new Date(v.expires_at*1000).toLocaleTimeString()].filter(Boolean).join("\n");
+ el("details").hidden=false;el("actions").hidden=false;
+ el("yes").onclick=()=>decide("approve");el("no").onclick=()=>decide("deny");
+}).catch(expired);
+addEventListener("pagehide",()=>{el("details").textContent=""})
+</script></html>`

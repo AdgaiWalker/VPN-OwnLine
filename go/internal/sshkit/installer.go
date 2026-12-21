@@ -3,7 +3,6 @@ package sshkit
 import (
 	"context"
 	"crypto/rand"
-	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
@@ -100,7 +99,7 @@ func pushFallbackOwnlined(ctx context.Context, cli *Client, remoteDir, goArch st
 	} else {
 		ver := strings.TrimSpace(req.OwnlinedVersion)
 		if ver == "" {
-			ver = "v1.3.10"
+			ver = "v1.3.11"
 		}
 		sumsURL := fmt.Sprintf("https://github.com/AdgaiWalker/VPN-OwnLine/releases/download/%s/SHA256SUMS.txt", ver)
 		httpCli := req.DownloadOptions.Client
@@ -160,27 +159,16 @@ func pushFallbackOwnlined(ctx context.Context, cli *Client, remoteDir, goArch st
 
 func verifyDeliveryHTTPS(ctx context.Context, domain, ip, initCode, subToken string) map[string]any {
 	dashURL := fmt.Sprintf("https://%s:8443/", domain)
-	subURL := fmt.Sprintf("https://%s:8443/s/%s", domain, subToken)
-	cli := &http.Client{
-		Timeout: 8 * time.Second,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, // self-signed / newly issued cert probe
-		},
-	}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, dashURL+"api/ping", nil)
-	httpsOK := false
-	if resp, err := cli.Do(req); err == nil {
-		_ = resp.Body.Close()
-		httpsOK = resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusOK
+	client, err := NewPanelClient(map[string]string{"dashboard_url": dashURL, "username": "admin", "password": initCode}, nil)
+	var ev PanelEvidence
+	if err == nil {
+		ev = client.Verify(ctx, subToken)
 	}
 	return map[string]any{
-		"dashboard_url": dashURL,
-		"domain":        domain,
-		"ip":            ip,
-		"username":      "admin",
-		"password":      initCode,
-		"sub_url":       subURL,
-		"https_ok":      httpsOK,
+		"dashboard_url": dashURL, "domain": domain, "ip": ip, "username": "admin",
+		"password": initCode, "sub_token": subToken,
+		"https_ok": ev.HTTPS, "login_ok": ev.Login, "subscription_ok": ev.Subscription,
+		"panel_change_required": ev.RequiresChange,
 	}
 }
 
@@ -225,7 +213,9 @@ func InstallController(ctx context.Context, req InstallRequest, onProgress func(
 		if useSudo {
 			pfx = "sudo -n "
 		}
-		cRes, cErr := cli.Run(context.Background(), fmt.Sprintf("%srm -rf %s; %srmdir /run/ownline-local-install.lock", pfx, ShellQuote(remoteDir), pfx), nil, nil)
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		cRes, cErr := cli.Run(cleanupCtx, fmt.Sprintf("%srm -rf %s; %srmdir /run/ownline-local-install.lock", pfx, ShellQuote(remoteDir), pfx), nil, nil)
 		if cErr != nil || cRes.ExitCode != 0 {
 			return fmt.Errorf("temporary install cleanup failed")
 		}
@@ -243,6 +233,9 @@ func InstallController(ctx context.Context, req InstallRequest, onProgress func(
 		return InstallResult{}, &Problem{Code: "UPLOAD_FAILED", Message: "源码传输未完成。", Status: 500}
 	}
 
+	if err := uploadBundledServer(ctx, cli, remoteDir, normalizeGoArch(req.Architecture)); err != nil {
+		return InstallResult{}, err
+	}
 	hashed, err := bcrypt.GenerateFromPassword([]byte(initCode), bcrypt.DefaultCost)
 	if err != nil {
 		return InstallResult{}, err
@@ -305,5 +298,5 @@ func InstallController(ctx context.Context, req InstallRequest, onProgress func(
 	if err := cleanup(); err != nil {
 		return InstallResult{}, &Problem{Code: "CLEANUP_FAILED", Message: "临时安装文件清理未完成。", Status: 500}
 	}
-	return InstallResult{Verified: true, Delivery: delivery}, nil
+	return InstallResult{Verified: req.SkipDelivery || (delivery["https_ok"] == true && delivery["login_ok"] == true && delivery["subscription_ok"] == true), Delivery: delivery}, nil
 }

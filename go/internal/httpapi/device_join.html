@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>OwnLine · 配对 iPhone</title>
+<style nonce="__NONCE__">
+:root{color-scheme:light dark;--bg:#f6f6f3;--ink:#191b1b;--muted:#5f6668;--line:#dbdedb;--accent:#086643}
+@media(prefers-color-scheme:dark){:root{--bg:#101318;--ink:#f5f6f8;--muted:#aab4c2;--line:#2d3340;--accent:#70dfb0}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 -apple-system,BlinkMacSystemFont,system-ui,sans-serif}
+main{margin:0 auto;max-width:30rem;padding:clamp(36px,10vh,84px) 24px 40px}header{display:flex;align-items:center;gap:8px;color:var(--accent);font-weight:650}
+svg{width:23px}h1{font-size:29px;line-height:1.2;letter-spacing:-.035em;margin:36px 0 14px}p{margin:0 0 20px;color:var(--muted)}
+a,button{display:block;font:inherit;font-weight:550;border:0;text-decoration:none;background:var(--ink);color:var(--bg);width:100%;padding:13px 16px;text-align:center;border-radius:13px;cursor:pointer}
+button:disabled{opacity:.55}a{margin-bottom:12px}button.secondary{color:var(--ink);background:transparent;border:1px solid var(--line)}
+label{display:flex;align-items:center;gap:10px;min-height:44px;line-height:1.35;font-size:15px}
+input{accent-color:var(--accent);width:20px;height:20px;margin:0}#probe{margin-top:15px}
+aside{margin-top:28px;padding-top:18px;border-top:1px solid var(--line);font-size:13px;color:var(--muted)}
+[hidden]{display:none}#note{margin-top:16px;font-size:14px;color:var(--accent)}
+</style>
+</head>
+<body>
+<main>
+<header><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="10"/><path d="M6 12h4l2-5 2 10 2-5h2"/></svg>OwnLine</header>
+<h1 id="title">配对这台 iPhone</h1>
+<p id="intro">请先断开 VPN，保持直连。在这台手机上领取一次性配对后，再导入 Shadowrocket。</p>
+<button id="claim" type="button">领取配对</button>
+<section id="next" hidden>
+<a id="link">导入 Shadowrocket</a>
+<label><input type="checkbox" id="import">我已在 Shadowrocket 导入订阅</label>
+<label><input type="checkbox" id="permission" disabled>我已允许 iOS 使用 VPN</label>
+<label><input type="checkbox" id="tunnel" disabled>我已打开所选线路的连接</label>
+<button type="button" class="secondary" id="probe" disabled>验证本次出口</button>
+</section>
+<p id="note" role="status" aria-live="polite"></p>
+<aside>只在你自己的面板发起配对。验证仅比较本次浏览器请求的出口与预期线路，无法读取 iOS 系统设置。请保留此标签页。</aside>
+</main>
+<script nonce="__NONCE__">
+'use strict';
+const el = id => document.getElementById(id);
+const [id, grant] = location.hash.slice(1).split('.');
+const note = el('note'), claim = el('claim'), probe = el('probe');
+const valid = /^[a-f0-9]{32}$/.test(id);
+history.replaceState(null, '', location.pathname + (valid ? '#' + id : ''));
+async function call(action, fields) {
+  const resp = await fetch('/s/device/' + action, {
+    method:'POST', credentials:'same-origin', cache:'no-store',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({device_id:id, ...fields}),
+  });
+  const data = await resp.json();
+  if (!resp.ok || !data.ok) throw new Error(data.error || '配对状态不可用。');
+  return data;
+}
+function showFailure(error) {
+  note.textContent = error instanceof Error && error.name === 'Error' ? error.message : '网络未响应，请检查连接后重试。';
+}
+const steps=['import','permission','tunnel'];
+function updateSteps(data) {
+  let unlocked=true;
+  for (const name of steps) {
+    const input=el(name);
+    input.checked=Boolean(data[name+'_confirmed_at']);
+    input.disabled=input.checked || !unlocked;
+    unlocked=input.checked && unlocked;
+  }
+  probe.disabled=!unlocked;
+}
+for (const step of steps) {
+  el(step).onchange = async function() {
+    this.disabled=true;
+    try {
+      const current=await call('resume', {});
+      if (!current.subscription_fetched) throw new Error('尚未检测到订阅获取。请先在 Shadowrocket 完成导入。');
+      const result=await call('acknowledge',{step,confirm:true});
+      updateSteps(result);
+      note.textContent='';
+    } catch (e) {
+      this.checked=false;
+      this.disabled=false;
+      showFailure(e);
+    }
+  };
+}
+async function join() {
+  claim.disabled = true;
+  try {
+    const data = grant ? await call('claim', {grant}) : await call('resume', {});
+    if (!data.import_url.startsWith('shadowrocket://add/sub://')) throw new Error('未获取到导入链接。');
+    el('title').textContent = '已配对这台手机';
+    el('intro').textContent = '用 Shadowrocket 导入并选择新线路。允许系统 VPN 权限，打开连接后回到这里验证。';
+    el('link').href = data.import_url;
+    claim.hidden = true;
+    el('next').hidden = false;
+    updateSteps(data);
+    note.textContent = data.egress_verified ? '最近一次出口验证通过。' : '';
+  } catch (e) { showFailure(e); }
+  finally { claim.disabled = false; }
+}
+claim.onclick = join;
+probe.onclick = async () => {
+  probe.disabled = true;
+  note.textContent = '正在核对配对和实际出口…';
+  try {
+    const {challenge}=await call('challenge',{confirm:true});
+    const result=await call('prove',{challenge});
+    if (!result.egress_verified) throw new Error('该设备的实际出口仍待确认。');
+    note.textContent = '当前浏览器已通过所选出口，验证结果保留 5 分钟。';
+    el('title').textContent = '本次出口验证通过';
+    el('intro').textContent = '你可以返回管理面板查看本次验证时间。';
+    probe.textContent = '重新验证出口';
+  } catch (e) {
+    el('title').textContent = '出口仍待验证';
+    showFailure(e);
+  } finally { probe.disabled = false; }
+};
+if (!valid) {
+  claim.hidden = true;
+  note.textContent = '请从自己的 OwnLine 面板重新扫码。';
+} else if (!grant) {
+  claim.textContent = '恢复本机配对';
+  join();
+}
+</script>
+</body>
+</html>

@@ -180,7 +180,11 @@ func DialSSH(ctx context.Context, rawTarget Target, creds Credentials) (*Client,
 		return nil, &Problem{Code: "SSH_UNAVAILABLE", Message: "无法连接目标服务器 SSH 端口。", Status: 502}
 	}
 
+	_ = rawConn.SetDeadline(time.Now().Add(15 * time.Second))
+	stop := context.AfterFunc(ctx, func() { _ = rawConn.Close() })
 	c, chans, reqs, err := ssh.NewClientConn(rawConn, addr, cfg)
+	stop()
+	_ = rawConn.SetDeadline(time.Time{})
 	if err != nil {
 		_ = rawConn.Close()
 		if hostKeyErr != nil {
@@ -242,7 +246,8 @@ func (c *Client) Run(ctx context.Context, cmd string, stdin []byte, onStdout fun
 	case <-ctx.Done():
 		_ = sess.Signal(ssh.SIGKILL)
 		_ = sess.Close()
-		return RunResult{ExitCode: -1, Stdout: outBuf.String(), Stderr: errBuf.String()}, ctx.Err()
+		// SSH stream copying may still be draining. Avoid racing those buffers.
+		return RunResult{ExitCode: -1}, ctx.Err()
 	case runErr := <-done:
 		exitCode := 0
 		if runErr != nil {

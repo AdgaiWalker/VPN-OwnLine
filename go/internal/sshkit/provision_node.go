@@ -267,8 +267,9 @@ chmod 640 /var/log/sing-box.log
 systemctl daemon-reload
 systemctl enable --now sing-box
 systemctl is-active --quiet sing-box
-echo PROVISION_OK
 `, ShellQuote(base64.StdEncoding.EncodeToString(unit)))
+	installScript += remoteNetworkTuningScript
+	installScript += "echo PROVISION_OK\n"
 
 	outRes, err := cli.Run(ctx, wrapSudo("sh -s", useSudo), []byte(installScript), nil)
 	if err != nil || outRes.ExitCode != 0 || !strings.Contains(outRes.Stdout, "PROVISION_OK") {

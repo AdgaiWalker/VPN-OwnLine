@@ -69,17 +69,25 @@ flowchart LR
 <details>
 <summary>开发者 / AI 助手与命令行备选（方式 2 · 方式 3）</summary>
 
-### 方式 2：本地 AI Agent + 盲态安全凭据输入（纯 Go CLI · 全平台）
+### 方式 2 · 用 Mac 上的 DeepSeek Harness 接入 OwnLine
 
-不用学 Linux 命令，也**不要把服务器密码、SSH 私钥、腾讯云 API 密钥或 Webshare 口令发进聊天框**。  
-下载安装包（内置 `ownline` CLI）或克隆仓库后，在 **Cursor / Claude Code / Codex / Antigravity** 等具备本机终端权限的工具中，输入下面这段提示词：
+如果电脑已有可用线路，只想接入手机，可以直接告诉 Agent “电脑已经能用，只给 iPhone 接入已有线路，不买服务器，不重装”。已有面板走面板授权。新购空白 VPS 才需要 SSH 预检、指纹核对和安装确认。
 
-```text
-在 Evergreen · OwnLine 环境下工作，完整规程见 skills/ownline-local/SKILL.md，选型清单见 contracts/onboarding.json：先运行 ownline doctor --json（源码目录可用 cd go && go run -mod=vendor ./cmd/ownline）；如我尚未购买服务器，先读 onboarding.json 为我对比方案与端口；需要 SSH、腾讯云 API、Webshare 或面板凭据时调用 ownline vault request --slot <ssh|tencent_api|webshare_isp|panel_auth> 弹起本机安全输入卡由我本人填写，凭句柄执行 check -> install -> apply 完成装配与验真，切勿索取或输出任何明文凭据。
+从仓库根目录构建独立 Agent 包。需要本机已有 Go、Python 3 和 DeepSeek Harness，选择一个**尚不存在**的安装目录。构建后 OwnLine 自身通过原生程序运行，无需 Docker。已有匹配的 Agent 包可跳过构建，直接指定其目录。
+
+```bash
+bundle="$HOME/Applications/OwnLine-Agent"
+python3 scripts/build_agent_bundle.py --output "$bundle" --read-only
+dsh --profile headless --patch "$bundle/deepseek.patch.yml"
 ```
 
-- 桌面系统会自动在浏览器打开仅监听 `127.0.0.1` 的单屏凭据输入卡；无桌面 SSH/终端环境自动回退为本机隐藏输入。
-- 密码与私钥仅存于本机临时内存句柄（`vh_...`），不落盘、不进诊断日志、不进 AI 对话上下文。
+首次接入建议使用 `--read-only` bundle。它在服务端只注册 `doctor`、`status`、`plan_intent` 和 `logs`，不会向模型暴露凭据、安装、`apply` 或设备配对工具。打开这个 profile 后，在对话中输入 `/ownline-local 先检查我的本机环境和已有任务，不做修改`。工具由本地 `ownline mcp --read-only` 提供。配置仅随这次启动加载，无需改写全局配置。宿主原有的模型、计费和数据处理设置仍然生效。
+
+只有完成只读验收并由用户本人确认后，才使用不带 `--read-only` 的 bundle 进入完整 live 工具路径。完整路径中的安装、凭据、面板变更和设备配对仍需用户逐项确认。
+
+**密码、私钥与任何带令牌的链接都不要发给 Agent。** 只在本机 OwnLine 页面填写凭据、核对目标和确认操作。收到 `mode=mock` 时只完成了模拟调用。安装结束后在自有 Web 面板配对手机，完成 Shadowrocket 导入、系统授权和设备验证。出现断线时先查询原任务，避免重复安装。
+
+[宿主适配、离线检查与故障排查](./docs/OwnLine-宿主适配与验证.md)包含 DeepSeek 的验证范围，以及 Codex CLI、Claude Code 和腾讯 WorkBuddy 的配置样例。
 
 ### 方式 3：自备服务器终端一行命令装配（极客备选）
 

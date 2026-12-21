@@ -10,7 +10,7 @@ afterEach(() => {
 describe("LocalSetupApp", () => {
   it("transitions from experience preview to SSH form, handles fingerprint trust, and confirms install", async () => {
     let checkCalls = 0;
-    const fetchMock = vi.fn(async (url: string) => {
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
       if (url === "/api/status") {
         return { ok: true, status: 200, text: async () => JSON.stringify({ state: "idle" }) };
       }
@@ -67,11 +67,13 @@ describe("LocalSetupApp", () => {
       expect(container.querySelector("#target")?.textContent).toContain("203.0.113.10");
     });
 
+    const checks = fetchMock.mock.calls.filter(([url]) => url === "/api/check");
+    expect(JSON.parse(String(checks[1][1]?.body)).fingerprint).toBe("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
     fireEvent.click(container.querySelector("#install") as HTMLButtonElement);
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
         "/api/install",
-        expect.objectContaining({ method: "POST" }),
+        expect.objectContaining({ method: "POST", body: JSON.stringify({ check_token: "tok-123", confirm: true }) }),
       );
     });
   });
@@ -146,4 +148,24 @@ describe("LocalSetupApp", () => {
     expect(bodies[0].password).toBe("NewPass!2026");
     expect(bodies[0].private_key).toBeUndefined();
   });
+});
+
+
+it("keeps a manual receipt when HTTPS verification is pending and never renders raw credentials", async () => {
+  const fetchMock = vi.fn(async (url: string) => ({
+    ok: true, status: 200,
+    text: async () => JSON.stringify(url === "/api/status" ? {
+      state: "attention", delivery: {
+        can_collect: true, temp_password: "must-not-render", password: "must-not-render",
+        dashboard_url: "https://example.invalid/", https_ok: false,
+      },
+    } : { ok: true }),
+  }));
+  vi.stubGlobal("fetch", fetchMock);
+  const { container } = render(<LocalSetupApp />);
+  await waitFor(() => expect(container.querySelector("#progress-title")?.textContent).toContain("需要核对"));
+  expect(container.querySelector("#dashboard")).toBeNull();
+  expect(container.textContent).not.toContain("must-not-render");
+  fireEvent.click(container.querySelector("#reveal") as HTMLButtonElement);
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/delivery/open", expect.objectContaining({ method: "POST" })));
 });

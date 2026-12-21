@@ -17,9 +17,9 @@ import (
 )
 
 var OfficialDownloadHosts = map[string]bool{
-	"github.com":                         true,
-	"codeload.github.com":                true,
-	"objects.githubusercontent.com":      true,
+	"github.com":                           true,
+	"codeload.github.com":                  true,
+	"objects.githubusercontent.com":        true,
 	"release-assets.githubusercontent.com": true,
 }
 

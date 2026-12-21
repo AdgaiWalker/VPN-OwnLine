@@ -6,7 +6,7 @@ cd "$ROOT"
 PYTHON_BIN="python3"; [ -x "$ROOT/.venv/bin/python" ] && PYTHON_BIN="$ROOT/.venv/bin/python"
 
 exec "$PYTHON_BIN" - "$ROOT" "$PYTHON_BIN" <<'PYEOF'
-import glob, os, re, shutil, subprocess, sys, time
+import glob, os, re, shutil, subprocess, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor
 
 root, py = sys.argv[1], sys.argv[2]
@@ -46,6 +46,11 @@ if JS_TESTS and shutil.which("node"): jobs.append((2, "tests/*.test.js", ["node"
 sh_cmd = "set -eu\n" + "\n".join(f'/bin/bash -n "{f}"' for f in SH_FILES) + '\nFORWARD_ARGS=(); /bin/bash -c \'set -eu; args=("${FORWARD_ARGS[@]+"${FORWARD_ARGS[@]}"}"); echo ${#args[@]}\' >/dev/null\n'
 jobs.append((3, f"shell syntax ({len(SH_FILES)} scripts) + Bash 3.2", ["/bin/bash", "-c", sh_cmd], "zero"))
 
+# The frontend check builds and removes ui/apps/web/.tmp-build-* directories.
+# The repository linter walks the tree at the same time, so serialize only
+# those two jobs while leaving the rest of the gate parallel.
+BUILD_SCAN_LOCK = threading.Lock()
+
 def _prio(j):
     st, lbl, _, mode = j
     if mode == "go": return 0
@@ -55,7 +60,12 @@ def _prio(j):
 def _run(j):
     st, lbl, cmd, mode = j
     env = dict(os.environ, GOPROXY="off") if mode == "go" else (dict(os.environ, NODE_NO_WARNINGS="1") if mode == "js" else None)
-    p = subprocess.run(cmd, cwd=(os.path.join(root, "go") if mode == "go" else None), env=env, capture_output=True, text=True)
+    cwd = os.path.join(root, "go") if mode == "go" else None
+    if lbl in {"ui/ -> web/ entries sync", "lint-invariants -> code/security/seams"}:
+        with BUILD_SCAN_LOCK:
+            p = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True)
+    else:
+        p = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True)
     out = (p.stdout or "") + ("\n" + p.stderr if p.stderr else "")
     n = 1 if (p.returncode == 0 and mode == "one") else 0
     if p.returncode == 0 and mode == "py" and (ms := re.findall(r"(?:^通过 (\d+) 项$|^Ran (\d+) test)", out, re.M)):
