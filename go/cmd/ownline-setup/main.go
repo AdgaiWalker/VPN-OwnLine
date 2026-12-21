@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -20,6 +21,36 @@ func main() {
 	os.Exit(run(os.Args[1:]))
 }
 
+func isHelpArg(s string) bool {
+	return s == "-h" || s == "--help" || s == "-help"
+}
+
+func hasHelpArg(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return false
+		}
+		if isHelpArg(a) {
+			return true
+		}
+	}
+	return false
+}
+
+func printUsage(w io.Writer) {
+	_, _ = io.WriteString(w, `usage: ownline-setup [ui|serve|doctor|version|help] [flags]
+
+commands:
+  ui       Launch local setup wizard and open browser (default)
+  serve    Run headless local setup daemon without opening browser
+  doctor   Check bundled assets and contracts
+  version  Print version JSON
+  help     Show this help message
+
+Run "ownline-setup <command> --help" for command flags.
+`)
+}
+
 func stripLaunchServicesArgs(args []string) []string {
 	out := make([]string, 0, len(args))
 	for _, a := range args {
@@ -32,11 +63,25 @@ func stripLaunchServicesArgs(args []string) []string {
 }
 
 func run(args []string) int {
+	return runWithIO(args, os.Stdout, os.Stderr)
+}
+
+func runWithIO(args []string, stdout, stderr io.Writer) int {
 	args = stripLaunchServicesArgs(args)
 	if len(args) == 0 {
 		return localsetup.RunUI(localsetup.RunOptions{Version: Version})
 	}
+	if isHelpArg(args[0]) {
+		printUsage(stdout)
+		return 0
+	}
 	switch args[0] {
+	case "help":
+		if len(args) > 1 && !isHelpArg(args[1]) && args[1] != "help" {
+			return runWithIO(append(append([]string{}, args[1:]...), "--help"), stdout, stderr)
+		}
+		printUsage(stdout)
+		return 0
 	case "ui", "serve":
 		fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 		fs.SetOutput(io.Discard)
@@ -46,7 +91,16 @@ func run(args []string) int {
 		stateFile := fs.String("state-file", "", "state file path")
 		diagLog := fs.String("diag-log", "", "diag log path")
 		if err := fs.Parse(args[1:]); err != nil {
-			fmt.Fprintln(os.Stderr, err)
+			if errors.Is(err, flag.ErrHelp) {
+				fmt.Fprintf(stdout, "usage: ownline-setup %s [flags]\n", args[0])
+				fs.SetOutput(stdout)
+				fs.PrintDefaults()
+				return 0
+			}
+			fmt.Fprintln(stderr, err)
+			fmt.Fprintf(stderr, "usage: ownline-setup %s [flags]\n", args[0])
+			fs.SetOutput(stderr)
+			fs.PrintDefaults()
 			return 2
 		}
 		if args[0] == "serve" {
@@ -61,6 +115,10 @@ func run(args []string) int {
 			Version:   Version,
 		})
 	case "doctor":
+		if hasHelpArg(args[1:]) {
+			fmt.Fprintln(stdout, "usage: ownline-setup doctor")
+			return 0
+		}
 		ob, obErr := contracts.LoadOnboarding()
 		cat, errErr := contracts.LoadErrors()
 		deps, depsErr := contracts.LoadDependencies()
@@ -76,7 +134,7 @@ func run(args []string) int {
 			"gui_available":   localsetup.IsGUIAvailable(),
 			"runtime":         "go",
 		})
-		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
+		_ = json.NewEncoder(stdout).Encode(map[string]any{
 			"ok":              ok,
 			"version":         Version,
 			"runtime":         "go",
@@ -91,7 +149,11 @@ func run(args []string) int {
 		}
 		return 0
 	case "version":
-		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
+		if hasHelpArg(args[1:]) {
+			fmt.Fprintln(stdout, "usage: ownline-setup version")
+			return 0
+		}
+		_ = json.NewEncoder(stdout).Encode(map[string]any{
 			"ok":       true,
 			"version":  Version,
 			"runtime":  "go",
@@ -100,6 +162,11 @@ func run(args []string) int {
 		})
 		return 0
 	default:
+		if strings.HasPrefix(args[0], "-") {
+			fmt.Fprintf(stderr, "unknown flag: %s\n", args[0])
+			printUsage(stderr)
+			return 2
+		}
 		return localsetup.RunUI(localsetup.RunOptions{Version: Version})
 	}
 }

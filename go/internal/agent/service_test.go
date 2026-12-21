@@ -293,3 +293,393 @@ func TestReadOnlyStatusRedactsNetworkIdentifiers(t *testing.T) {
 		t.Fatal("read-only status exposed a panel origin")
 	}
 }
+
+type reopeningControl struct {
+	fakeControl
+	reopened []string
+	canOpen  bool
+	onReq    func(path string, body map[string]any) (int, map[string]any)
+}
+
+func (r *reopeningControl) Request(_ context.Context, path string, body map[string]any) (int, map[string]any) {
+	r.requests = append(r.requests, path)
+	if r.onReq != nil {
+		return r.onReq(path, body)
+	}
+	item, ok := r.responses[path]
+	if !ok {
+		return 404, map[string]any{"ok": false, "code": "NOT_FOUND"}
+	}
+	return item.status, item.value
+}
+
+func (r *reopeningControl) OpenVault(requestID string) bool {
+	if !r.canOpen {
+		return false
+	}
+	r.reopened = append(r.reopened, requestID)
+	return true
+}
+
+func TestResumeAfterDeliveryVerifiedReturnsStatusReady(t *testing.T) {
+	const (
+		fixtureIP    = "203.0.113.55"
+		fixturePanel = "https://panel.ownline.invalid/"
+		secretCanary = "must-not-leak-password"
+	)
+	for _, daemonUp := range []bool{true, false} {
+		name := "daemon_down"
+		if daemonUp {
+			name = "daemon_up"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			jobs := Jobs{Dir: filepath.Join(dir, "jobs")}
+			j := newJob("ssh")
+			j.Started = true
+			j.Panel = digest("https://panel.ownline.invalid")
+			j.Evidence = Evidence{Fingerprint: true, HTTPS: true, Login: true, Subscription: true}
+			j.move("delivery_verified")
+			if err := jobs.save(j); err != nil {
+				t.Fatal(err)
+			}
+			control := &fakeControl{responses: map[string]struct {
+				status int
+				value  map[string]any
+			}{}}
+			if daemonUp {
+				control.responses["/api/agent/status"] = struct {
+					status int
+					value  map[string]any
+				}{
+					status: 200,
+					value: map[string]any{
+						"job_id": j.ID, "plan_digest": j.PlanDigest, "state": "done",
+						"delivery": map[string]any{
+							"https_ok": true, "login_ok": true, "subscription_ok": true,
+							"ip": fixtureIP, "dashboard_url": fixturePanel,
+							"password": secretCanary, "sub_url": "https://panel.ownline.invalid/s/" + secretCanary,
+						},
+					},
+				}
+			}
+			// Fresh Service simulates a brand-new MCP session with empty in-memory session state.
+			service := NewService("test", control)
+			service.Jobs.Dir = jobs.Dir
+			res := service.Execute(context.Background(), "apply", Input{JobID: j.ID, Action: "resume"})
+			if !res.OK || res.Code != "STATUS_READY" || res.State["phase"] != "delivery_verified" {
+				t.Fatalf("unexpected resume result: %+v", res)
+			}
+			if !res.Evidence.HTTPS || !res.Evidence.Login || !res.Evidence.Subscription {
+				t.Fatalf("expected verified delivery evidence, got %+v", res.Evidence)
+			}
+			raw, _ := json.Marshal(res)
+			if bytes.Contains(raw, []byte(secretCanary)) {
+				t.Fatalf("resume leaked secret: %s", raw)
+			}
+			for _, req := range control.requests {
+				if req == "/api/agent/install" {
+					t.Fatal("resume after delivery_verified triggered duplicate install")
+				}
+			}
+			if daemonUp {
+				d, ok := res.State["delivery"].(Fields)
+				if !ok || d["ip"] != fixtureIP || d["dashboard_url"] != fixturePanel {
+					t.Fatalf("expected redacted delivery fields, got %+v", res.State["delivery"])
+				}
+			} else if res.State["delivery"] != nil {
+				t.Fatalf("unexpected delivery payload when daemon unavailable: %+v", res.State["delivery"])
+			}
+		})
+	}
+}
+
+func TestSSHKeyInvalidMappedClearlyAndClearsHandle(t *testing.T) {
+	const (
+		reqID1   = "vr_0123456789abcdef0123456789abcdef"
+		reqID2   = "vr_fedcba9876543210fedcba9876543210"
+		handleID = "vh_0123456789abcdef0123456789abcdef"
+		keyText  = "-----BEGIN OPENSSH PRIVATE KEY-----SENSITIVE-CANARY"
+	)
+	dir := t.TempDir()
+	reqCalls := 0
+	control := &reopeningControl{
+		onReq: func(path string, _ map[string]any) (int, map[string]any) {
+			switch path {
+			case "/api/vault/request":
+				reqCalls++
+				id := reqID1
+				if reqCalls > 1 {
+					id = reqID2
+				}
+				return 201, map[string]any{"request_id": id, "slot": "ssh", "state": "pending"}
+			case "/api/vault/status?id=" + reqID1:
+				return 200, map[string]any{"request_id": reqID1, "slot": "ssh", "state": "submitted", "handle": handleID}
+			case "/api/agent/check":
+				return 409, map[string]any{"code": "SSH_KEY_INVALID", "message": "bad key: " + keyText}
+			default:
+				return 404, map[string]any{"ok": false, "code": "NOT_FOUND"}
+			}
+		},
+	}
+	service := NewService("test", control)
+	service.Jobs.Dir = filepath.Join(dir, "jobs")
+	prep := service.Execute(context.Background(), "vault_request", Input{Slot: "ssh"})
+	jobID := prep.State["job_id"].(string)
+
+	res := service.Execute(context.Background(), "ssh_check", Input{JobID: jobID})
+	if res.OK || res.Code != "SSH_KEY_INVALID" {
+		t.Fatalf("expected SSH_KEY_INVALID, got %+v", res)
+	}
+	if !bytes.Contains([]byte(res.Message), []byte("SSH 私钥")) {
+		t.Fatalf("expected actionable Chinese SSH private key message, got %q", res.Message)
+	}
+	raw, _ := json.Marshal(res)
+	if bytes.Contains(raw, []byte(keyText)) || bytes.Contains(raw, []byte("SENSITIVE-CANARY")) {
+		t.Fatalf("SSH_KEY_INVALID echoed key material: %s", raw)
+	}
+	if len(res.Next) == 0 || res.Next[0] != "vault_request" {
+		t.Fatalf("expected vault_request next action, got %v", res.Next)
+	}
+
+	// Clearing m.handle allows the user to immediately request a replacement key.
+	retry := service.Execute(context.Background(), "vault_request", Input{JobID: jobID, Slot: "ssh"})
+	if !retry.OK || retry.Code != "CREDENTIAL_PENDING" || reqCalls != 2 {
+		t.Fatalf("expected new vault request after SSH_KEY_INVALID, got %+v (reqCalls=%d)", retry, reqCalls)
+	}
+}
+
+func TestSSHCheckForwardsHostKeyTypeWhenPresent(t *testing.T) {
+	const (
+		reqID      = "vr_0123456789abcdef0123456789abcdef"
+		handleID   = "vh_0123456789abcdef0123456789abcdef"
+		approvalID = "ap_0123456789abcdef0123456789"
+		checkTok   = "chk_0123456789abcdef0123456789"
+		fpDigest   = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	)
+	for _, tc := range []struct {
+		name     string
+		keyType  string
+		wantKeep bool
+	}{
+		{name: "valid_ed25519", keyType: "ssh-ed25519", wantKeep: true},
+		{name: "absent", keyType: "", wantKeep: false},
+		{name: "invalid_chars", keyType: "ssh-ed25519\nINJECT", wantKeep: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			step := 0
+			control := &reopeningControl{
+				onReq: func(path string, _ map[string]any) (int, map[string]any) {
+					switch path {
+					case "/api/vault/request":
+						return 201, map[string]any{"request_id": reqID, "slot": "ssh", "state": "pending"}
+					case "/api/vault/status?id=" + reqID:
+						return 200, map[string]any{"request_id": reqID, "slot": "ssh", "state": "submitted", "handle": handleID}
+					case "/api/agent/check":
+						step++
+						if step == 1 {
+							resp := map[string]any{"approval_id": approvalID}
+							if tc.keyType != "" {
+								resp["host_key_type"] = tc.keyType
+							}
+							return 202, resp
+						}
+						resp := map[string]any{"ok": true, "code": "SSH_READY", "check_token": checkTok, "target_digest": fpDigest}
+						if tc.keyType != "" {
+							resp["host_key_type"] = tc.keyType
+						}
+						return 200, resp
+					default:
+						return 404, map[string]any{"ok": false, "code": "NOT_FOUND"}
+					}
+				},
+			}
+			service := NewService("test", control)
+			service.Jobs.Dir = filepath.Join(dir, "jobs")
+			jobID := service.Execute(context.Background(), "vault_request", Input{Slot: "ssh"}).State["job_id"].(string)
+
+			first := service.Execute(context.Background(), "ssh_check", Input{JobID: jobID})
+			if !first.OK || first.Code != "FINGERPRINT_CONFIRMATION_REQUIRED" {
+				t.Fatalf("unexpected approval response: %+v", first)
+			}
+			if tc.wantKeep && first.State["host_key_type"] != tc.keyType {
+				t.Fatalf("expected host_key_type %q on approval, got %+v", tc.keyType, first.State["host_key_type"])
+			}
+			if !tc.wantKeep {
+				if _, exists := first.State["host_key_type"]; exists {
+					t.Fatalf("unexpected host_key_type on approval: %+v", first.State["host_key_type"])
+				}
+			}
+
+			second := service.Execute(context.Background(), "ssh_check", Input{JobID: jobID})
+			if !second.OK || second.Code != "SSH_READY" {
+				t.Fatalf("unexpected check response: %+v", second)
+			}
+			if tc.wantKeep && second.State["host_key_type"] != tc.keyType {
+				t.Fatalf("expected host_key_type %q on SSH_READY, got %+v", tc.keyType, second.State["host_key_type"])
+			}
+			if !tc.wantKeep {
+				if _, exists := second.State["host_key_type"]; exists {
+					t.Fatalf("unexpected host_key_type on SSH_READY: %+v", second.State["host_key_type"])
+				}
+			}
+		})
+	}
+}
+
+func TestInstallDoesNotRecordOptimisticInstallingBeforeApprovalCompletes(t *testing.T) {
+	const (
+		approvalID = "ap_0123456789abcdef0123456789"
+		checkTok   = "chk_0123456789abcdef0123456789"
+		fpDigest   = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	)
+	hasInstalling := func(h []Event) int {
+		n := 0
+		for _, ev := range h {
+			if ev.Phase == "installing" {
+				n++
+			}
+		}
+		return n
+	}
+
+	dir := t.TempDir()
+	jobs := Jobs{Dir: filepath.Join(dir, "jobs")}
+	j := newJob("ssh")
+	j.Target = fpDigest
+	j.move("checked")
+	if err := jobs.save(j); err != nil {
+		t.Fatal(err)
+	}
+
+	var mode string
+	var diskDuringCall Job
+	control := &reopeningControl{
+		onReq: func(path string, _ map[string]any) (int, map[string]any) {
+			if path != "/api/agent/install" {
+				return 404, map[string]any{"ok": false}
+			}
+			if cur, err := jobs.read(j.ID); err == nil {
+				diskDuringCall = cur
+			}
+			switch mode {
+			case "awaiting":
+				return 202, map[string]any{"approval_id": approvalID}
+			case "denied":
+				return 403, map[string]any{"code": "APPROVAL_DENIED"}
+			case "started":
+				return 202, map[string]any{"code": "INSTALL_STARTED"}
+			default:
+				return 500, map[string]any{"code": "INTERNAL_ERROR"}
+			}
+		},
+	}
+	service := NewService("test", control)
+	service.Jobs.Dir = jobs.Dir
+	m := service.memory(j.ID)
+	m.check = checkTok
+
+	// First call returns approval prompt.
+	mode = "awaiting"
+	r1 := service.Execute(context.Background(), "install", Input{JobID: j.ID})
+	if !r1.OK || r1.Code != "INSTALL_CONFIRMATION_REQUIRED" {
+		t.Fatalf("unexpected first install result: %+v", r1)
+	}
+	// Second call while approval is still pending must persist crash-safety phase
+	// during the call without appending installing to history.
+	r2 := service.Execute(context.Background(), "install", Input{JobID: j.ID})
+	if !r2.OK || r2.Code != "INSTALL_CONFIRMATION_REQUIRED" {
+		t.Fatalf("unexpected pending install result: %+v", r2)
+	}
+	if !diskDuringCall.Started || diskDuringCall.Phase != "installing" {
+		t.Fatalf("expected crash-safety checkpoint before dispatch, got %+v", diskDuringCall)
+	}
+	if hasInstalling(diskDuringCall.History) != 0 {
+		t.Fatalf("history recorded premature installing during dispatch: %+v", diskDuringCall.History)
+	}
+	saved, _ := jobs.read(j.ID)
+	if saved.Started || saved.Phase != "awaiting_install" || hasInstalling(saved.History) != 0 {
+		t.Fatalf("unexpected checkpoint after pending approval: %+v", saved)
+	}
+
+	// Now simulate approval granted -> INSTALL_STARTED records installing exactly once.
+	mode = "started"
+	r3 := service.Execute(context.Background(), "install", Input{JobID: j.ID})
+	if !r3.OK || r3.Code != "INSTALL_STARTED" {
+		t.Fatalf("unexpected started result: %+v", r3)
+	}
+	saved, _ = jobs.read(j.ID)
+	if !saved.Started || saved.Phase != "installing" || hasInstalling(saved.History) != 1 {
+		t.Fatalf("expected single installing history entry after start, got %+v", saved)
+	}
+
+	// Denied approval also must never append installing to history.
+	j2 := newJob("ssh")
+	j2.Target = fpDigest
+	j2.move("awaiting_install")
+	if err := jobs.save(j2); err != nil {
+		t.Fatal(err)
+	}
+	m2 := service.memory(j2.ID)
+	m2.check = checkTok
+	m2.approval = approvalID
+	m2.action = "install"
+	mode = "denied"
+	rd := service.Execute(context.Background(), "install", Input{JobID: j2.ID})
+	if rd.OK || rd.Code != "APPROVAL_DENIED" {
+		t.Fatalf("expected APPROVAL_DENIED, got %+v", rd)
+	}
+	saved2, _ := jobs.read(j2.ID)
+	if saved2.Started || saved2.Phase != "checked" || hasInstalling(saved2.History) != 0 {
+		t.Fatalf("denied approval left premature installing state/history: %+v", saved2)
+	}
+}
+
+func TestVaultRequestWhilePendingReopensAndGuidesNextStep(t *testing.T) {
+	const reqID = "vr_0123456789abcdef0123456789abcdef"
+	for _, canOpen := range []bool{true, false} {
+		name := "without_opener"
+		if canOpen {
+			name = "with_opener"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			control := &reopeningControl{
+				canOpen: canOpen,
+				onReq: func(path string, _ map[string]any) (int, map[string]any) {
+					switch path {
+					case "/api/vault/request":
+						return 201, map[string]any{"request_id": reqID, "slot": "ssh", "state": "pending"}
+					case "/api/vault/status?id=" + reqID:
+						return 200, map[string]any{"request_id": reqID, "slot": "ssh", "state": "pending"}
+					default:
+						return 404, map[string]any{"ok": false}
+					}
+				},
+			}
+			service := NewService("test", control)
+			service.Jobs.Dir = filepath.Join(dir, "jobs")
+			first := service.Execute(context.Background(), "vault_request", Input{Slot: "ssh"})
+			jobID := first.State["job_id"].(string)
+
+			second := service.Execute(context.Background(), "vault_request", Input{JobID: jobID, Slot: "ssh"})
+			if !second.OK || second.Code != "CREDENTIAL_PENDING" || !second.Confirm || second.State["slot"] != "ssh" {
+				t.Fatalf("unexpected pending repeat result: %+v", second)
+			}
+			if !bytes.Contains([]byte(second.Message), []byte("ssh_check")) {
+				t.Fatalf("expected next-step guidance mentioning ssh_check, got %q", second.Message)
+			}
+			if canOpen {
+				if len(control.reopened) != 1 || control.reopened[0] != reqID {
+					t.Fatalf("expected pending vault URL to reopen once, got %v", control.reopened)
+				}
+				if !bytes.Contains([]byte(second.Message), []byte("重新唤起")) {
+					t.Fatalf("expected reopen confirmation in message, got %q", second.Message)
+				}
+			} else if bytes.Contains([]byte(second.Message), []byte("已重新唤起")) {
+				t.Fatalf("should not claim reopened when opener returned false: %q", second.Message)
+			}
+		})
+	}
+}

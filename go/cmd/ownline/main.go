@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -450,6 +451,64 @@ func parsePortSpecs(raw string) ([]sshkit.PortSpec, error) {
 	return out, nil
 }
 
+func isHelpArg(s string) bool {
+	return s == "-h" || s == "--help" || s == "-help"
+}
+
+func hasHelpArg(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return false
+		}
+		if isHelpArg(a) {
+			return true
+		}
+	}
+	return false
+}
+
+func printTopLevelUsage(w io.Writer) {
+	_, _ = io.WriteString(w, `usage: ownline <command> [flags]
+
+commands:
+  doctor             Check local runtime, embedded bundle and contracts
+  ui                 Launch local setup UI and open browser
+  serve              Run headless local setup daemon
+  stop               Stop running local setup daemon
+  mcp                Serve MCP protocol over stdio [--mock|--read-only]
+  plan               List deployment presets or parse intent
+  events             Print local diagnostic event registry
+  errors             Print error catalog
+  parse-paste        Parse server connection text from stdin (redacted)
+  probe-ports        Probe target host TCP/UDP ports
+  vault              Manage blind-vault requests and handles <request|list|clear>
+  check              Run SSH preflight check using a vault handle
+  tencent-instances  List Tencent Cloud instances using a vault handle
+  install            Run tracked install step or legacy confirmed install
+  cap                List supported capabilities <list>
+  apply              Validate or execute topology verification plan
+  logs               Read redacted local diagnostic events
+  status             Show local daemon or job status
+  update-check       Check for updates
+  version            Print version information
+  help               Show help for ownline or a subcommand
+
+Run "ownline <command> --help" for command flags.
+`)
+}
+
+func parseFlags(fs *flag.FlagSet, args []string, stdout io.Writer, usage string) (bool, error) {
+	fs.SetOutput(io.Discard)
+	err := fs.Parse(args)
+	if errors.Is(err, flag.ErrHelp) {
+		fmt.Fprintln(stdout, usage)
+		fs.SetOutput(stdout)
+		fs.PrintDefaults()
+		return true, nil
+	}
+	return false, err
+}
+
 func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 	globalJSON := false
 	for len(args) > 0 && args[0] == "--json" {
@@ -457,19 +516,32 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 		args = args[1:]
 	}
 	if len(args) == 0 {
-		return emitError(stdout, "CLI_MISSING_COMMAND", "usage: ownline <doctor|mcp|plan|events|errors|parse-paste|probe-ports|vault|install|cap|apply|logs|status|update-check|version> [--json]")
+		return emitError(stdout, "CLI_MISSING_COMMAND", "usage: ownline <doctor|ui|serve|stop|mcp|plan|events|errors|parse-paste|probe-ports|vault|check|tencent-instances|install|cap|apply|logs|status|update-check|version|help> [--json]")
 	}
 	cmd := args[0]
 	rest := args[1:]
+	if isHelpArg(cmd) {
+		printTopLevelUsage(stdout)
+		return 0
+	}
 
 	switch cmd {
+	case "help":
+		if len(rest) == 0 || isHelpArg(rest[0]) || rest[0] == "help" {
+			printTopLevelUsage(stdout)
+			return 0
+		}
+		helpArgs := append(append([]string{}, rest...), "--help")
+		return runWithIO(helpArgs, stdin, stdout)
+
 	case "doctor":
 		fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
-		fs.SetOutput(io.Discard)
 		_ = fs.Bool("json", true, "json output")
 		checkUpdate := fs.Bool("check-update", false, "check update")
 		_ = fs.Bool("ensure-deps", false, "ensure deps")
-		if err := fs.Parse(rest); err != nil {
+		if help, err := parseFlags(fs, rest, stdout, "usage: ownline doctor [--json] [--check-update]"); help {
+			return 0
+		} else if err != nil {
 			return emitError(stdout, "CLI_INVALID_ARGS", err.Error())
 		}
 		res := agent.Doctor(Version)
@@ -496,13 +568,14 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 
 	case "ui", "serve":
 		fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
-		fs.SetOutput(io.Discard)
 		port := fs.Int("port", 0, "listen port")
 		noBrowser := fs.Bool("no-browser", cmd == "serve", "headless mode")
 		forceNew := fs.Bool("force-new", false, "force new daemon")
 		stateFile := fs.String("state-file", "", "state file path")
 		diagLog := fs.String("diag-log", "", "diag log path")
-		if err := fs.Parse(rest); err != nil {
+		if help, err := parseFlags(fs, rest, stdout, "usage: ownline "+cmd+" [flags]"); help {
+			return 0
+		} else if err != nil {
 			return emitError(stdout, "CLI_INVALID_ARGS", err.Error())
 		}
 		if cmd == "serve" {
@@ -520,12 +593,18 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 
 	case "stop":
 		fs := flag.NewFlagSet("stop", flag.ContinueOnError)
-		fs.SetOutput(io.Discard)
+		stateFile := fs.String("state-file", "", "state file path")
 		_ = fs.Bool("json", true, "json output")
-		if err := fs.Parse(rest); err != nil {
+		if help, err := parseFlags(fs, rest, stdout, "usage: ownline stop [--state-file path] [--json]"); help {
+			return 0
+		} else if err != nil {
 			return emitError(stdout, "CLI_INVALID_ARGS", err.Error())
 		}
-		st := localsetup.ProbeRunningDaemon(localsetup.DefaultStatePath())
+		statePath := strings.TrimSpace(*stateFile)
+		if statePath == "" {
+			statePath = localsetup.DefaultStatePath()
+		}
+		st := localsetup.ProbeRunningDaemon(statePath)
 		if st == nil {
 			emitJSON(stdout, map[string]any{"ok": true, "stopped": false, "message": "本地守护进程未运行"})
 			return 0
@@ -538,6 +617,10 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 		return 0
 
 	case "mcp":
+		if hasHelpArg(rest) {
+			fmt.Fprintln(stdout, "usage: ownline mcp [--mock|--read-only]")
+			return 0
+		}
 		// Only protocol frames may reach stdout. The explicit mock mode is kept
 		// for offline contract tests. The default path uses the local live Agent.
 		mock := len(rest) == 1 && rest[0] == "--mock"
@@ -562,11 +645,12 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 
 	case "plan":
 		fs := flag.NewFlagSet("plan", flag.ContinueOnError)
-		fs.SetOutput(io.Discard)
 		list := fs.Bool("list", false, "list presets")
 		intent := fs.String("intent", "", "intent")
 		_ = fs.Bool("json", true, "json output")
-		if err := fs.Parse(rest); err != nil {
+		if help, err := parseFlags(fs, rest, stdout, "usage: ownline plan (--list | --intent text) [--json]"); help {
+			return 0
+		} else if err != nil {
 			return emitError(stdout, "CLI_INVALID_ARGS", err.Error())
 		}
 		if *list && strings.TrimSpace(*intent) != "" {
@@ -612,10 +696,11 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 
 	case "events":
 		fs := flag.NewFlagSet("events", flag.ContinueOnError)
-		fs.SetOutput(io.Discard)
 		asJSON := fs.Bool("json", false, "json output")
 		asMarkdown := fs.Bool("markdown", false, "markdown output")
-		if err := fs.Parse(rest); err != nil {
+		if help, err := parseFlags(fs, rest, stdout, "usage: ownline events [--json|--markdown]"); help {
+			return 0
+		} else if err != nil {
 			return emitError(stdout, "CLI_INVALID_ARGS", err.Error())
 		}
 		if *asMarkdown && !*asJSON && !globalJSON {
@@ -627,9 +712,10 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 
 	case "errors":
 		fs := flag.NewFlagSet("errors", flag.ContinueOnError)
-		fs.SetOutput(io.Discard)
 		_ = fs.Bool("json", true, "json output")
-		if err := fs.Parse(rest); err != nil {
+		if help, err := parseFlags(fs, rest, stdout, "usage: ownline errors [--json]"); help {
+			return 0
+		} else if err != nil {
 			return emitError(stdout, "CLI_INVALID_ARGS", err.Error())
 		}
 		cat, err := contracts.LoadErrors()
@@ -641,9 +727,10 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 
 	case "parse-paste":
 		fs := flag.NewFlagSet("parse-paste", flag.ContinueOnError)
-		fs.SetOutput(io.Discard)
 		_ = fs.Bool("json", true, "json output")
-		if err := fs.Parse(rest); err != nil {
+		if help, err := parseFlags(fs, rest, stdout, "usage: ownline parse-paste [--json] < input"); help {
+			return 0
+		} else if err != nil {
 			return emitError(stdout, "CLI_INVALID_ARGS", err.Error())
 		}
 		raw, err := io.ReadAll(io.LimitReader(stdin, 128*1024))
@@ -656,12 +743,13 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 
 	case "probe-ports":
 		fs := flag.NewFlagSet("probe-ports", flag.ContinueOnError)
-		fs.SetOutput(io.Discard)
 		host := fs.String("host", "", "target host or IP")
 		timeoutMS := fs.Int("timeout", 2000, "per-port timeout in milliseconds")
 		portsArg := fs.String("ports", "", "optional comma-separated port/proto specs")
 		_ = fs.Bool("json", true, "json output")
-		if err := fs.Parse(rest); err != nil {
+		if help, err := parseFlags(fs, rest, stdout, "usage: ownline probe-ports --host host [flags]"); help {
+			return 0
+		} else if err != nil {
 			return emitError(stdout, "CLI_INVALID_ARGS", err.Error())
 		}
 		cleanHost := strings.TrimSpace(*host)
@@ -688,12 +776,19 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 		}
 		subCmd := rest[0]
 		subRest := rest[1:]
+		if isHelpArg(subCmd) {
+			fmt.Fprintln(stdout, "usage: ownline vault <request|list|clear> [--json]")
+			return 0
+		}
 		switch subCmd {
 		case "list":
 			fs := flag.NewFlagSet("vault list", flag.ContinueOnError)
-			fs.SetOutput(io.Discard)
 			_ = fs.Bool("json", true, "json output")
-			_ = fs.Parse(subRest)
+			if help, err := parseFlags(fs, subRest, stdout, "usage: ownline vault list [--json]"); help {
+				return 0
+			} else if err != nil {
+				return emitError(stdout, "CLI_INVALID_ARGS", err.Error())
+			}
 			st := localsetup.ProbeRunningDaemon(localsetup.DefaultStatePath())
 			if st == nil {
 				emitJSON(stdout, map[string]any{"ok": true, "handles": []any{}})
@@ -708,10 +803,13 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 			return 0
 		case "clear":
 			fs := flag.NewFlagSet("vault clear", flag.ContinueOnError)
-			fs.SetOutput(io.Discard)
 			handle := fs.String("handle", "", "optional handle")
 			_ = fs.Bool("json", true, "json output")
-			_ = fs.Parse(subRest)
+			if help, err := parseFlags(fs, subRest, stdout, "usage: ownline vault clear [--handle id] [--json]"); help {
+				return 0
+			} else if err != nil {
+				return emitError(stdout, "CLI_INVALID_ARGS", err.Error())
+			}
 			st := localsetup.ProbeRunningDaemon(localsetup.DefaultStatePath())
 			cleared := 0
 			if st != nil {
@@ -726,7 +824,6 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 			return 0
 		case "request":
 			fs := flag.NewFlagSet("vault request", flag.ContinueOnError)
-			fs.SetOutput(io.Discard)
 			slot := fs.String("slot", "", "credential slot")
 			label := fs.String("label", "", "label")
 			hint := fs.String("hint", "", "target hint")
@@ -734,7 +831,9 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 			noBrowser := fs.Bool("no-browser", false, "do not open browser")
 			_ = fs.String("mode", "auto", "mode")
 			_ = fs.Bool("json", true, "json output")
-			if err := fs.Parse(subRest); err != nil || strings.TrimSpace(*slot) == "" {
+			if help, err := parseFlags(fs, subRest, stdout, "usage: ownline vault request --slot <ssh|tencent_api|webshare_isp|panel_auth> [flags]"); help {
+				return 0
+			} else if err != nil || strings.TrimSpace(*slot) == "" {
 				return emitError(stdout, "CLI_INVALID_ARGS", "specify --slot <ssh|tencent_api|webshare_isp|panel_auth>")
 			}
 			st, err := ensureLocalDaemon()
@@ -758,14 +857,15 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 
 	case "check":
 		fs := flag.NewFlagSet("check", flag.ContinueOnError)
-		fs.SetOutput(io.Discard)
 		vh := fs.String("vault-handle", "", "ssh vault handle")
 		fp := fs.String("fingerprint", "", "host key fingerprint")
 		host := fs.String("host", "", "target host")
 		user := fs.String("user", "", "ssh user")
 		port := fs.Int("port", 0, "ssh port")
 		_ = fs.Bool("json", true, "json output")
-		if err := fs.Parse(rest); err != nil || strings.TrimSpace(*vh) == "" {
+		if help, err := parseFlags(fs, rest, stdout, "usage: ownline check --vault-handle handle [flags]"); help {
+			return 0
+		} else if err != nil || strings.TrimSpace(*vh) == "" {
 			return emitError(stdout, "CLI_INVALID_ARGS", "specify --vault-handle")
 		}
 		st, err := ensureLocalDaemon()
@@ -788,11 +888,12 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 
 	case "tencent-instances":
 		fs := flag.NewFlagSet("tencent-instances", flag.ContinueOnError)
-		fs.SetOutput(io.Discard)
 		vh := fs.String("vault-handle", "", "tencent vault handle")
 		product := fs.String("product", "all", "product filter")
 		_ = fs.Bool("json", true, "json output")
-		if err := fs.Parse(rest); err != nil || strings.TrimSpace(*vh) == "" {
+		if help, err := parseFlags(fs, rest, stdout, "usage: ownline tencent-instances --vault-handle handle [flags]"); help {
+			return 0
+		} else if err != nil || strings.TrimSpace(*vh) == "" {
 			return emitError(stdout, "CLI_INVALID_ARGS", "specify --vault-handle")
 		}
 		st, err := ensureLocalDaemon()
@@ -808,13 +909,14 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 
 	case "install":
 		fs := flag.NewFlagSet("install", flag.ContinueOnError)
-		fs.SetOutput(io.Discard)
 		token := fs.String("check-token", "", "check token")
 		confirm := fs.Bool("confirm", false, "explicit confirm")
 		step := fs.String("step", "", "job-backed install step: prepare, check or start")
 		jobID := fs.String("job-id", "", "existing install job ID")
 		_ = fs.Bool("json", true, "json output")
-		if err := fs.Parse(rest); err != nil || fs.NArg() != 0 {
+		if help, err := parseFlags(fs, rest, stdout, "usage: ownline install (--step <prepare|check|start> [--job-id id] | --check-token token [--confirm]) [--json]"); help {
+			return 0
+		} else if err != nil || fs.NArg() != 0 {
 			return emitError(stdout, "CLI_INVALID_ARGS", "安装参数无效。")
 		}
 		if *step != "" || *jobID != "" {
@@ -843,12 +945,17 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 		}
 		subCmd := rest[0]
 		subRest := rest[1:]
+		if isHelpArg(subCmd) {
+			fmt.Fprintln(stdout, "usage: ownline cap <list> [--json]")
+			return 0
+		}
 		switch subCmd {
 		case "list":
 			fs := flag.NewFlagSet("cap list", flag.ContinueOnError)
-			fs.SetOutput(io.Discard)
 			_ = fs.Bool("json", true, "json output")
-			if err := fs.Parse(subRest); err != nil {
+			if help, err := parseFlags(fs, subRest, stdout, "usage: ownline cap list [--json]"); help {
+				return 0
+			} else if err != nil {
 				return emitError(stdout, "CLI_INVALID_ARGS", err.Error())
 			}
 			emitJSON(stdout, map[string]any{"ok": true, "capabilities": defaultCapabilities()})
@@ -859,14 +966,15 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 
 	case "apply":
 		fs := flag.NewFlagSet("apply", flag.ContinueOnError)
-		fs.SetOutput(io.Discard)
 		jobID := fs.String("job-id", "", "existing job ID")
 		approvalID := fs.String("approval-id", "", "local approval request ID")
 		planFile := fs.String("plan", "", "path to plan JSON file")
 		planJSON := fs.String("plan-json", "", "inline plan JSON")
 		dryRun := fs.Bool("dry-run", false, "validate and simulate plan without mutating remote hosts")
 		_ = fs.Bool("json", true, "json output")
-		if err := fs.Parse(rest); err != nil {
+		if help, err := parseFlags(fs, rest, stdout, "usage: ownline apply (--plan file | --plan-json json) [flags]"); help {
+			return 0
+		} else if err != nil {
 			return emitError(stdout, "CLI_INVALID_ARGS", err.Error())
 		}
 		if (*planFile == "" && *planJSON == "") || (*planFile != "" && *planJSON != "") {
@@ -902,10 +1010,11 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 
 	case "logs":
 		fs := flag.NewFlagSet("logs", flag.ContinueOnError)
-		fs.SetOutput(io.Discard)
 		limit := fs.Int("limit", 30, "maximum log entries to return")
 		_ = fs.Bool("json", true, "json output")
-		if err := fs.Parse(rest); err != nil {
+		if help, err := parseFlags(fs, rest, stdout, "usage: ownline logs [--limit n] [--json]"); help {
+			return 0
+		} else if err != nil {
 			return emitError(stdout, "CLI_INVALID_ARGS", err.Error())
 		}
 		emitJSON(stdout, map[string]any{"ok": true, "events": readRecentLogs(*limit)})
@@ -914,9 +1023,10 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 	case "status":
 		fs := flag.NewFlagSet("status", flag.ContinueOnError)
 		jobID := fs.String("job-id", "", "job ID")
-		fs.SetOutput(io.Discard)
 		_ = fs.Bool("json", true, "json output")
-		if err := fs.Parse(rest); err != nil {
+		if help, err := parseFlags(fs, rest, stdout, "usage: ownline status [--job-id id] [--json]"); help {
+			return 0
+		} else if err != nil {
 			return emitError(stdout, "CLI_INVALID_ARGS", err.Error())
 		}
 		if *jobID != "" {
@@ -943,10 +1053,13 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 
 	case "update-check":
 		fs := flag.NewFlagSet("update-check", flag.ContinueOnError)
-		fs.SetOutput(io.Discard)
 		force := fs.Bool("force", false, "force refresh")
 		_ = fs.Bool("json", true, "json output")
-		_ = fs.Parse(rest)
+		if help, err := parseFlags(fs, rest, stdout, "usage: ownline update-check [--force] [--json]"); help {
+			return 0
+		} else if err != nil {
+			return emitError(stdout, "CLI_INVALID_ARGS", err.Error())
+		}
 		if st := localsetup.ProbeRunningDaemon(localsetup.DefaultStatePath()); st != nil {
 			q := ""
 			if *force {
@@ -961,9 +1074,10 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 
 	case "version":
 		fs := flag.NewFlagSet("version", flag.ContinueOnError)
-		fs.SetOutput(io.Discard)
 		_ = fs.Bool("json", true, "json output")
-		if err := fs.Parse(rest); err != nil {
+		if help, err := parseFlags(fs, rest, stdout, "usage: ownline version [--json]"); help {
+			return 0
+		} else if err != nil {
 			return emitError(stdout, "CLI_INVALID_ARGS", err.Error())
 		}
 		emitJSON(stdout, map[string]any{

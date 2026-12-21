@@ -153,10 +153,11 @@ func Doctor(version string) Fields {
 }
 
 var (
-	validRequest = regexp.MustCompile(`^vr_[0-9a-f]{32}$`)
-	validHandle  = regexp.MustCompile(`^vh_[0-9a-f]{32}$`)
-	validRef     = regexp.MustCompile(`^[a-zA-Z0-9_-]{12,128}$`)
-	validStage   = regexp.MustCompile(`^(recheck|connect|upload|preflight|dependencies|core|deploy|address|config|tuning|firewall|gateway|services|selfcheck|server_verify|delivery_verify|cleanup)$`)
+	validRequest     = regexp.MustCompile(`^vr_[0-9a-f]{32}$`)
+	validHandle      = regexp.MustCompile(`^vh_[0-9a-f]{32}$`)
+	validRef         = regexp.MustCompile(`^[a-zA-Z0-9_-]{12,128}$`)
+	validHostKeyType = regexp.MustCompile(`^[A-Za-z0-9._@-]{2,64}$`)
+	validStage       = regexp.MustCompile(`^(recheck|connect|upload|preflight|dependencies|core|deploy|address|config|tuning|firewall|gateway|services|selfcheck|server_verify|delivery_verify|cleanup)$`)
 )
 
 func text(v Fields, k string) string  { x, _ := v[k].(string); return x }
@@ -345,6 +346,14 @@ func (s *Service) observeWithOptions(ctx context.Context, name string, in Input,
 	}
 	r := snapshot(j)
 	if reconcile && j.Started && j.Phase == "delivery_verified" {
+		r = s.deliverySnapshot(ctx, j)
+	}
+	return attach(r, j)
+}
+
+func (s *Service) deliverySnapshot(ctx context.Context, j Job) Result {
+	r := snapshot(j)
+	if j.Started && j.Phase == "delivery_verified" {
 		// The daemon still owns the receipt. Expose its safe fields only for
 		// the verified job and panel, without copying addresses to disk.
 		if v, matches := s.installStatus(ctx, j); matches && sessionState(v) == "done" {
@@ -355,7 +364,7 @@ func (s *Service) observeWithOptions(ctx context.Context, name string, in Input,
 			}
 		}
 	}
-	return attach(r, j)
+	return r
 }
 
 func attachAfter(r Result, j *Job) Result { return attach(r, *j) }

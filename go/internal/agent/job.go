@@ -78,7 +78,14 @@ func (j *Job) move(phase string) {
 	if j.Phase == phase {
 		return
 	}
+	j.commitPhase(phase)
+}
+
+func (j *Job) commitPhase(phase string) {
 	j.Phase = phase
+	if len(j.History) > 0 && j.History[len(j.History)-1].Phase == phase {
+		return
+	}
 	j.History = append(j.History, Event{Time: time.Now().Unix(), Phase: phase})
 	if len(j.History) > 100 {
 		j.History = j.History[len(j.History)-100:]

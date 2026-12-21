@@ -5,9 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -173,5 +178,123 @@ func TestParsePasteAndProbePortsAndApplyDryRun(t *testing.T) {
 	rc, out = execCLI([]string{"logs", "--limit", "5", "--json"}, "")
 	if rc != 0 || strings.Contains(out, "ShouldNotAppear") {
 		t.Fatalf("logs leaked secret value: %s", out)
+	}
+}
+
+func TestCLIHelpFlagsReturnZeroWithUsage(t *testing.T) {
+	cases := []struct {
+		args     []string
+		contains string
+	}{
+		{[]string{"--help"}, "usage: ownline <command>"},
+		{[]string{"-h"}, "usage: ownline <command>"},
+		{[]string{"-help"}, "usage: ownline <command>"},
+		{[]string{"help"}, "usage: ownline <command>"},
+		{[]string{"help", "help"}, "usage: ownline <command>"},
+		{[]string{"help", "install"}, "usage: ownline install"},
+		{[]string{"help", "mcp"}, "usage: ownline mcp"},
+		{[]string{"help", "vault", "request"}, "usage: ownline vault request"},
+		{[]string{"install", "--help"}, "usage: ownline install"},
+		{[]string{"install", "-h"}, "-step"},
+		{[]string{"install", "--step", "prepare", "--help"}, "usage: ownline install"},
+		{[]string{"status", "--help"}, "usage: ownline status"},
+		{[]string{"stop", "--help"}, "-state-file"},
+		{[]string{"mcp", "--help"}, "usage: ownline mcp"},
+		{[]string{"mcp", "-h"}, "usage: ownline mcp"},
+		{[]string{"serve", "--help"}, "-state-file"},
+		{[]string{"ui", "--help"}, "-port"},
+		{[]string{"doctor", "--help"}, "usage: ownline doctor"},
+		{[]string{"plan", "--help"}, "-intent"},
+		{[]string{"events", "--help"}, "-markdown"},
+		{[]string{"errors", "--help"}, "usage: ownline errors"},
+		{[]string{"parse-paste", "--help"}, "usage: ownline parse-paste"},
+		{[]string{"probe-ports", "--help"}, "-host"},
+		{[]string{"vault", "--help"}, "usage: ownline vault"},
+		{[]string{"vault", "request", "--help"}, "-slot"},
+		{[]string{"vault", "list", "--help"}, "usage: ownline vault list"},
+		{[]string{"vault", "clear", "--help"}, "-handle"},
+		{[]string{"check", "--help"}, "-vault-handle"},
+		{[]string{"tencent-instances", "--help"}, "-vault-handle"},
+		{[]string{"cap", "--help"}, "usage: ownline cap"},
+		{[]string{"cap", "list", "--help"}, "usage: ownline cap list"},
+		{[]string{"apply", "--help"}, "-plan-json"},
+		{[]string{"logs", "--help"}, "-limit"},
+		{[]string{"update-check", "--help"}, "-force"},
+		{[]string{"version", "--help"}, "usage: ownline version"},
+	}
+	for _, tc := range cases {
+		rc, out := execCLI(tc.args, "")
+		if rc != 0 {
+			t.Fatalf("%v exited %d, want 0 (out=%q)", tc.args, rc, out)
+		}
+		if !strings.Contains(out, tc.contains) {
+			t.Fatalf("%v output %q missing %q", tc.args, out, tc.contains)
+		}
+		if strings.Contains(out, "CLI_UNKNOWN_COMMAND") || strings.Contains(out, "CLI_INVALID_ARGS") {
+			t.Fatalf("%v returned error code instead of help: %q", tc.args, out)
+		}
+	}
+	rc, out := execCLI([]string{"help", "nonexistent-subcmd"}, "")
+	if rc == 0 || !strings.Contains(out, "CLI_UNKNOWN_COMMAND") {
+		t.Fatalf("help nonexistent-subcmd got rc=%d out=%q", rc, out)
+	}
+}
+
+func TestStopHonorsStateFileAndEnvFallback(t *testing.T) {
+	newStubDaemon := func(t *testing.T, statePath, token string, quitHits *atomic.Int32) {
+		t.Helper()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/status":
+				_, _ = w.Write([]byte(`{"state":"idle"}`))
+			case "/api/quit":
+				quitHits.Add(1)
+				_, _ = w.Write([]byte(`{"message":"stopped"}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		u, err := url.Parse(srv.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		port, err := strconv.Atoi(u.Port())
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(map[string]any{
+			"pid":        os.Getpid(),
+			"port":       port,
+			"origin":     fmt.Sprintf("http://127.0.0.1:%d", port),
+			"token":      token,
+			"started_at": "2026-12-21T00:00:00Z",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(statePath, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	dir := t.TempDir()
+	envState := filepath.Join(dir, "env_state.json")
+	flagState := filepath.Join(dir, "flag_state.json")
+	t.Setenv("OWNLINE_LOCAL_STATE", envState)
+
+	var flagHits, envHits atomic.Int32
+	newStubDaemon(t, flagState, "tok-flag-state", &flagHits)
+	newStubDaemon(t, envState, "tok-env-state", &envHits)
+
+	rc, out := execCLI([]string{"stop", "--state-file", flagState, "--json"}, "")
+	if rc != 0 || !strings.Contains(out, `"stopped": true`) || flagHits.Load() != 1 || envHits.Load() != 0 {
+		t.Fatalf("stop --state-file failed: rc=%d flagHits=%d envHits=%d out=%s", rc, flagHits.Load(), envHits.Load(), out)
+	}
+
+	rc, out = execCLI([]string{"stop", "--json"}, "")
+	if rc != 0 || !strings.Contains(out, `"stopped": true`) || envHits.Load() != 1 {
+		t.Fatalf("stop env fallback failed: rc=%d envHits=%d out=%s", rc, envHits.Load(), out)
 	}
 }

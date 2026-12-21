@@ -36,17 +36,36 @@ func (c LocalControl) Request(ctx context.Context, path string, body map[string]
 	return (LoopbackControl{State: *st, OpenBrowser: localsetup.OpenBrowser}).Request(ctx, path, body)
 }
 
+func (c LocalControl) OpenVault(requestID string) bool {
+	if !validRequest.MatchString(requestID) || !localsetup.IsGUIAvailable() {
+		return false
+	}
+	st := localsetup.ProbeRunningDaemon(localsetup.DefaultStatePath())
+	if st == nil {
+		return false
+	}
+	return (LoopbackControl{State: *st, OpenBrowser: localsetup.OpenBrowser}).OpenVault(requestID)
+}
+
 // LoopbackControl binds a daemon-owned workflow to its own local server.
 type LoopbackControl struct {
 	State       localsetup.StateInfo
 	OpenBrowser func(string)
 }
 
+func (c LoopbackControl) OpenVault(requestID string) bool {
+	if c.OpenBrowser == nil || !validRequest.MatchString(requestID) {
+		return false
+	}
+	c.OpenBrowser(c.State.Origin + "/vault?req=" + url.QueryEscape(requestID))
+	return true
+}
+
 func (c LoopbackControl) Request(ctx context.Context, path string, body map[string]any) (int, map[string]any) {
 	status, data := LocalRequest(ctx, &c.State, path, body)
-	if path == "/api/vault/request" && status == 201 && c.OpenBrowser != nil {
+	if path == "/api/vault/request" && status == 201 {
 		if id, _ := data["request_id"].(string); validRequest.MatchString(id) {
-			c.OpenBrowser(c.State.Origin + "/vault?req=" + url.QueryEscape(id))
+			c.OpenVault(id)
 		}
 	}
 	return status, data

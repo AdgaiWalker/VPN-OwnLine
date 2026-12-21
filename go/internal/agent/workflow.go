@@ -23,6 +23,9 @@ func (s *Service) advance(ctx context.Context, name string, in Input, j *Job, m 
 			if j.Phase == "installing" || j.Phase == "cancel_pending" {
 				return s.reconcile(ctx, j)
 			}
+			if j.Phase == "delivery_verified" {
+				return s.deliverySnapshot(ctx, *j)
+			}
 			if j.Phase == "attention" {
 				return attention()
 			}
@@ -51,6 +54,22 @@ func (s *Service) vault(ctx context.Context, j *Job, m *session, slot string) Re
 	}
 	if m.slot == slot && m.request != "" {
 		if r := s.collect(ctx, j, m, slot); r.Code != "CREDENTIAL_REQUIRED" {
+			if r.Code == "CREDENTIAL_PENDING" {
+				reopened := false
+				if opener, ok := s.Control.(interface{ OpenVault(string) bool }); ok {
+					reopened = opener.OpenVault(m.request)
+				}
+				nextStep := "ssh_check"
+				if slot == "panel_auth" {
+					nextStep = "apply"
+				}
+				if reopened {
+					r.Message = "已有待填写的本机凭据请求，已重新唤起本机安全输入页面。请在浏览器中完成填写并提交（切勿在对话中发送凭据），提交后请继续调用 " + nextStep + " 或再次调用 vault_request 查询状态。"
+				} else {
+					r.Message = "已有待填写的本机凭据请求。请返回已打开的本机安全输入页面完成填写并提交（切勿在对话中发送凭据），提交后请继续调用 " + nextStep + " 或再次调用 vault_request 查询状态；如需放弃请取消当前任务。"
+				}
+				r.State["slot"] = slot
+			}
 			return r
 		}
 	}
@@ -139,6 +158,9 @@ func remoteFailure(m *session, v Fields, status int) Result {
 	case "PANEL_AUTH_REQUIRED", "VAULT_HANDLE_NOT_FOUND", "VAULT_SLOT_MISMATCH", "CHECK_TOKEN_INVALID", "VAULT_REQUEST_NOT_FOUND", "CHECK_EXPIRED":
 		m.handle, m.check, m.request = "", "", ""
 		return needAuth()
+	case "SSH_KEY_INVALID":
+		m.handle, m.check, m.request = "", "", ""
+		return reply(false, "SSH_KEY_INVALID", "SSH 私钥无法解析，请核对私钥格式（需完整多行 PEM/OpenSSH 私钥）或口令后在本机重新输入，切勿在对话中发送私钥。", "vault_request")
 	case "APPROVAL_DENIED", "APPROVAL_REJECTED", "APPROVAL_CANCELLED":
 		return reply(false, "APPROVAL_DENIED", "用户未授权，停止操作。")
 	case "PANEL_TARGET_CHANGED", "TARGET_CHANGED", "HOST_KEY_CHANGED", "APPROVAL_MISMATCH", "TARGET_MISMATCH", "DEVICE_MISMATCH":
@@ -173,7 +195,11 @@ func (s *Service) check(ctx context.Context, j *Job, m *session) Result {
 	}
 	status, v := s.Control.Request(ctx, "/api/agent/check", b)
 	if status == 202 {
-		return approval(m, j, "ssh_check", "awaiting_fingerprint", "FINGERPRINT_CONFIRMATION_REQUIRED", v)
+		r := approval(m, j, "ssh_check", "awaiting_fingerprint", "FINGERPRINT_CONFIRMATION_REQUIRED", v)
+		if hkt := text(v, "host_key_type"); r.OK && validHostKeyType.MatchString(hkt) {
+			r.State["host_key_type"] = hkt
+		}
+		return r
 	}
 	fp := text(v, "target_digest")
 	if status != 200 || text(v, "code") != "SSH_READY" || !validRef.MatchString(text(v, "check_token")) || !hexDigest.MatchString(fp) || (j.Target != "" && fp != j.Target) {
@@ -183,7 +209,11 @@ func (s *Service) check(ctx context.Context, j *Job, m *session) Result {
 	j.Target = fp
 	j.Evidence.Fingerprint = true
 	j.move("checked")
-	return reply(true, "SSH_READY", "主机指纹与系统条件已核验，安装仍需本人确认。", "install")
+	r := reply(true, "SSH_READY", "主机指纹与系统条件已核验，安装仍需本人确认。", "install")
+	if hkt := text(v, "host_key_type"); validHostKeyType.MatchString(hkt) {
+		r.State["host_key_type"] = hkt
+	}
+	return r
 }
 
 func (s *Service) install(ctx context.Context, j *Job, m *session) Result {
@@ -199,10 +229,12 @@ func (s *Service) install(ctx context.Context, j *Job, m *session) Result {
 	b := binding(j, m, "install")
 	b["check_token"] = m.check
 	b["target_digest"] = j.Target
-	// Persist before the request that could consume the one-shot approval.
+	// Persist before the request that could consume the one-shot approval,
+	// without appending an optimistic installing event to history until started.
+	prevPhase := j.Phase
 	if m.approval != "" {
 		j.Started = true
-		j.move("installing")
+		j.Phase = "installing"
 		if s.Jobs.save(*j) != nil {
 			return storeFailure()
 		}
@@ -210,18 +242,20 @@ func (s *Service) install(ctx context.Context, j *Job, m *session) Result {
 	status, v := s.Control.Request(ctx, "/api/agent/install", b)
 	if status == 202 && text(v, "code") == "INSTALL_STARTED" {
 		j.Started = true
-		j.move("installing")
+		j.commitPhase("installing")
 		m.approval, m.check = "", ""
 		return reply(true, "INSTALL_STARTED", "远程安装已开始。请在本机查看进度和领取交付信息。", "status")
 	}
 	if status == 202 {
 		j.Started = false
+		j.Phase = prevPhase
 		return approval(m, j, "install", "awaiting_install", "INSTALL_CONFIRMATION_REQUIRED", v)
 	}
 	if j.Started && (status == 0 || status >= 500) {
 		return attention()
 	}
 	j.Started = false
+	j.Phase = prevPhase
 	j.move("checked")
 	m.check = ""
 	return remoteFailure(m, v, status)
