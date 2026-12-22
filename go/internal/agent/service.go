@@ -89,21 +89,142 @@ func attach(r Result, j Job) Result {
 }
 
 // No credentials, handles, raw tool inputs or panel URLs in the job journal.
+type slotState struct {
+	request string
+	handle  string
+}
+
 type session struct {
+	mu                                             sync.Mutex
 	slot, request, handle, check, approval, action string
+	slots                                          map[string]*slotState
+	pinnedFP                                       string
+	fpApproved                                     bool
+	nodeCheck                                      string
+	nodeApproval                                   string
+	nodeAction                                     string
 	updated                                        time.Time
 }
 
+func (m *session) ensureSlotLocked(slot string) *slotState {
+	if m.slots == nil {
+		m.slots = map[string]*slotState{}
+	}
+	st := m.slots[slot]
+	if st == nil {
+		st = &slotState{}
+		m.slots[slot] = st
+	}
+	return st
+}
+
+func (m *session) slotHandle(slot string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.slots != nil {
+		if st := m.slots[slot]; st != nil && st.handle != "" {
+			return st.handle
+		}
+	}
+	if m.slot == slot {
+		return m.handle
+	}
+	return ""
+}
+
+func (m *session) slotRequest(slot string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.slots != nil {
+		if st := m.slots[slot]; st != nil && st.request != "" {
+			return st.request
+		}
+	}
+	if m.slot == slot {
+		return m.request
+	}
+	return ""
+}
+
+func (m *session) setSlotRequest(slot, reqID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	st := m.ensureSlotLocked(slot)
+	st.request = reqID
+	st.handle = ""
+	if m.slot == slot {
+		m.request = ""
+		m.handle = ""
+	}
+}
+
+func (m *session) setSlotHandle(slot, handle string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	st := m.ensureSlotLocked(slot)
+	st.handle = handle
+	st.request = ""
+	if m.slot == slot {
+		m.handle = ""
+		m.request = ""
+	}
+}
+
+func (m *session) clearSlot(slot string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var handle string
+	if m.slots != nil {
+		if st := m.slots[slot]; st != nil {
+			handle = st.handle
+		}
+		delete(m.slots, slot)
+	}
+	if handle == "" && m.slot == slot {
+		handle = m.handle
+	}
+	if m.slot == slot {
+		m.slot, m.request, m.handle = "", "", ""
+	}
+	return handle
+}
+
 type Service struct {
-	Jobs     Jobs
-	Control  Control
-	Version  string
-	mu       sync.Mutex
-	sessions map[string]*session
+	Jobs            Jobs
+	Control         Control
+	Version         string
+	mu              sync.Mutex
+	sessions        map[string]*session
+	runningNodeAdds map[string]bool
 }
 
 func NewService(version string, control Control) *Service {
-	return &Service{Version: version, Control: control, Jobs: Jobs{Dir: filepath.Join(filepath.Dir(localsetup.DefaultStatePath()), "jobs")}, sessions: map[string]*session{}}
+	return &Service{
+		Version:         version,
+		Control:         control,
+		Jobs:            Jobs{Dir: filepath.Join(filepath.Dir(localsetup.DefaultStatePath()), "jobs")},
+		sessions:        map[string]*session{},
+		runningNodeAdds: map[string]bool{},
+	}
+}
+
+func (s *Service) claimNodeAdd(jobID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.runningNodeAdds == nil {
+		s.runningNodeAdds = map[string]bool{}
+	}
+	if s.runningNodeAdds[jobID] {
+		return false
+	}
+	s.runningNodeAdds[jobID] = true
+	return true
+}
+
+func (s *Service) releaseNodeAdd(jobID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.runningNodeAdds, jobID)
 }
 
 func Doctor(version string) Fields {
@@ -354,6 +475,12 @@ func snapshot(j Job) Result {
 		return attention()
 	case "installing", "cancel_pending":
 		next = "status"
+	case "awaiting_ssh_vault":
+		next = "vault_request"
+	case "awaiting_node_join", "joining_node", "pairing_relay", "verifying_node":
+		next = "node_status"
+	case "awaiting_fingerprint_approval", "awaiting_node_add_approval":
+		next = "node_add"
 	}
 	r := reply(true, "STATUS_READY", "已读取任务检查点。")
 	if next != "" {

@@ -55,10 +55,42 @@ type Job struct {
 	Panel      string   `json:"panel_digest,omitempty"`
 	Device     string   `json:"device_id,omitempty"`
 	Evidence   Evidence `json:"evidence"`
-	Started    bool     `json:"install_dispatched"`
-	Created    int64    `json:"created_at"`
-	Expires    int64    `json:"expires_at"`
-	History    []Event  `json:"history"`
+	Started       bool     `json:"install_dispatched"`
+	NodeAddMode   string   `json:"node_add_mode,omitempty"`
+	NodeName      string   `json:"node_name,omitempty"`
+	NodeRole      string   `json:"node_role,omitempty"`
+	NodePort      int      `json:"node_port,omitempty"`
+	LandingHost   string   `json:"landing_host,omitempty"`
+	AutoPair      bool     `json:"auto_pair,omitempty"`
+	MasterOrigin  string   `json:"master_origin,omitempty"`
+	TargetHost    string   `json:"target_host,omitempty"`
+	JoinExpiresAt int64    `json:"join_expires_at,omitempty"`
+	NodeVerified  bool     `json:"node_verified,omitempty"`
+	RelayPaired   bool     `json:"relay_paired,omitempty"`
+	Created       int64    `json:"created_at"`
+	Expires       int64    `json:"expires_at"`
+	History       []Event  `json:"history"`
+}
+
+func newAddNodeJob(p NodeAddParams) Job {
+	var raw [16]byte
+	rand.Read(raw[:])
+	now := time.Now()
+	j := Job{
+		ID:          "job_" + hex.EncodeToString(raw[:]),
+		Goal:        "add_node",
+		NodeAddMode: p.Mode,
+		NodeName:    p.Name,
+		NodeRole:    p.Role,
+		NodePort:    p.Port,
+		LandingHost: p.LandingHost,
+		AutoPair:    p.AutoPair,
+		Created:     now.Unix(),
+		Expires:     now.Add(7 * 24 * time.Hour).Unix(),
+	}
+	j.PlanDigest = digest("v1/" + j.ID + "/" + j.Goal)
+	j.move("created")
+	return j
 }
 
 func newJob(slot string) Job {
@@ -94,15 +126,27 @@ func (j *Job) commitPhase(phase string) {
 
 func knownPhase(p string) bool {
 	switch p {
-	case "created", "awaiting_ssh", "awaiting_panel_auth", "ssh_ready", "panel_ready", "awaiting_fingerprint", "checked", "awaiting_install", "installing", "delivery_verified", "attention", "cancel_pending", "cancelled", "awaiting_pair", "pairing_created", "paired", "subscription_fetched", "challenge_pending", "egress_verified", "revoked", "expired", "awaiting_verify", "verifying":
+	case "created", "awaiting_ssh", "awaiting_panel_auth", "ssh_ready", "panel_ready", "awaiting_fingerprint", "checked", "awaiting_install", "installing", "delivery_verified", "attention", "cancel_pending", "cancelled", "awaiting_pair", "pairing_created", "paired", "subscription_fetched", "challenge_pending", "egress_verified", "revoked", "expired", "awaiting_verify", "verifying",
+		"awaiting_ssh_vault", "awaiting_node_join", "awaiting_fingerprint_approval", "awaiting_node_add_approval", "joining_node", "pairing_relay", "verifying_node", "node_verified":
 		return true
 	}
 	return false
 }
 
 func (j Job) valid(id string) bool {
-	if !ValidJobID(id) || j.ID != id || (j.Goal != "deploy_node" && j.Goal != "connect_existing_node") || j.PlanDigest != digest("v1/"+j.ID+"/"+j.Goal) || !knownPhase(j.Phase) || j.Expires <= time.Now().Unix() {
+	if !ValidJobID(id) || j.ID != id || (j.Goal != "deploy_node" && j.Goal != "connect_existing_node" && j.Goal != "add_node") || j.PlanDigest != digest("v1/"+j.ID+"/"+j.Goal) || !knownPhase(j.Phase) || j.Expires <= time.Now().Unix() {
 		return false
+	}
+	if j.Goal == "add_node" {
+		if j.NodeAddMode != "" && j.NodeAddMode != "reverse" && j.NodeAddMode != "ssh" {
+			return false
+		}
+		if j.NodeRole != "" && j.NodeRole != "exit" && j.NodeRole != "relay" {
+			return false
+		}
+		if j.NodePort != 0 && (j.NodePort < 1 || j.NodePort > 65535) {
+			return false
+		}
 	}
 	if j.Target != "" && !hexDigest.MatchString(j.Target) || j.Panel != "" && !hexDigest.MatchString(j.Panel) || j.Device != "" && !deviceID.MatchString(j.Device) {
 		return false
@@ -183,4 +227,39 @@ func (s Jobs) update(id, slot string, fn func(*Job) Result) Result {
 		return storeFailure()
 	}
 	return result
+}
+
+func (s Jobs) updateAddNode(id string, p NodeAddParams, fn func(*Job) NodeAddResult) NodeAddResult {
+	var j Job
+	creating := id == ""
+	if creating {
+		if err := os.MkdirAll(s.Dir, 0700); err != nil {
+			return NodeAddResult{OK: false, Code: "JOB_STORE_FAILED", Message: "无法可靠保存任务进度，请核查本机状态再继续。"}
+		}
+		j = newAddNodeJob(p)
+		id = j.ID
+	} else if !ValidJobID(id) {
+		return NodeAddResult{OK: false, Code: "CLI_INVALID_ARGS", Message: "参数无效，请按命令定义填写。"}
+	} else if _, err := s.read(id); err != nil {
+		return NodeAddResult{OK: false, Code: "JOB_NOT_FOUND", Message: "任务不存在、已过期或校验失败。请核对任务编号。"}
+	}
+	var res NodeAddResult
+	err := store.WithFileLock(filepath.Join(s.Dir, id+".json"), func(_ string) error {
+		if !creating {
+			var err error
+			j, err = s.read(id)
+			if err != nil {
+				return err
+			}
+		}
+		res = fn(&j)
+		return s.save(j)
+	})
+	if errors.Is(err, errJob) {
+		return NodeAddResult{OK: false, Code: "JOB_NOT_FOUND", Message: "任务不存在、已过期或校验失败。请核对任务编号。"}
+	}
+	if err != nil {
+		return NodeAddResult{OK: false, Code: "JOB_STORE_FAILED", Message: "无法可靠保存任务进度，请核查本机状态再继续。"}
+	}
+	return res
 }
