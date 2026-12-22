@@ -4,22 +4,9 @@ import { saveSwrSnapshot } from "@ownline/core-sdk";
 import type { BootstrapPayload } from "@ownline/core-sdk";
 import { DashboardApp } from "../pages/DashboardApp";
 import {
-  activeModal,
-  dismissInstallJob,
-  expandedNode,
   installTask,
-  loadError,
-  loading,
-  localRtt,
-  logsText,
-  nodes,
-  opsOpen,
-  quota,
-  scene,
-  settings,
-  statusMap,
+  resetDashboardState,
   trackInstallJob,
-  traffic,
 } from "../dashboard/state";
 
 const XSS_NAME = `O'Brien's HK <img src=x onerror=alert(1)>`;
@@ -84,24 +71,13 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
   beforeEach(() => {
     sessionStorage.clear();
     localStorage.clear();
-    scene.value = "dashboard";
-    activeModal.value = null;
-    expandedNode.value = "";
-    opsOpen.value = false;
-    loading.value = true;
-    loadError.value = "";
-    nodes.value = [];
-    statusMap.value = {};
-    localRtt.value = {};
-    settings.value = {};
-    quota.value = { ok: false, guards: [] };
-    traffic.value = {};
-    logsText.value = "";
-    dismissInstallJob();
+    resetDashboardState();
   });
 
   afterEach(() => {
     cleanup();
+    resetDashboardState();
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 

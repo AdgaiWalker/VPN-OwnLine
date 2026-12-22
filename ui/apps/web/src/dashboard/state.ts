@@ -55,18 +55,22 @@ export function hydrateFromSwr(): boolean {
 }
 
 let inFlightRefresh: Promise<void> | null = null;
+let refreshEpoch = 0;
 export async function refreshBootstrap(): Promise<void> {
   if (inFlightRefresh) return inFlightRefresh;
+  const epoch = refreshEpoch;
   inFlightRefresh = (async () => {
     try {
       const data = await dashboardApi.getBootstrap();
+      if (epoch !== refreshEpoch) return;
       applyBootstrap(data);
       saveSwrSnapshot(data);
     } catch (err) {
+      if (epoch !== refreshEpoch) return;
       loadError.value = err instanceof Error ? err.message : String(err);
       loading.value = false;
     } finally {
-      inFlightRefresh = null;
+      if (epoch === refreshEpoch) inFlightRefresh = null;
     }
   })();
   return inFlightRefresh;
@@ -82,10 +86,13 @@ export function isNetworkFailure(err: unknown): boolean {
 // server already applied the change. Re-read server state for a while to
 // confirm what actually happened instead of reporting a false failure.
 export async function waitForConfirmed(predicate: () => boolean, timeoutMs = 9000): Promise<boolean> {
+  const epoch = refreshEpoch;
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 700));
+    if (epoch !== refreshEpoch) return false;
     await refreshBootstrap();
+    if (epoch !== refreshEpoch) return false;
     if (predicate()) return true;
   }
   return false;
@@ -234,6 +241,32 @@ export function dismissInstallJob() {
   if (jobTimer) clearInterval(jobTimer);
   jobTimer = null;
   installTask.value = null;
+}
+
+export function resetDashboardState() {
+  refreshEpoch += 1;
+  inFlightRefresh = null;
+  lastPingAt = 0;
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = null;
+  toastMsg.value = "";
+  hasUpdate.value = false;
+  scene.value = "dashboard";
+  activeModal.value = null;
+  expandedNode.value = "";
+  opsOpen.value = false;
+  loading.value = true;
+  loadError.value = "";
+  user.value = "admin";
+  settings.value = {};
+  nodes.value = [];
+  statusMap.value = {};
+  quota.value = { ok: false, guards: [] };
+  traffic.value = {};
+  localRtt.value = {};
+  logsText.value = "";
+  logsLoading.value = false;
+  dismissInstallJob();
 }
 
 export function startLiveSync(): () => void {
