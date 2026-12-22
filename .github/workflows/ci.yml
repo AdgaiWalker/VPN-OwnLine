@@ -75,14 +75,14 @@ jobs:
         shell: bash
         run: |
           cd go
-          GOPROXY=off go test -mod=vendor -race ./internal/store/... ./internal/localsetup/... ./internal/sshkit/... ./internal/vault/... ./cmd/ownline/... ./cmd/ownline-setup/...
+          GOPROXY=off go test -mod=vendor -race ./internal/store/... ./internal/localsetup/... ./internal/sshkit/... ./internal/vault/... ./internal/skillreg/... ./internal/ownlinecli/... ./cmd/ownline/... ./cmd/ownline-setup/...
 
       - name: Run Cross-Platform Go Local Engine & Store Tests (Windows LockFileEx)
         if: runner.os == 'Windows'
         shell: bash
         run: |
           cd go
-          CGO_ENABLED=0 GOPROXY=off go test -mod=vendor -v ./internal/store/... ./internal/localsetup/... ./internal/sshkit/... ./internal/vault/... ./cmd/ownline/... ./cmd/ownline-setup/...
+          CGO_ENABLED=0 GOPROXY=off go test -mod=vendor -v ./internal/store/... ./internal/localsetup/... ./internal/sshkit/... ./internal/vault/... ./internal/skillreg/... ./internal/ownlinecli/... ./cmd/ownline/... ./cmd/ownline-setup/...
 
       - name: Run Cross-Platform Contract, Installer & Docs Gate
         run: |

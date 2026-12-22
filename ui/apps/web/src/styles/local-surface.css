@@ -63,7 +63,10 @@ pre { background: var(--paper-card-subtle); padding: 10px 12px; border-radius: 8
 #tencent-instances button { width: 100%; justify-content: flex-start; border-radius: 10px; background: var(--paper-card-subtle); color: var(--ink); border: 1px solid var(--line); font-weight: 500; }
 .key-status-row { display: flex; align-items: center; gap: 10px; margin-top: 6px; font-size: 12.5px; color: var(--ok); }
 footer { margin-top: auto; padding-top: 24px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; font-size: 13px; color: var(--ink-muted); }
-.footer-left { display: inline-flex; align-items: center; gap: 10px; }
+.footer-left { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.skill-footer-group { display: inline-flex; align-items: center; gap: 4px; }
+.skill-status { font-size: 12.5px; color: var(--ink-muted); }
+.skill-status[data-state="warn"] { color: var(--warn); }
 .spin-ico { animation: ownline-spin 1.1s linear infinite; }
 @keyframes ownline-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spin-ico { animation: none; } }

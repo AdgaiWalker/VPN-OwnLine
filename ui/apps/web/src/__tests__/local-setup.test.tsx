@@ -379,3 +379,34 @@ it("keeps a usable manual receipt link when an older daemon omits initial_passwo
   await waitFor(() => expect(container.querySelector("#delivery-notice")?.textContent).toContain("点击下方链接"));
   expect((container.querySelector("#receipt-link") as HTMLAnchorElement)?.href).toBe("http://127.0.0.1:63837/approval#id1.proof1");
 });
+
+it("displays local AI skill registration status in footer and toggles remove/setup", async () => {
+  let registered = true;
+  const fetchMock = vi.fn(async (url: string) => {
+    if (url === "/api/status") return { ok: true, status: 200, text: async () => JSON.stringify({ state: "idle" }) };
+    if (url === "/api/skill/status") {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, registered, managed_count: registered ? 2 : 0 }) };
+    }
+    if (url === "/api/skill/remove") {
+      registered = false;
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, registered: false, managed_count: 0 }) };
+    }
+    if (url === "/api/skill/setup") {
+      registered = true;
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, registered: true, managed_count: 2 }) };
+    }
+    return { ok: true, status: 200, text: async () => "{}" };
+  });
+  vi.stubGlobal("fetch", fetchMock);
+
+  const { container } = render(<LocalSetupApp />);
+  await waitFor(() => expect(container.querySelector("#skill-status")?.textContent).toContain("已接入本机 AI（2）"));
+
+  fireEvent.click(container.querySelector("#skill-toggle") as HTMLButtonElement);
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/skill/remove", expect.objectContaining({ method: "POST" })));
+  await waitFor(() => expect(container.querySelector("#skill-toggle")?.textContent).toBe("接入本机 AI"));
+
+  fireEvent.click(container.querySelector("#skill-toggle") as HTMLButtonElement);
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/skill/setup", expect.objectContaining({ method: "POST" })));
+  await waitFor(() => expect(container.querySelector("#skill-status")?.textContent).toContain("已接入本机 AI（2）"));
+});

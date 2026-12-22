@@ -147,7 +147,7 @@ func Doctor(version string) Fields {
 	ob, e1 := contracts.LoadOnboarding()
 	cat, e2 := contracts.LoadErrors()
 	deps, e3 := contracts.LoadDependencies()
-	bundle := len(assets.LocalSetupHTML()) > 0 && len(assets.LocalVaultHTML()) > 0 && len(assets.DeployPayloadTarGz()) > 0
+	bundle := len(assets.LocalSetupHTML()) > 0 && len(assets.LocalVaultHTML()) > 0 && len(assets.DeployPayloadTarGz()) > 0 && len(assets.OwnLineSkillMD()) > 0
 	valid := e1 == nil && e2 == nil && e3 == nil && len(ob.VPSOptions) > 0 && len(cat.Errors) > 0 && len(deps.Components) >= 2
 	return Fields{"ok": bundle && valid, "checked": true, "bundle_ready": bundle, "contracts_ready": valid, "version": version, "arch": runtime.GOARCH, "platform": runtime.GOOS, "go_version": runtime.Version(), "runtime": "go", "frozen": true, "ca_bundle_ready": true, "gui_available": localsetup.IsGUIAvailable(), "daemon_running": localsetup.ProbeRunningDaemon(localsetup.DefaultStatePath()) != nil, "linux_servers_bundled": sshkit.HasBundledServers()}
 }
@@ -425,7 +425,7 @@ func SafeEvents(in []Fields) []Fields {
 	for _, v := range in {
 		event := text(v, "event")
 		switch event {
-		case "local_ui_started", "local_ui_stopped", "local_cli_doctor", "local_update_checked", "vault_request_created", "vault_submitted", "vault_cancelled", "vault_consumed", "vault_expired", "vault_cleared", "ssh_check_started", "ssh_check_passed", "ssh_check_failed", "ssh_fingerprint_prompted", "install_started", "install_stage_changed", "install_done", "install_attention", "ux_episode_recorded", "topology_plan_started", "topology_plan_completed", "topology_plan_failed", "capability_started", "capability_succeeded", "capability_failed":
+		case "local_ui_started", "local_ui_stopped", "local_cli_doctor", "local_update_checked", "skill_auto_registered", "vault_request_created", "vault_submitted", "vault_cancelled", "vault_consumed", "vault_expired", "vault_cleared", "ssh_check_started", "ssh_check_passed", "ssh_check_failed", "ssh_fingerprint_prompted", "install_started", "install_stage_changed", "install_done", "install_attention", "ux_episode_recorded", "topology_plan_started", "topology_plan_completed", "topology_plan_failed", "capability_started", "capability_succeeded", "capability_failed":
 		default:
 			continue
 		}

@@ -312,6 +312,14 @@ def smoke_test_binary(target: Path, *, timeout_sec: float = 20.0) -> dict:
                 st_d = json.loads(r2.read().decode("utf-8"))
                 if r2.status != 200 or st_d.get("state") != "idle":
                     raise AssertionError(f"unexpected /api/status: {r2.status} {st_d}")
+                conn.request("GET", "/api/skill/status", headers=hdrs)
+                r_sk = conn.getresponse()
+                sk_d = json.loads(r_sk.read().decode("utf-8"))
+                if r_sk.status != 200 or not sk_d.get("registered"):
+                    raise AssertionError(f"unexpected /api/skill/status: {r_sk.status} {sk_d}")
+                stub_path = fake_home / ".agents" / "skills" / "ownline-local" / "SKILL.md"
+                if not stub_path.is_file() or "managed-by: ownline skill setup" not in stub_path.read_text(encoding="utf-8"):
+                    raise AssertionError(f"auto-registered SKILL.md missing at {stub_path}")
                 conn.request("POST", "/api/quit", body=b"{}", headers={**hdrs, "Origin": origin, "Content-Type": "application/json", "Content-Length": "2"})
                 r3 = conn.getresponse()
                 r3.read()
@@ -323,6 +331,9 @@ def smoke_test_binary(target: Path, *, timeout_sec: float = 20.0) -> dict:
                 raise AssertionError(f"installer did not exit cleanly (rc={rc}): {proc.communicate(timeout=2)[1]}")
             if state_file.exists():
                 raise AssertionError("installer did not remove state file on /api/quit")
+            sk_manual = subprocess.run([str(binary), "skill"], cwd=str(tp), env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20, check=False)
+            if sk_manual.returncode != 0 or "OwnLine Runtime Skill Manual" not in sk_manual.stdout:
+                raise AssertionError(f"frozen skill manual failed (rc={sk_manual.returncode}): {sk_manual.stdout}\n{sk_manual.stderr}")
             return {"ok": True, "origin": origin, "binary": str(binary), "linkage": linkage}
         finally:
             if proc.poll() is None:
@@ -357,7 +368,7 @@ def main(argv=None) -> int:
     p.add_argument("--flat", action="store_true", help="build Option A minimal unversioned product release artifacts")
     p.add_argument("--smoke")
     p.add_argument("--check-repro", action="store_true")
-    p.add_argument("--version", default=os.environ.get("GITHUB_REF_NAME") or "v1.3.13")
+    p.add_argument("--version", default=os.environ.get("GITHUB_REF_NAME") or "v1.3.14")
     p.add_argument("--out-dir", default="dist-installer")
     args = p.parse_args(argv)
 

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/skillreg"
 )
 
 type StateInfo struct {
@@ -38,6 +40,10 @@ func DefaultDiagLogPath() string {
 		return ov
 	}
 	return filepath.Join(filepath.Dir(DefaultStatePath()), "local_diag.jsonl")
+}
+
+func DefaultSkillOptOutPath() string {
+	return filepath.Join(filepath.Dir(DefaultStatePath()), "skill_autosetup_disabled")
 }
 
 func WriteStateFile(path string, srv *Server) error {
@@ -148,14 +154,16 @@ func OpenBrowser(targetURL string) {
 }
 
 type RunOptions struct {
-	Port            int
-	NoBrowser       bool
-	ForceNew        bool
-	StateFile       string
-	DiagLog         string
-	Version         string
-	OpenBrowser     func(string)
-	InstallWorkflow InstallWorkflowFactory
+	Port              int
+	NoBrowser         bool
+	ForceNew          bool
+	StateFile         string
+	DiagLog           string
+	Version           string
+	OpenBrowser       func(string)
+	InstallWorkflow   InstallWorkflowFactory
+	AutoRegisterSkill bool
+	SkillOptions      *skillreg.Options
 }
 
 func RunUI(opts RunOptions) int {
@@ -174,6 +182,16 @@ func RunUI(opts RunOptions) int {
 
 	if !opts.ForceNew {
 		if existing := ProbeRunningDaemon(statePath); existing != nil {
+			if opts.AutoRegisterSkill {
+				var skOpts skillreg.Options
+				if opts.SkillOptions != nil {
+					skOpts = *opts.SkillOptions
+				}
+				if skOpts.OptOutFile == "" {
+					skOpts.OptOutFile = filepath.Join(filepath.Dir(statePath), "skill_autosetup_disabled")
+				}
+				_ = skillreg.Ensure(skOpts)
+			}
 			fmt.Println("已接管正在运行的本地安装服务：" + existing.Origin)
 			if !opts.NoBrowser {
 				openFn(existing.Origin)
@@ -182,14 +200,24 @@ func RunUI(opts RunOptions) int {
 		}
 	}
 
+	skOpts := opts.SkillOptions
+	if skOpts == nil {
+		skOpts = &skillreg.Options{OptOutFile: filepath.Join(filepath.Dir(statePath), "skill_autosetup_disabled")}
+	} else if skOpts.OptOutFile == "" {
+		cp := *skOpts
+		cp.OptOutFile = filepath.Join(filepath.Dir(statePath), "skill_autosetup_disabled")
+		skOpts = &cp
+	}
 	srv, err := NewServer(ServerOptions{
-		Port:            opts.Port,
-		NoBrowser:       opts.NoBrowser,
-		Version:         opts.Version,
-		DiagLogPath:     diagPath,
-		OpenLocal:       opts.OpenBrowser,
-		OnQuit:          func() { RemoveOwnStateFile(statePath) },
-		InstallWorkflow: opts.InstallWorkflow,
+		Port:              opts.Port,
+		NoBrowser:         opts.NoBrowser,
+		Version:           opts.Version,
+		DiagLogPath:       diagPath,
+		OpenLocal:         opts.OpenBrowser,
+		OnQuit:            func() { RemoveOwnStateFile(statePath) },
+		InstallWorkflow:   opts.InstallWorkflow,
+		AutoRegisterSkill: opts.AutoRegisterSkill,
+		SkillOptions:      skOpts,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "启动本地安装服务失败: %v\n", err)

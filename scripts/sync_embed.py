@@ -14,6 +14,7 @@ EMBED_DIR = ROOT / "go" / "internal" / "assets" / "embedded"
 DIRECT_MIRRORS = (
     (ROOT / "web" / "local-setup.html", EMBED_DIR / "local-setup.html"),
     (ROOT / "web" / "local-vault.html", EMBED_DIR / "local-vault.html"),
+    (ROOT / "skills" / "ownline-local" / "SKILL.md", EMBED_DIR / "ownline-local-skill.txt"),
 )
 
 _ALLOWED_SCRIPTS = ("scripts/verify.sh", "scripts/ops/cf_origin_lock.sh")
@@ -89,7 +90,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             dst.write_bytes(_read_canonical_bytes(src))
         payload_dst.write_bytes(payload_bytes)
-        print(f"OK: synced {len(DIRECT_MIRRORS)} HTML files and deterministic payload.tar.gz ({len(payload_bytes)} bytes).")
+        print(f"OK: synced {len(DIRECT_MIRRORS)} mirror files and deterministic payload.tar.gz ({len(payload_bytes)} bytes).")
         return 0
 
     drift: list[str] = []
@@ -102,7 +103,7 @@ def main(argv: list[str] | None = None) -> int:
         for d in drift:
             print(f"FAIL [embed-sync] {d}", file=sys.stderr)
         return 1
-    print(f"OK: embedded Go assets in sync ({len(DIRECT_MIRRORS)} HTML + payload.tar.gz {len(payload_bytes)} bytes).")
+    print(f"OK: embedded Go assets in sync ({len(DIRECT_MIRRORS)} mirrors + payload.tar.gz {len(payload_bytes)} bytes).")
     return 0
 
 

@@ -2,7 +2,7 @@
 
 > **纯 Go 零依赖 · 2 分钟帮小白搭建安全、可控、便宜的专属出海节点。**  
 > **核心成本**：搭建普通节点每年仅需 **0 ~ 99 元**（服务器可完全白嫖），在此基础上只需再加 **约 95 元/年**（约 13 美元）挂载美国家宽 IP，即可升级为彻底防封的家庭住宅节点。  
-> **核心优势**：客户端安装器与服务器控制面 **100% 纯 Golang 静态编译（安装器约 7.1 ~ 9.0 MiB）**，全程零 Python、零第三方运行库；资产 100% 自有，独享原生纯净 IP，非合租、非机场，一个私有网页多端同步。
+> **核心优势**：客户端安装器与服务器控制面 **100% 纯 Golang 静态编译（安装器约 7.4 ~ 9.5 MiB）**，全程零 Python、零第三方运行库；单包内置向导、CLI、MCP 与 Skill 自注册；资产 100% 自有，独享原生纯净 IP，非合租、非机场，一个私有网页多端同步。
 
 [![Release](https://img.shields.io/github/v/release/AdgaiWalker/VPN-OwnLine?label=Release&color=blue)](https://github.com/AdgaiWalker/VPN-OwnLine/releases/latest)
 [![Runtime: Pure Go](https://img.shields.io/badge/Runtime-Pure%20Go%20(Zero%20Python)-00ADD8.svg)](https://github.com/AdgaiWalker/VPN-OwnLine/releases/latest)
@@ -20,7 +20,7 @@ flowchart LR
     Client["你的手机 / 电脑\n(小火箭 / FlClash)"] -->|"VLESS Reality / Hysteria2 加密"| Server["你的独立云服务器\n(ownlined + sing-box + Caddy)"] -->|"原生纯净出口"| Out["Google / ChatGPT / GitHub"]
 ```
 
-* **极简零依赖（Pure Go 静态单文件）**：本机装机端与服务端控制面 `ownlined` 均由 Go 静态编译，无 Python、无虚拟环境、无运行时依赖下载；下载约 7 ~ 9 MiB 安装包解压双击即弹网页。
+* **极简零依赖（Pure Go 静态单文件）**：本机装机端与服务端控制面 `ownlined` 均由 Go 静态编译，无 Python、无虚拟环境、无运行时依赖下载；下载约 7.4 ~ 9.5 MiB 安装包解压双击即弹网页。
 * **安全透明（官方原版核心 + 零数据收集）**：数据面仅安装官方原版 [sing-box](https://github.com/SagerNet/sing-box) 与 [Caddy](https://github.com/caddyserver/caddy) 并强制 SHA256/SHA512 校验；不记录上网历史，密码与密钥物理不出机。
 * **资产自有与自愈（一个网页多端同步）**：服务器 100% 归你所有，自带 85% 流量超额熔断、20 秒升级故障自动回滚、双协议（VLESS Reality + Hysteria2）与家宽断流 0 泄露保护。
 
@@ -61,6 +61,8 @@ flowchart LR
 > 首次打开提示说明：因开源项目未采购商业签名证书，首次双击若被系统安全策略拦截属于正常现象：**macOS** 若提示“无法验证开发者”或建议“移至废纸篓”，先点取消，再打开「系统设置 -> 隐私与安全性」下拉点击「仍要打开」；**Windows** 在 SmartScreen 警告弹窗点击「更多信息 -> 仍要运行」。
 
 打开本机网页后支持「SSH 直连」（支持 `root` 或 Oracle / 腾讯云轻量 Ubuntu 默认 `ubuntu` 账号，自动提权；同一栏可填密码或粘贴完整私钥）与「腾讯云只读发现」。未买机器时可在页内展开「还没有服务器」；首次连接会弹窗核对服务器唯一指纹防篡改；安装完成后系统自动以你的服务器 IP 映射免费安全域名（`https://服务器IP短横线.sslip.io:8443/`）并自动申请浏览器信任证书，管理权限与密码 100% 留在本机与你自己的服务器，无任何第三方托管。复制保存初始密码后点击「关闭本地服务」即可清空内存凭据。
+
+> 本机 AI 助手自动接入（Skill 自注册）：单一安装包 `OwnLine-Setup` 已内置完整 CLI、MCP 与 `skill` / `skill setup` / `skill status` / `skill remove` 子命令（无参双击打开向导，带子命令即可直接调用）。首次打开向导默认在本机写入受管薄壳 `SKILL.md` 到 `~/.agents/skills/ownline-local/` 以及已存在的 `~/.claude/skills/`、`~/.gemini/config/skills/`、`~/.codex/skills/`（macOS/Linux 同步尝试维护 `~/.local/bin/ownline` 软链接），不覆盖未受管文件、不修改 MCP 配置、拦截 macOS AppTranslocation 临时路径；可在向导页底部一键移除（移除后重启不再自动写回，直至手动重新接入），或通过环境变量 `OWNLINE_SKIP_SKILL_AUTOSETUP=1` 关闭。
 
 > 安全组端口要求：在云控制台防火墙 / 安全组（如甲骨文云为「VCN 安全列表入站规则」，腾讯云 / 阿里云为「防火墙规则」）放行 `SSH 端口（默认 22）`、`80/TCP`（自动申请 HTTPS 证书必需）、`8443/TCP`、`443/TCP`、`443/UDP`。仅支持空白 Ubuntu 22.04+ / Debian 12+ 服务器。
 

@@ -18,6 +18,10 @@ func TestEmbeddedAssetsAndPayload(t *testing.T) {
 	if len(vaultHTML) < 100 {
 		t.Fatalf("embedded local-vault.html unexpectedly small (len=%d)", len(vaultHTML))
 	}
+	skillMD := OwnLineSkillMD()
+	if len(skillMD) < 100 || !strings.Contains(string(skillMD), "name: ownline-local") {
+		t.Fatalf("embedded ownline-local-skill.txt missing expected marker (len=%d)", len(skillMD))
+	}
 	gzBytes := DeployPayloadTarGz()
 	if len(gzBytes) < 1024 {
 		t.Fatalf("embedded payload.tar.gz unexpectedly small (len=%d)", len(gzBytes))

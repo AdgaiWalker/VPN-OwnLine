@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -18,12 +21,16 @@ func TestSetupHelpFlagsDoNotLaunchUI(t *testing.T) {
 		{[]string{"help"}, "usage: ownline-setup"},
 		{[]string{"help", "help"}, "usage: ownline-setup"},
 		{[]string{"help", "serve"}, "usage: ownline-setup serve"},
+		{[]string{"help", "skill"}, "usage: ownline-setup skill"},
+		{[]string{"skill", "--help"}, "usage: ownline-setup skill"},
 		{[]string{"serve", "--help"}, "-state-file"},
 		{[]string{"serve", "-h"}, "-force-new"},
 		{[]string{"ui", "--help"}, "usage: ownline-setup ui"},
 		{[]string{"ui", "-h"}, "-no-browser"},
 		{[]string{"doctor", "--help"}, "usage: ownline-setup doctor"},
 		{[]string{"version", "--help"}, "usage: ownline-setup version"},
+		{[]string{"install", "--help"}, "usage: ownline-setup install"},
+		{[]string{"mcp", "--help"}, "usage: ownline-setup mcp"},
 	}
 	for _, tc := range cases {
 		var stdout, stderr bytes.Buffer
@@ -54,5 +61,45 @@ func TestSetupUnknownFlagsReturnErrorWithoutLaunchingUI(t *testing.T) {
 		if !strings.Contains(stderr.String(), "usage: ownline-setup") {
 			t.Fatalf("%v stderr %q missing usage text", args, stderr.String())
 		}
+	}
+}
+
+func TestUnifiedSetupSupportsSkillAndFullCLICommands(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("OWNLINE_LOCAL_STATE", filepath.Join(home, "state.json"))
+	t.Setenv("OWNLINE_DIAG_LOG", filepath.Join(t.TempDir(), "diag.jsonl"))
+	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	if rc := runWithIO([]string{"skill"}, &stdout, &stderr); rc != 0 || !strings.Contains(stdout.String(), "OwnLine Runtime Skill Manual") || !strings.Contains(stdout.String(), "OwnLine 本地助手") {
+		t.Fatalf("skill guide failed: rc=%d out=%q err=%q", rc, stdout.String(), stderr.String())
+	}
+
+	stdout.Reset()
+	if rc := runWithIO([]string{"skill", "setup", "--json"}, &stdout, &stderr); rc != 0 {
+		t.Fatalf("skill setup failed: rc=%d out=%q", rc, stdout.String())
+	}
+	var setupRes map[string]any
+	if err := json.Unmarshal(stdout.Bytes(), &setupRes); err != nil || setupRes["ok"] != true || setupRes["registered"] != true {
+		t.Fatalf("unexpected skill setup json: %v / %s", err, stdout.String())
+	}
+
+	stdout.Reset()
+	if rc := runWithIO([]string{"skill", "status", "--json"}, &stdout, &stderr); rc != 0 || !strings.Contains(stdout.String(), `"managed_count": 2`) {
+		t.Fatalf("skill status failed: rc=%d out=%s", rc, stdout.String())
+	}
+
+	stdout.Reset()
+	if rc := runWithIO([]string{"skill", "remove", "--json"}, &stdout, &stderr); rc != 0 || !strings.Contains(stdout.String(), `"registered": false`) {
+		t.Fatalf("skill remove failed: rc=%d out=%s", rc, stdout.String())
+	}
+
+	stdout.Reset()
+	if rc := runWithIO([]string{"plan", "--list", "--json"}, &stdout, &stderr); rc != 0 || !strings.Contains(stdout.String(), "budget_basic") {
+		t.Fatalf("unified plan --list failed: rc=%d out=%s", rc, stdout.String())
 	}
 }

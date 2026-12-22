@@ -155,7 +155,7 @@ class LocalSetupProcess:
 
     def __enter__(self) -> dict:
         import json
-        env = dict(os.environ, OWNLINE_LOCAL_STATE=str(self.state_file), OWNLINE_DIAG_LOG=str(self.diag_log), OWNLINE_HEADLESS="1")
+        env = dict(os.environ, OWNLINE_LOCAL_STATE=str(self.state_file), OWNLINE_DIAG_LOG=str(self.diag_log), OWNLINE_HEADLESS="1", OWNLINE_SKIP_SKILL_AUTOSETUP="1")
         if self.target != "go":
             raise ValueError(f"unsupported local_setup target {self.target!r}; local setup is pure Go since M2")
         cmd = [str(_ensure_go_bin("ownline")), "serve", "--force-new", "--port", "0", "--state-file", str(self.state_file), "--diag-log", str(self.diag_log)]

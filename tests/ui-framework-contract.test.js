@@ -89,6 +89,7 @@ test('ui core-sdk exports password validator and Transport methods with valid /a
     '/api/resetpw', '/api/job', '/api/node/job', '/api/system/check_update',
     '/api/system/upgrade', '/api/system/upgrade-status', '/api/domain/change',
     '/api/feedback', '/api/ux/episode', '/api/settings', '/api/delivery/open', '/api/delivery/verify',
+    '/api/skill/status', '/api/skill/setup', '/api/skill/remove',
     '/api/devices', '/api/devices/status', '/api/devices/pair', '/api/devices/code', '/api/devices/revoke',
   ]);
   const apiRouteRe = /\/api\/[a-zA-Z0-9_./-]+/g;

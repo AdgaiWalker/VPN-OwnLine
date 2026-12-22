@@ -99,7 +99,7 @@ class OnboardingSsotAndBackwardCompatTests(unittest.TestCase):
 
 class ColdStartAndCliDefaultsTests(unittest.TestCase):
     def test_go_cli_tencent_instances_defaults_to_all_products(self):
-        src = (ROOT / "go" / "cmd" / "ownline" / "main.go").read_text(encoding="utf-8")
+        src = (ROOT / "go" / "internal" / "ownlinecli" / "cli.go").read_text(encoding="utf-8")
         self.assertIn("tencent-instances", src)
         self.assertIn("/api/tencent/instances", src)
 

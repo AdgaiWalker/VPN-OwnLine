@@ -19,6 +19,7 @@ import (
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/assets"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/providers"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/skillreg"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/sshkit"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/vault"
 )
@@ -29,6 +30,8 @@ type Server struct {
 	openLocal       func(string)
 	noBrowser       bool
 	panelTransport  http.RoundTripper
+	skillOpts       skillreg.Options
+	skillReady      chan struct{}
 	Guard           *Guard
 	Session         *Session
 	Vault           *vault.BlindVault
@@ -57,8 +60,10 @@ type ServerOptions struct {
 	Vault           *vault.BlindVault
 	UpdateChecker   func(force bool) map[string]any
 	Capabilities    func() []map[string]any
-	OnQuit          func()
-	InstallWorkflow InstallWorkflowFactory
+	OnQuit            func()
+	InstallWorkflow   InstallWorkflowFactory
+	AutoRegisterSkill bool
+	SkillOptions      *skillreg.Options
 }
 
 func DefaultCapabilitySpecs() []map[string]any {
@@ -83,7 +88,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 	}
 	ver := opts.Version
 	if ver == "" {
-		ver = "v1.3.13"
+		ver = "v1.3.14"
 	}
 	sess := opts.Session
 	if sess == nil {
@@ -109,11 +114,16 @@ func NewServer(opts ServerOptions) (*Server, error) {
 	}
 	diag := NewDiagLogger(opts.DiagLogPath)
 	sess.SetDiag(diag)
+	var skillOpts skillreg.Options
+	if opts.SkillOptions != nil {
+		skillOpts = *opts.SkillOptions
+	}
 	s := &Server{
 		approvals:      approvalStore{pending: make(map[string]*approval), now: time.Now},
 		openLocal:      openLocal,
 		noBrowser:      opts.NoBrowser,
 		panelTransport: opts.PanelTransport,
+		skillOpts:      skillOpts,
 		Guard:          guard,
 		Session:        sess,
 		Vault:          v,
@@ -123,6 +133,21 @@ func NewServer(opts ServerOptions) (*Server, error) {
 		Capabilities:   caps,
 		OnQuit:         opts.OnQuit,
 		listener:       ln,
+	}
+	if opts.AutoRegisterSkill {
+		ready := make(chan struct{})
+		s.skillReady = ready
+		go func() {
+			defer close(ready)
+			res := skillreg.Ensure(s.skillOpts)
+			s.Diag.Emit("skill_auto_registered", map[string]any{
+				"ok":            res.OK,
+				"registered":    res.Registered,
+				"managed_count": res.ManagedCount,
+				"translocated":  res.Translocated,
+				"skipped":       res.Skipped,
+			})
+		}()
 	}
 	if opts.InstallWorkflow != nil {
 		state := StateInfo{Origin: guard.Origin, Port: actualPort, Token: guard.Token}
@@ -147,7 +172,19 @@ func (s *Server) Serve() error {
 	return err
 }
 
+func (s *Server) waitSkillReady(ctx context.Context) {
+	if s.skillReady == nil {
+		return
+	}
+	select {
+	case <-s.skillReady:
+	case <-ctx.Done():
+	case <-time.After(1500 * time.Millisecond):
+	}
+}
+
 func (s *Server) Close() error {
+	s.waitSkillReady(context.Background())
 	s.Vault.ClearAll()
 	s.Session.mu.Lock()
 	if s.Session.cancel != nil {
@@ -280,6 +317,9 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, http.StatusOK, map[string]any{"handles": s.Vault.ListSummaries()})
 	case "/api/capabilities":
 		s.writeJSON(w, http.StatusOK, map[string]any{"capabilities": s.Capabilities()})
+	case "/api/skill/status":
+		s.waitSkillReady(r.Context())
+		s.writeJSON(w, http.StatusOK, skillreg.Status(s.skillOpts))
 	default:
 		s.writeJSON(w, http.StatusNotFound, map[string]any{"message": "接口不存在。"})
 	}
@@ -437,6 +477,28 @@ func (s *Server) handlePost(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, http.StatusOK, map[string]any{"cleared": cleared})
 	case "/api/capabilities/run", "/api/topology/apply":
 		s.handleExecution(w, r, body, path == "/api/capabilities/run")
+	case "/api/skill/setup":
+		res := skillreg.Setup(s.skillOpts)
+		s.Diag.Emit("skill_auto_registered", map[string]any{
+			"ok":            res.OK,
+			"registered":    res.Registered,
+			"managed_count": res.ManagedCount,
+			"translocated":  res.Translocated,
+		})
+		code := http.StatusOK
+		if res.Translocated {
+			code = http.StatusConflict
+		} else if !res.OK {
+			code = http.StatusInternalServerError
+		}
+		s.writeJSON(w, code, res)
+	case "/api/skill/remove":
+		res := skillreg.Remove(s.skillOpts)
+		code := http.StatusOK
+		if !res.OK {
+			code = http.StatusInternalServerError
+		}
+		s.writeJSON(w, code, res)
 	case "/api/quit":
 		if s.Session.Status()["state"] == "running" {
 			s.writeJSON(w, http.StatusConflict, map[string]any{"message": "安装正在进行，请保持启动窗口运行"})

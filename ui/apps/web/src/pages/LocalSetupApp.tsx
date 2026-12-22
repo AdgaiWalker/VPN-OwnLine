@@ -29,6 +29,13 @@ interface TencentInstance {
 
 type SetupViewMode = "preview" | "connect" | "fingerprint" | "confirm" | "job" | "stopped";
 
+interface SkillStatus {
+  registered: boolean;
+  managed_count?: number;
+  translocated?: boolean;
+  message?: string;
+}
+
 const STATUS_UNAVAILABLE =
   "无法获取本地任务状态，页面将在 3 秒后重试。请检查启动窗口，安装可能仍在运行，不要重复安装。";
 
@@ -43,6 +50,8 @@ export function LocalSetupApp() {
   const [tc, setTc] = useState<{ id: string; key: string; list: TencentInstance[]; failed: boolean }>({ id: "", key: "", list: [], failed: false });
   const [checkState, setCheckState] = useState({ fp: "", hostKeyType: "", fpTarget: "", token: "", target: "", checking: false });
   const [job, setJob] = useState<JobStatus | null>(null);
+  const [skill, setSkill] = useState<SkillStatus | null>(null);
+  const [skillBusy, setSkillBusy] = useState(false);
   const [diag, setDiag] = useState<{ events: string[]; updateText: string; probeOut: string; probing: boolean }>({
     events: [],
     updateText: "",
@@ -88,9 +97,26 @@ export function LocalSetupApp() {
     }
   }
 
+  async function loadSkillStatus() {
+    try {
+      const res = await requestJson<Partial<SkillStatus>>("/api/skill/status", { timeoutMs: 5000 });
+      if (!stoppedRef.current && res && typeof res.registered === "boolean") {
+        setSkill({
+          registered: res.registered,
+          managed_count: res.managed_count,
+          translocated: res.translocated,
+          message: res.message,
+        });
+      }
+    } catch {
+      // Ignore on older daemons without skill endpoints.
+    }
+  }
+
   useEffect(() => {
     stoppedRef.current = false;
     void pollStatus();
+    void loadSkillStatus();
     return () => {
       stoppedRef.current = true;
       if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
@@ -304,6 +330,27 @@ export function LocalSetupApp() {
     }
   }
 
+  async function onToggleSkill() {
+    if (!skill || skillBusy) return;
+    setSkillBusy(true);
+    try {
+      const endpoint = skill.registered ? "/api/skill/remove" : "/api/skill/setup";
+      const res = await requestJson<Partial<SkillStatus>>(endpoint, { method: "POST", body: {}, timeoutMs: 10000 });
+      if (!stoppedRef.current && res && typeof res.registered === "boolean") {
+        setSkill({
+          registered: res.registered,
+          managed_count: res.managed_count,
+          translocated: res.translocated,
+          message: res.message,
+        });
+      }
+    } catch {
+      void loadSkillStatus();
+    } finally {
+      if (!stoppedRef.current) setSkillBusy(false);
+    }
+  }
+
   async function onQuit() {
     stoppedRef.current = true;
     if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
@@ -466,6 +513,20 @@ export function LocalSetupApp() {
             <Icon name="refresh" size={14} /><span>检查更新</span>
           </button>
           <span id="update-status" hidden={view === "stopped"}>{diag.updateText}</span>
+          {view !== "stopped" && skill && (
+            <span class="skill-footer-group">
+              {skill.translocated ? (
+                <span id="skill-status" class="skill-status" data-state="warn" title={skill.message}>请先移至「应用程序」以接入本机 AI</span>
+              ) : skill.registered ? (
+                <>
+                  <span id="skill-status" class="skill-status" data-state="on" title={skill.message}>已接入本机 AI（{skill.managed_count || 1}）</span>
+                  <button id="skill-toggle" type="button" class="text-button" disabled={skillBusy} onClick={() => void onToggleSkill()}>{skillBusy ? "处理中…" : "移除"}</button>
+                </>
+              ) : (
+                <button id="skill-toggle" type="button" class="text-button" disabled={skillBusy} onClick={() => void onToggleSkill()}>{skillBusy ? "处理中…" : "接入本机 AI"}</button>
+              )}
+            </span>
+          )}
         </div>
         <button id="quit" type="button" class="text-button" hidden={view === "stopped"} disabled={view === "stopped"} onClick={() => void onQuit()}>关闭本地服务</button>
       </footer>

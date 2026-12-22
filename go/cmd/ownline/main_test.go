@@ -220,6 +220,9 @@ func TestCLIHelpFlagsReturnZeroWithUsage(t *testing.T) {
 		{[]string{"apply", "--help"}, "-plan-json"},
 		{[]string{"logs", "--help"}, "-limit"},
 		{[]string{"update-check", "--help"}, "-force"},
+		{[]string{"skill", "--help"}, "usage: ownline skill"},
+		{[]string{"help", "skill"}, "usage: ownline skill"},
+		{[]string{"skill", "setup", "--help"}, "usage: ownline skill setup"},
 		{[]string{"version", "--help"}, "usage: ownline version"},
 	}
 	for _, tc := range cases {
@@ -296,5 +299,29 @@ func TestStopHonorsStateFileAndEnvFallback(t *testing.T) {
 	rc, out = execCLI([]string{"stop", "--json"}, "")
 	if rc != 0 || !strings.Contains(out, `"stopped": true`) || envHits.Load() != 1 {
 		t.Fatalf("stop env fallback failed: rc=%d envHits=%d out=%s", rc, envHits.Load(), out)
+	}
+}
+
+func TestSkillSubcommandsIsolatedHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("OWNLINE_LOCAL_STATE", filepath.Join(home, "state.json"))
+
+	rc, out := execCLI([]string{"skill"}, "")
+	if rc != 0 || !strings.Contains(out, "OwnLine Runtime Skill Manual") || !strings.Contains(out, "OwnLine 本地助手") {
+		t.Fatalf("skill failed: rc=%d out=%s", rc, out)
+	}
+	rc, out = execCLI([]string{"skill", "setup", "--json"}, "")
+	if rc != 0 || !strings.Contains(out, `"registered": true`) {
+		t.Fatalf("skill setup failed: rc=%d out=%s", rc, out)
+	}
+	rc, out = execCLI([]string{"skill", "status", "--json"}, "")
+	if rc != 0 || !strings.Contains(out, `"registered": true`) {
+		t.Fatalf("skill status failed: rc=%d out=%s", rc, out)
+	}
+	rc, out = execCLI([]string{"skill", "remove", "--json"}, "")
+	if rc != 0 || !strings.Contains(out, `"registered": false`) {
+		t.Fatalf("skill remove failed: rc=%d out=%s", rc, out)
 	}
 }

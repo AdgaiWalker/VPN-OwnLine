@@ -1,4 +1,4 @@
-package main
+package ownlinecli
 
 import (
 	"context"
@@ -7,15 +7,18 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"time"
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/agent"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/localsetup"
 )
 
-func localAgent() *agent.Service {
-	return agent.NewService(Version, agent.LocalControl{Ensure: ensureLocalDaemon})
+func localAgent(version string) *agent.Service {
+	return agent.NewService(version, agent.LocalControl{Ensure: ensureLocalDaemon})
 }
 
 func installStep(step, jobID string) string {
@@ -37,14 +40,14 @@ func installStep(step, jobID string) string {
 	return ""
 }
 
-// Keep transient approval state in the daemon so each CLI invocation can exit.
-func cliInstallWorkflow(statePath string) localsetup.InstallWorkflowFactory {
+// CLIInstallWorkflow keeps transient approval state in the daemon so each CLI invocation can exit.
+func CLIInstallWorkflow(version, statePath string) localsetup.InstallWorkflowFactory {
 	if statePath == "" {
 		statePath = localsetup.DefaultStatePath()
 	}
 	return func(state localsetup.StateInfo, openBrowser func(string)) localsetup.InstallWorkflow {
 		control := agent.LoopbackControl{State: state, OpenBrowser: openBrowser}
-		service := agent.NewService(Version, control)
+		service := agent.NewService(version, control)
 		service.Jobs.Dir = filepath.Join(filepath.Dir(statePath), "jobs")
 		return func(ctx context.Context, body map[string]any) (int, any) {
 			step, stepOK := body["step"].(string)
@@ -92,9 +95,6 @@ func runTrackedInstall(stdout io.Writer, step, jobID string) int {
 	return 0
 }
 
-// Legacy CLI plans can be inspected locally. The only live topology operation
-// accepted here is a complete panel check, confirmed in the trusted browser.
-// CLI restarts reproduce the same binding without persisting an approval.
 func applyPanel(stdout io.Writer, plan map[string]any, job, approval string) int {
 	if len(plan) != 1 || plan["verify"] == nil {
 		return emitError(stdout, "UNSUPPORTED_PLAN", "仅支持面板、登录及订阅验收。其他拓扑操作请在自有面板内确认。")
@@ -151,4 +151,38 @@ func applyPanel(stdout io.Writer, plan map[string]any, job, approval string) int
 	}
 	emitJSON(stdout, out)
 	return 1
+}
+
+func daemonGet(st *localsetup.StateInfo, path string) (int, map[string]any) {
+	return agent.LocalRequest(context.Background(), st, path, nil)
+}
+
+func daemonPost(st *localsetup.StateInfo, path string, body map[string]any) (int, map[string]any) {
+	return agent.LocalRequest(context.Background(), st, path, body)
+}
+
+func ensureLocalDaemon() (*localsetup.StateInfo, error) {
+	statePath := localsetup.DefaultStatePath()
+	if st := localsetup.ProbeRunningDaemon(statePath); st != nil {
+		return st, nil
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.Command(exe, "serve", "--state-file", statePath, "--diag-log", localsetup.DefaultDiagLogPath())
+	cmd.Stdin = nil
+	cmd.Stdout = nil
+	cmd.Stderr = nil
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		if st := localsetup.ProbeRunningDaemon(statePath); st != nil {
+			return st, nil
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return nil, fmt.Errorf("timed out waiting for local daemon")
 }
