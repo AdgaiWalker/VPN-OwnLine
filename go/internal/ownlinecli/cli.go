@@ -18,7 +18,6 @@ import (
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/agent"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/contracts"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/localsetup"
-	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/mcpserver"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/sshkit"
 )
 
@@ -462,18 +461,6 @@ func isHelpArg(s string) bool {
 	return s == "-h" || s == "--help" || s == "-help"
 }
 
-func hasHelpArg(args []string) bool {
-	for _, a := range args {
-		if a == "--" {
-			return false
-		}
-		if isHelpArg(a) {
-			return true
-		}
-	}
-	return false
-}
-
 func stripLaunchServicesArgs(args []string) []string {
 	out := make([]string, 0, len(args))
 	for _, a := range args {
@@ -501,7 +488,6 @@ commands:
   stop               Stop running local setup daemon
   skill              Print runtime Agent Skill manual or manage local registration [setup|status|remove]
   doctor             Check local runtime, embedded bundle and contracts
-  mcp                Serve MCP protocol over stdio [--mock|--read-only]
   plan               List deployment presets or parse intent
   events             Print local diagnostic event registry
   errors             Print error catalog
@@ -551,7 +537,7 @@ func normalizeConfig(cfg RunConfig) RunConfig {
 	return cfg
 }
 
-// Run executes the unified OwnLine CLI, MCP server, Skill manager, and local UI entrypoint.
+// Run executes the unified OwnLine CLI, Skill manager, and local UI entrypoint.
 func Run(args []string, cfg RunConfig) int {
 	cfg = normalizeConfig(cfg)
 	stdin, stdout, stderr := cfg.Stdin, cfg.Stdout, cfg.Stderr
@@ -574,7 +560,7 @@ func Run(args []string, cfg RunConfig) int {
 		args = args[1:]
 	}
 	if len(args) == 0 {
-		return emitError(stdout, "CLI_MISSING_COMMAND", fmt.Sprintf("usage: %s <doctor|ui|serve|stop|skill|mcp|plan|events|errors|parse-paste|probe-ports|vault|check|tencent-instances|install|cap|apply|logs|status|update-check|version|help> [--json]", prog))
+		return emitError(stdout, "CLI_MISSING_COMMAND", fmt.Sprintf("usage: %s <doctor|ui|serve|stop|skill|plan|events|errors|parse-paste|probe-ports|vault|check|tencent-instances|install|cap|apply|logs|status|update-check|version|help> [--json]", prog))
 	}
 	cmd := args[0]
 	rest := args[1:]
@@ -689,31 +675,6 @@ func Run(args []string, cfg RunConfig) int {
 			return emitError(stdout, "DAEMON_STOP_FAILED", fmt.Sprintf("关闭失败 (status=%d)", code))
 		}
 		emitJSON(stdout, map[string]any{"ok": true, "stopped": true, "detail": resp})
-		return 0
-
-	case "mcp":
-		if hasHelpArg(rest) {
-			fmt.Fprintf(stdout, "usage: %s mcp [--mock|--read-only]\n", prog)
-			return 0
-		}
-		mock := len(rest) == 1 && rest[0] == "--mock"
-		readOnly := len(rest) == 1 && rest[0] == "--read-only"
-		if (len(rest) != 0 && !mock && !readOnly) || globalJSON {
-			fmt.Fprintf(stderr, "usage: %s mcp [--mock|--read-only]\n", prog)
-			return 2
-		}
-		var server *mcpserver.Server
-		if mock {
-			server = mcpserver.NewServer(cfg.Version, agent.MockReadOnly{})
-		} else if readOnly {
-			server = mcpserver.NewReadOnlyLiveServer(cfg.Version, localAgent(cfg.Version).ReadOnlyExecutor())
-		} else {
-			server = mcpserver.NewLiveServer(cfg.Version, localAgent(cfg.Version))
-		}
-		if err := server.Serve(context.Background(), stdin, stdout); err != nil {
-			fmt.Fprintf(stderr, "%s mcp: stdio session failed\n", prog)
-			return 1
-		}
 		return 0
 
 	case "plan":

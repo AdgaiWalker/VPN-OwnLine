@@ -13,7 +13,7 @@ import (
 )
 
 // Only the per-request browser fragment carries the capability to decide.
-// The MCP-visible identifier is a lookup key and cannot approve an action.
+// The CLI-visible identifier is a lookup key and cannot approve an action.
 type approval struct {
 	id, action, subject, fingerprint, hostKeyType, jobID, planDigest string
 	proofHash, payloadHash                                           [32]byte

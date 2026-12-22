@@ -119,6 +119,12 @@ func TestDoctorPlanEventsErrorsVersionStatusUpdateCheck(t *testing.T) {
 	if rc == 0 || !strings.Contains(out, "CLI_UNKNOWN_COMMAND") {
 		t.Fatalf("expected non-zero unknown command error, got %d / %s", rc, out)
 	}
+	for _, args := range [][]string{{"mcp"}, {"mcp", "--mock"}, {"mcp", "--read-only"}} {
+		rc, out = execCLI(args, "")
+		if rc == 0 || !strings.Contains(out, "CLI_UNKNOWN_COMMAND") {
+			t.Fatalf("%v should fail with CLI_UNKNOWN_COMMAND, got %d / %s", args, rc, out)
+		}
+	}
 }
 
 func TestParsePasteAndProbePortsAndApplyDryRun(t *testing.T) {
@@ -192,15 +198,12 @@ func TestCLIHelpFlagsReturnZeroWithUsage(t *testing.T) {
 		{[]string{"help"}, "usage: ownline <command>"},
 		{[]string{"help", "help"}, "usage: ownline <command>"},
 		{[]string{"help", "install"}, "usage: ownline install"},
-		{[]string{"help", "mcp"}, "usage: ownline mcp"},
 		{[]string{"help", "vault", "request"}, "usage: ownline vault request"},
 		{[]string{"install", "--help"}, "usage: ownline install"},
 		{[]string{"install", "-h"}, "-step"},
 		{[]string{"install", "--step", "prepare", "--help"}, "usage: ownline install"},
 		{[]string{"status", "--help"}, "usage: ownline status"},
 		{[]string{"stop", "--help"}, "-state-file"},
-		{[]string{"mcp", "--help"}, "usage: ownline mcp"},
-		{[]string{"mcp", "-h"}, "usage: ownline mcp"},
 		{[]string{"serve", "--help"}, "-state-file"},
 		{[]string{"ui", "--help"}, "-port"},
 		{[]string{"doctor", "--help"}, "usage: ownline doctor"},
@@ -236,10 +239,15 @@ func TestCLIHelpFlagsReturnZeroWithUsage(t *testing.T) {
 		if strings.Contains(out, "CLI_UNKNOWN_COMMAND") || strings.Contains(out, "CLI_INVALID_ARGS") {
 			t.Fatalf("%v returned error code instead of help: %q", tc.args, out)
 		}
+		if len(tc.args) == 1 && (tc.args[0] == "--help" || tc.args[0] == "-h" || tc.args[0] == "help") && strings.Contains(strings.ToLower(out), "mcp") {
+			t.Fatalf("%v help output unexpectedly mentions mcp: %q", tc.args, out)
+		}
 	}
-	rc, out := execCLI([]string{"help", "nonexistent-subcmd"}, "")
-	if rc == 0 || !strings.Contains(out, "CLI_UNKNOWN_COMMAND") {
-		t.Fatalf("help nonexistent-subcmd got rc=%d out=%q", rc, out)
+	for _, args := range [][]string{{"mcp"}, {"mcp", "--mock"}, {"mcp", "--read-only"}, {"mcp", "--help"}, {"help", "mcp"}, {"help", "nonexistent-subcmd"}} {
+		rc, out := execCLI(args, "")
+		if rc == 0 || !strings.Contains(out, "CLI_UNKNOWN_COMMAND") {
+			t.Fatalf("%v got rc=%d out=%q, want non-zero with CLI_UNKNOWN_COMMAND", args, rc, out)
+		}
 	}
 }
 

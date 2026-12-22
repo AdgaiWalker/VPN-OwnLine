@@ -30,7 +30,6 @@ func TestSetupHelpFlagsDoNotLaunchUI(t *testing.T) {
 		{[]string{"doctor", "--help"}, "usage: ownline-setup doctor"},
 		{[]string{"version", "--help"}, "usage: ownline-setup version"},
 		{[]string{"install", "--help"}, "usage: ownline-setup install"},
-		{[]string{"mcp", "--help"}, "usage: ownline-setup mcp"},
 	}
 	for _, tc := range cases {
 		var stdout, stderr bytes.Buffer
@@ -46,6 +45,16 @@ func TestSetupHelpFlagsDoNotLaunchUI(t *testing.T) {
 		}
 		if strings.Contains(stdout.String()+stderr.String(), "flag: help requested") {
 			t.Fatalf("%v printed raw flag help error instead of usage", tc.args)
+		}
+		if len(tc.args) == 1 && (tc.args[0] == "--help" || tc.args[0] == "-h" || tc.args[0] == "help") && strings.Contains(strings.ToLower(stdout.String()), "mcp") {
+			t.Fatalf("%v stdout unexpectedly mentions mcp: %q", tc.args, stdout.String())
+		}
+	}
+	for _, args := range [][]string{{"mcp"}, {"mcp", "--mock"}, {"mcp", "--read-only"}, {"mcp", "--help"}, {"help", "mcp"}} {
+		var stdout, stderr bytes.Buffer
+		rc := runWithIO(args, &stdout, &stderr)
+		if rc == 0 || !strings.Contains(stdout.String(), "CLI_UNKNOWN_COMMAND") {
+			t.Fatalf("%v got rc=%d stdout=%q stderr=%q, want non-zero with CLI_UNKNOWN_COMMAND", args, rc, stdout.String(), stderr.String())
 		}
 	}
 }

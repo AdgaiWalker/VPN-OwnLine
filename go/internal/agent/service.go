@@ -46,7 +46,7 @@ func reply(ok bool, code, msg string, next ...string) Result {
 	return Result{OK: ok, Mode: "live", Code: code, Message: msg, State: Fields{}, Next: next}
 }
 func invalid() Result {
-	return reply(false, "MCP_INVALID_ARGUMENTS", "参数无效，请按工具定义填写。")
+	return reply(false, "CLI_INVALID_ARGS", "参数无效，请按命令定义填写。")
 }
 func missing() Result {
 	return reply(false, "JOB_NOT_FOUND", "任务不存在、已过期或校验失败。请核对任务编号。", "status")
@@ -100,43 +100,6 @@ type Service struct {
 	Version  string
 	mu       sync.Mutex
 	sessions map[string]*session
-}
-
-type readOnlyExecutor struct{ service *Service }
-
-func (s *Service) ReadOnlyExecutor() Executor { return readOnlyExecutor{service: s} }
-
-func (e readOnlyExecutor) Execute(ctx context.Context, name string, in Input) Result {
-	if name == "doctor" {
-		data := Doctor(e.service.Version)
-		r := reply(true, "DOCTOR_READY", "本地环境已检查。", "status")
-		if data["ok"] != true {
-			r = reply(false, "DOCTOR_FAILED", "本地安装包或契约不完整。")
-		}
-		r.State = data
-		return r
-	}
-	switch name {
-	case "status", "logs", "plan_intent":
-		return redactReadOnlyResult(e.service.observeWithOptions(ctx, name, in, false))
-	default:
-		return invalid()
-	}
-}
-
-func redactReadOnlyResult(result Result) Result {
-	delivery, ok := result.State["delivery"].(Fields)
-	if !ok {
-		return result
-	}
-	view := make(Fields, len(delivery))
-	for key, value := range delivery {
-		if key != "ip" && key != "dashboard_url" && key != "username" && key != "initial_password" {
-			view[key] = value
-		}
-	}
-	result.State["delivery"] = view
-	return result
 }
 
 func NewService(version string, control Control) *Service {
@@ -281,10 +244,6 @@ func (s *Service) memory(id string) *session {
 }
 
 func (s *Service) observe(ctx context.Context, name string, in Input) Result {
-	return s.observeWithOptions(ctx, name, in, true)
-}
-
-func (s *Service) observeWithOptions(ctx context.Context, name string, in Input, reconcile bool) Result {
 	var j Job
 	var err error
 	if in.JobID != "" {
@@ -342,7 +301,7 @@ func (s *Service) observeWithOptions(ctx context.Context, name string, in Input,
 		r.State["jobs"] = s.recent()
 		return r
 	}
-	if reconcile && (j.Phase == "installing" || j.Phase == "cancel_pending") {
+	if j.Phase == "installing" || j.Phase == "cancel_pending" {
 		return s.Jobs.update(j.ID, "", func(cur *Job) Result {
 			if cur.Phase != "installing" && cur.Phase != "cancel_pending" {
 				return attach(snapshot(*cur), *cur)
@@ -351,7 +310,7 @@ func (s *Service) observeWithOptions(ctx context.Context, name string, in Input,
 		})
 	}
 	r := snapshot(j)
-	if reconcile && j.Started && j.Phase == "delivery_verified" {
+	if j.Started && j.Phase == "delivery_verified" {
 		r = s.deliverySnapshot(ctx, j)
 	}
 	return attach(r, j)

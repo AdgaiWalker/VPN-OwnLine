@@ -34,7 +34,7 @@ func OwnLineSpec() Spec {
 	return Spec{
 		Name:          OwnLineSkillName,
 		Title:         "OwnLine Local Assistant",
-		Description:   "当用户需要安装自有 Linux VPS 专线、配置 OwnLine、查节点或面板状态、或给 iPhone/Shadowrocket 接入专线时使用（OwnLine local CLI & MCP）。",
+		Description:   "当用户需要安装自有 Linux VPS 专线、配置 OwnLine、查节点或面板状态、或给 iPhone/Shadowrocket 接入专线时使用（OwnLine local CLI & Skill）。",
 		ManagedMarker: OwnLineManagedMarker,
 		BinaryName:    "ownline",
 		SkillArgs:     "skill",
@@ -261,7 +261,7 @@ func FormatGuide(rawSkillMD, version, execPath, goos string) string {
 	}
 	b.WriteString("\n\n")
 	b.WriteString("- Executable: `" + cmd + "`\n")
-	b.WriteString("- All `ownline ...` commands below can be invoked directly with `" + cmd + " ...` (for example `" + cmd + " doctor --json`, `" + cmd + " install --step prepare`, `" + cmd + " status --json`, `" + cmd + " mcp`).\n")
+	b.WriteString("- All `ownline ...` commands below can be invoked directly with `" + cmd + " ...` (for example `" + cmd + " doctor --json`, `" + cmd + " install --step prepare`, `" + cmd + " status --json`).\n")
 	b.WriteString("- Skill management: `" + cmd + " skill status` | `" + cmd + " skill setup` | `" + cmd + " skill remove`\n\n")
 	b.WriteString(body)
 	b.WriteString("\n")

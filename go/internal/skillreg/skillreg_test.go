@@ -175,6 +175,9 @@ func TestFormatGuideStripsFrontmatterAndInjectsExecutable(t *testing.T) {
 	if !strings.Contains(out, "(v1.3.13)") || !strings.Contains(out, "/Applications/OwnLine-Setup.app/Contents/MacOS/OwnLine-Setup") || !strings.Contains(out, "# Guide Body") {
 		t.Fatalf("unexpected formatted guide:\n%s", out)
 	}
+	if strings.Contains(strings.ToLower(out), "mcp") {
+		t.Fatalf("FormatGuide output must not mention mcp:\n%s", out)
+	}
 }
 
 func TestWindowsPathQuotingAndSymlinkProtection(t *testing.T) {
