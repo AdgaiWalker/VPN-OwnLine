@@ -157,6 +157,21 @@ func TestNodeAddSSHStdinZeroArgvLeak(t *testing.T) {
 			t.Fatalf("error leaked secret %q: %q", secret, ferr.Error())
 		}
 	}
+
+	// 5. Remote JOIN_TOKEN_EXPIRED (exit 8) maps cleanly to Problem{Code: "JOIN_TOKEN_EXPIRED", Status: 404}.
+	expSrv := startFakeSSHServer(t, sshPass, func(cmd string, _ []byte) (int, string, string) {
+		if strings.Contains(cmd, "OS_ID=") {
+			return 0, "OS_ID=ubuntu\nOS_VER=24.04\nARCH=x86_64\nIS_ROOT=1\nSUDO_OK=1\nMID=0123456789abcdef0123456789abcdef\nSYSTEMD=1\nFREE_KB=4096000\nEXIST_SB=0\nEXIST_SB_ETC=0\nEXIST_SB_PROV=0\nEXIST_CTL=0\nSB_SVC=inactive\nCD_SVC=inactive\nAD_SVC=inactive\n", ""
+		}
+		return 8, "", "JOIN_TOKEN_EXPIRED: join token is invalid or expired\n"
+	})
+	eAddr := expSrv.ln.Addr().(*net.TCPAddr)
+	eErr := ExecuteJoinScriptViaSSH(context.Background(), Target{
+		Host: eAddr.IP.String(), Port: eAddr.Port, Username: "root", PinnedFingerprint: expSrv.fingerprint,
+	}, Credentials{Password: sshPass}, joinScript)
+	if !errors.As(eErr, &p) || p.Code != "JOIN_TOKEN_EXPIRED" || p.Status != 404 {
+		t.Fatalf("expected JOIN_TOKEN_EXPIRED (404), got %+v (%v)", p, eErr)
+	}
 }
 
 func TestPanelClientNodeJoinMethods(t *testing.T) {

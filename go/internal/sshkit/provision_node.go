@@ -344,6 +344,9 @@ func ExecuteJoinScriptViaSSH(ctx context.Context, target Target, creds Credentia
 		if strings.Contains(res.Stderr, "NODE_CONFLICT") || strings.Contains(res.Stdout, "NODE_CONFLICT") {
 			return &Problem{Code: "NODE_CONFLICT", Message: "NODE_CONFLICT: existing sing-box detected on target", Status: 409}
 		}
+		if strings.Contains(res.Stderr, "JOIN_TOKEN_EXPIRED") || strings.Contains(res.Stdout, "JOIN_TOKEN_EXPIRED") {
+			return &Problem{Code: "JOIN_TOKEN_EXPIRED", Message: "JOIN_TOKEN_EXPIRED: join token is invalid or expired", Status: 404}
+		}
 		return &Problem{Code: "NODE_JOIN_FAILED", Message: fmt.Sprintf("remote join script failed (exit=%d)", res.ExitCode), Status: 502}
 	}
 	return nil

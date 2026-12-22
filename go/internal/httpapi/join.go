@@ -345,7 +345,7 @@ if [ -z "$NODE_HOST" ]; then
   exit 6
 fi
 
-cat > /etc/sing-box/config.json <<EOF_CFG
+cat > /opt/sing-box/config.json <<EOF_CFG
 {
   "log": {"level": "warn", "timestamp": true},
   "inbounds": [
@@ -373,21 +373,30 @@ cat > /etc/sing-box/config.json <<EOF_CFG
   "route": {"final": "__ROUTE_FINAL__"}
 }
 EOF_CFG
-chown root:sing-box /etc/sing-box/config.json
-chmod 640 /etc/sing-box/config.json
-CONFIG_SHA256="$(sha256sum /etc/sing-box/config.json | awk '{print $1}')"
+chown root:sing-box /opt/sing-box/config.json
+chmod 640 /opt/sing-box/config.json
+CONFIG_SHA256="$(sha256sum /opt/sing-box/config.json | awk '{print $1}')"
 
-/opt/sing-box/sing-box check -c /etc/sing-box/config.json
+/opt/sing-box/sing-box check -c /opt/sing-box/config.json
 
 REG_PAYLOAD="$(printf '{"token":"%s","name":%s,"role":"%s","host":"%s","port":%d,"uuid":"%s","pbk":"%s","sid":"%s","sni":"%s","config_sha256":"%s"}' \
   "$JOIN_TOKEN" "$NODE_NAME_JSON" "$ROLE" "$NODE_HOST" "$LISTEN_PORT" "$NODE_UUID" "$PUB_KEY" "$NODE_SID" "$NODE_SNI" "$CONFIG_SHA256")"
-REG_RESP="$(printf '%s' "$REG_PAYLOAD" | curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 30 -H 'Content-Type: application/json' --data-binary @- "${SERVER_URL}/join/register")"
+REG_HTTP_CODE="$(printf '%s' "$REG_PAYLOAD" | curl -sS --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 30 -H 'Content-Type: application/json' --data-binary @- -o "$TMP/reg_resp" -w '%{http_code}' "${SERVER_URL}/join/register" || printf '000')"
 unset JOIN_TOKEN REG_PAYLOAD PRIV_KEY
 
+if [ "$REG_HTTP_CODE" = "404" ]; then
+  echo "JOIN_TOKEN_EXPIRED: join token is invalid or expired" >&2
+  exit 8
+fi
+case "$REG_HTTP_CODE" in
+  2[0-9][0-9]) ;;
+  *) echo "[ERROR] node register failed (HTTP ${REG_HTTP_CODE})" >&2; exit 8 ;;
+esac
+
 if command -v jq >/dev/null 2>&1; then
-  printf '%s' "$REG_RESP" | jq -c '.provenance' > /etc/sing-box/.evergreen-provenance.json
+  jq -c '.provenance' "$TMP/reg_resp" > /etc/sing-box/.evergreen-provenance.json
 else
-  printf '%s' "$REG_RESP" | sed -n 's/.*"provenance":\({[^}]*}\).*/\1/p' > /etc/sing-box/.evergreen-provenance.json
+  sed -n 's/.*"provenance":\({[^}]*}\).*/\1/p' "$TMP/reg_resp" > /etc/sing-box/.evergreen-provenance.json
 fi
 chmod 600 /etc/sing-box/.evergreen-provenance.json
 if [ ! -s /etc/sing-box/.evergreen-provenance.json ] || ! grep -q '"signature"' /etc/sing-box/.evergreen-provenance.json; then
@@ -400,15 +409,19 @@ cat > /etc/systemd/system/sing-box.service <<'EOF_UNIT'
 Description=sing-box service (OwnLine managed node)
 After=network-online.target
 Wants=network-online.target
+ConditionPathExists=!/var/lib/ownline/quota-paused
 
 [Service]
 Type=simple
 User=sing-box
 Group=sing-box
-ExecStart=/opt/sing-box/sing-box run -c /etc/sing-box/config.json
+WorkingDirectory=/opt/sing-box
+ExecStart=/opt/sing-box/sing-box run -c /opt/sing-box/config.json
 Restart=on-failure
 RestartSec=3
-NoNewPrivileges=true
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
 LimitNOFILE=65535
 
 [Install]

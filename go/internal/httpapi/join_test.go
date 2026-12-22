@@ -161,18 +161,27 @@ func TestGetJoinScriptHardenedAndValidBash(t *testing.T) {
 		"/etc/sing-box",
 		"sha256sum",
 		"generate reality-keypair",
-		"/etc/sing-box/config.json",
+		"/opt/sing-box/config.json",
 		"config_sha256",
 		"--data-binary @-",
 		"${SERVER_URL}/join/register",
+		"JOIN_TOKEN_EXPIRED",
+		"-w '%{http_code}'",
 		"/etc/sing-box/.evergreen-provenance.json",
 		"chmod 600 /etc/sing-box/.evergreen-provenance.json",
-		"/opt/sing-box/sing-box check -c /etc/sing-box/config.json",
+		"/opt/sing-box/sing-box check -c /opt/sing-box/config.json",
+		"ExecStart=/opt/sing-box/sing-box run -c /opt/sing-box/config.json",
+		"ConditionPathExists=!/var/lib/ownline/quota-paused",
+		"AmbientCapabilities=CAP_NET_BIND_SERVICE",
+		"CapabilityBoundingSet=CAP_NET_BIND_SERVICE",
 		"systemctl enable --now sing-box",
 	} {
 		if !strings.Contains(script, required) {
 			t.Fatalf("join script missing required snippet %q", required)
 		}
+	}
+	if strings.Contains(script, "cat > /etc/sing-box/config.json") {
+		t.Fatal("join script must write canonical config to /opt/sing-box/config.json, not /etc/sing-box/config.json")
 	}
 	// Verify curl invocation does not pass token in argv.
 	for _, ln := range strings.Split(script, "\n") {
