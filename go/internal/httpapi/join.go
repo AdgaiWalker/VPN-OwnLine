@@ -1,20 +1,30 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/contracts"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/provenance"
 )
 
 var (
-	joinTokenHexRe = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
-	joinHostRe     = regexp.MustCompile(`^(?:[A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]{1,5})?$`)
+	joinTokenHexRe  = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+	joinHostRe      = regexp.MustCompile(`^(?:[A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]{1,5})?$`)
+	joinHostnameRe  = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$`)
+	joinUUIDRe      = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	joinPBKRe       = regexp.MustCompile(`^[A-Za-z0-9_-]{32,64}$`)
+	joinSIDRe       = regexp.MustCompile(`^[0-9a-fA-F]{2,16}$`)
+	joinSHA256HexRe = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+	joinNameCleanRe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 )
 
 type joinTokenRecord struct {
@@ -92,6 +102,58 @@ func joinBaseURL(hostHeader string) string {
 	return "https://" + h
 }
 
+func joinShellSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
+}
+
+func isValidJoinHost(host string) bool {
+	h := strings.TrimPrefix(strings.TrimSuffix(strings.TrimSpace(host), "]"), "[")
+	if h == "" || len(h) > 253 || hasControlChars(host) {
+		return false
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return true
+	}
+	return joinHostnameRe.MatchString(h)
+}
+
+func resolveLandingTarget(nodes []core.Node, selector string) *core.LandingTarget {
+	var picked *core.Node
+	for i := range nodes {
+		n := nodes[i]
+		if n.Role == "relay" || n.Type == "hysteria2" || strings.EqualFold(n.ExitCountry, "CN") {
+			continue
+		}
+		if selector != "" {
+			if n.Host == selector || n.Name == selector {
+				cp := n
+				picked = &cp
+				break
+			}
+			continue
+		}
+		if picked == nil {
+			cp := n
+			picked = &cp
+		}
+	}
+	if picked == nil || picked.UUID == "" || picked.PublicKey == "" || picked.ShortID == "" {
+		return nil
+	}
+	lp := picked.Port
+	if lp <= 0 {
+		lp = 443
+	}
+	sni := picked.SNI
+	if sni == "" {
+		sni = "www.apple.com"
+	}
+	return &core.LandingTarget{
+		Name: picked.Name, Host: picked.Host, Port: lp,
+		UUID: picked.UUID, PBK: picked.PublicKey, SID: picked.ShortID, SNI: sni,
+	}
+}
+
 func (s *Server) handlePostJoinToken(w http.ResponseWriter, r *http.Request, body map[string]any) {
 	rawRole := strings.ToLower(stringField(body, "role"))
 	if rawRole != "relay" && rawRole != "auto" {
@@ -106,63 +168,270 @@ func (s *Server) handlePostJoinToken(w http.ResponseWriter, r *http.Request, bod
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid port"})
 		return
 	}
+	name := stringField(body, "name")
+	if name != "" && (len(name) > 128 || hasControlChars(name)) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid node name"})
+		return
+	}
+	nodes, _ := s.nodes.List()
+	if name != "" {
+		for _, n := range nodes {
+			if n.Name == name {
+				writeJSON(w, http.StatusConflict, map[string]any{
+					"ok":    false,
+					"code":  "NODE_EXISTS",
+					"error": "node name already exists",
+				})
+				return
+			}
+		}
+	}
+	autoPair, _ := body["auto_pair"].(bool)
+	lh := stringField(body, "landing_host")
+	if lh == "" {
+		lh = stringField(body, "landing_name")
+	}
 	var landing *core.LandingTarget
-	if rawRole == "relay" || rawRole == "auto" {
-		nodes, _ := s.nodes.List()
-		lh := stringField(body, "landing_host")
-		if lh == "" {
-			lh = stringField(body, "landing_name")
-		}
-		var picked *core.Node
-		for i := range nodes {
-			n := nodes[i]
-			if n.Role == "relay" || n.Type == "hysteria2" || strings.EqualFold(n.ExitCountry, "CN") {
-				continue
-			}
-			if lh != "" && (n.Host == lh || n.Name == lh) {
-				cp := n
-				picked = &cp
-				break
-			}
-			if picked == nil {
-				cp := n
-				picked = &cp
-			}
-		}
-		if picked != nil && picked.UUID != "" && picked.PublicKey != "" && picked.ShortID != "" {
-			lp := picked.Port
-			if lp <= 0 {
-				lp = 443
-			}
-			sni := picked.SNI
-			if sni == "" {
-				sni = "www.apple.com"
-			}
-			landing = &core.LandingTarget{
-				Name: picked.Name, Host: picked.Host, Port: lp,
-				UUID: picked.UUID, PBK: picked.PublicKey, SID: picked.ShortID, SNI: sni,
-			}
-		}
-		if rawRole == "auto" {
-			rawRole = "exit"
-		}
+	if (rawRole == "relay" || rawRole == "auto") && (autoPair || lh != "") {
+		landing = resolveLandingTarget(nodes, lh)
+	}
+	if rawRole == "auto" {
+		rawRole = "exit"
 	}
 	base := joinBaseURL(r.Host)
 	if base == "" {
 		base = "https://127.0.0.1"
 	}
-	rec := s.joinTokens.Create(stringField(body, "name"), rawRole, port, landing, 900)
+	rec := s.joinTokens.Create(name, rawRole, port, landing, 900)
+	joinPath := "/join/" + rec.Token
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":         true,
 		"token":      rec.Token,
+		"join_path":  joinPath,
 		"role":       rec.Role,
 		"name":       rec.Name,
 		"port":       rec.Port,
 		"landing":    rec.Landing,
 		"expires_at": rec.ExpiresAt,
 		"expires_in": rec.ExpiresAt - rec.CreatedAt,
-		"command":    fmt.Sprintf("curl -fsSL --proto '=https' --proto-redir '=https' %s/join/%s | bash", base, rec.Token),
+		"command":    fmt.Sprintf("curl -fsSL --proto '=https' --proto-redir '=https' %s%s | bash", base, joinPath),
 	})
+}
+
+func renderJoinOutboundsJSON(landing *core.LandingTarget) (string, string) {
+	outbounds := []any{map[string]any{"type": "direct", "tag": "direct"}}
+	routeFinal := "direct"
+	if landing != nil && landing.Host != "" && landing.UUID != "" && landing.PBK != "" && landing.SID != "" {
+		lp := landing.Port
+		if lp <= 0 {
+			lp = 443
+		}
+		lsni := landing.SNI
+		if lsni == "" {
+			lsni = "www.apple.com"
+		}
+		outbounds = []any{
+			map[string]any{
+				"type":        "vless",
+				"tag":         "landing-out",
+				"server":      landing.Host,
+				"server_port": lp,
+				"uuid":        landing.UUID,
+				"flow":        "xtls-rprx-vision",
+				"tls": map[string]any{
+					"enabled":     true,
+					"server_name": lsni,
+					"utls":        map[string]any{"enabled": true, "fingerprint": "chrome"},
+					"reality": map[string]any{
+						"enabled":    true,
+						"public_key": landing.PBK,
+						"short_id":   landing.SID,
+					},
+				},
+			},
+			map[string]any{"type": "direct", "tag": "direct"},
+		}
+		routeFinal = "landing-out"
+	}
+	raw, err := json.Marshal(outbounds)
+	if err != nil {
+		return `[{"type":"direct","tag":"direct"}]`, "direct"
+	}
+	escaped := strings.NewReplacer(`\`, `\\`, `$`, `\$`, "`", "\\`").Replace(string(raw))
+	return escaped, routeFinal
+}
+
+func renderJoinScript(base string, rec joinTokenRecord, sb contracts.DependencyComponent) string {
+	nameJSONBytes, err := json.Marshal(rec.Name)
+	if err != nil {
+		nameJSONBytes = []byte(`""`)
+	}
+	outboundsJSON, routeFinal := renderJoinOutboundsJSON(rec.Landing)
+	const tmpl = `#!/usr/bin/env bash
+# Evergreen OwnLine Reverse Join Script
+set -euo pipefail
+umask 077
+[ "$(id -u)" = "0" ] || { echo "[ERROR] root required" >&2; exit 1; }
+
+for p in /etc/sing-box /etc/sing-box/config.json /etc/sing-box/.evergreen-provenance.json /opt/sing-box /etc/systemd/system/sing-box.service /lib/systemd/system/sing-box.service /usr/lib/systemd/system/sing-box.service; do
+  if [ -e "$p" ] || [ -L "$p" ]; then
+    echo "NODE_CONFLICT: existing path $p" >&2
+    exit 3
+  fi
+done
+if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet sing-box 2>/dev/null; then
+  echo "NODE_CONFLICT: sing-box.service is active" >&2
+  exit 3
+fi
+
+SINGBOX_VERSION=__SINGBOX_VERSION__
+SHA256_AMD64=__SHA256_AMD64__
+SHA256_ARM64=__SHA256_ARM64__
+SERVER_URL=__SERVER_URL__
+JOIN_TOKEN=__JOIN_TOKEN__
+NODE_NAME_JSON=__NODE_NAME_JSON__
+LISTEN_PORT=__LISTEN_PORT__
+ROLE=__ROLE__
+NODE_SNI='www.apple.com'
+
+case "$(uname -m)" in
+  x86_64) ARCH=amd64; EXPECTED_SHA="$SHA256_AMD64" ;;
+  aarch64|arm64) ARCH=arm64; EXPECTED_SHA="$SHA256_ARM64" ;;
+  *) echo "[ERROR] unsupported arch: $(uname -m)" >&2; exit 1 ;;
+esac
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+DL_URL="https://github.com/SagerNet/sing-box/releases/download/v${SINGBOX_VERSION}/sing-box-${SINGBOX_VERSION}-linux-${ARCH}.tar.gz"
+curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 180 -o "$TMP/sb.tar.gz" "$DL_URL"
+ACTUAL_SHA="$(sha256sum "$TMP/sb.tar.gz" | awk '{print $1}')"
+if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+  echo "[ERROR] sing-box sha256 mismatch" >&2
+  exit 4
+fi
+
+mkdir -p /opt/sing-box /etc/sing-box
+tar -xzf "$TMP/sb.tar.gz" -C /opt/sing-box --strip-components=1 --no-same-owner
+getent group sing-box >/dev/null 2>&1 || groupadd --system sing-box
+getent passwd sing-box >/dev/null 2>&1 || useradd --system --gid sing-box --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin sing-box
+chown root:sing-box /opt/sing-box/sing-box
+chmod 755 /opt/sing-box /opt/sing-box/sing-box
+if [ -f /opt/sing-box/libcronet.so ]; then
+  chown root:sing-box /opt/sing-box/libcronet.so
+  chmod 644 /opt/sing-box/libcronet.so
+fi
+
+KP="$("/opt/sing-box/sing-box" generate reality-keypair)"
+PRIV_KEY="$(printf '%s\n' "$KP" | awk '/PrivateKey:/{print $2; exit}')"
+PUB_KEY="$(printf '%s\n' "$KP" | awk '/PublicKey:/{print $2; exit}')"
+NODE_UUID="$("/opt/sing-box/sing-box" generate uuid)"
+NODE_SID="$("/opt/sing-box/sing-box" generate rand --hex 4)"
+if [ -z "$PRIV_KEY" ] || [ -z "$PUB_KEY" ] || [ -z "$NODE_UUID" ] || [ -z "$NODE_SID" ]; then
+  echo "[ERROR] failed to generate reality credentials" >&2
+  exit 5
+fi
+
+NODE_HOST="${OWNLINE_NODE_HOST:-}"
+if [ -z "$NODE_HOST" ]; then
+  NODE_HOST="$(curl -fsSL --proto '=https' --max-time 5 https://api.ipify.org 2>/dev/null || true)"
+fi
+if [ -z "$NODE_HOST" ]; then
+  NODE_HOST="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+fi
+NODE_HOST="$(printf '%s' "$NODE_HOST" | tr -d '[:space:]')"
+if [ -z "$NODE_HOST" ]; then
+  echo "[ERROR] unable to determine node host address" >&2
+  exit 6
+fi
+
+cat > /etc/sing-box/config.json <<EOF_CFG
+{
+  "log": {"level": "warn", "timestamp": true},
+  "inbounds": [
+    {
+      "type": "vless",
+      "tag": "vless-in",
+      "listen": "::",
+      "listen_port": ${LISTEN_PORT},
+      "users": [
+        {"uuid": "${NODE_UUID}", "flow": "xtls-rprx-vision"}
+      ],
+      "tls": {
+        "enabled": true,
+        "server_name": "${NODE_SNI}",
+        "reality": {
+          "enabled": true,
+          "handshake": {"server": "${NODE_SNI}", "server_port": 443},
+          "private_key": "${PRIV_KEY}",
+          "short_id": ["${NODE_SID}"]
+        }
+      }
+    }
+  ],
+  "outbounds": __OUTBOUNDS_JSON__,
+  "route": {"final": "__ROUTE_FINAL__"}
+}
+EOF_CFG
+chown root:sing-box /etc/sing-box/config.json
+chmod 640 /etc/sing-box/config.json
+CONFIG_SHA256="$(sha256sum /etc/sing-box/config.json | awk '{print $1}')"
+
+/opt/sing-box/sing-box check -c /etc/sing-box/config.json
+
+REG_PAYLOAD="$(printf '{"token":"%s","name":%s,"role":"%s","host":"%s","port":%d,"uuid":"%s","pbk":"%s","sid":"%s","sni":"%s","config_sha256":"%s"}' \
+  "$JOIN_TOKEN" "$NODE_NAME_JSON" "$ROLE" "$NODE_HOST" "$LISTEN_PORT" "$NODE_UUID" "$PUB_KEY" "$NODE_SID" "$NODE_SNI" "$CONFIG_SHA256")"
+REG_RESP="$(printf '%s' "$REG_PAYLOAD" | curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 30 -H 'Content-Type: application/json' --data-binary @- "${SERVER_URL}/join/register")"
+unset JOIN_TOKEN REG_PAYLOAD PRIV_KEY
+
+if command -v jq >/dev/null 2>&1; then
+  printf '%s' "$REG_RESP" | jq -c '.provenance' > /etc/sing-box/.evergreen-provenance.json
+else
+  printf '%s' "$REG_RESP" | sed -n 's/.*"provenance":\({[^}]*}\).*/\1/p' > /etc/sing-box/.evergreen-provenance.json
+fi
+chmod 600 /etc/sing-box/.evergreen-provenance.json
+if [ ! -s /etc/sing-box/.evergreen-provenance.json ] || ! grep -q '"signature"' /etc/sing-box/.evergreen-provenance.json; then
+  echo "[ERROR] missing signed provenance manifest" >&2
+  exit 7
+fi
+
+cat > /etc/systemd/system/sing-box.service <<'EOF_UNIT'
+[Unit]
+Description=sing-box service (OwnLine managed node)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sing-box
+Group=sing-box
+ExecStart=/opt/sing-box/sing-box run -c /etc/sing-box/config.json
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
+EOF_UNIT
+chmod 644 /etc/systemd/system/sing-box.service
+systemctl daemon-reload
+systemctl enable --now sing-box
+systemctl is-active --quiet sing-box
+echo "[INFO] Node joined and sing-box started role=${ROLE} port=${LISTEN_PORT}"
+`
+	return strings.NewReplacer(
+		"__SINGBOX_VERSION__", joinShellSingleQuote(sb.Version),
+		"__SHA256_AMD64__", joinShellSingleQuote(sb.Checksums["amd64"]),
+		"__SHA256_ARM64__", joinShellSingleQuote(sb.Checksums["arm64"]),
+		"__SERVER_URL__", joinShellSingleQuote(base),
+		"__JOIN_TOKEN__", joinShellSingleQuote(rec.Token),
+		"__NODE_NAME_JSON__", joinShellSingleQuote(string(nameJSONBytes)),
+		"__LISTEN_PORT__", strconv.Itoa(rec.Port),
+		"__ROLE__", joinShellSingleQuote(rec.Role),
+		"__OUTBOUNDS_JSON__", outboundsJSON,
+		"__ROUTE_FINAL__", routeFinal,
+	).Replace(tmpl)
 }
 
 func (s *Server) handleGetJoinScript(w http.ResponseWriter, r *http.Request) {
@@ -189,88 +458,100 @@ func (s *Server) handleGetJoinScript(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sb := deps.Components["sing-box"]
-	script := fmt.Sprintf(`#!/usr/bin/env bash
-# Evergreen OwnLine Reverse Join Script
-set -euo pipefail
-umask 077
-[ "$(id -u)" = "0" ] || { echo "[ERROR] root required" >&2; exit 1; }
-SINGBOX_VERSION="%s"
-SHA256_AMD64="%s"
-SHA256_ARM64="%s"
-SERVER_URL="%s"
-JOIN_TOKEN="%s"
-LISTEN_PORT="%d"
-ROLE="%s"
-case "$(uname -m)" in x86_64) ARCH=amd64; EXPECTED_SHA="$SHA256_AMD64" ;; aarch64|arm64) ARCH=arm64; EXPECTED_SHA="$SHA256_ARM64" ;; *) exit 1 ;; esac
-echo "[INFO] Verified join script for sing-box ${SINGBOX_VERSION} (${ARCH}) role=${ROLE} port=${LISTEN_PORT}"
-`, sb.Version, sb.Checksums["amd64"], sb.Checksums["arm64"], base, rec.Token, rec.Port, rec.Role)
+	script := renderJoinScript(base, rec, sb)
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(script))
 }
 
-func (s *Server) handlePostNodeJoin(w http.ResponseWriter, r *http.Request, body map[string]any) {
-	if !s.publicRL.Allow(extractClientIP(r)) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "rate limit exceeded"})
-		return
-	}
-	rec, ok := s.joinTokens.Lookup(stringField(body, "token"), true)
-	if !ok {
-		writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "invalid or expired join token"})
-		return
-	}
+func validateNodeJoinBody(rec joinTokenRecord, body map[string]any) (core.Node, []core.Node, string, string, error) {
 	host := stringField(body, "host")
-	if host == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "missing host"})
-		return
+	if !isValidJoinHost(host) {
+		return core.Node{}, nil, "", "", fmt.Errorf("invalid host")
 	}
 	name := rec.Name
 	if name == "" {
 		name = stringField(body, "name")
 	}
 	if name == "" {
-		name = "node-" + strings.ReplaceAll(host, ".", "-")
+		cleaned := strings.Trim(joinNameCleanRe.ReplaceAllString(host, "-"), "-")
+		if cleaned == "" {
+			cleaned = "joined"
+		}
+		name = "node-" + cleaned
+	}
+	if len(name) > 128 || hasControlChars(name) {
+		return core.Node{}, nil, "", "", fmt.Errorf("invalid name")
 	}
 	role := rec.Role
 	if role == "" {
-		role = stringField(body, "role")
+		role = strings.ToLower(stringField(body, "role"))
 	}
 	if role == "" {
 		role = "exit"
 	}
-	port, _ := intFromAny(body["port"], rec.Port)
-	if port <= 0 {
+	if role != "exit" && role != "relay" && role != "standalone" {
+		return core.Node{}, nil, "", "", fmt.Errorf("invalid role")
+	}
+	defPort := rec.Port
+	if defPort <= 0 {
 		if role == "relay" {
-			port = 8443
+			defPort = 8443
 		} else {
-			port = 443
+			defPort = 443
 		}
+	}
+	port, ok := intFromAny(body["port"], defPort)
+	if !ok || port < 1 || port > 65535 {
+		return core.Node{}, nil, "", "", fmt.Errorf("invalid port")
+	}
+	uuid := stringField(body, "uuid")
+	pbk := stringField(body, "pbk")
+	sid := stringField(body, "sid")
+	if !joinUUIDRe.MatchString(uuid) || !joinPBKRe.MatchString(pbk) || !joinSIDRe.MatchString(sid) || len(sid)%2 != 0 {
+		return core.Node{}, nil, "", "", fmt.Errorf("invalid reality credentials")
 	}
 	sni := stringField(body, "sni")
 	if sni == "" {
 		sni = "www.apple.com"
 	}
+	if len(sni) > 253 || hasControlChars(sni) || !joinHostRe.MatchString(sni) {
+		return core.Node{}, nil, "", "", fmt.Errorf("invalid sni")
+	}
 	hy2Pass := stringField(body, "hy2_password")
+	obfsPass := stringField(body, "obfs_password")
+	if hasControlChars(hy2Pass) || hasControlChars(obfsPass) {
+		return core.Node{}, nil, "", "", fmt.Errorf("invalid hy2 parameters")
+	}
+	cfgSHA := strings.ToLower(stringField(body, "config_sha256"))
+	if cfgSHA != "" && !joinSHA256HexRe.MatchString(cfgSHA) {
+		return core.Node{}, nil, "", "", fmt.Errorf("invalid config_sha256")
+	}
+	if cfgSHA == "" {
+		cfgSHA = provenance.ComputeConfigSHA256([]byte(host + ":" + strconv.Itoa(port) + ":" + uuid + ":" + pbk + ":" + sid))
+	}
+	now := time.Now().Unix()
 	entry := core.Node{
-		Name:       name,
-		Type:       "vless",
-		Role:       role,
-		Host:       host,
-		Port:       port,
-		UUID:       stringField(body, "uuid"),
-		PublicKey:  stringField(body, "pbk"),
-		ShortID:    stringField(body, "sid"),
-		SNI:        sni,
-		Network:    "tcp",
-		Flow:       "xtls-rprx-vision",
-		Status:     "unknown",
-		Source:     "reverse_join",
-		Health:     "unknown",
-		Enabled:    true,
-		JoinedAt:   time.Now().Unix(),
-		HY2Enabled: hy2Pass != "" && role != "relay",
-		Landing:    rec.Landing,
+		Name:         name,
+		Type:         "vless",
+		Role:         role,
+		Host:         host,
+		Port:         port,
+		UUID:         uuid,
+		PublicKey:    pbk,
+		ShortID:      sid,
+		SNI:          sni,
+		Network:      "tcp",
+		Flow:         "xtls-rprx-vision",
+		Status:       "unknown",
+		Source:       "reverse_join",
+		Health:       "unknown",
+		Enabled:      true,
+		JoinedAt:     now,
+		ProvenanceID: host,
+		HY2Enabled:   hy2Pass != "" && role != "relay",
+		Landing:      rec.Landing,
 	}
 	records := []core.Node{entry}
 	if hy2Pass != "" && role != "relay" {
@@ -281,18 +562,79 @@ func (s *Server) handlePostNodeJoin(w http.ResponseWriter, r *http.Request, body
 			Host:         host,
 			Port:         port,
 			Password:     hy2Pass,
-			ObfsPassword: stringField(body, "obfs_password"),
+			ObfsPassword: obfsPass,
 			SNI:          "www.apple.com",
 			Source:       "reverse_join",
 			Enabled:      true,
 			Health:       "unknown",
-			JoinedAt:     time.Now().Unix(),
+			JoinedAt:     now,
 		})
+	}
+	return entry, records, cfgSHA, name, nil
+}
+
+func (s *Server) handlePostNodeJoin(w http.ResponseWriter, r *http.Request, body map[string]any) {
+	if !s.publicRL.Allow(extractClientIP(r)) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "rate limit exceeded"})
+		return
+	}
+	rawTok := stringField(body, "token")
+	rec, ok := s.joinTokens.Lookup(rawTok, false)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{
+			"ok":    false,
+			"code":  "JOIN_TOKEN_EXPIRED",
+			"error": "invalid or expired join token",
+		})
+		return
+	}
+	entry, records, cfgSHA, _, err := validateNodeJoinBody(rec, body)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	existing, listErr := s.nodes.List()
+	if listErr != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "failed to read nodes"})
+		return
+	}
+	existingNames := make(map[string]bool, len(existing))
+	for _, n := range existing {
+		existingNames[n.Name] = true
+	}
+	for _, candidate := range records {
+		if existingNames[candidate.Name] {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"ok":    false,
+				"code":  "NODE_EXISTS",
+				"error": "node already exists",
+			})
+			return
+		}
+	}
+	secret, serr := provenance.LoadMasterSecret(s.dataDir, true)
+	if serr != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "provenance key unavailable"})
+		return
+	}
+	if _, consumed := s.joinTokens.Lookup(rawTok, true); !consumed {
+		writeJSON(w, http.StatusNotFound, map[string]any{
+			"ok":    false,
+			"code":  "JOIN_TOKEN_EXPIRED",
+			"error": "invalid or expired join token",
+		})
+		return
 	}
 	if err := s.nodes.AddBatch(records); err != nil {
 		mapNodeMgrErr(w, err)
 		return
 	}
+	manifest := provenance.SignProvenance(entry.Host, cfgSHA, secret, time.Now().Unix(), "ownlined")
 	s.invalidateSubCache()
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "node": entry, "message": "node joined"})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"node":       entry,
+		"provenance": manifest,
+		"message":    "node joined",
+	})
 }

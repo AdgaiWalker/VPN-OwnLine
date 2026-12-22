@@ -51,11 +51,12 @@ func (p *Problem) Error() string {
 }
 
 type Target struct {
-	Host        string
-	Address     string
-	Port        int
-	Username    string
-	Fingerprint string
+	Host              string
+	Address           string
+	Port              int
+	Username          string
+	Fingerprint       string
+	PinnedFingerprint string
 }
 
 type Credentials struct {
@@ -102,12 +103,17 @@ func NormalizeTarget(t Target) (Target, error) {
 	if addr == "" {
 		addr = host
 	}
+	pinned := strings.TrimSpace(t.PinnedFingerprint)
+	if pinned == "" {
+		pinned = strings.TrimSpace(t.Fingerprint)
+	}
 	return Target{
-		Host:        host,
-		Address:     addr,
-		Port:        port,
-		Username:    user,
-		Fingerprint: strings.TrimSpace(t.Fingerprint),
+		Host:              host,
+		Address:           addr,
+		Port:              port,
+		Username:          user,
+		Fingerprint:       pinned,
+		PinnedFingerprint: strings.TrimSpace(t.PinnedFingerprint),
 	}, nil
 }
 

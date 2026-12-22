@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -119,7 +120,222 @@ type PanelEvidence struct {
 
 func (e PanelEvidence) Verified() bool { return e.HTTPS && e.Login && e.Subscription }
 
-var validSubToken = regexp.MustCompile(`^[a-fA-F0-9]{8,64}$`)
+var (
+	validSubToken   = regexp.MustCompile(`^[a-fA-F0-9]{8,64}$`)
+	validJoinPathRe = regexp.MustCompile(`^/join/[A-Za-z0-9_-]{16,128}$`)
+)
+
+// JoinTokenRequest configures POST /api/node/join-token on the master panel.
+type JoinTokenRequest struct {
+	Name        string `json:"name,omitempty"`
+	Role        string `json:"role,omitempty"`
+	Port        int    `json:"port,omitempty"`
+	AutoPair    bool   `json:"auto_pair,omitempty"`
+	LandingHost string `json:"landing_host,omitempty"`
+	LandingName string `json:"landing_name,omitempty"`
+}
+
+// JoinTokenResult holds the issued one-time join metadata returned by the master panel.
+type JoinTokenResult struct {
+	OK        bool   `json:"ok"`
+	Token     string `json:"token,omitempty"`
+	JoinPath  string `json:"join_path,omitempty"`
+	Role      string `json:"role,omitempty"`
+	Name      string `json:"name,omitempty"`
+	Port      int    `json:"port,omitempty"`
+	ExpiresAt int64  `json:"expires_at,omitempty"`
+	ExpiresIn int64  `json:"expires_in,omitempty"`
+	Command   string `json:"command,omitempty"`
+}
+
+// PanelNode represents a node record returned by GET /api/nodes.
+type PanelNode struct {
+	Name    string `json:"name"`
+	Host    string `json:"host"`
+	Port    int    `json:"port"`
+	Role    string `json:"role"`
+	Type    string `json:"type"`
+	Source  string `json:"source,omitempty"`
+	Health  string `json:"health,omitempty"`
+	Enabled bool   `json:"enabled"`
+}
+
+// RelayPairResult holds the response of POST /api/relay/auto-pair.
+type RelayPairResult struct {
+	OK           bool   `json:"ok"`
+	Paired       bool   `json:"paired"`
+	Node         string `json:"node,omitempty"`
+	ActiveTarget string `json:"active_target,omitempty"`
+	Message      string `json:"message,omitempty"`
+}
+
+// PanelVerifyItem records the health verification result for one node.
+type PanelVerifyItem struct {
+	Name   string `json:"name"`
+	OK     bool   `json:"ok"`
+	Health string `json:"health,omitempty"`
+	Detail string `json:"detail,omitempty"`
+	MS     int64  `json:"ms,omitempty"`
+}
+
+// PanelVerifyResult aggregates node verification results from POST /api/verify.
+type PanelVerifyResult struct {
+	OK      bool              `json:"ok"`
+	Results []PanelVerifyItem `json:"results,omitempty"`
+}
+
+func (p *PanelClient) IssueJoinToken(ctx context.Context, req JoinTokenRequest) (*JoinTokenResult, error) {
+	raw, status, err := p.request(ctx, http.MethodPost, "/api/node/join-token", req, true)
+	if err != nil {
+		return nil, &Problem{Code: "PANEL_REQUEST_FAILED", Message: "failed to issue join token", Status: 502}
+	}
+	if status == http.StatusConflict {
+		return nil, &Problem{Code: "NODE_EXISTS", Message: "node name already exists on master panel", Status: 409}
+	}
+	if status != http.StatusOK {
+		return nil, &Problem{Code: "PANEL_REQUEST_FAILED", Message: fmt.Sprintf("join token request returned HTTP %d", status), Status: status}
+	}
+	var out JoinTokenResult
+	if err := json.Unmarshal(raw, &out); err != nil || !out.OK {
+		return nil, &Problem{Code: "PANEL_RESPONSE_INVALID", Message: "invalid join token response", Status: 502}
+	}
+	if out.JoinPath == "" && out.Token != "" {
+		out.JoinPath = "/join/" + out.Token
+	}
+	if !validJoinPathRe.MatchString(out.JoinPath) {
+		return nil, &Problem{Code: "PANEL_RESPONSE_INVALID", Message: "invalid join path in master response", Status: 502}
+	}
+	return &out, nil
+}
+
+func (p *PanelClient) FetchJoinScript(ctx context.Context, joinPath string) (string, error) {
+	if !validJoinPathRe.MatchString(joinPath) {
+		return "", &Problem{Code: "INVALID_JOIN_PATH", Message: "invalid join script path", Status: 400}
+	}
+	raw, status, err := p.request(ctx, http.MethodGet, joinPath, nil, false)
+	if err != nil {
+		return "", &Problem{Code: "JOIN_SCRIPT_FETCH_FAILED", Message: "failed to fetch join script", Status: 502}
+	}
+	if status == http.StatusNotFound {
+		return "", &Problem{Code: "JOIN_TOKEN_EXPIRED", Message: "join token is invalid or expired", Status: 404}
+	}
+	if status != http.StatusOK {
+		return "", &Problem{Code: "JOIN_SCRIPT_FETCH_FAILED", Message: fmt.Sprintf("join script request returned HTTP %d", status), Status: status}
+	}
+	return string(raw), nil
+}
+
+func (p *PanelClient) ListNodes(ctx context.Context) ([]PanelNode, error) {
+	raw, status, err := p.request(ctx, http.MethodGet, "/api/nodes", nil, true)
+	if err != nil {
+		return nil, &Problem{Code: "PANEL_REQUEST_FAILED", Message: "failed to list nodes", Status: 502}
+	}
+	if status != http.StatusOK {
+		return nil, &Problem{Code: "PANEL_REQUEST_FAILED", Message: fmt.Sprintf("list nodes returned HTTP %d", status), Status: status}
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if bytes.HasPrefix(trimmed, []byte("{")) {
+		var wrap struct {
+			Nodes []PanelNode `json:"nodes"`
+		}
+		if err := json.Unmarshal(trimmed, &wrap); err != nil {
+			return nil, &Problem{Code: "PANEL_RESPONSE_INVALID", Message: "invalid node list response", Status: 502}
+		}
+		if wrap.Nodes == nil {
+			return []PanelNode{}, nil
+		}
+		return wrap.Nodes, nil
+	}
+	var nodes []PanelNode
+	if err := json.Unmarshal(trimmed, &nodes); err != nil {
+		return nil, &Problem{Code: "PANEL_RESPONSE_INVALID", Message: "invalid node list response", Status: 502}
+	}
+	return nodes, nil
+}
+
+func (p *PanelClient) RelayAutoPair(ctx context.Context) (*RelayPairResult, error) {
+	raw, status, err := p.request(ctx, http.MethodPost, "/api/relay/auto-pair", map[string]any{}, true)
+	if err != nil {
+		return nil, &Problem{Code: "PANEL_REQUEST_FAILED", Message: "failed to auto-pair relay", Status: 502}
+	}
+	if status != http.StatusOK {
+		return nil, &Problem{Code: "PANEL_REQUEST_FAILED", Message: fmt.Sprintf("relay auto-pair returned HTTP %d", status), Status: status}
+	}
+	var out RelayPairResult
+	if err := json.Unmarshal(raw, &out); err != nil || !out.OK {
+		return nil, &Problem{Code: "PANEL_RESPONSE_INVALID", Message: "invalid relay auto-pair response", Status: 502}
+	}
+	return &out, nil
+}
+
+func (p *PanelClient) RelayBind(ctx context.Context, relayName, landingName string) error {
+	rn := strings.TrimSpace(relayName)
+	ln := strings.TrimSpace(landingName)
+	if rn == "" || ln == "" || strings.ContainsAny(rn+ln, "\r\n\x00") {
+		return &Problem{Code: "INVALID_RELAY_BIND", Message: "relay name and landing name are required", Status: 400}
+	}
+	raw, status, err := p.request(ctx, http.MethodPost, "/api/relay/bind", map[string]any{"name": rn, "target": ln}, true)
+	if err != nil {
+		return &Problem{Code: "PANEL_REQUEST_FAILED", Message: "failed to bind relay", Status: 502}
+	}
+	if status != http.StatusOK {
+		return &Problem{Code: "PANEL_REQUEST_FAILED", Message: fmt.Sprintf("relay bind returned HTTP %d", status), Status: status}
+	}
+	var out struct {
+		OK bool `json:"ok"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil || !out.OK {
+		return &Problem{Code: "PANEL_RESPONSE_INVALID", Message: "invalid relay bind response", Status: 502}
+	}
+	return nil
+}
+
+func (p *PanelClient) VerifyNodes(ctx context.Context) (*PanelVerifyResult, error) {
+	nodes, err := p.ListNodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	res := &PanelVerifyResult{OK: true, Results: make([]PanelVerifyItem, 0, len(nodes))}
+	for _, n := range nodes {
+		if !n.Enabled || n.Source == "external" || strings.TrimSpace(n.Name) == "" {
+			continue
+		}
+		raw, status, rerr := p.request(ctx, http.MethodPost, "/api/verify", map[string]any{"name": n.Name}, true)
+		item := PanelVerifyItem{Name: n.Name}
+		if rerr != nil || status != http.StatusOK {
+			item.OK = false
+			item.Health = "error"
+			item.Detail = fmt.Sprintf("verify HTTP %d", status)
+			res.OK = false
+			res.Results = append(res.Results, item)
+			continue
+		}
+		var payload struct {
+			OK     bool `json:"ok"`
+			Result struct {
+				Health string `json:"health"`
+				Detail string `json:"detail"`
+				MS     int64  `json:"ms"`
+			} `json:"result"`
+		}
+		if jerr := json.Unmarshal(raw, &payload); jerr != nil || !payload.OK {
+			item.OK = false
+			item.Health = "error"
+			item.Detail = "invalid verify response"
+			res.OK = false
+		} else {
+			item.Health = payload.Result.Health
+			item.Detail = payload.Result.Detail
+			item.MS = payload.Result.MS
+			item.OK = payload.Result.Health == "" || payload.Result.Health == "ok"
+			if !item.OK {
+				res.OK = false
+			}
+		}
+		res.Results = append(res.Results, item)
+	}
+	return res, nil
+}
 
 func (p *PanelClient) Verify(ctx context.Context, initialToken string) PanelEvidence {
 	var ev PanelEvidence

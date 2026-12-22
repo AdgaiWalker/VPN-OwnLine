@@ -28,8 +28,16 @@ MID=$(cat /etc/machine-id 2>/dev/null | tr -d ' \r\n' || true)
 SYSTEMD=0; [ -d /run/systemd/system ] && SYSTEMD=1
 FREE_KB=$(df -Pk / 2>/dev/null | awk 'NR==2{print $4}' || echo 0)
 EXIST_SB=0
-for p in /opt/sing-box /opt/sing-box/sing-box /opt/sing-box/config.json /etc/systemd/system/sing-box.service /lib/systemd/system/sing-box.service /usr/lib/systemd/system/sing-box.service; do
-  [ -e "$p" ] || [ -L "$p" ] && EXIST_SB=1
+EXIST_SB_ETC=0
+EXIST_SB_PROV=0
+for p in /opt/sing-box /opt/sing-box/sing-box /opt/sing-box/config.json /etc/sing-box /etc/sing-box/config.json /etc/sing-box/.evergreen-provenance.json /etc/systemd/system/sing-box.service /lib/systemd/system/sing-box.service /usr/lib/systemd/system/sing-box.service; do
+  if [ -e "$p" ] || [ -L "$p" ]; then
+    EXIST_SB=1
+    case "$p" in
+      /etc/sing-box/.evergreen-provenance.json) EXIST_SB_PROV=1 ;;
+      /etc/sing-box|/etc/sing-box/*) EXIST_SB_ETC=1 ;;
+    esac
+  fi
 done
 EXIST_CTL=0
 for p in /opt/web /opt/web-data /etc/caddy/Caddyfile /etc/systemd/system/admin.service /var/lib/ownline-installer /etc/systemd/system/caddy.service /lib/systemd/system/caddy.service /usr/lib/systemd/system/caddy.service; do
@@ -42,8 +50,8 @@ svc_state() {
 SB_SVC=$(svc_state sing-box)
 CD_SVC=$(svc_state caddy)
 AD_SVC=$(svc_state admin)
-printf 'OS_ID=%s\nOS_VER=%s\nARCH=%s\nIS_ROOT=%s\nSUDO_OK=%s\nMID=%s\nSYSTEMD=%s\nFREE_KB=%s\nEXIST_SB=%s\nEXIST_CTL=%s\nSB_SVC=%s\nCD_SVC=%s\nAD_SVC=%s\n' \
-  "$OS_ID" "$OS_VER" "$ARCH" "$IS_ROOT" "$SUDO_OK" "$MID" "$SYSTEMD" "$FREE_KB" "$EXIST_SB" "$EXIST_CTL" "$SB_SVC" "$CD_SVC" "$AD_SVC"
+printf 'OS_ID=%s\nOS_VER=%s\nARCH=%s\nIS_ROOT=%s\nSUDO_OK=%s\nMID=%s\nSYSTEMD=%s\nFREE_KB=%s\nEXIST_SB=%s\nEXIST_SB_ETC=%s\nEXIST_SB_PROV=%s\nEXIST_CTL=%s\nSB_SVC=%s\nCD_SVC=%s\nAD_SVC=%s\n' \
+  "$OS_ID" "$OS_VER" "$ARCH" "$IS_ROOT" "$SUDO_OK" "$MID" "$SYSTEMD" "$FREE_KB" "$EXIST_SB" "$EXIST_SB_ETC" "$EXIST_SB_PROV" "$EXIST_CTL" "$SB_SVC" "$CD_SVC" "$AD_SVC"
 `
 
 var (
@@ -54,6 +62,7 @@ var (
 	redactPEMRe      = regexp.MustCompile(`(?is)-----BEGIN [^-]+-----.*?(?:-----END [^-]+-----|$)`)
 	redactKeyLineRe  = regexp.MustCompile(`(?i)(?:ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-nistp(?:256|384|521))\s+[A-Za-z0-9+/=]{16,}`)
 	redactSubURLRe   = regexp.MustCompile(`https?://\S+/s/\S+`)
+	redactJoinURLRe  = regexp.MustCompile(`https?://\S+/join/\S+`)
 	redactBearerRe   = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+`)
 	redactSecretKVRe = regexp.MustCompile(`(?i)(password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|token|api[_-]?key)\s*[:=]\s*\S+`)
 	redactHandleRe   = regexp.MustCompile(`\b(?:vh|chk)_[A-Za-z0-9_-]+`)
@@ -69,6 +78,7 @@ func SanitizeRemoteError(raw string) string {
 	s = redactANSISeqRe.ReplaceAllString(s, "")
 	s = redactControlRe.ReplaceAllString(s, " ")
 	s = redactSubURLRe.ReplaceAllString(s, "[redacted-url]")
+	s = redactJoinURLRe.ReplaceAllString(s, "[redacted-url]")
 	s = redactBearerRe.ReplaceAllString(s, "Bearer [redacted]")
 	s = redactSecretKVRe.ReplaceAllString(s, "$1=[redacted]")
 	s = redactKeyLineRe.ReplaceAllString(s, "[redacted-key]")
@@ -93,11 +103,17 @@ type PreflightInfo struct {
 	Systemd            bool
 	FreeKB             int64
 	ExistingSingBox    bool
+	ExistingSingBoxEtc bool
+	ExistingProvenance bool
 	ExistingController bool
+	ConflictReason     string
 	SingBoxService     string
 	CaddyService       string
 	AdminService       string
 }
+
+// PreflightResult aliases PreflightInfo for node-add callers.
+type PreflightResult = PreflightInfo
 
 func ParsePosixPreflight(stdout string) (PreflightInfo, error) {
 	kv := make(map[string]string, 16)
@@ -122,6 +138,8 @@ func ParsePosixPreflight(stdout string) (PreflightInfo, error) {
 		}
 	}
 	freeKB, _ := strconv.ParseInt(kv["FREE_KB"], 10, 64)
+	existEtc := kv["EXIST_SB_ETC"] == "1"
+	existProv := kv["EXIST_SB_PROV"] == "1"
 	info := PreflightInfo{
 		OS:                 strings.ToLower(kv["OS_ID"]),
 		Version:            kv["OS_VER"],
@@ -131,13 +149,53 @@ func ParsePosixPreflight(stdout string) (PreflightInfo, error) {
 		MachineID:          kv["MID"],
 		Systemd:            kv["SYSTEMD"] == "1",
 		FreeKB:             freeKB,
-		ExistingSingBox:    kv["EXIST_SB"] == "1" || isBusyService(kv["SB_SVC"]),
+		ExistingSingBox:    kv["EXIST_SB"] == "1" || existEtc || existProv || isBusyService(kv["SB_SVC"]),
+		ExistingSingBoxEtc: existEtc,
+		ExistingProvenance: existProv,
 		ExistingController: kv["EXIST_CTL"] == "1" || isBusyService(kv["CD_SVC"]) || isBusyService(kv["AD_SVC"]),
 		SingBoxService:     defaultSvc(kv["SB_SVC"]),
 		CaddyService:       defaultSvc(kv["CD_SVC"]),
 		AdminService:       defaultSvc(kv["AD_SVC"]),
 	}
+	info.ConflictReason = detectNodeAddConflictReason(&info)
 	return info, nil
+}
+
+func detectNodeAddConflictReason(pf *PreflightResult) string {
+	if pf == nil {
+		return "missing preflight result"
+	}
+	var parts []string
+	if pf.ExistingController || isBusyService(pf.AdminService) || isBusyService(pf.CaddyService) {
+		parts = append(parts, "existing OwnLine panel, caddy, or admin.service detected")
+	}
+	if pf.ExistingProvenance {
+		parts = append(parts, "/etc/sing-box/.evergreen-provenance.json already exists")
+	}
+	if pf.ExistingSingBoxEtc {
+		parts = append(parts, "/etc/sing-box already exists")
+	}
+	if isBusyService(pf.SingBoxService) {
+		parts = append(parts, "sing-box.service is "+pf.SingBoxService)
+	}
+	if pf.ExistingSingBox && !pf.ExistingSingBoxEtc && !pf.ExistingProvenance && !isBusyService(pf.SingBoxService) {
+		parts = append(parts, "existing sing-box installation detected")
+	}
+	return strings.Join(parts, "; ")
+}
+
+// CheckNodeAddConflict rejects adding a secondary node when an existing sing-box
+// installation, provenance manifest, admin.service, or OwnLine panel is detected.
+func CheckNodeAddConflict(pf *PreflightResult) error {
+	reason := detectNodeAddConflictReason(pf)
+	if reason == "" {
+		return nil
+	}
+	return &Problem{
+		Code:    "NODE_CONFLICT",
+		Message: "NODE_CONFLICT: " + reason,
+		Status:  409,
+	}
 }
 
 func isBusyService(s string) bool {

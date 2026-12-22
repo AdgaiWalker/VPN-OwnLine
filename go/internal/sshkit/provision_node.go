@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -283,6 +284,69 @@ systemctl is-active --quiet sing-box
 		nodesToRender[i].Health = "unknown"
 	}
 	return ProvisionNodeResult{OK: true, Architecture: goArch, Role: role, Nodes: nodesToRender}, nil
+}
+
+// ExecuteJoinScriptViaSSH runs a reverse-join script over SSH strictly via stdin
+// after enforcing TOFU host-key pinning and preflight conflict checks.
+func ExecuteJoinScriptViaSSH(ctx context.Context, target Target, creds Credentials, script string) error {
+	if strings.TrimSpace(script) == "" {
+		return &Problem{Code: "INVALID_SCRIPT", Message: "join script is required", Status: 400}
+	}
+	pinned := strings.TrimSpace(target.PinnedFingerprint)
+	if pinned == "" {
+		pinned = strings.TrimSpace(target.Fingerprint)
+	}
+	if pinned == "" {
+		return &Problem{Code: "HOST_KEY_CONFIRMATION", Message: "pinned SSH host key fingerprint is required", Status: 409}
+	}
+	norm, err := NormalizeTarget(target)
+	if err != nil {
+		return err
+	}
+	norm.Fingerprint = pinned
+	norm.PinnedFingerprint = pinned
+
+	cli, err := DialSSH(ctx, norm, creds)
+	if err != nil {
+		var p *Problem
+		if errors.As(err, &p) && p.Code == "HOST_KEY_CHANGED" {
+			return &Problem{
+				Code:        "TARGET_CHANGED",
+				Message:     "SSH host key fingerprint changed; aborted before execution",
+				Status:      409,
+				Fingerprint: p.Fingerprint,
+				HostKeyType: p.HostKeyType,
+			}
+		}
+		return err
+	}
+	defer cli.Close()
+
+	useSudo := norm.Username != "root"
+	pfRes, err := cli.Run(ctx, wrapSudo("sh -c "+ShellQuote(PosixPreflightScript), useSudo), nil, nil)
+	if err != nil || pfRes.ExitCode != 0 {
+		return &Problem{Code: "PREFLIGHT_FAILED", Message: "remote preflight failed", Status: 502}
+	}
+	pfInfo, err := ParsePosixPreflight(pfRes.Stdout)
+	if err != nil {
+		return err
+	}
+	if err := CheckNodeAddConflict(&pfInfo); err != nil {
+		return err
+	}
+
+	cmd := wrapSudo("DEBIAN_FRONTEND=noninteractive bash -s", useSudo)
+	res, err := cli.Run(ctx, cmd, []byte(script), nil)
+	if err != nil {
+		return &Problem{Code: "NODE_JOIN_FAILED", Message: "remote join script execution failed", Status: 502}
+	}
+	if res.ExitCode != 0 {
+		if strings.Contains(res.Stderr, "NODE_CONFLICT") || strings.Contains(res.Stdout, "NODE_CONFLICT") {
+			return &Problem{Code: "NODE_CONFLICT", Message: "NODE_CONFLICT: existing sing-box detected on target", Status: 409}
+		}
+		return &Problem{Code: "NODE_JOIN_FAILED", Message: fmt.Sprintf("remote join script failed (exit=%d)", res.ExitCode), Status: 502}
+	}
+	return nil
 }
 
 // Use the same versioned service definition as the blank-host installer.
