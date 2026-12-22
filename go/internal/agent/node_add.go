@@ -266,7 +266,11 @@ func validateNodeAddParams(p NodeAddParams) (NodeAddParams, *NodeAddResult) {
 		return p, &NodeAddResult{OK: false, Code: "CLI_INVALID_ARGS", Message: "节点名称无效，仅支持字母、数字、点、下划线和短横线。"}
 	}
 	if p.Port == 0 {
-		p.Port = 443
+		if p.Role == "relay" {
+			p.Port = 8443
+		} else {
+			p.Port = 443
+		}
 	}
 	if p.Port < 1 || p.Port > 65535 {
 		return p, &NodeAddResult{OK: false, Code: "CLI_INVALID_ARGS", Message: "port 必须在 1 到 65535 之间。"}
@@ -293,7 +297,7 @@ func validateNodeAddParams(p NodeAddParams) (NodeAddParams, *NodeAddResult) {
 }
 
 func (s *Service) ensureNodeAddJobParams(p NodeAddParams) (NodeAddParams, *NodeAddResult) {
-	if p.JobID != "" && (p.Name == "" || p.Role == "") {
+	if p.JobID != "" {
 		if existing, err := s.Jobs.read(p.JobID); err == nil && existing.Goal == "add_node" {
 			if p.Mode == "" {
 				p.Mode = existing.NodeAddMode
@@ -416,12 +420,30 @@ func (s *Service) checkNodeAddApproval(ctx context.Context, j *Job, m *session, 
 	return false, &NodeAddResult{OK: false, Code: "APPROVAL_INVALID", Message: "审批状态无效或已过期，请重新核对。"}
 }
 
+func nodeAddApprovalSummary(j *Job, m *session) Fields {
+	return Fields{
+		"master_origin": j.MasterOrigin,
+		"target_host":   j.TargetHost,
+		"node_name":     j.NodeName,
+		"node_role":     j.NodeRole,
+		"node_port":     j.NodePort,
+		"auto_pair":     j.AutoPair,
+		"landing_host":  j.LandingHost,
+		"fingerprint":   m.pinnedFP,
+		"host_key_type": m.hostKeyType,
+	}
+}
+
 func needsRelayPairing(j Job) bool {
 	return j.NodeRole == "relay" && (j.AutoPair || j.LandingHost != "")
 }
 
 func (s *Service) NodeAdd(ctx context.Context, raw NodeAddParams) NodeAddResult {
 	if ctx.Err() != nil {
+		if ValidJobID(raw.JobID) {
+			ex, _ := s.nodeAddExecutor()
+			s.clearSlotAndVault(context.Background(), raw.JobID, "ssh", ex)
+		}
 		return NodeAddResult{OK: false, Code: "CANCELLED", Message: "本次请求已取消。"}
 	}
 	p, errRes := s.ensureNodeAddJobParams(raw)
@@ -593,23 +615,26 @@ func (s *Service) nodeAddSSHCheck(ctx context.Context, p NodeAddParams, ex NodeA
 				return attachJobMeta(*res, *j)
 			}
 			m.pinnedFP = pf.Fingerprint
+			m.hostKeyType = pf.HostKeyType
 			m.fpApproved = true
+		} else if m.hostKeyType == "" && pf.HostKeyType != "" {
+			m.hostKeyType = pf.HostKeyType
 		}
 		if m.nodeCheck == "" {
 			m.nodeCheck = randomCheckToken()
 		}
-		summary := Fields{
-			"master_origin": j.MasterOrigin,
-			"target_host":   pf.TargetHost,
-			"node_name":     j.NodeName,
-			"node_role":     j.NodeRole,
-			"node_port":     j.NodePort,
-			"auto_pair":     j.AutoPair,
-			"landing_host":  j.LandingHost,
-			"fingerprint":   m.pinnedFP,
-			"host_key_type": pf.HostKeyType,
+		if m.nodeAction == "node_add" && m.nodeApproval != "" {
+			return attachJobMeta(NodeAddResult{
+				OK:             true,
+				ActionRequired: true,
+				Code:           "NODE_ADD_CONFIRMATION_REQUIRED",
+				Message:        "请在本机 OwnLine 窗口核对总控面板与目标节点信息，批准后继续。",
+				Fingerprint:    m.pinnedFP,
+				HostKeyType:    m.hostKeyType,
+				NextStep:       "start",
+			}, *j)
 		}
-		approved, res := s.checkNodeAddApproval(ctx, j, m, "node_add", "awaiting_node_add_approval", "NODE_ADD_CONFIRMATION_REQUIRED", summary)
+		approved, res := s.checkNodeAddApproval(ctx, j, m, "node_add", "awaiting_node_add_approval", "NODE_ADD_CONFIRMATION_REQUIRED", nodeAddApprovalSummary(j, m))
 		if !approved {
 			if res.Code == "APPROVAL_DENIED" {
 				if h := m.clearSlot("ssh"); h != "" {
@@ -618,7 +643,8 @@ func (s *Service) nodeAddSSHCheck(ctx context.Context, p NodeAddParams, ex NodeA
 				m.nodeCheck = ""
 			}
 			res.Fingerprint = m.pinnedFP
-			res.HostKeyType = pf.HostKeyType
+			res.HostKeyType = m.hostKeyType
+			res.NextStep = "start"
 			return attachJobMeta(*res, *j)
 		}
 		return attachJobMeta(NodeAddResult{
@@ -626,7 +652,7 @@ func (s *Service) nodeAddSSHCheck(ctx context.Context, p NodeAddParams, ex NodeA
 			Code:        "NODE_ADD_CHECK_READY",
 			Message:     "总控与目标节点预检及授权已通过，请继续执行 start 步骤。",
 			Fingerprint: m.pinnedFP,
-			HostKeyType: pf.HostKeyType,
+			HostKeyType: m.hostKeyType,
 			NextStep:    "start",
 		}, *j)
 	})
@@ -673,17 +699,7 @@ func (s *Service) nodeAddSSHStart(ctx context.Context, p NodeAddParams, ex NodeA
 		if pendingRes != nil {
 			return attachJobMeta(*pendingRes, *j)
 		}
-		summary := Fields{
-			"master_origin": j.MasterOrigin,
-			"target_host":   j.TargetHost,
-			"node_name":     j.NodeName,
-			"node_role":     j.NodeRole,
-			"node_port":     j.NodePort,
-			"auto_pair":     j.AutoPair,
-			"landing_host":  j.LandingHost,
-			"fingerprint":   m.pinnedFP,
-		}
-		approved, res := s.checkNodeAddApproval(ctx, j, m, "node_add", "awaiting_node_add_approval", "NODE_ADD_CONFIRMATION_REQUIRED", summary)
+		approved, res := s.checkNodeAddApproval(ctx, j, m, "node_add", "awaiting_node_add_approval", "NODE_ADD_CONFIRMATION_REQUIRED", nodeAddApprovalSummary(j, m))
 		if !approved {
 			if res.Code == "APPROVAL_DENIED" {
 				if h := m.clearSlot("ssh"); h != "" {
@@ -705,7 +721,7 @@ func (s *Service) nodeAddSSHStart(ctx context.Context, p NodeAddParams, ex NodeA
 }
 
 func (s *Service) executeNodeAddJoin(ctx context.Context, j Job, panelHandle, sshHandle, pinnedFP string, ex NodeAddExecutor) NodeAddResult {
-	defer s.clearSlotAndVault(ctx, j.ID, "ssh", ex)
+	defer s.clearSlotAndVault(context.Background(), j.ID, "ssh", ex)
 
 	if ctx.Err() != nil {
 		return attachJobMeta(NodeAddResult{OK: false, Code: "CANCELLED", Message: "本次扩容任务已取消。"}, j)
@@ -885,6 +901,11 @@ func (s *Service) NodeStatus(ctx context.Context, jobID string) NodeStatusResult
 			cur.move("pairing_relay")
 			return NodeAddResult{OK: true}
 		})
+	}
+	if !v.SubTokenUnchanged {
+		out := nodeStatusFromJob(j, "SUB_TOKEN_CHANGED", "总控原有订阅令牌发生变化，验收未通过。", j.Phase, "")
+		out.OK, out.Joined, out.Health = false, true, v.Health
+		return out
 	}
 	if !v.Verified {
 		out := nodeStatusFromJob(j, "VERIFYING_NODE", "新节点已注册，正在等待健康验收。", "verifying_node", "node_status")

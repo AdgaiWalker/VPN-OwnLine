@@ -99,6 +99,7 @@ type session struct {
 	slot, request, handle, check, approval, action string
 	slots                                          map[string]*slotState
 	pinnedFP                                       string
+	hostKeyType                                    string
 	fpApproved                                     bool
 	nodeCheck                                      string
 	nodeApproval                                   string

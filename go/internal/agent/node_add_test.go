@@ -709,6 +709,61 @@ func TestNodeAddApprovalAndVaultClear(t *testing.T) {
 		t.Fatal("panel_auth handle must remain intact on ssh approval denial")
 	}
 
+	// Verify single-use node_add approval parity: check opens pending approval without
+	// consuming it, and start sends identical payload fields (including host_key_type).
+	fcSingle := newFakeNodeAddControl()
+	fcSingle.panelSubmitted, fcSingle.sshSubmitted, fcSingle.fpApproved = true, true, true
+	sSingle := newTestNodeAddService(t, fcSingle)
+	pSingle := prepareReadySSH(t, sSingle, NodeAddParams{Role: "relay", Name: "node-parity"})
+	if pSingle.NodePort != 8443 {
+		t.Fatalf("expected relay default port 8443, got %d", pSingle.NodePort)
+	}
+	cOpen := sSingle.NodeAdd(context.Background(), NodeAddParams{JobID: pSingle.JobID, Step: "check", Name: "node-parity", Role: "relay"})
+	if !cOpen.OK || !cOpen.ActionRequired || cOpen.Code != "NODE_ADD_CONFIRMATION_REQUIRED" || cOpen.NextStep != "start" {
+		t.Fatalf("expected open pending node_add approval, got %+v", cOpen)
+	}
+	// Repeating check while approval is pending must NOT hit /api/approval/request with approval_id.
+	beforeRepeat := len(fcSingle.approvalPayloads)
+	cRepeat := sSingle.NodeAdd(context.Background(), NodeAddParams{JobID: pSingle.JobID, Step: "check"})
+	if !cRepeat.OK || !cRepeat.ActionRequired || cRepeat.Code != "NODE_ADD_CONFIRMATION_REQUIRED" || len(fcSingle.approvalPayloads) != beforeRepeat {
+		t.Fatalf("repeat check unexpectedly re-queried approval: %+v (payloads %d->%d)", cRepeat, beforeRepeat, len(fcSingle.approvalPayloads))
+	}
+	fcSingle.addApproved = true
+	stParity := sSingle.NodeAdd(context.Background(), NodeAddParams{JobID: pSingle.JobID, Step: "start", Name: "node-parity", Role: "relay"})
+	if !stParity.OK || stParity.Code != "NODE_VERIFIED" {
+		t.Fatalf("start with identical approval payload failed: %+v", stParity)
+	}
+	openPayload := fcSingle.approvalPayloads[beforeRepeat-1]
+	startPayload := fcSingle.approvalPayloads[len(fcSingle.approvalPayloads)-1]
+	for _, k := range []string{"action", "master_origin", "target_host", "node_name", "node_role", "node_port", "auto_pair", "landing_host", "fingerprint", "host_key_type"} {
+		if openPayload[k] != startPayload[k] {
+			t.Fatalf("approval payload mismatch on %q: check=%v start=%v", k, openPayload[k], startPayload[k])
+		}
+	}
+
+	// Verify NodeStatus rejects changed sub_token.
+	fcSub := newFakeNodeAddControl()
+	fcSub.panelSubmitted = true
+	fcSub.verifyRes.SubTokenUnchanged = false
+	sSub := newTestNodeAddService(t, fcSub)
+	pSub := issueReverseReady(t, sSub, NodeAddParams{Role: "exit", Name: "sub-check"})
+	stSub := sSub.NodeStatus(context.Background(), pSub.JobID)
+	if stSub.OK || stSub.Code != "SUB_TOKEN_CHANGED" || stSub.Verified {
+		t.Fatalf("expected SUB_TOKEN_CHANGED from NodeStatus, got %+v", stSub)
+	}
+
+	// Verify cancelled NodeAdd clears held ssh handle.
+	fcCancel := newFakeNodeAddControl()
+	fcCancel.panelSubmitted, fcCancel.sshSubmitted = true, true
+	sCancel := newTestNodeAddService(t, fcCancel)
+	pCancel := prepareReadySSH(t, sCancel, NodeAddParams{Role: "exit", Name: "node-cancel"})
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	resCancel := sCancel.NodeAdd(cctx, NodeAddParams{JobID: pCancel.JobID, Step: "start"})
+	if resCancel.OK || resCancel.Code != "CANCELLED" || !fcCancel.cleared(testSSHHandle) {
+		t.Fatalf("expected CANCELLED with cleared ssh handle, got %+v cleared=%v", resCancel, fcCancel.clearedHandles)
+	}
+
 	// Failure during join ALSO clears ssh handle via defer.
 	fc2 := newFakeNodeAddControl()
 	fc2.panelSubmitted, fc2.sshSubmitted, fc2.fpApproved, fc2.addApproved = true, true, true, true
