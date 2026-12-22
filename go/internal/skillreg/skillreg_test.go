@@ -29,8 +29,9 @@ func TestSetupEmptyHomeInstallsOnlyUniversalAgentsDir(t *testing.T) {
 		t.Fatalf("read stub failed: %v", err)
 	}
 	stub := string(stubBytes)
-	if !strings.Contains(stub, OwnLineManagedMarker) || !strings.Contains(stub, exe+" skill") {
-		t.Fatalf("stub missing marker or executable command:\n%s", stub)
+	wantCmd := ShellCommand(exe, "linux") + " skill"
+	if !strings.Contains(stub, OwnLineManagedMarker) || !strings.Contains(stub, wantCmd) {
+		t.Fatalf("stub missing marker or executable command %q:\n%s", wantCmd, stub)
 	}
 	if res.BinLink == "" || res.BinLinkState != "linked" {
 		t.Fatalf("expected ~/.local/bin/ownline link, got link=%q state=%q", res.BinLink, res.BinLinkState)
