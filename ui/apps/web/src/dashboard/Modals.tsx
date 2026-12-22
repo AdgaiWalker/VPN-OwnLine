@@ -348,7 +348,7 @@ function SettingsBody({ onClose }: { onClose: () => void }) {
     <>
       <div class="card-subtle">
         <div class="banner-row">
-          <div><strong>系统版本</strong> <span class="version-tag mono num" id="current-version-tag">{settings.value.version || "v1.3.12"}</span></div>
+          <div><strong>系统版本</strong> <span class="version-tag mono num" id="current-version-tag">{settings.value.version || "v1.3.13"}</span></div>
           <button class="btn tiny" type="button" id="btn-check-update" disabled={busy || upd.upgrading} onClick={checkUpd}>检查更新</button>
         </div>
         {upd.status && <div class="small muted" style="margin-top:6px">{upd.status}</div>}
@@ -387,7 +387,7 @@ function AccountBody({ onClose }: { onClose: () => void }) {
     const confirm = formVal(e, "confirm");
     if (!current) return setMsg({ err: "请输入当前密码", doneUser: "" });
     if (username && !isValidUsername(username)) return setMsg({ err: "用户名仅支持字母、数字及 _ . -", doneUser: "" });
-    if (newPass && newPass.length < 12) return setMsg({ err: "新密码至少 12 位", doneUser: "" });
+    if (newPass && newPass.length < 6) return setMsg({ err: "新密码至少 6 位", doneUser: "" });
     if (newPass && newPass !== confirm) return setMsg({ err: "两次输入的新密码不一致", doneUser: "" });
 
     void run(async () => {
@@ -414,8 +414,8 @@ function AccountBody({ onClose }: { onClose: () => void }) {
       <div class="field"><label for="settings-curr-pass">当前密码</label><SecretInput id="settings-curr-pass" name="current" autocomplete="current-password" required /></div>
       <div class="field"><label for="settings-username">新用户名（选填，留空不变）</label><input id="settings-username" name="username" type="text" autocomplete="off" placeholder={user.value} /></div>
       <div class="field">
-        <label for="settings-new-pass"><span>新密码</span><span class="small muted">至少 12 位</span></label>
-        <SecretInput id="settings-new-pass" name="new" autocomplete="new-password" minLength={12} value={newPass} onInput={setNewPass} />
+        <label for="settings-new-pass"><span>新密码</span><span class="small muted">至少 6 位</span></label>
+        <SecretInput id="settings-new-pass" name="new" autocomplete="new-password" minLength={6} value={newPass} onInput={setNewPass} />
         {newPass && <div class="strength-bar" aria-hidden="true">{[1, 2, 3, 4].map((i) => <div key={i} class={`strength-seg ${score >= i ? `s${score}` : ""}`} />)}</div>}
       </div>
       <div class="field"><label for="settings-confirm-pass">确认新密码</label><SecretInput id="settings-confirm-pass" name="confirm" autocomplete="new-password" /></div>

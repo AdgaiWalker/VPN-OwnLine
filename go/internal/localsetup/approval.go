@@ -146,16 +146,7 @@ func (s *Server) openDelivery(w http.ResponseWriter) {
 		s.reject(w, 409, "RECEIPT_UNAVAILABLE")
 		return
 	}
-	if s.noBrowser {
-		s.writeJSON(w, 202, map[string]any{
-			"ok":             true,
-			"code":           "RECEIPT_MANUAL_OPEN_REQUIRED",
-			"browser_opened": false,
-			"message":        "当前为无自动打开浏览器模式（serve），请通过本机浏览器界面或桌面模式启动后领取初始密码。",
-		})
-		return
-	}
-	if s.openLocal == nil {
+	if s.openLocal == nil && !s.noBrowser {
 		s.reject(w, 409, "RECEIPT_UNAVAILABLE")
 		return
 	}
@@ -172,8 +163,19 @@ func (s *Server) openDelivery(w http.ResponseWriter) {
 	x := &approval{id: rand.Text(), action: "receipt", subject: textField(d, "dashboard_url"), proofHash: sha256.Sum256([]byte(proof)), expires: a.now().Add(2 * time.Minute)}
 	a.pending[x.id] = x
 	a.mu.Unlock()
-	s.openLocal(s.Guard.Origin + "/approval#" + x.id + "." + proof)
-	s.writeJSON(w, 202, map[string]any{"ok": true, "code": "RECEIPT_OPENED", "browser_opened": true})
+	receiptURL := s.Guard.Origin + "/approval#" + x.id + "." + proof
+	if s.noBrowser {
+		s.writeJSON(w, 202, map[string]any{
+			"ok":             true,
+			"code":           "RECEIPT_MANUAL_OPEN_REQUIRED",
+			"browser_opened": false,
+			"receipt_url":    receiptURL,
+			"message":        "当前为无自动打开浏览器模式（serve），请点击下方链接在本机查看账号与初始密码。",
+		})
+		return
+	}
+	s.openLocal(receiptURL)
+	s.writeJSON(w, 202, map[string]any{"ok": true, "code": "RECEIPT_OPENED", "browser_opened": true, "receipt_url": receiptURL})
 }
 
 func (s *Server) handleDecision(w http.ResponseWriter, body map[string]any, decide bool) {
@@ -210,7 +212,11 @@ func (s *Server) handleDecision(w http.ResponseWriter, body map[string]any, deci
 				s.reject(w, 409, "RECEIPT_UNAVAILABLE")
 				return
 			}
-			s.writeJSON(w, 200, map[string]any{"ok": true, "initial": textField(d, "password")})
+			username := textField(d, "username")
+			if username == "" {
+				username = "admin"
+			}
+			s.writeJSON(w, 200, map[string]any{"ok": true, "username": username, "initial": textField(d, "password")})
 			return
 		}
 	}
@@ -224,7 +230,7 @@ const approvalPage = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><m
 small{opacity:.75}h1{font-size:1.55rem}pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:1rem;border:1px solid #8886;border-radius:12px}
 button{padding:.7rem 1.2rem;border:0;border-radius:.6rem;cursor:pointer;font:inherit;margin-right:.5rem}#yes{background:#166749;color:white}
 </style><main><small>OwnLine · 本机授权</small><h1 id="title">正在核对请求</h1><p id="hint"></p><pre id="details" hidden></pre>
-<section id="actions" hidden><button id="yes">确认</button><button id="no">拒绝</button></section><p id="result" role="status"></p></main>
+<section id="actions" hidden><button id="yes">确认</button><button id="no">拒绝</button></section><button id="copy-pw" hidden>复制密码</button><p id="result" role="status"></p></main>
 <script>
 let activeID="",activeProof="",clearTimer=0;
 const el=id=>document.getElementById(id);
@@ -233,7 +239,7 @@ const copy={
  install:["在此服务器安装 OwnLine","将安装节点与管理后台，修改服务和防火墙。确认目标为空白测试服务器后再继续。","确认安装"],
  pair:["授权一台新设备","允许在该面板创建一次性配对，扫码者可使用你的线路。请只向自己的设备展示二维码。","允许配对"],
  apply:["验证面板与订阅","仅在你指定的面板检查登录状态、节点和订阅是否可用。","确认验证"],
- receipt:["领取初始密码","请本人在本机保存密码。请勿发给 AI，证书未通过验证时请勿在远端输入密码。","显示一次"],
+ receipt:["查看初始账号与密码","请妥善保存，首次登录后立即修改初始密码，不要截图发给他人。","显示一次"],
 };
 async function post(path,decision,id,proof){
  const resp=await fetch(path,{method:"POST",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({id,proof,decision})});
@@ -243,16 +249,16 @@ function resetView(){
  if(clearTimer){clearTimeout(clearTimer);clearTimer=0}
  el("title").textContent="正在核对请求";el("hint").textContent="";
  el("details").textContent="";el("details").hidden=true;
- el("actions").hidden=true;el("result").textContent="";
+ el("actions").hidden=true;el("copy-pw").hidden=true;el("copy-pw").onclick=null;el("result").textContent="";
  el("yes").onclick=null;el("no").onclick=null;
 }
-function expired(){el("title").textContent="请求无效或已过期";el("actions").hidden=true;el("details").hidden=true;el("hint").textContent="请回到原任务重新申请。"}
+function expired(){el("title").textContent="请求无效或已过期";el("actions").hidden=true;el("copy-pw").hidden=true;el("details").hidden=true;el("hint").textContent="请回到原任务重新申请。"}
 async function decide(decision,curID,curProof){
  if(curID!==activeID||curProof!==activeProof)return;
  el("actions").hidden=true;
  try{const r=await post("/api/approval/decide",decision,curID,curProof);
  if(curID!==activeID||curProof!==activeProof)return;
- if(r.initial){el("details").textContent=r.initial;el("details").hidden=false;el("hint").textContent="请保存初始密码。此页面将在一分钟后清除显示。";clearTimer=setTimeout(()=>{el("details").textContent="已清除"},60000)}
+ if(r.initial){const u=r.username||"admin";el("details").textContent="用户名："+u+"\n初始密码："+r.initial;el("details").hidden=false;el("copy-pw").hidden=false;el("copy-pw").onclick=()=>{navigator.clipboard&&navigator.clipboard.writeText(r.initial).then(()=>{el("result").textContent="已复制初始密码"}).catch(()=>{el("result").textContent="请手动复制"})};el("hint").textContent="首次登录后请立即修改初始密码。此页面将在一分钟后清除显示。";clearTimer=setTimeout(()=>{el("details").textContent="已清除";el("copy-pw").hidden=true;el("copy-pw").onclick=null},60000)}
  else {el("hint").textContent=decision==="approve"?"已确认，请回到原任务继续。":"已拒绝。";el("details").hidden=true}}
  catch{if(curID===activeID&&curProof===activeProof)expired()}}
 function loadFromHash(){

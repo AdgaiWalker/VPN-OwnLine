@@ -91,8 +91,8 @@ def _validate_password_policy(data: dict) -> list[str]:
     errs = []
     if data.get("schema_version") != 1:
         errs.append("password-policy.json schema_version must be 1")
-    if not isinstance(data.get("min_length"), int) or data["min_length"] < 12:
-        errs.append("password-policy.json min_length must be int >= 12")
+    if not isinstance(data.get("min_length"), int) or data["min_length"] < 6:
+        errs.append("password-policy.json min_length must be int >= 6")
     if not isinstance(data.get("min_variety_under_16"), int) or data["min_variety_under_16"] < 2:
         errs.append("password-policy.json min_variety_under_16 must be int >= 2")
     for k in ("weak_prefixes", "blocklist"):

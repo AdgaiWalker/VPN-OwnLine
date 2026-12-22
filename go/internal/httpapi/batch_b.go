@@ -35,8 +35,8 @@ func (s *Server) handlePostPasswordChange(w http.ResponseWriter, r *http.Request
 	}
 	changingPW := newPass != "" || confirmPass != ""
 	if changingPW {
-		if oldPass == "" || newPass != confirmPass || (newPass == oldPass && reqUser == "") || len(newPass) < 12 || len([]byte(newPass)) > 72 || strings.ContainsAny(newPass, "\r\n\x00") {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "new password must be 12..72 bytes, match confirmation, and differ from current"})
+		if oldPass == "" || newPass != confirmPass || (newPass == oldPass && reqUser == "") || len(newPass) < sshkit.MinPasswordLength || len([]byte(newPass)) > 72 || strings.ContainsAny(newPass, "\r\n\x00") {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "new password must be 6..72 bytes, match confirmation, and differ from current"})
 			return
 		}
 	} else if oldPass == "" || reqUser == "" {

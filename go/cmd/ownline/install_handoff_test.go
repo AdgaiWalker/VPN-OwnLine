@@ -19,11 +19,12 @@ import (
 
 func TestCLIInstallHandsOffToMCP(t *testing.T) {
 	const (
-		fixtureIP          = "203.0.113.42"
-		fixturePanel       = "https://panel.ownline.invalid/"
-		fixturePassword    = "synthetic-password-canary"
-		fixtureSubToken    = "synthetic-subscription-canary"
-		fixtureFingerprint = "SHA256:SYNTHETIC-OWNLINE-CLI"
+		fixtureIP           = "203.0.113.42"
+		fixturePanel        = "https://panel.ownline.invalid/"
+		fixturePassword     = "synthetic-password-canary"
+		fixtureInitPassword = "synthetic-init-dashboard-pw"
+		fixtureSubToken     = "synthetic-subscription-canary"
+		fixtureFingerprint  = "SHA256:SYNTHETIC-OWNLINE-CLI"
 	)
 	dir := t.TempDir()
 	statePath := filepath.Join(dir, "daemon.json")
@@ -54,7 +55,7 @@ func TestCLIInstallHandsOffToMCP(t *testing.T) {
 			case <-release:
 				return sshkit.InstallResult{Verified: true, Delivery: agent.Fields{
 					"ip": fixtureIP, "dashboard_url": fixturePanel, "https_ok": true, "login_ok": true, "subscription_ok": true,
-					"password": fixturePassword, "sub_token": fixtureSubToken,
+					"username": "admin", "password": fixtureInitPassword, "sub_token": fixtureSubToken,
 				}}, nil
 			}
 		},
@@ -192,6 +193,7 @@ func TestCLIInstallHandsOffToMCP(t *testing.T) {
 		delivery, _ := r.State["delivery"].(agent.Fields)
 		if r.State["job_id"] != jobID || r.State["plan_digest"] != digest || r.State["phase"] != "delivery_verified" ||
 			delivery["ip"] != fixtureIP || delivery["dashboard_url"] != fixturePanel ||
+			delivery["username"] != "admin" || delivery["initial_password"] != fixtureInitPassword ||
 			!r.Evidence.HTTPS || !r.Evidence.Login || !r.Evidence.Subscription {
 			t.Fatal("incorrect CLI or MCP delivery receipt")
 		}
@@ -205,8 +207,8 @@ func TestCLIInstallHandsOffToMCP(t *testing.T) {
 		t.Fatal("read-only receipt leaked or installer was run more than once")
 	}
 	checkpoint, err := os.ReadFile(filepath.Join(dir, "jobs", jobID+".json"))
-	if err != nil || strings.Contains(string(checkpoint), fixtureIP) || strings.Contains(string(checkpoint), fixturePanel) {
-		t.Fatal("checkpoint missing or contains network identifiers")
+	if err != nil || strings.Contains(string(checkpoint), fixtureIP) || strings.Contains(string(checkpoint), fixturePanel) || strings.Contains(string(checkpoint), fixtureInitPassword) {
+		t.Fatal("checkpoint missing or contains network identifiers or initial password")
 	}
 	checkOutput(string(checkpoint))
 	t.Logf("shared receipt: %s %s; synthetic installer runs: %d", fixtureIP, fixturePanel, installs.Load())

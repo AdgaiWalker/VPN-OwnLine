@@ -292,21 +292,90 @@ describe("LocalSetupApp", () => {
 });
 
 
-it("keeps a manual receipt when HTTPS verification is pending and never renders raw credentials", async () => {
+it("renders clickable dashboard link, username, initial password, and reverify action without extra popup", async () => {
   const fetchMock = vi.fn(async (url: string) => ({
-    ok: true, status: 200,
-    text: async () => JSON.stringify(url === "/api/status" ? {
-      state: "attention", delivery: {
-        can_collect: true, temp_password: "must-not-render", password: "must-not-render",
-        dashboard_url: "https://example.invalid/", https_ok: false,
-      },
-    } : { ok: true }),
+    ok: true,
+    status: 200,
+    text: async () =>
+      JSON.stringify(
+        url === "/api/delivery/verify"
+          ? {
+              state: "done",
+              delivery: {
+                dashboard_url: "https://example.invalid/",
+                username: "admin",
+                initial_password: "InitOnce-Password-2026",
+                https_ok: true,
+                login_ok: true,
+                subscription_ok: true,
+                can_collect: true,
+              },
+            }
+          : {
+              state: "attention",
+              delivery: {
+                can_collect: true,
+                temp_password: "must-not-render",
+                password: "must-not-render",
+                username: "admin",
+                initial_password: "InitOnce-Password-2026",
+                dashboard_url: "https://example.invalid/",
+                https_ok: false,
+              },
+            },
+      ),
   }));
   vi.stubGlobal("fetch", fetchMock);
   const { container } = render(<LocalSetupApp />);
   await waitFor(() => expect(container.querySelector("#progress-title")?.textContent).toContain("需要核对"));
-  expect(container.querySelector("#dashboard")).toBeNull();
+  expect((container.querySelector("#dashboard") as HTMLAnchorElement)?.href).toBe("https://example.invalid/");
+  expect((container.querySelector("#dashboard-url-link") as HTMLAnchorElement)?.href).toBe("https://example.invalid/");
+  expect(container.querySelector("#delivery-username")?.textContent).toBe("admin");
+  expect(container.querySelector("#delivery-password")?.textContent).toBe("InitOnce-Password-2026");
+  expect(container.querySelector("#reveal")).toBeNull();
+  expect(container.textContent).not.toContain("must-not-render");
+
+  fireEvent.click(container.querySelector("#toggle-initial-password") as HTMLButtonElement);
+  expect(container.querySelector("#delivery-password")?.textContent).not.toContain("InitOnce-Password-2026");
+
+  fireEvent.click(container.querySelector("#reverify") as HTMLButtonElement);
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/delivery/verify", expect.objectContaining({ method: "POST" })));
+  await waitFor(() => expect(container.querySelector("#progress-title")?.textContent).toBe("安装已完成"));
+  expect(container.querySelector("#reverify")).toBeNull();
+});
+
+it("keeps a usable manual receipt link when an older daemon omits initial_password", async () => {
+  const fetchMock = vi.fn(async (url: string) => ({
+    ok: true,
+    status: 200,
+    text: async () =>
+      JSON.stringify(
+        url === "/api/status"
+          ? {
+              state: "attention",
+              delivery: {
+                can_collect: true,
+                temp_password: "must-not-render",
+                password: "must-not-render",
+                dashboard_url: "https://example.invalid/",
+                https_ok: false,
+              },
+            }
+          : {
+              ok: true,
+              browser_opened: false,
+              receipt_url: "http://127.0.0.1:63837/approval#id1.proof1",
+              message: "请点击下方链接在本机查看账号与初始密码。",
+            },
+      ),
+  }));
+  vi.stubGlobal("fetch", fetchMock);
+  const { container } = render(<LocalSetupApp />);
+  await waitFor(() => expect(container.querySelector("#progress-title")?.textContent).toContain("需要核对"));
+  expect(container.querySelector("#dashboard")).not.toBeNull();
   expect(container.textContent).not.toContain("must-not-render");
   fireEvent.click(container.querySelector("#reveal") as HTMLButtonElement);
   await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/delivery/open", expect.objectContaining({ method: "POST" })));
+  await waitFor(() => expect(container.querySelector("#delivery-notice")?.textContent).toContain("点击下方链接"));
+  expect((container.querySelector("#receipt-link") as HTMLAnchorElement)?.href).toBe("http://127.0.0.1:63837/approval#id1.proof1");
 });

@@ -13,8 +13,9 @@ func TestValidatePasswordStrength(t *testing.T) {
 	}{
 		{"empty", ""},
 		{"whitespace", "            "},
-		{"short_11", "Abcdef1234!"},
+		{"short_5", "Ab12!"},
 		{"common_digits", "123456789012"},
+		{"common_six_digits", "123456"},
 		{"common_password", "Password1234"},
 		{"common_admin", "Admin1234567"},
 		{"common_qwerty", "qwerty123456"},
@@ -44,6 +45,7 @@ func TestValidatePasswordStrength(t *testing.T) {
 		pw       string
 		minScore int
 	}{
+		{"six_mixed", "Abc12!", 3},
 		{"twelve_mixed", "Nebula#2026!", 3},
 		{"long_passphrase", "correct-horse-battery-staple", 2},
 		{"sixteen_full", "Xy9!mK2@pQ7#vN4$", 4},

@@ -34,7 +34,7 @@ describe("ChangePasswordApp", () => {
     fireEvent.submit(form);
 
     await waitFor(() => {
-      expect(container.querySelector("#status")?.textContent).toMatch(/弱口令|too weak/i);
+      expect(container.querySelector("#status")?.textContent).toMatch(/弱口令|weak/i);
     });
 
     // Toggle password visibility
@@ -43,9 +43,9 @@ describe("ChangePasswordApp", () => {
     fireEvent.click(toggle);
     expect(cur.type).toBe("text");
 
-    // Submit strong password
-    fireEvent.input(nxt, { target: { value: "Strong!Pass2026#XyZ" } });
-    fireEvent.input(cfm, { target: { value: "Strong!Pass2026#XyZ" } });
+    // Submit 6-char mixed password (minimum length lowered to 6)
+    fireEvent.input(nxt, { target: { value: "Abc12!" } });
+    fireEvent.input(cfm, { target: { value: "Abc12!" } });
     fireEvent.submit(form);
 
     await waitFor(() => {

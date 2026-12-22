@@ -150,7 +150,7 @@ export function App() {
               </div>
               <label class="small"><input type="checkbox" checked={form.fpTrusted} onChange={(e) => setForm((f) => ({ ...f, fpTrusted: e.currentTarget.checked }))} /> 信任主机指纹：{net.fingerprint || "等待后端回传"}</label>
               <div class="field">
-                <label for="desk-pw"><span>设置管理密码（至少 12 位）</span><button type="button" class="btn tiny" onClick={() => setForm((f) => ({ ...f, adminPassword: generateStrongPassword() }))}>生成强口令</button></label>
+                <label for="desk-pw"><span>设置管理密码（至少 6 位）</span><button type="button" class="btn tiny" onClick={() => setForm((f) => ({ ...f, adminPassword: generateStrongPassword() }))}>生成强口令</button></label>
                 <SecretInput id="desk-pw" autocomplete="new-password" value={form.adminPassword} onInput={(v) => setForm((f) => ({ ...f, adminPassword: v }))} />
                 {form.adminPassword && (
                   <div class="strength-bar" aria-hidden="true">

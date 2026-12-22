@@ -99,7 +99,7 @@ func pushFallbackOwnlined(ctx context.Context, cli *Client, remoteDir, goArch st
 	} else {
 		ver := strings.TrimSpace(req.OwnlinedVersion)
 		if ver == "" {
-			ver = "v1.3.12"
+			ver = "v1.3.13"
 		}
 		sumsURL := fmt.Sprintf("https://github.com/AdgaiWalker/VPN-OwnLine/releases/download/%s/SHA256SUMS.txt", ver)
 		httpCli := req.DownloadOptions.Client
@@ -157,12 +157,52 @@ func pushFallbackOwnlined(ctx context.Context, cli *Client, remoteDir, goArch st
 	return nil
 }
 
+func verifyDeliveryWithRetry(ctx context.Context, verify func(context.Context) PanelEvidence, maxWait, interval time.Duration) PanelEvidence {
+	var last PanelEvidence
+	if maxWait < 0 {
+		maxWait = 0
+	}
+	deadline := time.Now().Add(maxWait)
+	for {
+		attemptTimeout := 12 * time.Second
+		if rem := time.Until(deadline); maxWait > 0 && rem > 0 && rem < attemptTimeout {
+			attemptTimeout = rem
+		}
+		attemptCtx, cancel := context.WithTimeout(ctx, attemptTimeout)
+		last = verify(attemptCtx)
+		cancel()
+		if last.Verified() || ctx.Err() != nil || !time.Now().Before(deadline) {
+			return last
+		}
+		wait := interval
+		if wait <= 0 {
+			wait = 100 * time.Millisecond
+		}
+		if rem := time.Until(deadline); rem < wait {
+			wait = rem
+		}
+		if wait <= 0 {
+			return last
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return last
+		case <-timer.C:
+		}
+	}
+}
+
 func verifyDeliveryHTTPS(ctx context.Context, domain, ip, initCode, subToken string) map[string]any {
 	dashURL := fmt.Sprintf("https://%s:8443/", domain)
 	client, err := NewPanelClient(map[string]string{"dashboard_url": dashURL, "username": "admin", "password": initCode}, nil)
 	var ev PanelEvidence
 	if err == nil {
-		ev = client.Verify(ctx, subToken)
+		// Caddy needs extra time after startup to finish ACME HTTP/TLS issuance.
+		ev = verifyDeliveryWithRetry(ctx, func(attemptCtx context.Context) PanelEvidence {
+			return client.Verify(attemptCtx, subToken)
+		}, 60*time.Second, 3*time.Second)
 	}
 	return map[string]any{
 		"dashboard_url": dashURL, "domain": domain, "ip": ip, "username": "admin",

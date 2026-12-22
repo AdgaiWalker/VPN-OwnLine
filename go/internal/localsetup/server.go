@@ -83,7 +83,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 	}
 	ver := opts.Version
 	if ver == "" {
-		ver = "v1.3.12"
+		ver = "v1.3.13"
 	}
 	sess := opts.Session
 	if sess == nil {
@@ -328,6 +328,19 @@ func (s *Server) handlePost(w http.ResponseWriter, r *http.Request) {
 		s.handleDecision(w, body, path == "/api/approval/decide")
 	case "/api/delivery/open":
 		s.openDelivery(w)
+	case "/api/delivery/verify":
+		status, err := s.Session.ReverifyDelivery(r.Context(), s.panelTransport)
+		if err != nil {
+			code := "RECEIPT_UNAVAILABLE"
+			msg := "当前没有可重新验证的安装结果。"
+			if err.Error() == "INSTALL_RUNNING" {
+				code = "INSTALL_RUNNING"
+				msg = "安装仍在进行，请等待完成后再验证。"
+			}
+			s.writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "code": code, "message": msg})
+			return
+		}
+		s.writeJSON(w, http.StatusOK, status)
 	case "/api/ux/episode":
 		det, err := ValidateUXEpisode(body)
 		if err != nil {

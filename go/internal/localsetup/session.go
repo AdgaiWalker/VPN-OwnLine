@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -312,7 +313,7 @@ func (s *Session) runInstall(ctx context.Context, ct *checkedTarget, cancel cont
 	case !res.Verified || res.Delivery["https_ok"] != true || res.Delivery["login_ok"] != true || res.Delivery["subscription_ok"] != true:
 		finalCode = "DELIVERY_UNVERIFIED"
 		s.state["error_code"] = finalCode
-		s.state["message"] = "服务器已启动，面板或订阅仍待验证。请先保存初始密码，确认证书和访问权限后重试，不要重复安装。"
+		s.state["message"] = "服务器已启动，面板或订阅仍待验证。请先保存下方账号和初始密码，等待证书签发后点「重新验证」，不要重复安装。"
 	default:
 		finalState = "done"
 		s.state = map[string]any{"state": "done"}
@@ -338,9 +339,75 @@ func (s *Session) privateReceipt() (jobBinding, map[string]any) {
 	return s.binding, s.receipt
 }
 
+func (s *Session) ReverifyDelivery(ctx context.Context, transport http.RoundTripper) (map[string]any, error) {
+	s.mu.Lock()
+	if s.state["state"] == "running" {
+		s.mu.Unlock()
+		return nil, &InstallError{Message: "INSTALL_RUNNING"}
+	}
+	v := s.receipt
+	dashURL := textField(v, "dashboard_url")
+	pw := textField(v, "password")
+	if v == nil || dashURL == "" || pw == "" {
+		s.mu.Unlock()
+		return nil, &InstallError{Message: "RECEIPT_UNAVAILABLE"}
+	}
+	username := textField(v, "username")
+	if username == "" {
+		username = "admin"
+	}
+	subToken := textField(v, "sub_token")
+	s.mu.Unlock()
+
+	client, err := sshkit.NewPanelClient(map[string]string{
+		"dashboard_url": dashURL,
+		"username":      username,
+		"password":      pw,
+	}, transport)
+	if err != nil {
+		return nil, &InstallError{Message: "RECEIPT_UNAVAILABLE"}
+	}
+	vctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	ev := client.Verify(vctx, subToken)
+
+	s.mu.Lock()
+	if s.state["state"] == "running" || s.receipt == nil || textField(s.receipt, "dashboard_url") != dashURL || textField(s.receipt, "password") != pw {
+		status := s.statusLocked()
+		s.mu.Unlock()
+		return status, nil
+	}
+	s.receipt["https_ok"] = ev.HTTPS
+	s.receipt["login_ok"] = ev.Login
+	s.receipt["subscription_ok"] = ev.Subscription
+	s.receipt["panel_change_required"] = ev.RequiresChange
+	reverifiedDone := ev.HTTPS && ev.Login && ev.Subscription
+	if reverifiedDone {
+		s.state = map[string]any{"state": "done"}
+	} else {
+		s.state = map[string]any{
+			"state":                   "attention",
+			"remote_may_have_changed": true,
+			"error_code":              "DELIVERY_UNVERIFIED",
+			"message":                 "面板或订阅仍待验证，请稍等片刻再点「重新验证」，不要重复安装。",
+		}
+	}
+	diag := s.diag
+	status := s.statusLocked()
+	s.mu.Unlock()
+	if diag != nil && reverifiedDone {
+		diag.Emit("install_done", map[string]any{"state": "done", "reverified": true})
+	}
+	return status, nil
+}
+
 func (s *Session) Status() map[string]any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.statusLocked()
+}
+
+func (s *Session) statusLocked() map[string]any {
 	out := make(map[string]any, len(s.state)+5)
 	for k, v := range s.state {
 		out[k] = v
@@ -366,6 +433,16 @@ func (s *Session) Status() map[string]any {
 			d["ip"] = ip
 		}
 		pw, _ := v["password"].(string)
+		username, _ := v["username"].(string)
+		if username == "" && (d["dashboard_url"] != nil || pw != "") {
+			username = "admin"
+		}
+		if username != "" {
+			d["username"] = username
+		}
+		if pw != "" {
+			d["initial_password"] = pw
+		}
 		d["can_collect"] = pw != ""
 		out["delivery"] = d
 	}

@@ -48,6 +48,7 @@ func TestSafeStatusDoesNotForwardDeliverySecrets(t *testing.T) {
 		"state": "done",
 		"delivery": map[string]any{
 			"https_ok": true, "login_ok": true, "subscription_ok": true,
+			"username": "admin", "initial_password": "init-once-value",
 			"password": "should-never-cross", "sub_url": "https://example.invalid/s/secret",
 		},
 	})
@@ -60,6 +61,9 @@ func TestSafeStatusDoesNotForwardDeliverySecrets(t *testing.T) {
 	}
 	if _, ok := delivery["sub_url"]; ok {
 		t.Fatal("subscription URL crossed safe status")
+	}
+	if delivery["username"] != "admin" || delivery["initial_password"] != "init-once-value" {
+		t.Fatalf("expected initial credentials in live safe status, got %+v", delivery)
 	}
 }
 
@@ -277,6 +281,7 @@ func TestReadOnlyStatusRedactsNetworkIdentifiers(t *testing.T) {
 			"state": "done", "delivery": map[string]any{
 				"https_ok": true, "login_ok": true, "subscription_ok": true,
 				"ip": "203.0.113.10", "dashboard_url": "https://panel.example.invalid/",
+				"username": "admin", "initial_password": "should-not-cross-readonly",
 			},
 		}},
 	}}
@@ -291,6 +296,12 @@ func TestReadOnlyStatusRedactsNetworkIdentifiers(t *testing.T) {
 	}
 	if _, ok := delivery["dashboard_url"]; ok {
 		t.Fatal("read-only status exposed a panel origin")
+	}
+	if _, ok := delivery["username"]; ok {
+		t.Fatal("read-only status exposed a username")
+	}
+	if _, ok := delivery["initial_password"]; ok {
+		t.Fatal("read-only status exposed an initial password")
 	}
 }
 

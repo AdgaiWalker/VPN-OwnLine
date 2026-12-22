@@ -10,7 +10,7 @@ interface PasswordPolicyContract {
 
 const policy = policyData as PasswordPolicyContract;
 
-export const MIN_PASSWORD_LENGTH = policy.min_length || 12;
+export const MIN_PASSWORD_LENGTH = policy.min_length || 6;
 const MIN_VARIETY_UNDER_16 = policy.min_variety_under_16 || 2;
 const WEAK_PASSWORD_BLOCKLIST = new Set<string>(policy.blocklist.map((w) => w.toLowerCase()));
 const WEAK_PREFIX_RE = new RegExp(

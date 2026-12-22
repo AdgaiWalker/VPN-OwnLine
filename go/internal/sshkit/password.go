@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	MinPasswordLength = 12
+	MinPasswordLength = 6
 	ErrWeakPassword   = "ERR_WEAK_PASSWORD"
 )
 
@@ -37,7 +37,7 @@ func loadPolicy() {
 		if err != nil {
 			return
 		}
-		if pol.MinLength >= 12 {
+		if pol.MinLength >= 6 {
 			policyMinLen = pol.MinLength
 		}
 		if pol.MinVarietyUnder16 >= 2 {
@@ -120,7 +120,7 @@ func ValidatePasswordStrength(password string) PasswordStrengthResult {
 		return PasswordStrengthResult{
 			Valid:  false,
 			Code:   ErrWeakPassword,
-			Reason: "password must be at least 12 characters",
+			Reason: "password must be at least 6 characters",
 			Score:  0,
 		}
 	}

@@ -52,7 +52,7 @@ test('ui core-sdk errors.json, password-policy.json, and onboarding.json stay sy
   const pwPolicyMirror = readUi('packages/core-sdk/src/generated/password-policy.json');
   assert.equal(pwPolicyMirror, pwPolicySrc, 'ui core-sdk password-policy.json must match contracts/password-policy.json');
   const parsedPolicy = JSON.parse(pwPolicySrc);
-  assert.equal(parsedPolicy.min_length, 12, 'password-policy min_length must be 12');
+  assert.equal(parsedPolicy.min_length, 6, 'password-policy min_length must be 6');
 
   const onbSrc = fs.readFileSync(path.join(ROOT, 'contracts/onboarding.json'), 'utf8');
   const onbMirror = readUi('packages/core-sdk/src/generated/onboarding.json');
@@ -88,7 +88,7 @@ test('ui core-sdk exports password validator and Transport methods with valid /a
     '/api/quota/settings', '/api/quota/reconcile', '/api/node/join-token',
     '/api/resetpw', '/api/job', '/api/node/job', '/api/system/check_update',
     '/api/system/upgrade', '/api/system/upgrade-status', '/api/domain/change',
-    '/api/feedback', '/api/ux/episode', '/api/settings', '/api/delivery/open',
+    '/api/feedback', '/api/ux/episode', '/api/settings', '/api/delivery/open', '/api/delivery/verify',
     '/api/devices', '/api/devices/status', '/api/devices/pair', '/api/devices/code', '/api/devices/revoke',
   ]);
   const apiRouteRe = /\/api\/[a-zA-Z0-9_./-]+/g;

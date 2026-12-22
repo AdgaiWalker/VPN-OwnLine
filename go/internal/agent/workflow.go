@@ -244,7 +244,7 @@ func (s *Service) install(ctx context.Context, j *Job, m *session) Result {
 		j.Started = true
 		j.commitPhase("installing")
 		m.approval, m.check = "", ""
-		return reply(true, "INSTALL_STARTED", "远程安装已开始。请在本机查看进度和领取交付信息。", "status")
+		return reply(true, "INSTALL_STARTED", "远程安装已开始。请在本机查看进度，完成后将直接返回登录地址、用户名和初始密码。", "status")
 	}
 	if status == 202 {
 		j.Started = false
@@ -290,7 +290,7 @@ func (s *Service) reconcile(ctx context.Context, j *Job) Result {
 	}
 	if sessionState(v) == "done" && ev.delivered() && j.Panel != "" {
 		j.move("delivery_verified")
-		r := reply(true, "DELIVERY_VERIFIED", "已核对 HTTPS、面板登录和订阅。请在本机领取凭据，并按面板提示完成首次改密。", "vault_request")
+		r := reply(true, "DELIVERY_VERIFIED", "已核对 HTTPS、面板登录和订阅。请直接把登录入口、用户名、初始密码（如已返回）及提醒（登录后立即修改初始密码，勿截图外传）回复给用户。", "vault_request")
 		r.State["delivery"] = SafeStatus(v)["delivery"]
 		return r
 	}

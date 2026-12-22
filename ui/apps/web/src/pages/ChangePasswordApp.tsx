@@ -12,7 +12,7 @@ const COPY = {
     newUser: "New Username",
     userPh: "Leave empty to keep current",
     next: "New Password",
-    nextPh: "At least 12 characters",
+    nextPh: "At least 6 characters",
     confirm: "Confirm New Password",
     save: "Save Changes",
     back: "Back to Dashboard",
@@ -20,8 +20,8 @@ const COPY = {
     hidePw: "Hide password",
     secReq: "Please use a secure connection approved by your browser.",
     needCurr: "Please enter your current password.",
-    shortNext: "New password must be at least 12 characters.",
-    weakNext: "Password is too weak or too common.",
+    shortNext: "New password must be at least 6 characters.",
+    weakNext: "Avoid common weak, repeated, or sequential passwords; use at least 2 character classes under 16 characters.",
     badUser: "Username supports letters, digits, dot, hyphen, underscore (1-64 chars).",
     mismatch: "Passwords must match, and the new password must differ from current.",
     noChange: "No changes detected. Please provide a new username or new password.",
@@ -41,7 +41,7 @@ const COPY = {
     newUser: "新用户名",
     userPh: "留空不修改",
     next: "新密码",
-    nextPh: "至少 12 位",
+    nextPh: "至少 6 位（含字母和数字）",
     confirm: "再次输入新密码",
     save: "保存更改",
     back: "返回管理首页",
@@ -49,8 +49,8 @@ const COPY = {
     hidePw: "隐藏密码",
     secReq: "请使用浏览器认可的安全连接访问管理网页。",
     needCurr: "请输入当前密码。",
-    shortNext: "新密码至少需要 12 个字符。",
-    weakNext: "请勿使用常见弱口令、重复字符或连续序列。",
+    shortNext: "新密码至少需要 6 个字符。",
+    weakNext: "请勿使用常见弱口令、重复字符或连续序列，16 位以下至少包含 2 种字符类型（如字母和数字）。",
     badUser: "用户名仅支持字母、数字、点、减号或下划线（1-64位）。",
     mismatch: "两次输入的新密码必须一致，且不能与当前密码相同。",
     noChange: "未做任何修改（如需修改请提供新密码或新用户名）",
@@ -95,7 +95,7 @@ export function ChangePasswordApp() {
   const strength = useMemo(() => {
     if (!form.next) return { level: 0, text: "" };
     const r = validatePasswordStrength(form.next);
-    const lvl = r.valid ? (r.score >= 4 ? 4 : 3) : form.next.length >= 12 ? 2 : 1;
+    const lvl = r.valid ? (r.score >= 4 ? 4 : 3) : form.next.length >= 6 ? 2 : 1;
     return { level: lvl, text: dict.strength[lvl - 1] };
   }, [form.next, dict]);
 
@@ -132,7 +132,7 @@ export function ChangePasswordApp() {
     if (!current) return fail("current", dict.needCurr);
     if (uname && !isValidUsername(uname)) return fail("username", dict.badUser);
     if (next || confirm) {
-      if (next.length < 12) return fail("next", dict.shortNext);
+      if (next.length < 6) return fail("next", dict.shortNext);
       if (!validatePasswordStrength(next).valid) return fail("next", dict.weakNext);
       if (next !== confirm || (next === current && !uname)) return fail("confirm", dict.mismatch);
     } else if (!uname || uname === meta.user) {
@@ -208,7 +208,7 @@ export function ChangePasswordApp() {
         </details>
 
         <label for="next"><span id="lbl-next">{dict.next}</span></label>
-        <SecretInput {...pwProps("next", "new-password", { minLength: 12, placeholder: dict.nextPh })} />
+        <SecretInput {...pwProps("next", "new-password", { minLength: 6, placeholder: dict.nextPh })} />
 
         <div id="cp-strength-wrap" class="pwd-strength-wrap" hidden={!form.next}>
           <div class="pwd-strength-bar">
@@ -220,7 +220,7 @@ export function ChangePasswordApp() {
         </div>
 
         <label for="confirm"><span id="lbl-confirm">{dict.confirm}</span></label>
-        <SecretInput {...pwProps("confirm", "new-password", { minLength: 12 })} />
+        <SecretInput {...pwProps("confirm", "new-password", { minLength: 6 })} />
 
         <div id="cp-match-text" class={`pwd-meta-note${matchOk === null ? "" : matchOk ? " is-ok" : " is-bad"}`} hidden={matchOk === null}>
           {matchOk === null ? "" : matchOk ? dict.matchOk : dict.matchBad}

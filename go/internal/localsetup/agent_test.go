@@ -184,13 +184,14 @@ func (f *localFixture) wait() testObj {
 func TestAgentApprovalReceiptAndDelivery(t *testing.T) {
 	for _, failed := range []string{"", "https_ok", "login_ok", "subscription_ok"} {
 		t.Run("failure-"+failed, func(t *testing.T) {
+			const initPW = "synthetic-init-dashboard-pw"
 			var calls atomic.Int32
 			f := newLocalFixture(t, NewSession(syntheticCheck, func(_ context.Context, req sshkit.InstallRequest, _ func(string)) (sshkit.InstallResult, error) {
 				calls.Add(1)
 				if req.Target.Fingerprint != fpFixture || req.Target.Port != 2222 || req.Creds.Password != hiddenMarker {
 					return sshkit.InstallResult{}, errors.New("invalid pinned identity")
 				}
-				d := testObj{"username": "admin", "password": hiddenMarker, "sub_url": hiddenMarker, "sub_token": hiddenMarker, "dashboard_url": "https://example.invalid:8443/", "https_ok": true, "login_ok": true, "subscription_ok": true}
+				d := testObj{"username": "admin", "password": initPW, "sub_url": hiddenMarker, "sub_token": hiddenMarker, "dashboard_url": "https://example.invalid:8443/", "https_ok": true, "login_ok": true, "subscription_ok": true}
 				if failed != "" {
 					d[failed] = false
 				}
@@ -201,17 +202,21 @@ func TestAgentApprovalReceiptAndDelivery(t *testing.T) {
 			if calls.Load() != 1 || state["job_id"] != testJob || state["plan_digest"] != testPlan || (failed == "" && state["state"] != "done") || (failed != "" && (state["state"] != "attention" || state["error_code"] != "DELIVERY_UNVERIFIED")) {
 				t.Fatal("incorrect handling of delivery evidence")
 			}
-			f.request("/api/status", nil, 200)
+			st := f.request("/api/status", nil, 200)
+			if del, _ := st["delivery"].(map[string]any); del["username"] != "admin" || del["initial_password"] != initPW {
+				t.Fatalf("expected direct initial credentials in status delivery, got %+v", del)
+			}
 			f.request("/api/delivery/open", testObj{}, 202)
 			card := f.card()
 			f.request("/api/approval/view", card, 200)
 			f.decide(testObj{"id": card["id"], "proof": "wrong"}, "approve", 403)
-			if f.decide(card, "approve", 200)["initial"] != hiddenMarker {
-				t.Fatal("missing browser-only receipt")
+			decided := f.decide(card, "approve", 200)
+			if decided["initial"] != initPW || decided["username"] != "admin" {
+				t.Fatalf("missing browser-only receipt: %+v", decided)
 			}
 			f.decide(card, "approve", 403)
 			raw, _ := os.ReadFile(f.log)
-			if strings.Contains(string(raw), hiddenMarker) {
+			if strings.Contains(string(raw), hiddenMarker) || strings.Contains(string(raw), initPW) {
 				t.Fatal("diagnostic log contains sensitive content")
 			}
 			if !strings.Contains(string(raw), `"event":"install_done"`) {

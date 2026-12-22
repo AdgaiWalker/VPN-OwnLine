@@ -131,7 +131,7 @@ func redactReadOnlyResult(result Result) Result {
 	}
 	view := make(Fields, len(delivery))
 	for key, value := range delivery {
-		if key != "ip" && key != "dashboard_url" {
+		if key != "ip" && key != "dashboard_url" && key != "username" && key != "initial_password" {
 			view[key] = value
 		}
 	}
@@ -200,6 +200,12 @@ func SafeStatus(v Fields) Fields {
 		}
 		if origin, err := sshkit.PanelOrigin(text(d, "dashboard_url")); err == nil {
 			view["dashboard_url"] = origin + "/"
+		}
+		if user := text(d, "username"); user != "" && len(user) <= 64 && !strings.ContainsAny(user, ":\r\n") {
+			view["username"] = user
+		}
+		if initPW := text(d, "initial_password"); initPW != "" && len(initPW) <= 128 && !strings.ContainsAny(initPW, "\r\n") {
+			view["initial_password"] = initPW
 		}
 		safe["delivery"] = view
 	}

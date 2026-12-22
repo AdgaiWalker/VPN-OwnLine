@@ -412,7 +412,12 @@ export function LocalSetupApp() {
         <ProgressAndDeliveryPanel
           hidden={view !== "job"}
           job={job}
-          onCollect={() => requestJson("/api/delivery/open", { method: "POST", body: {}, timeoutMs: 10000 })}
+          onCollect={() => requestJson<{ browser_opened?: boolean; message?: string; receipt_url?: string }>("/api/delivery/open", { method: "POST", body: {}, timeoutMs: 10000 })}
+          onReverify={async () => {
+            const next = await requestJson<JobStatus>("/api/delivery/verify", { method: "POST", body: {}, timeoutMs: 30000 });
+            setJob(next);
+            return next;
+          }}
         />
 
         <p id="status" data-kind={status.kind || undefined} role="status" hidden={!status.text}>{status.text}</p>

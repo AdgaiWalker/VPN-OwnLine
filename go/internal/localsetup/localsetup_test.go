@@ -3,9 +3,11 @@ package localsetup
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -326,12 +328,16 @@ func TestNoBrowserDeliveryOpenInstallDoneAndApprovalHashchange(t *testing.T) {
 	if status["state"] != "done" || status["host_key_type"] != "ED25519" {
 		t.Fatalf("unexpected finished status: %+v", status)
 	}
+	delivery, _ := status["delivery"].(map[string]any)
+	if delivery["username"] != "admin" || delivery["initial_password"] != "TopSecretPassword" {
+		t.Fatalf("expected direct initial credentials in local delivery status, got %+v", delivery)
+	}
 
 	resp, raw = doReq(t, srv, http.MethodPost, "/api/delivery/open", map[string]any{}, true, true)
 	if resp.StatusCode != 202 || opened.Load() != 0 {
 		t.Fatalf("NoBrowser delivery/open must return 202 without spawning open: status=%d opened=%d body=%s", resp.StatusCode, opened.Load(), raw)
 	}
-	if !strings.Contains(string(raw), `"browser_opened":false`) || !strings.Contains(string(raw), `"RECEIPT_MANUAL_OPEN_REQUIRED"`) {
+	if !strings.Contains(string(raw), `"browser_opened":false`) || !strings.Contains(string(raw), `"RECEIPT_MANUAL_OPEN_REQUIRED"`) || !strings.Contains(string(raw), `"receipt_url":"http://`) {
 		t.Fatalf("unexpected NoBrowser delivery/open response: %s", raw)
 	}
 
@@ -342,5 +348,92 @@ func TestNoBrowserDeliveryOpenInstallDoneAndApprovalHashchange(t *testing.T) {
 	}
 	if strings.Contains(diagText, "TopSecretPassword") || strings.Contains(diagText, "secret-sub") {
 		t.Fatalf("secret leaked into diag log: %s", diagText)
+	}
+}
+
+func TestDeliveryReverifyUpgradesAttentionToDone(t *testing.T) {
+	const initPW = "InitOnce#2026"
+	const subTok = "0123456789abcdef"
+	var ready atomic.Bool
+	panel := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !ready.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/password/state":
+			if u, p, ok := r.BasicAuth(); !ok || u != "admin" || p != initPW {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true,"required":true}`))
+		case "/change-password":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<!doctype html><html><body>change</body></html>`))
+		case "/s/" + subTok + "/shadowrocket":
+			_, _ = w.Write([]byte(base64.StdEncoding.EncodeToString([]byte("vless://11111111-1111-1111-1111-111111111111@203.0.113.10:443#demo\n"))))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer panel.Close()
+
+	diagPath := filepath.Join(t.TempDir(), "diag.jsonl")
+	sess := NewSession(func(_ context.Context, target sshkit.Target, _ sshkit.Credentials, _ bool) (map[string]any, error) {
+		return map[string]any{
+			"ready_for_install": true, "fingerprint": "SHA256:TEST", "host_key_type": "ssh-ed25519",
+			"machine_id": "0123456789abcdef0123456789abcdef", "address": target.Host, "username": target.Username, "architecture": "x86_64",
+		}, nil
+	}, func(_ context.Context, _ sshkit.InstallRequest, report func(string)) (sshkit.InstallResult, error) {
+		report("cleanup")
+		return sshkit.InstallResult{
+			Verified: false,
+			Delivery: map[string]any{
+				"username": "admin", "password": initPW, "sub_token": subTok,
+				"dashboard_url": panel.URL + "/", "https_ok": false, "login_ok": false, "subscription_ok": false,
+			},
+		}, nil
+	})
+	srv, err := NewServer(ServerOptions{
+		Port: 0, DiagLogPath: diagPath, Session: sess, PanelTransport: panel.Client().Transport,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve() }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	_, chkRaw := doReq(t, srv, http.MethodPost, "/api/check", map[string]any{"host": "203.0.113.10", "username": "ubuntu", "password": "pw", "fingerprint": "SHA256:TEST"}, true, true)
+	var chk map[string]any
+	_ = json.Unmarshal(chkRaw, &chk)
+	doReq(t, srv, http.MethodPost, "/api/install", map[string]any{"check_token": chk["check_token"], "confirm": true}, true, true)
+
+	var status map[string]any
+	for i := 0; i < 100; i++ {
+		_, sRaw := doReq(t, srv, http.MethodGet, "/api/status", nil, true, false)
+		_ = json.Unmarshal(sRaw, &status)
+		if status["state"] != "running" {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if status["state"] != "attention" || status["error_code"] != "DELIVERY_UNVERIFIED" {
+		t.Fatalf("expected attention/DELIVERY_UNVERIFIED before cert ready, got %+v", status)
+	}
+	ready.Store(true)
+	resp, vRaw := doReq(t, srv, http.MethodPost, "/api/delivery/verify", map[string]any{}, true, true)
+	if resp.StatusCode != 200 {
+		t.Fatalf("reverify failed: %d %s", resp.StatusCode, vRaw)
+	}
+	var updated map[string]any
+	_ = json.Unmarshal(vRaw, &updated)
+	del, _ := updated["delivery"].(map[string]any)
+	if updated["state"] != "done" || del["https_ok"] != true || del["login_ok"] != true || del["subscription_ok"] != true || del["initial_password"] != initPW || del["username"] != "admin" {
+		t.Fatalf("unexpected reverified delivery: %+v", updated)
+	}
+	diagRaw, _ := os.ReadFile(diagPath)
+	if strings.Contains(string(diagRaw), initPW) || strings.Contains(string(diagRaw), subTok) {
+		t.Fatalf("reverify leaked secret to diag log: %s", diagRaw)
 	}
 }

@@ -73,7 +73,7 @@ func TestFullMCPApprovalAndInterruptedRecovery(t *testing.T) {
 				case <-release:
 					return sshkit.InstallResult{Verified: true, Delivery: agent.Fields{
 						"https_ok": true, "login_ok": true, "subscription_ok": true,
-						"dashboard_url": "https://ownline-approval.invalid/", "password": fixturePassword,
+						"dashboard_url": "https://ownline-approval.invalid/", "username": "admin", "password": "synthetic-init-dashboard-pw",
 					}}, nil
 				}
 			})
@@ -138,12 +138,16 @@ func TestFullMCPApprovalAndInterruptedRecovery(t *testing.T) {
 			call("install", job, "INSTALL_RUNNING")
 			close(release)
 			waitForFixtureDelivery(t, session)
-			call("status", job, "DELIVERY_VERIFIED")
+			delivered := call("status", job, "DELIVERY_VERIFIED")
+			del, _ := delivered.State["delivery"].(agent.Fields)
+			if del["username"] != "admin" || del["initial_password"] != "synthetic-init-dashboard-pw" {
+				t.Fatalf("expected direct initial credentials on DELIVERY_VERIFIED, got %+v", del)
+			}
 			if installs.Load() != 1 {
 				t.Fatal("recovery dispatched the installer more than once")
 			}
 			checkpoint, err := os.ReadFile(filepath.Join(dir, "jobs", jobID+".json"))
-			if err != nil || bytes.Contains(checkpoint, []byte(fixturePassword)) || !bytes.Contains(checkpoint, []byte("delivery_verified")) {
+			if err != nil || bytes.Contains(checkpoint, []byte(fixturePassword)) || bytes.Contains(checkpoint, []byte("synthetic-init-dashboard-pw")) || !bytes.Contains(checkpoint, []byte("delivery_verified")) {
 				t.Fatal("missing or unsafe final checkpoint")
 			}
 		})
