@@ -320,6 +320,8 @@ def smoke_test_binary(target: Path, *, timeout_sec: float = 20.0) -> dict:
             sk_manual = subprocess.run([str(binary), "skill"], cwd=str(tp), env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20, check=False)
             if sk_manual.returncode != 0 or "OwnLine Runtime Skill Manual" not in sk_manual.stdout:
                 raise AssertionError(f"frozen skill manual failed (rc={sk_manual.returncode}): {sk_manual.stdout}\n{sk_manual.stderr}")
+            if "mcp" in sk_manual.stdout.lower():
+                raise AssertionError(f"frozen skill manual must not mention mcp: {sk_manual.stdout}")
             return {"ok": True, "origin": origin, "binary": str(binary), "linkage": linkage}
         finally:
             if proc.poll() is None:
