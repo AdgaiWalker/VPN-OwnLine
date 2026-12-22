@@ -66,8 +66,12 @@ class GoInstallerBuilderTests(unittest.TestCase):
             res = build_go_installer.build_target(goos=goos, goarch=goarch, version="v1.0.0", out_dir=out_dir)
             zip_path = Path(res["zip"])
             self.assertTrue(zip_path.is_file(), res)
-            # Compressed release package must stay compact (target <= 8 MB for dual-binary archive, single binary .gz <= 5 MB).
+            # Compressed unified installer archive must stay compact (single binary zip <= 8 MB target, <= 12 MB ceiling).
             self.assertLessEqual(zip_path.stat().st_size, 12 * 1024 * 1024, res)
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                names = set(zf.namelist())
+                self.assertNotIn("ownline", names)
+                self.assertNotIn("ownline.exe", names)
             if goos == "darwin" and shutil.which("ditto") and shutil.which("codesign"):
                 with zipfile.ZipFile(zip_path, "r") as zf:
                     exec_info = zf.getinfo("OwnLine-Setup.app/Contents/MacOS/OwnLine-Setup")

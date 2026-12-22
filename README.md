@@ -71,25 +71,13 @@ flowchart LR
 <details>
 <summary>开发者 / AI 助手与命令行备选（方式 2 · 方式 3）</summary>
 
-### 方式 2 · 用 Mac 上的 DeepSeek Harness 接入 OwnLine
+### 方式 2 · 用本机 AI 助手（Claude Code / Codex / DeepSeek Harness 等）接入
 
-如果电脑已有可用线路，只想接入手机，可以直接告诉 Agent “电脑已经能用，只给 iPhone 接入已有线路，不买服务器，不重装”。已有面板走面板授权。新购空白 VPS 才需要 SSH 预检、指纹核对和安装确认。
+下载并打开方式 1 的 **`OwnLine-Setup`** 后，软件会自动把薄壳 `SKILL.md` 注册到本机 AI 助手目录，并在 macOS / Linux 维护 `~/.local/bin/ownline` 软链接，无需再拉仓库或手工复制配置。
 
-从仓库根目录构建独立 Agent 包。需要本机已有 Go、Python 3 和 DeepSeek Harness，选择一个**尚不存在**的安装目录。构建后 OwnLine 自身通过原生程序运行，无需 Docker。已有匹配的 Agent 包可跳过构建，直接指定其目录。
-
-```bash
-bundle="$HOME/Applications/OwnLine-Agent"
-python3 scripts/build_agent_bundle.py --output "$bundle" --read-only
-dsh --profile headless --patch "$bundle/deepseek.patch.yml"
-```
-
-首次接入建议使用 `--read-only` bundle。它在服务端只注册 `doctor`、`status`、`plan_intent` 和 `logs`，不会向模型暴露凭据、安装、`apply` 或设备配对工具。打开这个 profile 后，在对话中输入 `/ownline-local 先检查我的本机环境和已有任务，不做修改`。工具由本地 `ownline mcp --read-only` 提供。配置仅随这次启动加载，无需改写全局配置。宿主原有的模型、计费和数据处理设置仍然生效。
-
-只有完成只读验收并由用户本人确认后，才使用不带 `--read-only` 的 bundle 进入完整 live 工具路径。完整路径中的安装、凭据、面板变更和设备配对仍需用户逐项确认。
-
-**密码、私钥与任何带令牌的链接都不要发给 Agent。** 只在本机 OwnLine 页面填写凭据、核对目标和确认操作。收到 `mode=mock` 时只完成了模拟调用。安装结束后在自有 Web 面板配对手机，完成 Shadowrocket 导入、系统授权和设备验证。出现断线时先查询原任务，避免重复安装。
-
-[宿主适配、离线检查与故障排查](./docs/OwnLine-宿主适配与验证.md)包含 DeepSeek 的验证范围，以及 Codex CLI、Claude Code 和腾讯 WorkBuddy 的配置样例。
+- **只读检查（推荐首次接入）**：运行 `ownline mcp --read-only`（只注册 `doctor`、`status`、`plan_intent`、`logs`），在对话中输入 `/ownline-local 先检查我的本机环境和已有任务，不做修改`。
+- **完整模式与安全边界**：运行 `ownline mcp`（或由 Skill 指引调用 `ownline install` / `status`）。SSH 密码、私钥、云密钥与订阅链接不要发给 Agent，只在本机 OwnLine 页面填写；首次安装后返回的一次性初始面板密码登录后立即修改。
+- **高阶离线 Bundle**：如需为 DeepSeek Harness、Codex CLI、Claude Code 或腾讯 WorkBuddy 构建独立只读配置包，见 [宿主适配、离线检查与故障排查](./docs/OwnLine-宿主适配与验证.md)。
 
 ### 方式 3：自备服务器终端一行命令装配（极客备选）
 

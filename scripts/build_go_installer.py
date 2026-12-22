@@ -121,51 +121,37 @@ def build_target(*, goos: str, goarch: str, version: str, out_dir: Path) -> dict
         tp = Path(td)
         if goos == "windows":
             gui_bin = tp / "OwnLine-Setup.exe"
-            cli_bin = tp / "ownline.exe"
             _go_build("./cmd/ownline-setup", gui_bin, goos=goos, goarch=goarch, ldflags="-s -w -H=windowsgui")
-            _go_build("./cmd/ownline", cli_bin, goos=goos, goarch=goarch, ldflags="-s -w")
             with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                 _zip_add_file(zf, gui_bin, "OwnLine-Setup.exe", executable=True)
-                _zip_add_file(zf, cli_bin, "ownline.exe", executable=True)
             if is_host:
                 shutil.copy2(gui_bin, out_dir / "OwnLine-Setup.exe")
-                shutil.copy2(cli_bin, out_dir / "ownline.exe")
             raw_size = gui_bin.stat().st_size
         elif goos == "darwin":
             app_dir = tp / "OwnLine-Setup.app"
             gui_bin = app_dir / "Contents" / "MacOS" / "OwnLine-Setup"
             plist = app_dir / "Contents" / "Info.plist"
-            cli_bin = tp / "ownline"
             _go_build("./cmd/ownline-setup", gui_bin, goos=goos, goarch=goarch, ldflags="-s -w")
-            _go_build("./cmd/ownline", cli_bin, goos=goos, goarch=goarch, ldflags="-s -w")
             plist.parent.mkdir(parents=True, exist_ok=True)
             plist.write_text(_render_info_plist(version), encoding="utf-8")
             if host_os == "darwin":
                 _codesign_macos_app(app_dir)
             with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                 _zip_add_app_bundle(zf, app_dir)
-                _zip_add_file(zf, cli_bin, "ownline", executable=True)
             if is_host:
                 dst_app = out_dir / "OwnLine-Setup.app"
                 if dst_app.exists():
                     shutil.rmtree(dst_app)
                 shutil.copytree(app_dir, dst_app)
-                shutil.copy2(cli_bin, out_dir / "ownline")
-                os.chmod(out_dir / "ownline", 0o755)
             raw_size = gui_bin.stat().st_size
         else:
             gui_bin = tp / "OwnLine-Setup"
-            cli_bin = tp / "ownline"
             _go_build("./cmd/ownline-setup", gui_bin, goos=goos, goarch=goarch, ldflags="-s -w")
-            _go_build("./cmd/ownline", cli_bin, goos=goos, goarch=goarch, ldflags="-s -w")
             with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                 _zip_add_file(zf, gui_bin, "OwnLine-Setup", executable=True)
-                _zip_add_file(zf, cli_bin, "ownline", executable=True)
             if is_host:
                 shutil.copy2(gui_bin, out_dir / "OwnLine-Setup")
-                shutil.copy2(cli_bin, out_dir / "ownline")
                 os.chmod(out_dir / "OwnLine-Setup", 0o755)
-                os.chmod(out_dir / "ownline", 0o755)
             raw_size = gui_bin.stat().st_size
 
     return {
