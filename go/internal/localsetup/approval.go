@@ -5,11 +5,14 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/sshkit"
 )
 
 // Only the per-request browser fragment carries the capability to decide.
@@ -64,18 +67,28 @@ func (s *Server) requireApproval(w http.ResponseWriter, body map[string]any, act
 }
 
 func (s *Server) approve(w http.ResponseWriter, body map[string]any, action, subject, fp, hostKeyType string) (string, bool) {
+	status, out, approvedFP, ok := s.approveOutcome(body, action, subject, fp, hostKeyType)
+	if !ok && status != 202 {
+		s.writeJSON(w, status, out)
+		return "", false
+	}
+	if status == 202 {
+		s.writeJSON(w, 202, out)
+		return "", false
+	}
+	return approvedFP, true
+}
+
+func (s *Server) approveOutcome(body map[string]any, action, subject, fp, hostKeyType string) (int, map[string]any, string, bool) {
 	b, ok := bindingOf(body)
 	if !ok {
-		s.reject(w, 400, "INVALID_JOB")
-		return "", false
+		return 400, map[string]any{"ok": false, "code": "INVALID_JOB"}, "", false
 	}
 	if s.openLocal == nil {
-		s.reject(w, 409, "APPROVAL_UI_UNAVAILABLE")
-		return "", false
+		return 409, map[string]any{"ok": false, "code": "APPROVAL_UI_UNAVAILABLE"}, "", false
 	}
 	if _, ok := body["confirm"]; ok {
-		s.reject(w, 400, "INVALID_APPROVAL")
-		return "", false
+		return 400, map[string]any{"ok": false, "code": "INVALID_APPROVAL"}, "", false
 	}
 	hash := approvalPayload(body, action, subject)
 	a := &s.approvals
@@ -96,8 +109,7 @@ func (s *Server) approve(w http.ResponseWriter, body map[string]any, action, sub
 		if x == nil {
 			if len(a.pending) >= 32 {
 				a.mu.Unlock()
-				s.reject(w, 429, "APPROVAL_LIMIT")
-				return "", false
+				return 429, map[string]any{"ok": false, "code": "APPROVAL_LIMIT"}, "", false
 			}
 			proof := rand.Text()
 			x = &approval{id: rand.Text(), action: action, subject: subject, fingerprint: fp, hostKeyType: hostKeyType, jobID: b.jobID, planDigest: b.digest, proofHash: sha256.Sum256([]byte(proof)), payloadHash: hash, expires: a.now().Add(5 * time.Minute)}
@@ -107,22 +119,19 @@ func (s *Server) approve(w http.ResponseWriter, body map[string]any, action, sub
 	} else {
 		if x == nil {
 			a.mu.Unlock()
-			s.reject(w, 409, "APPROVAL_EXPIRED")
-			return "", false
+			return 409, map[string]any{"ok": false, "code": "APPROVAL_EXPIRED"}, "", false
 		}
 		if x.payloadHash != hash || (fp != "" && x.fingerprint != fp) {
 			a.mu.Unlock()
-			s.reject(w, 409, "APPROVAL_MISMATCH")
-			return "", false
+			return 409, map[string]any{"ok": false, "code": "APPROVAL_MISMATCH"}, "", false
 		}
 		if x.decision != "" {
 			delete(a.pending, id)
 			a.mu.Unlock()
 			if x.decision != "approve" {
-				s.reject(w, 403, "APPROVAL_DENIED")
-				return "", false
+				return 403, map[string]any{"ok": false, "code": "APPROVAL_DENIED"}, "", false
 			}
-			return x.fingerprint, true
+			return 200, map[string]any{"ok": true, "approved": true, "code": "APPROVED"}, x.fingerprint, true
 		}
 	}
 	pendingID := x.id
@@ -136,8 +145,112 @@ func (s *Server) approve(w http.ResponseWriter, body map[string]any, action, sub
 	if pendingHostKeyType != "" {
 		out["host_key_type"] = pendingHostKeyType
 	}
-	s.writeJSON(w, 202, out)
-	return "", false
+	return 202, out, "", false
+}
+
+var forbiddenApprovalKeys = map[string]bool{
+	"password": true, "passwd": true, "passphrase": true, "private_key": true,
+	"secret": true, "secret_id": true, "secret_key": true, "token": true,
+	"join_token": true, "join-token": true, "command": true, "sub_token": true,
+	"sub_url": true, "vault_handle": true, "confirm": true,
+}
+
+func formatNodeAddApprovalSubject(action string, body map[string]any) (string, string, string, string) {
+	for k := range body {
+		if forbiddenApprovalKeys[strings.ToLower(strings.TrimSpace(k))] {
+			return "", "", "", "INVALID_APPROVAL"
+		}
+	}
+	targetHost := strings.TrimSpace(textField(body, "target_host"))
+	if targetHost == "" || strings.ContainsAny(targetHost, "\r\n\x00") {
+		return "", "", "", "INVALID_APPROVAL"
+	}
+	masterRaw := strings.TrimSpace(textField(body, "master_origin"))
+	masterOrigin := ""
+	if masterRaw != "" {
+		orig, err := sshkit.PanelOrigin(masterRaw)
+		if err != nil {
+			return "", "", "", "INVALID_APPROVAL"
+		}
+		masterOrigin = orig
+	}
+	nodeName := strings.TrimSpace(textField(body, "node_name"))
+	nodeRole := strings.TrimSpace(textField(body, "node_role"))
+	if strings.ContainsAny(nodeName+nodeRole, "\r\n\x00") {
+		return "", "", "", "INVALID_APPROVAL"
+	}
+	fp := strings.TrimSpace(textField(body, "fingerprint"))
+	hkType := sshkit.FormatHostKeyType(textField(body, "host_key_type"))
+	if action == "trust_fingerprint" {
+		if fp == "" || strings.ContainsAny(fp, "\r\n\x00") {
+			return "", "", "", "INVALID_APPROVAL"
+		}
+		lines := []string{"目标节点：" + targetHost}
+		if masterOrigin != "" {
+			lines = append(lines, "总控面板："+masterOrigin)
+		}
+		if nodeName != "" {
+			roleLabel := nodeRole
+			if roleLabel == "" {
+				roleLabel = "exit"
+			}
+			lines = append(lines, fmt.Sprintf("节点名称：%s（角色：%s）", nodeName, roleLabel))
+		}
+		return strings.Join(lines, "\n"), fp, hkType, ""
+	}
+	if action == "node_add" {
+		if masterOrigin == "" || nodeName == "" || (nodeRole != "exit" && nodeRole != "relay") {
+			return "", "", "", "INVALID_APPROVAL"
+		}
+		port := 443
+		if nodeRole == "relay" {
+			port = 8443
+		}
+		if rawPort, ok := body["node_port"].(float64); ok && rawPort >= 1 && rawPort <= 65535 {
+			port = int(rawPort)
+		}
+		lines := []string{
+			"总控面板：" + masterOrigin,
+			"新节点：" + targetHost,
+			"节点名称：" + nodeName,
+			fmt.Sprintf("节点角色：%s（端口 %d）", nodeRole, port),
+		}
+		if nodeRole == "relay" {
+			if body["auto_pair"] == true {
+				lines = append(lines, "自动配对：是")
+			} else if lh := strings.TrimSpace(textField(body, "landing_host")); lh != "" && !strings.ContainsAny(lh, "\r\n\x00") {
+				lines = append(lines, "指定落地节点："+lh)
+			} else {
+				lines = append(lines, "自动配对：否")
+			}
+		}
+		return strings.Join(lines, "\n"), fp, hkType, ""
+	}
+	return "", "", "", "APPROVAL_ACTION_UNSUPPORTED"
+}
+
+func (s *Server) handleApprovalRequest(w http.ResponseWriter, body map[string]any) {
+	action := strings.TrimSpace(textField(body, "action"))
+	if action != "trust_fingerprint" && action != "node_add" {
+		s.reject(w, 400, "APPROVAL_ACTION_UNSUPPORTED")
+		return
+	}
+	subject, fp, hkType, errCode := formatNodeAddApprovalSubject(action, body)
+	if errCode != "" {
+		s.reject(w, 400, errCode)
+		return
+	}
+	status, out, approvedFP, ok := s.approveOutcome(body, action, subject, fp, hkType)
+	if status == 202 {
+		// Never include the browser-only #id.proof fragment in API responses.
+		out["approval_url"] = s.Guard.Origin + "/approval"
+		s.writeJSON(w, 202, out)
+		return
+	}
+	if ok && approvedFP != "" {
+		out["fingerprint"] = approvedFP
+	}
+	s.writeJSON(w, status, out)
 }
 
 func (s *Server) openDelivery(w http.ResponseWriter) {
@@ -236,6 +349,8 @@ let activeID="",activeProof="",clearTimer=0;
 const el=id=>document.getElementById(id);
 const copy={
  fingerprint:["核对 SSH 主机指纹","请与云控制台或其他可信来源核对（注意核对算法类型，如 ED25519 / ECDSA）。确认后仅登录并预检，不会安装。","信任此指纹"],
+ trust_fingerprint:["核对新节点 SSH 主机指纹","请与云控制台或其他可信来源核对（注意核对算法类型，如 ED25519 / ECDSA）。确认后仅连接并预检，不会安装面板。","信任此指纹"],
+ node_add:["确认添加新节点到总控面板","将通过一次性入网脚本把新节点接入下方总控面板，不在新节点安装第二个管理面板。请核对总控面板域名、新节点地址与角色后再继续。","确认添加"],
  install:["在此服务器安装 OwnLine","将安装节点与管理后台，修改服务和防火墙。确认目标为空白测试服务器后再继续。","确认安装"],
  pair:["授权一台新设备","允许在该面板创建一次性配对，扫码者可使用你的线路。请只向自己的设备展示二维码。","允许配对"],
  apply:["验证面板与订阅","仅在你指定的面板检查登录状态、节点和订阅是否可用。","确认验证"],

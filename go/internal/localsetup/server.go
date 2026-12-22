@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/assets"
@@ -25,12 +26,15 @@ import (
 )
 
 type Server struct {
-	installWorkflow InstallWorkflow
-	approvals       approvalStore
-	openLocal       func(string)
-	noBrowser       bool
-	panelTransport  http.RoundTripper
-	skillOpts       skillreg.Options
+	installWorkflow  InstallWorkflow
+	nodeWorkflow     NodeWorkflow
+	approvals        approvalStore
+	openLocal        func(string)
+	noBrowser        bool
+	panelTransport   http.RoundTripper
+	nodeSubMu        sync.Mutex
+	nodeSubBaselines map[string]string
+	skillOpts        skillreg.Options
 	skillReady      chan struct{}
 	Guard           *Guard
 	Session         *Session
@@ -46,22 +50,25 @@ type Server struct {
 
 type InstallWorkflow func(context.Context, map[string]any) (int, any)
 type InstallWorkflowFactory func(StateInfo, func(string)) InstallWorkflow
+type NodeWorkflow func(context.Context, map[string]any) (int, any)
+type NodeWorkflowFactory func(StateInfo, func(string)) NodeWorkflow
 
 type ServerOptions struct {
 	// Test fixtures inject an isolated browser and a local TLS trust root.
-	OpenLocal       func(string)
-	NoBrowser       bool
-	PanelTransport  http.RoundTripper
-	Port            int
-	Token           string
-	Version         string
-	DiagLogPath     string
-	Session         *Session
-	Vault           *vault.BlindVault
-	UpdateChecker   func(force bool) map[string]any
-	Capabilities    func() []map[string]any
+	OpenLocal         func(string)
+	NoBrowser         bool
+	PanelTransport    http.RoundTripper
+	Port              int
+	Token             string
+	Version           string
+	DiagLogPath       string
+	Session           *Session
+	Vault             *vault.BlindVault
+	UpdateChecker     func(force bool) map[string]any
+	Capabilities      func() []map[string]any
 	OnQuit            func()
 	InstallWorkflow   InstallWorkflowFactory
+	NodeWorkflow      NodeWorkflowFactory
 	AutoRegisterSkill bool
 	SkillOptions      *skillreg.Options
 }
@@ -153,6 +160,10 @@ func NewServer(opts ServerOptions) (*Server, error) {
 		state := StateInfo{Origin: guard.Origin, Port: actualPort, Token: guard.Token}
 		s.installWorkflow = opts.InstallWorkflow(state, openLocal)
 	}
+	if opts.NodeWorkflow != nil {
+		state := StateInfo{Origin: guard.Origin, Port: actualPort, Token: guard.Token}
+		s.nodeWorkflow = opts.NodeWorkflow(state, openLocal)
+	}
 	s.httpSrv = &http.Server{
 		Handler:           s,
 		ReadHeaderTimeout: 10 * time.Second,
@@ -197,6 +208,9 @@ func (s *Server) Close() error {
 	s.approvals.mu.Lock()
 	clear(s.approvals.pending)
 	s.approvals.mu.Unlock()
+	s.nodeSubMu.Lock()
+	clear(s.nodeSubBaselines)
+	s.nodeSubMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	return s.httpSrv.Shutdown(ctx)
@@ -356,6 +370,25 @@ func (s *Server) handlePost(w http.ResponseWriter, r *http.Request) {
 		}
 		status, result := s.installWorkflow(r.Context(), body)
 		s.writeJSON(w, status, result)
+	case "/api/agent/node-workflow":
+		if s.nodeWorkflow == nil {
+			s.reject(w, http.StatusNotFound, "NODE_WORKFLOW_UNAVAILABLE")
+			return
+		}
+		status, result := s.nodeWorkflow(r.Context(), body)
+		s.writeJSON(w, status, result)
+	case "/api/agent/node/check-master":
+		s.handleNodeCheckMaster(w, r.Context(), body)
+	case "/api/agent/node/join-token":
+		s.handleNodeJoinToken(w, r.Context(), body)
+	case "/api/agent/node/ssh-preflight":
+		s.handleNodeSSHPreflight(w, r.Context(), body)
+	case "/api/agent/node/ssh-join":
+		s.handleNodeSSHJoin(w, r.Context(), body)
+	case "/api/agent/node/relay-pair":
+		s.handleNodeRelayPair(w, r.Context(), body)
+	case "/api/agent/node/verify":
+		s.handleNodeVerify(w, r.Context(), body)
 	case "/api/agent/check":
 		s.handleAgentCheck(w, r, body)
 	case "/api/agent/install":
@@ -364,6 +397,8 @@ func (s *Server) handlePost(w http.ResponseWriter, r *http.Request) {
 		s.handleAgentCancel(w, body)
 	case "/api/agent/devices/pair", "/api/agent/devices/status":
 		s.handleDeviceBridge(w, r, body)
+	case "/api/approval/request":
+		s.handleApprovalRequest(w, body)
 	case "/api/approval/view", "/api/approval/decide":
 		s.handleDecision(w, body, path == "/api/approval/decide")
 	case "/api/delivery/open":
@@ -468,7 +503,7 @@ func (s *Server) handlePost(w http.ResponseWriter, r *http.Request) {
 		handle, _ := body["handle"].(string)
 		cleared := 0
 		if strings.TrimSpace(handle) != "" {
-			if s.Vault.Clear(strings.TrimSpace(handle)) {
+			if s.Vault.Delete(strings.TrimSpace(handle)) {
 				cleared = 1
 			}
 		} else {

@@ -320,6 +320,12 @@ func (v *BlindVault) Clear(handle string) bool {
 	return false
 }
 
+// Delete overwrites/zeroizes all secret values for handle and removes it so
+// subsequent Borrow calls return VAULT_HANDLE_NOT_FOUND.
+func (v *BlindVault) Delete(handle string) bool {
+	return v.Clear(strings.TrimSpace(handle))
+}
+
 func (v *BlindVault) ClearAll() int {
 	v.mu.Lock()
 	defer v.mu.Unlock()

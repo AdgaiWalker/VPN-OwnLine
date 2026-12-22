@@ -6,10 +6,94 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 )
+
+var (
+	diagSecretKeys = map[string]bool{
+		"password": true, "passwd": true, "passphrase": true, "private_key": true,
+		"secret": true, "secret_id": true, "secret_key": true, "token": true,
+		"join_token": true, "join-token": true, "sub_token": true, "sub_url": true,
+		"command": true, "authorization": true, "cookie": true, "vault_handle": true,
+		"check_token": true, "approval_id": true, "proof": true,
+		"credential": true, "credentials": true,
+	}
+	diagPEMRe      = regexp.MustCompile(`(?is)-----BEGIN [^-]+-----.*?(?:-----END [^-]+-----|$)`)
+	diagJoinURLRe  = regexp.MustCompile(`https?://\S+/join/\S+`)
+	diagJoinPathRe = regexp.MustCompile(`/join/[A-Za-z0-9._~-]{6,}`)
+	diagSubURLRe   = regexp.MustCompile(`https?://\S+/s/\S+`)
+	diagSubPathRe  = regexp.MustCompile(`/s/[A-Za-z0-9._~-]{6,}`)
+	diagBearerRe   = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+`)
+	diagHandleRe   = regexp.MustCompile(`\b(?:vh|chk)_[A-Za-z0-9_-]+`)
+	diagKVRe       = regexp.MustCompile(`(?i)(password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|join[_-]?token|sub[_-]?token|token|api[_-]?key)\s*[:=]\s*\S+`)
+	diagCurlJoinRe = regexp.MustCompile(`(?i)curl\s+[^\r\n]*?/join/\S+[^\r\n]*`)
+)
+
+func redactDiagString(raw string) string {
+	s := diagPEMRe.ReplaceAllString(raw, "[redacted-key]")
+	s = diagCurlJoinRe.ReplaceAllString(s, "[redacted-command]")
+	s = diagJoinURLRe.ReplaceAllString(s, "[redacted-url]")
+	s = diagJoinPathRe.ReplaceAllString(s, "/join/[redacted]")
+	s = diagSubURLRe.ReplaceAllString(s, "[redacted-url]")
+	s = diagSubPathRe.ReplaceAllString(s, "/s/[redacted]")
+	s = diagBearerRe.ReplaceAllString(s, "Bearer [redacted]")
+	s = diagKVRe.ReplaceAllString(s, "$1=[redacted]")
+	s = diagHandleRe.ReplaceAllString(s, "[redacted]")
+	return s
+}
+
+func redactDiagValue(v any) any {
+	switch val := v.(type) {
+	case string:
+		return redactDiagString(val)
+	case map[string]any:
+		return RedactDiagDetail(val)
+	case map[string]string:
+		out := make(map[string]any, len(val))
+		for k, sv := range val {
+			if diagSecretKeys[strings.ToLower(strings.TrimSpace(k))] {
+				out[k] = "[redacted]"
+				continue
+			}
+			out[k] = redactDiagString(sv)
+		}
+		return out
+	case []any:
+		out := make([]any, len(val))
+		for i, item := range val {
+			out[i] = redactDiagValue(item)
+		}
+		return out
+	case []string:
+		out := make([]string, len(val))
+		for i, item := range val {
+			out[i] = redactDiagString(item)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+// RedactDiagDetail strips secrets, join tokens, commands, and subscription URLs
+// before any diagnostic record is persisted to local_diag.jsonl.
+func RedactDiagDetail(detail map[string]any) map[string]any {
+	if detail == nil {
+		return map[string]any{}
+	}
+	out := make(map[string]any, len(detail))
+	for k, v := range detail {
+		if diagSecretKeys[strings.ToLower(strings.TrimSpace(k))] {
+			out[k] = "[redacted]"
+			continue
+		}
+		out[k] = redactDiagValue(v)
+	}
+	return out
+}
 
 type DiagLogger struct {
 	mu   sync.Mutex
@@ -31,10 +115,10 @@ func (d *DiagLogger) Emit(event string, detail map[string]any) {
 	_ = os.MkdirAll(filepath.Dir(d.path), 0o700)
 	rec := map[string]any{
 		"ts":       time.Now().UTC().Format(time.RFC3339),
-		"event":    event,
+		"event":    redactDiagString(event),
 		"stage":    "local",
 		"severity": "info",
-		"detail":   detail,
+		"detail":   RedactDiagDetail(detail),
 	}
 	b, err := json.Marshal(rec)
 	if err != nil {

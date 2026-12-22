@@ -273,12 +273,14 @@ class BlackBoxHTTPContractTests(unittest.TestCase):
 
                     st, _, raw = _req(host, port, "POST", "/join/register", json.dumps({
                         "token": jtok, "host": "198.51.100.77", "port": 443,
-                        "uuid": "22222222-2222-4222-8222-222222222222", "pbk": "pbk2", "sid": "1234abcd",
+                        "uuid": "22222222-2222-4222-8222-222222222222",
+                        "pbk": "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG",
+                        "sid": "1234abcd",
                     }))
                     self.assertEqual(st, 200, f"{target} POST /join/register: {raw}")
-                    # Replay must fail with 403
+                    # Replay must fail with 404 JOIN_TOKEN_EXPIRED
                     st, _, _ = _req(host, port, "POST", "/join/register", json.dumps({"token": jtok, "host": "198.51.100.77"}))
-                    self.assertEqual(st, 403, f"{target} join token replay must return 403")
+                    self.assertEqual(st, 404, f"{target} join token replay must return 404")
 
 
 if __name__ == "__main__":

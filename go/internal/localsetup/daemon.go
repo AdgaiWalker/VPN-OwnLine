@@ -162,6 +162,7 @@ type RunOptions struct {
 	Version           string
 	OpenBrowser       func(string)
 	InstallWorkflow   InstallWorkflowFactory
+	NodeWorkflow      NodeWorkflowFactory
 	AutoRegisterSkill bool
 	SkillOptions      *skillreg.Options
 }
@@ -216,6 +217,7 @@ func RunUI(opts RunOptions) int {
 		OpenLocal:         opts.OpenBrowser,
 		OnQuit:            func() { RemoveOwnStateFile(statePath) },
 		InstallWorkflow:   opts.InstallWorkflow,
+		NodeWorkflow:      opts.NodeWorkflow,
 		AutoRegisterSkill: opts.AutoRegisterSkill,
 		SkillOptions:      skOpts,
 	})

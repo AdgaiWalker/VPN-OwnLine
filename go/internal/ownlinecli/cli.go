@@ -497,6 +497,7 @@ commands:
   check              Run SSH preflight check using a vault handle
   tencent-instances  List Tencent Cloud instances using a vault handle
   install            Run tracked install step or legacy confirmed install
+  node               Add secondary nodes or poll node-add status <add|status>
   cap                List supported capabilities <list>
   apply              Validate or execute topology verification plan
   logs               Read redacted local diagnostic events
@@ -549,6 +550,7 @@ func Run(args []string, cfg RunConfig) int {
 			return localsetup.RunUI(localsetup.RunOptions{
 				Version:           cfg.Version,
 				InstallWorkflow:   CLIInstallWorkflow(cfg.Version, ""),
+				NodeWorkflow:      CLINodeWorkflow(cfg.Version, ""),
 				AutoRegisterSkill: true,
 			})
 		}
@@ -560,7 +562,7 @@ func Run(args []string, cfg RunConfig) int {
 		args = args[1:]
 	}
 	if len(args) == 0 {
-		return emitError(stdout, "CLI_MISSING_COMMAND", fmt.Sprintf("usage: %s <doctor|ui|serve|stop|skill|plan|events|errors|parse-paste|probe-ports|vault|check|tencent-instances|install|cap|apply|logs|status|update-check|version|help> [--json]", prog))
+		return emitError(stdout, "CLI_MISSING_COMMAND", fmt.Sprintf("usage: %s <doctor|ui|serve|stop|skill|plan|events|errors|parse-paste|probe-ports|vault|check|tencent-instances|install|node|cap|apply|logs|status|update-check|version|help> [--json]", prog))
 	}
 	cmd := args[0]
 	rest := args[1:]
@@ -649,6 +651,7 @@ func Run(args []string, cfg RunConfig) int {
 			DiagLog:           *diagLog,
 			Version:           cfg.Version,
 			InstallWorkflow:   CLIInstallWorkflow(cfg.Version, *stateFile),
+			NodeWorkflow:      CLINodeWorkflow(cfg.Version, *stateFile),
 			AutoRegisterSkill: cmd == "ui",
 		})
 
@@ -972,6 +975,9 @@ func Run(args []string, cfg RunConfig) int {
 			return 1
 		}
 		return 0
+
+	case "node":
+		return runNodeCommand(rest, cfg)
 
 	case "cap":
 		if len(rest) == 0 {

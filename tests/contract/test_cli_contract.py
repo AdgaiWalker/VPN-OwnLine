@@ -127,6 +127,16 @@ class BlackBoxCLIContractTests(unittest.TestCase):
                     self.assertNotEqual(rc, 0, f"{target} {args} should exit non-zero")
                     self.assertIn("CLI_UNKNOWN_COMMAND", out + err, f"{target} {args} missing CLI_UNKNOWN_COMMAND")
 
+    def test_node_help_contract(self):
+        for target in local_targets():
+            with self.subTest(target=target):
+                rc, out, err = run_cli(["node", "--help"], target=target)
+                self.assertEqual(rc, 0, f"{target} node --help failed: {err or out}")
+                combined = (out + err).lower()
+                self.assertIn("add", combined)
+                self.assertIn("status", combined)
+                self.assertNotIn("mcp", combined)
+
     def test_status_vault_and_apply_dry_run_parity(self):
         plan_json = json.dumps({"rotate_initial_password": {"new_panel_handle": "vh_demo"}, "verify": {"quick": True}})
         for target in local_targets():
