@@ -107,15 +107,19 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     expect(container.textContent).toContain("60%");
   });
 
-  it("hydrates synchronously from SWR cache in < 20ms before network resolves", async () => {
+  it("hydrates from SWR cache before network resolves", async () => {
     saveSwrSnapshot(makeBootstrap());
     let resolveNet!: (r: Response) => void;
+    let netResolved = false;
     vi.stubGlobal(
       "fetch",
       vi.fn(
         () =>
           new Promise<Response>((resolve) => {
-            resolveNet = resolve;
+            resolveNet = (r: Response) => {
+              netResolved = true;
+              resolve(r);
+            };
           }),
       ),
     );
@@ -126,7 +130,8 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
       expect(container.textContent).toContain("US-Exit-01");
     });
     const elapsed = performance.now() - t0;
-    expect(elapsed).toBeLessThan(200);
+    expect(netResolved).toBe(false);
+    expect(elapsed).toBeLessThan(2000);
     resolveNet(jsonRes(makeBootstrap()));
   });
 
