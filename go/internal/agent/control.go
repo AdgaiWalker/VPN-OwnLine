@@ -72,8 +72,16 @@ func (c LoopbackControl) Request(ctx context.Context, path string, body map[stri
 }
 
 func LocalRequest(ctx context.Context, st *localsetup.StateInfo, path string, body map[string]any) (int, map[string]any) {
+	return LocalRequestWithTimeout(ctx, st, path, body, 45*time.Second)
+}
+
+// LocalRequestWithTimeout invokes a loopback daemon API with an explicit HTTP client timeout.
+func LocalRequestWithTimeout(ctx context.Context, st *localsetup.StateInfo, path string, body map[string]any, timeout time.Duration) (int, map[string]any) {
 	if st == nil || st.Token == "" || !strings.HasPrefix(path, "/api/") {
 		return 0, nil
+	}
+	if timeout <= 0 {
+		timeout = 45 * time.Second
 	}
 	u, err := url.Parse(st.Origin)
 	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
@@ -98,7 +106,7 @@ func LocalRequest(ctx context.Context, st *localsetup.StateInfo, path string, bo
 		req.Header.Set("Origin", st.Origin)
 		req.Header.Set("Content-Type", "application/json")
 	}
-	client := http.Client{Timeout: 45 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect refused") }}
+	client := http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect refused") }}
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0, nil

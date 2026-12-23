@@ -51,7 +51,7 @@ type Server struct {
 type InstallWorkflow func(context.Context, map[string]any) (int, any)
 type InstallWorkflowFactory func(StateInfo, func(string)) InstallWorkflow
 type NodeWorkflow func(context.Context, map[string]any) (int, any)
-type NodeWorkflowFactory func(StateInfo, func(string)) NodeWorkflow
+type NodeWorkflowFactory func(StateInfo, NodeHost, func(string)) NodeWorkflow
 
 type ServerOptions struct {
 	// Test fixtures inject an isolated browser and a local TLS trust root.
@@ -162,7 +162,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 	}
 	if opts.NodeWorkflow != nil {
 		state := StateInfo{Origin: guard.Origin, Port: actualPort, Token: guard.Token}
-		s.nodeWorkflow = opts.NodeWorkflow(state, openLocal)
+		s.nodeWorkflow = opts.NodeWorkflow(state, s, openLocal)
 	}
 	s.httpSrv = &http.Server{
 		Handler:           s,
@@ -377,18 +377,6 @@ func (s *Server) handlePost(w http.ResponseWriter, r *http.Request) {
 		}
 		status, result := s.nodeWorkflow(r.Context(), body)
 		s.writeJSON(w, status, result)
-	case "/api/agent/node/check-master":
-		s.handleNodeCheckMaster(w, r.Context(), body)
-	case "/api/agent/node/join-token":
-		s.handleNodeJoinToken(w, r.Context(), body)
-	case "/api/agent/node/ssh-preflight":
-		s.handleNodeSSHPreflight(w, r.Context(), body)
-	case "/api/agent/node/ssh-join":
-		s.handleNodeSSHJoin(w, r.Context(), body)
-	case "/api/agent/node/relay-pair":
-		s.handleNodeRelayPair(w, r.Context(), body)
-	case "/api/agent/node/verify":
-		s.handleNodeVerify(w, r.Context(), body)
 	case "/api/agent/check":
 		s.handleAgentCheck(w, r, body)
 	case "/api/agent/install":

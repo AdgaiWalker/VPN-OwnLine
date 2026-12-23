@@ -253,8 +253,17 @@ func (p *PanelClient) ListNodes(ctx context.Context) ([]PanelNode, error) {
 	return nodes, nil
 }
 
-func (p *PanelClient) RelayAutoPair(ctx context.Context) (*RelayPairResult, error) {
-	raw, status, err := p.request(ctx, http.MethodPost, "/api/relay/auto-pair", map[string]any{}, true)
+func (p *PanelClient) RelayAutoPair(ctx context.Context, nodeName ...string) (*RelayPairResult, error) {
+	payload := map[string]any{}
+	if len(nodeName) > 0 {
+		if n := strings.TrimSpace(nodeName[0]); n != "" {
+			if strings.ContainsAny(n, "\r\n\x00") {
+				return nil, &Problem{Code: "INVALID_RELAY_PAIR", Message: "invalid relay node name", Status: 400}
+			}
+			payload["name"] = n
+		}
+	}
+	raw, status, err := p.request(ctx, http.MethodPost, "/api/relay/auto-pair", payload, true)
 	if err != nil {
 		return nil, &Problem{Code: "PANEL_REQUEST_FAILED", Message: "failed to auto-pair relay", Status: 502}
 	}
@@ -290,6 +299,41 @@ func (p *PanelClient) RelayBind(ctx context.Context, relayName, landingName stri
 	return nil
 }
 
+// VerifyNode verifies a single named node via POST /api/verify.
+func (p *PanelClient) VerifyNode(ctx context.Context, name string) (PanelVerifyItem, error) {
+	n := strings.TrimSpace(name)
+	if n == "" || strings.ContainsAny(n, "\r\n\x00") {
+		return PanelVerifyItem{}, &Problem{Code: "INVALID_NODE_NAME", Message: "node name is required", Status: 400}
+	}
+	raw, status, rerr := p.request(ctx, http.MethodPost, "/api/verify", map[string]any{"name": n}, true)
+	item := PanelVerifyItem{Name: n}
+	if rerr != nil || status != http.StatusOK {
+		item.OK = false
+		item.Health = "error"
+		item.Detail = fmt.Sprintf("verify HTTP %d", status)
+		return item, nil
+	}
+	var payload struct {
+		OK     bool `json:"ok"`
+		Result struct {
+			Health string `json:"health"`
+			Detail string `json:"detail"`
+			MS     int64  `json:"ms"`
+		} `json:"result"`
+	}
+	if jerr := json.Unmarshal(raw, &payload); jerr != nil || !payload.OK {
+		item.OK = false
+		item.Health = "error"
+		item.Detail = "invalid verify response"
+		return item, nil
+	}
+	item.Health = payload.Result.Health
+	item.Detail = payload.Result.Detail
+	item.MS = payload.Result.MS
+	item.OK = payload.Result.Health == "" || payload.Result.Health == "ok"
+	return item, nil
+}
+
 func (p *PanelClient) VerifyNodes(ctx context.Context) (*PanelVerifyResult, error) {
 	nodes, err := p.ListNodes(ctx)
 	if err != nil {
@@ -300,37 +344,12 @@ func (p *PanelClient) VerifyNodes(ctx context.Context) (*PanelVerifyResult, erro
 		if !n.Enabled || n.Source == "external" || strings.TrimSpace(n.Name) == "" {
 			continue
 		}
-		raw, status, rerr := p.request(ctx, http.MethodPost, "/api/verify", map[string]any{"name": n.Name}, true)
-		item := PanelVerifyItem{Name: n.Name}
-		if rerr != nil || status != http.StatusOK {
-			item.OK = false
-			item.Health = "error"
-			item.Detail = fmt.Sprintf("verify HTTP %d", status)
-			res.OK = false
-			res.Results = append(res.Results, item)
-			continue
+		item, verr := p.VerifyNode(ctx, n.Name)
+		if verr != nil {
+			item = PanelVerifyItem{Name: n.Name, OK: false, Health: "error", Detail: "verify failed"}
 		}
-		var payload struct {
-			OK     bool `json:"ok"`
-			Result struct {
-				Health string `json:"health"`
-				Detail string `json:"detail"`
-				MS     int64  `json:"ms"`
-			} `json:"result"`
-		}
-		if jerr := json.Unmarshal(raw, &payload); jerr != nil || !payload.OK {
-			item.OK = false
-			item.Health = "error"
-			item.Detail = "invalid verify response"
+		if !item.OK {
 			res.OK = false
-		} else {
-			item.Health = payload.Result.Health
-			item.Detail = payload.Result.Detail
-			item.MS = payload.Result.MS
-			item.OK = payload.Result.Health == "" || payload.Result.Health == "ok"
-			if !item.OK {
-				res.OK = false
-			}
 		}
 		res.Results = append(res.Results, item)
 	}

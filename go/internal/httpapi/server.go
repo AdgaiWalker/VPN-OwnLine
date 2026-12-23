@@ -1444,8 +1444,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		case "/relay/auto-pair", "/api/relay/auto-pair":
-			s.mutateAndSyncSingBox(w, r, "", "", func(tx *core.NodeManager) (map[string]any, error) {
-				return tx.AutoPairRelay()
+			name := stringField(body, "name")
+			s.mutateAndSyncSingBox(w, r, name, "", func(tx *core.NodeManager) (map[string]any, error) {
+				return tx.AutoPairRelayFor(name)
 			})
 			return
 		case "/hy2/toggle":

@@ -11,6 +11,85 @@ import (
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/vault"
 )
 
+// NodeOpError is a structured, secret-free error returned by in-process NodeHost operations.
+type NodeOpError struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+func (e *NodeOpError) Error() string {
+	if e.Message != "" {
+		return e.Code + ": " + e.Message
+	}
+	return e.Code
+}
+
+type NodeMasterCheck struct {
+	MasterOrigin   string
+	Version        string
+	Compatible     bool
+	NameConflict   bool
+	NodeCount      int
+	SubTokenDigest string
+}
+
+type NodeJoinTokenSpec struct {
+	Name        string
+	Role        string
+	Port        int
+	AutoPair    bool
+	LandingHost string
+}
+
+type NodeJoinTokenOut struct {
+	Command      string
+	ExpiresIn    int
+	ExpiresAt    int64
+	MasterOrigin string
+}
+
+type NodeSSHPreflight struct {
+	TargetHost       string
+	Port             int
+	Username         string
+	Fingerprint      string
+	HostKeyType      string
+	Ready            bool
+	ExistingConflict bool
+	ConflictReason   string
+}
+
+type NodeSSHJoinOut struct {
+	Joined             bool
+	NodeName           string
+	NodeRole           string
+	PanelInstalled     bool
+	ProvenanceVerified bool
+}
+
+type NodeVerifyOut struct {
+	Joined            bool
+	Verified          bool
+	NodeName          string
+	NodeRole          string
+	NodeCount         int
+	SubTokenUnchanged bool
+	Health            map[string]any
+}
+
+// NodeHost provides direct in-process node-add execution on the localsetup Server,
+// eliminating redundant intra-process loopback HTTP hops and short HTTP timeouts.
+type NodeHost interface {
+	NodeCheckMaster(ctx context.Context, panelHandle, nodeName string) (NodeMasterCheck, error)
+	NodeIssueJoinToken(ctx context.Context, panelHandle string, req NodeJoinTokenSpec) (NodeJoinTokenOut, error)
+	NodeSSHPreflight(ctx context.Context, sshHandle, pinnedFP string) (NodeSSHPreflight, error)
+	NodeSSHJoin(ctx context.Context, panelHandle, sshHandle, pinnedFP string, req NodeJoinTokenSpec) (NodeSSHJoinOut, error)
+	NodeRelayPair(ctx context.Context, panelHandle, nodeName, landingHost string) error
+	NodeVerify(ctx context.Context, panelHandle, nodeName string) (NodeVerifyOut, error)
+	ClearVaultHandle(handle string)
+}
+
 func (s *Server) recordSubBaseline(origin, subToken string) {
 	if origin == "" || subToken == "" {
 		return
@@ -48,30 +127,30 @@ func (s *Server) checkSubBaseline(origin, subToken string) (string, bool) {
 	return digest, base == digest
 }
 
-func (s *Server) borrowPanelClient(handle string) (*sshkit.PanelClient, int, string) {
+func (s *Server) borrowPanelClient(handle string) (*sshkit.PanelClient, error) {
 	handle = strings.TrimSpace(handle)
 	if handle == "" {
-		return nil, http.StatusForbidden, "PANEL_AUTH_REQUIRED"
+		return nil, &NodeOpError{Status: http.StatusForbidden, Code: "PANEL_AUTH_REQUIRED", Message: "panel auth handle required"}
 	}
 	auth, err := s.Vault.Borrow(handle, vault.SlotPanelAuth)
 	if err != nil {
-		return nil, http.StatusForbidden, "PANEL_AUTH_REQUIRED"
+		return nil, &NodeOpError{Status: http.StatusForbidden, Code: "PANEL_AUTH_REQUIRED", Message: "panel auth handle unavailable"}
 	}
 	pc, err := sshkit.NewPanelClient(auth, s.panelTransport)
 	if err != nil {
-		return nil, http.StatusBadRequest, "INVALID_PANEL_ORIGIN"
+		return nil, &NodeOpError{Status: http.StatusBadRequest, Code: "INVALID_PANEL_ORIGIN", Message: "invalid panel credentials"}
 	}
-	return pc, 0, ""
+	return pc, nil
 }
 
-func (s *Server) borrowNodeSSHTarget(handle, pinnedFP string) (sshkit.Target, sshkit.Credentials, int, string) {
+func (s *Server) borrowNodeSSHTarget(handle, pinnedFP string) (sshkit.Target, sshkit.Credentials, error) {
 	handle = strings.TrimSpace(handle)
 	if handle == "" {
-		return sshkit.Target{}, sshkit.Credentials{}, http.StatusForbidden, "VAULT_HANDLE_NOT_FOUND"
+		return sshkit.Target{}, sshkit.Credentials{}, &NodeOpError{Status: http.StatusForbidden, Code: "VAULT_HANDLE_NOT_FOUND", Message: "ssh vault handle required"}
 	}
 	p, err := s.Vault.Borrow(handle, vault.SlotSSH)
 	if err != nil {
-		return sshkit.Target{}, sshkit.Credentials{}, http.StatusNotFound, "VAULT_HANDLE_NOT_FOUND"
+		return sshkit.Target{}, sshkit.Credentials{}, &NodeOpError{Status: http.StatusNotFound, Code: "VAULT_HANDLE_NOT_FOUND", Message: "ssh vault handle unavailable"}
 	}
 	port := 22
 	if raw := strings.TrimSpace(p["ssh_port"]); raw != "" {
@@ -88,39 +167,68 @@ func (s *Server) borrowNodeSSHTarget(handle, pinnedFP string) (sshkit.Target, ss
 		PinnedFingerprint: fp,
 	})
 	if err != nil {
-		return sshkit.Target{}, sshkit.Credentials{}, http.StatusBadRequest, "INVALID_TARGET"
+		return sshkit.Target{}, sshkit.Credentials{}, &NodeOpError{Status: http.StatusBadRequest, Code: "INVALID_TARGET", Message: "invalid ssh target"}
 	}
 	creds := sshkit.Credentials{
 		Password:   p["password"],
 		PrivateKey: p["private_key"],
 		Passphrase: p["passphrase"],
 	}
-	return target, creds, 0, ""
+	return target, creds, nil
 }
 
-func mapNodeSSHProblem(err error) (int, string, string) {
+func mapNodeSSHProblem(err error) *NodeOpError {
+	var op *NodeOpError
+	if errors.As(err, &op) {
+		return op
+	}
 	var p *sshkit.Problem
 	if errors.As(err, &p) {
 		switch p.Code {
 		case "HOST_KEY_CHANGED", "TARGET_CHANGED":
-			return http.StatusConflict, "TARGET_CHANGED", "remote host fingerprint changed"
+			return &NodeOpError{Status: http.StatusConflict, Code: "TARGET_CHANGED", Message: "remote host fingerprint changed"}
 		case "NODE_CONFLICT":
-			return http.StatusConflict, "NODE_CONFLICT", "existing service conflict on target"
+			return &NodeOpError{Status: http.StatusConflict, Code: "NODE_CONFLICT", Message: "existing service conflict on target"}
 		case "NODE_EXISTS":
-			return http.StatusConflict, "NODE_CONFLICT", "node name already exists on master panel"
+			return &NodeOpError{Status: http.StatusConflict, Code: "NODE_CONFLICT", Message: "node name already exists on master panel"}
 		case "JOIN_TOKEN_EXPIRED":
-			return http.StatusNotFound, "JOIN_TOKEN_EXPIRED", "join token is invalid or expired"
+			return &NodeOpError{Status: http.StatusNotFound, Code: "JOIN_TOKEN_EXPIRED", Message: "join token is invalid or expired"}
 		case "HOST_KEY_CONFIRMATION":
-			return http.StatusConflict, "HOST_KEY_CONFIRMATION", "host key confirmation required"
+			return &NodeOpError{Status: http.StatusConflict, Code: "HOST_KEY_CONFIRMATION", Message: "host key confirmation required"}
 		default:
 			st := p.Status
 			if st < 400 || st > 599 {
 				st = http.StatusBadGateway
 			}
-			return st, p.Code, "node operation failed"
+			return &NodeOpError{Status: st, Code: p.Code, Message: "node operation failed"}
 		}
 	}
-	return http.StatusBadGateway, "NODE_ADD_FAILED", "node operation failed"
+	return &NodeOpError{Status: http.StatusBadGateway, Code: "NODE_ADD_FAILED", Message: "node operation failed"}
+}
+
+func normalizeNodeJoinSpec(req NodeJoinTokenSpec) (sshkit.JoinTokenRequest, error) {
+	role := strings.TrimSpace(req.Role)
+	if role != "exit" && role != "relay" {
+		return sshkit.JoinTokenRequest{}, &NodeOpError{Status: http.StatusBadRequest, Code: "INVALID_ROLE", Message: "invalid role"}
+	}
+	port := req.Port
+	if port == 0 {
+		if role == "relay" {
+			port = 8443
+		} else {
+			port = 443
+		}
+	}
+	if port < 1 || port > 65535 {
+		return sshkit.JoinTokenRequest{}, &NodeOpError{Status: http.StatusBadRequest, Code: "INVALID_PORT", Message: "invalid port"}
+	}
+	return sshkit.JoinTokenRequest{
+		Name:        strings.TrimSpace(req.Name),
+		Role:        role,
+		Port:        port,
+		AutoPair:    req.AutoPair,
+		LandingHost: strings.TrimSpace(req.LandingHost),
+	}, nil
 }
 
 func readBootstrapMeta(ctx context.Context, pc *sshkit.PanelClient) (version, subToken string) {
@@ -134,22 +242,21 @@ func readBootstrapMeta(ctx context.Context, pc *sshkit.PanelClient) (version, su
 	return version, subToken
 }
 
-func (s *Server) handleNodeCheckMaster(w http.ResponseWriter, ctx context.Context, body map[string]any) {
-	pc, status, code := s.borrowPanelClient(textField(body, "panel_handle"))
-	if code != "" {
-		s.reject(w, status, code)
-		return
+func (s *Server) NodeCheckMaster(ctx context.Context, panelHandle, nodeName string) (NodeMasterCheck, error) {
+	pc, err := s.borrowPanelClient(panelHandle)
+	if err != nil {
+		return NodeMasterCheck{}, err
 	}
 	nodes, err := pc.ListNodes(ctx)
 	if err != nil {
-		st, errCode, msg := mapNodeSSHProblem(err)
-		s.writeJSON(w, st, map[string]any{"ok": false, "code": errCode, "message": msg})
-		return
+		op := mapNodeSSHProblem(err)
+		s.Diag.Emit("node_add_master_check_failed", map[string]any{"code": op.Code})
+		return NodeMasterCheck{}, op
 	}
-	nodeName := strings.TrimSpace(textField(body, "node_name"))
+	nodeName = strings.TrimSpace(nodeName)
 	conflict := false
 	for _, n := range nodes {
-		if n.Name == nodeName && nodeName != "" {
+		if nodeName != "" && strings.EqualFold(n.Name, nodeName) {
 			conflict = true
 			break
 		}
@@ -160,97 +267,79 @@ func (s *Server) handleNodeCheckMaster(w http.ResponseWriter, ctx context.Contex
 		s.recordSubBaseline(pc.Origin, subToken)
 		digest = shaDigest(subToken)
 	}
-	s.writeJSON(w, http.StatusOK, map[string]any{
-		"ok":               true,
-		"master_origin":    pc.Origin,
-		"version":          ver,
-		"compatible":       true,
-		"name_conflict":    conflict,
-		"node_count":       len(nodes),
-		"sub_token_digest": digest,
+	s.Diag.Emit("node_add_master_checked", map[string]any{
+		"master_origin": pc.Origin,
+		"node_name":     nodeName,
+		"node_count":    len(nodes),
+		"name_conflict": conflict,
 	})
+	return NodeMasterCheck{
+		MasterOrigin:   pc.Origin,
+		Version:        ver,
+		Compatible:     true,
+		NameConflict:   conflict,
+		NodeCount:      len(nodes),
+		SubTokenDigest: digest,
+	}, nil
 }
 
-func nodeJoinSpecFromBody(body map[string]any) (sshkit.JoinTokenRequest, int, string) {
-	name := strings.TrimSpace(textField(body, "name"))
-	role := strings.TrimSpace(textField(body, "role"))
-	if role != "exit" && role != "relay" {
-		return sshkit.JoinTokenRequest{}, http.StatusBadRequest, "INVALID_ROLE"
+func (s *Server) NodeIssueJoinToken(ctx context.Context, panelHandle string, spec NodeJoinTokenSpec) (NodeJoinTokenOut, error) {
+	pc, err := s.borrowPanelClient(panelHandle)
+	if err != nil {
+		return NodeJoinTokenOut{}, err
 	}
-	port := 443
-	if role == "relay" {
-		port = 8443
-	}
-	if rawPort, ok := body["port"].(float64); ok && rawPort != 0 {
-		if rawPort < 1 || rawPort > 65535 {
-			return sshkit.JoinTokenRequest{}, http.StatusBadRequest, "INVALID_PORT"
-		}
-		port = int(rawPort)
-	}
-	autoPair, _ := body["auto_pair"].(bool)
-	landing := strings.TrimSpace(textField(body, "landing_host"))
-	return sshkit.JoinTokenRequest{
-		Name:        name,
-		Role:        role,
-		Port:        port,
-		AutoPair:    autoPair,
-		LandingHost: landing,
-	}, 0, ""
-}
-
-func (s *Server) handleNodeJoinToken(w http.ResponseWriter, ctx context.Context, body map[string]any) {
-	pc, status, code := s.borrowPanelClient(textField(body, "panel_handle"))
-	if code != "" {
-		s.reject(w, status, code)
-		return
-	}
-	req, st, errCode := nodeJoinSpecFromBody(body)
-	if errCode != "" {
-		s.reject(w, st, errCode)
-		return
+	req, err := normalizeNodeJoinSpec(spec)
+	if err != nil {
+		return NodeJoinTokenOut{}, err
 	}
 	tokRes, err := pc.IssueJoinToken(ctx, req)
 	if err != nil {
-		st, errCode, msg := mapNodeSSHProblem(err)
-		s.writeJSON(w, st, map[string]any{"ok": false, "code": errCode, "message": msg})
-		return
+		op := mapNodeSSHProblem(err)
+		s.Diag.Emit("node_add_join_token_failed", map[string]any{"code": op.Code, "role": req.Role})
+		return NodeJoinTokenOut{}, op
 	}
-	// Omit raw token from the HTTP payload; reverse mode only needs the issued command.
-	s.writeJSON(w, http.StatusOK, map[string]any{
-		"ok":            true,
-		"command":       tokRes.Command,
-		"expires_in":    tokRes.ExpiresIn,
-		"expires_at":    tokRes.ExpiresAt,
+	s.Diag.Emit("node_add_join_token_issued", map[string]any{
 		"master_origin": pc.Origin,
+		"node_name":     req.Name,
+		"role":          req.Role,
+		"port":          req.Port,
+		"auto_pair":     req.AutoPair,
 	})
+	return NodeJoinTokenOut{
+		Command:      tokRes.Command,
+		ExpiresIn:    int(tokRes.ExpiresIn),
+		ExpiresAt:    tokRes.ExpiresAt,
+		MasterOrigin: pc.Origin,
+	}, nil
 }
 
-func (s *Server) handleNodeSSHPreflight(w http.ResponseWriter, ctx context.Context, body map[string]any) {
-	pinnedFP := strings.TrimSpace(textField(body, "pinned_fingerprint"))
-	target, creds, status, code := s.borrowNodeSSHTarget(textField(body, "ssh_handle"), pinnedFP)
-	if code != "" {
-		s.reject(w, status, code)
-		return
+func (s *Server) NodeSSHPreflight(ctx context.Context, sshHandle, pinnedFP string) (NodeSSHPreflight, error) {
+	pinnedFP = strings.TrimSpace(pinnedFP)
+	target, creds, err := s.borrowNodeSSHTarget(sshHandle, pinnedFP)
+	if err != nil {
+		return NodeSSHPreflight{}, err
 	}
 	res, err := s.Session.checker(ctx, target, creds, false)
 	if err != nil {
 		var p *sshkit.Problem
 		if errors.As(err, &p) && p.Code == "HOST_KEY_CONFIRMATION" && pinnedFP == "" && p.Fingerprint != "" {
-			s.writeJSON(w, http.StatusOK, map[string]any{
-				"ok":                true,
-				"target_host":       target.Host,
-				"port":              target.Port,
-				"username":          target.Username,
-				"fingerprint":       p.Fingerprint,
-				"host_key_type":     sshkit.FormatHostKeyType(p.HostKeyType),
-				"ready":             true,
-				"existing_conflict": false,
+			s.Diag.Emit("node_add_ssh_fingerprint_discovered", map[string]any{
+				"target_host":   target.Host,
+				"host_key_type": sshkit.FormatHostKeyType(p.HostKeyType),
 			})
-			return
+			return NodeSSHPreflight{
+				TargetHost:       target.Host,
+				Port:             target.Port,
+				Username:         target.Username,
+				Fingerprint:      p.Fingerprint,
+				HostKeyType:      sshkit.FormatHostKeyType(p.HostKeyType),
+				Ready:            true,
+				ExistingConflict: false,
+			}, nil
 		}
-		st, errCode, msg := mapNodeSSHProblem(err)
-		s.writeJSON(w, st, map[string]any{"ok": false, "code": errCode, "message": msg})
-		return
+		op := mapNodeSSHProblem(err)
+		s.Diag.Emit("node_add_ssh_preflight_failed", map[string]any{"target_host": target.Host, "code": op.Code})
+		return NodeSSHPreflight{}, op
 	}
 	existSB := res["existing_singbox"] == true
 	existCtl := res["existing_controller"] == true
@@ -264,168 +353,176 @@ func (s *Server) handleNodeSSHPreflight(w http.ResponseWriter, ctx context.Conte
 	ready := res["ready_for_install"] == true && !conflict
 	fp := textField(res, "fingerprint")
 	hkType := sshkit.FormatHostKeyType(textField(res, "host_key_type"))
-	s.writeJSON(w, http.StatusOK, map[string]any{
-		"ok":                true,
-		"target_host":       target.Host,
-		"port":              target.Port,
-		"username":          target.Username,
-		"fingerprint":       fp,
-		"host_key_type":     hkType,
-		"ready":             ready,
-		"existing_conflict": conflict,
-		"conflict_reason":   conflictReason,
+	s.Diag.Emit("node_add_ssh_preflight_done", map[string]any{
+		"target_host": target.Host,
+		"ready":       ready,
+		"conflict":    conflict,
 	})
+	return NodeSSHPreflight{
+		TargetHost:       target.Host,
+		Port:             target.Port,
+		Username:         target.Username,
+		Fingerprint:      fp,
+		HostKeyType:      hkType,
+		Ready:            ready,
+		ExistingConflict: conflict,
+		ConflictReason:   conflictReason,
+	}, nil
 }
 
-func (s *Server) handleNodeSSHJoin(w http.ResponseWriter, ctx context.Context, body map[string]any) {
-	pc, status, code := s.borrowPanelClient(textField(body, "panel_handle"))
-	if code != "" {
-		s.reject(w, status, code)
-		return
+func (s *Server) NodeSSHJoin(ctx context.Context, panelHandle, sshHandle, pinnedFP string, spec NodeJoinTokenSpec) (NodeSSHJoinOut, error) {
+	pc, err := s.borrowPanelClient(panelHandle)
+	if err != nil {
+		return NodeSSHJoinOut{}, err
 	}
-	pinnedFP := strings.TrimSpace(textField(body, "pinned_fingerprint"))
+	pinnedFP = strings.TrimSpace(pinnedFP)
 	if pinnedFP == "" {
-		s.reject(w, http.StatusConflict, "HOST_KEY_CONFIRMATION")
-		return
+		return NodeSSHJoinOut{}, &NodeOpError{Status: http.StatusConflict, Code: "HOST_KEY_CONFIRMATION", Message: "pinned fingerprint required"}
 	}
-	target, creds, status, code := s.borrowNodeSSHTarget(textField(body, "ssh_handle"), pinnedFP)
-	if code != "" {
-		s.reject(w, status, code)
-		return
+	target, creds, err := s.borrowNodeSSHTarget(sshHandle, pinnedFP)
+	if err != nil {
+		return NodeSSHJoinOut{}, err
 	}
-	req, st, errCode := nodeJoinSpecFromBody(body)
-	if errCode != "" {
-		s.reject(w, st, errCode)
-		return
+	req, err := normalizeNodeJoinSpec(spec)
+	if err != nil {
+		return NodeSSHJoinOut{}, err
 	}
 	// Never pass Node-2 SSH credentials to the master panel client.
 	tokRes, err := pc.IssueJoinToken(ctx, req)
 	if err != nil {
-		st, errCode, msg := mapNodeSSHProblem(err)
-		s.writeJSON(w, st, map[string]any{"ok": false, "code": errCode, "message": msg})
-		return
+		op := mapNodeSSHProblem(err)
+		s.Diag.Emit("node_add_ssh_join_failed", map[string]any{"stage": "issue_token", "code": op.Code})
+		return NodeSSHJoinOut{}, op
 	}
 	script, err := pc.FetchJoinScript(ctx, tokRes.JoinPath)
 	if err != nil {
-		st, errCode, msg := mapNodeSSHProblem(err)
-		s.writeJSON(w, st, map[string]any{"ok": false, "code": errCode, "message": msg})
-		return
+		op := mapNodeSSHProblem(err)
+		s.Diag.Emit("node_add_ssh_join_failed", map[string]any{"stage": "fetch_script", "code": op.Code})
+		return NodeSSHJoinOut{}, op
 	}
 	if err := sshkit.ExecuteJoinScriptViaSSH(ctx, target, creds, script); err != nil {
-		st, errCode, msg := mapNodeSSHProblem(err)
-		s.writeJSON(w, st, map[string]any{"ok": false, "code": errCode, "message": msg})
-		return
+		op := mapNodeSSHProblem(err)
+		s.Diag.Emit("node_add_ssh_join_failed", map[string]any{"stage": "ssh_exec", "code": op.Code, "target_host": target.Host})
+		return NodeSSHJoinOut{}, op
 	}
-	s.writeJSON(w, http.StatusOK, map[string]any{
-		"ok":                  true,
-		"joined":              true,
-		"node_name":           req.Name,
-		"node_role":           req.Role,
-		"panel_installed":     false,
-		"provenance_verified": true,
+	s.Diag.Emit("node_add_ssh_joined", map[string]any{
+		"master_origin": pc.Origin,
+		"target_host":   target.Host,
+		"node_name":     req.Name,
+		"role":          req.Role,
 	})
+	return NodeSSHJoinOut{
+		Joined:             true,
+		NodeName:           req.Name,
+		NodeRole:           req.Role,
+		PanelInstalled:     false,
+		ProvenanceVerified: true,
+	}, nil
 }
 
-func (s *Server) handleNodeRelayPair(w http.ResponseWriter, ctx context.Context, body map[string]any) {
-	pc, status, code := s.borrowPanelClient(textField(body, "panel_handle"))
-	if code != "" {
-		s.reject(w, status, code)
-		return
+func (s *Server) NodeRelayPair(ctx context.Context, panelHandle, nodeName, landingHost string) error {
+	pc, err := s.borrowPanelClient(panelHandle)
+	if err != nil {
+		return err
 	}
-	nodeName := strings.TrimSpace(textField(body, "node_name"))
-	landingHost := strings.TrimSpace(textField(body, "landing_host"))
+	nodeName = strings.TrimSpace(nodeName)
+	landingHost = strings.TrimSpace(landingHost)
 	if landingHost != "" {
 		nodes, err := pc.ListNodes(ctx)
 		if err != nil {
-			st, errCode, msg := mapNodeSSHProblem(err)
-			s.writeJSON(w, st, map[string]any{"ok": false, "code": errCode, "message": msg})
-			return
+			op := mapNodeSSHProblem(err)
+			s.Diag.Emit("node_add_relay_pair_failed", map[string]any{"code": op.Code, "node_name": nodeName})
+			return op
 		}
 		landingName := ""
 		for _, n := range nodes {
-			if n.Role != "relay" && (n.Name == landingHost || n.Host == landingHost) {
+			if n.Role != "relay" && (strings.EqualFold(n.Name, landingHost) || n.Host == landingHost) {
 				landingName = n.Name
 				break
 			}
 		}
 		if landingName == "" {
-			s.reject(w, http.StatusNotFound, "LANDING_NODE_NOT_FOUND")
-			return
+			return &NodeOpError{Status: http.StatusNotFound, Code: "LANDING_NODE_NOT_FOUND", Message: "landing node not found"}
 		}
 		if err := pc.RelayBind(ctx, nodeName, landingName); err != nil {
-			st, errCode, msg := mapNodeSSHProblem(err)
-			s.writeJSON(w, st, map[string]any{"ok": false, "code": errCode, "message": msg})
-			return
+			op := mapNodeSSHProblem(err)
+			s.Diag.Emit("node_add_relay_pair_failed", map[string]any{"code": op.Code, "node_name": nodeName})
+			return op
 		}
-		s.writeJSON(w, http.StatusOK, map[string]any{"ok": true, "paired": true, "node_name": nodeName, "landing_name": landingName})
-		return
+		s.Diag.Emit("node_add_relay_paired", map[string]any{"node_name": nodeName, "landing_name": landingName, "mode": "bind"})
+		return nil
 	}
-	res, err := pc.RelayAutoPair(ctx)
+	res, err := pc.RelayAutoPair(ctx, nodeName)
 	if err != nil {
-		st, errCode, msg := mapNodeSSHProblem(err)
-		s.writeJSON(w, st, map[string]any{"ok": false, "code": errCode, "message": msg})
-		return
+		op := mapNodeSSHProblem(err)
+		s.Diag.Emit("node_add_relay_pair_failed", map[string]any{"code": op.Code, "node_name": nodeName})
+		return op
 	}
-	s.writeJSON(w, http.StatusOK, map[string]any{"ok": true, "paired": res.Paired, "node_name": res.Node})
+	if !res.Paired {
+		s.Diag.Emit("node_add_relay_pair_failed", map[string]any{"code": "RELAY_AUTO_PAIR_UNAVAILABLE", "node_name": nodeName})
+		return &NodeOpError{Status: http.StatusConflict, Code: "RELAY_AUTO_PAIR_UNAVAILABLE", Message: "no eligible exit node available for relay auto-pair"}
+	}
+	s.Diag.Emit("node_add_relay_paired", map[string]any{"node_name": res.Node, "mode": "auto_pair"})
+	return nil
 }
 
-func (s *Server) handleNodeVerify(w http.ResponseWriter, ctx context.Context, body map[string]any) {
-	pc, status, code := s.borrowPanelClient(textField(body, "panel_handle"))
-	if code != "" {
-		s.reject(w, status, code)
-		return
+func (s *Server) NodeVerify(ctx context.Context, panelHandle, nodeName string) (NodeVerifyOut, error) {
+	pc, err := s.borrowPanelClient(panelHandle)
+	if err != nil {
+		return NodeVerifyOut{}, err
 	}
-	nodeName := strings.TrimSpace(textField(body, "node_name"))
+	nodeName = strings.TrimSpace(nodeName)
 	nodes, err := pc.ListNodes(ctx)
 	if err != nil {
-		st, errCode, msg := mapNodeSSHProblem(err)
-		s.writeJSON(w, st, map[string]any{"ok": false, "code": errCode, "message": msg})
-		return
+		op := mapNodeSSHProblem(err)
+		s.Diag.Emit("node_add_verify_failed", map[string]any{"code": op.Code, "node_name": nodeName})
+		return NodeVerifyOut{}, op
 	}
 	_, subToken := readBootstrapMeta(ctx, pc)
 	_, subUnchanged := s.checkSubBaseline(pc.Origin, subToken)
 
 	var matched *sshkit.PanelNode
 	for i := range nodes {
-		if nodes[i].Name == nodeName {
+		if strings.EqualFold(nodes[i].Name, nodeName) {
 			matched = &nodes[i]
 			break
 		}
 	}
 	if matched == nil {
-		s.writeJSON(w, http.StatusOK, map[string]any{
-			"ok":                  true,
-			"joined":              false,
-			"verified":            false,
-			"node_name":           nodeName,
-			"node_count":          len(nodes),
-			"sub_token_unchanged": subUnchanged,
-		})
-		return
+		return NodeVerifyOut{
+			Joined:            false,
+			Verified:          false,
+			NodeName:          nodeName,
+			NodeCount:         len(nodes),
+			SubTokenUnchanged: subUnchanged,
+		}, nil
 	}
-	vr, err := pc.VerifyNodes(ctx)
+	item, err := pc.VerifyNode(ctx, matched.Name)
 	if err != nil {
-		st, errCode, msg := mapNodeSSHProblem(err)
-		s.writeJSON(w, st, map[string]any{"ok": false, "code": errCode, "message": msg})
-		return
+		op := mapNodeSSHProblem(err)
+		s.Diag.Emit("node_add_verify_failed", map[string]any{"code": op.Code, "node_name": matched.Name})
+		return NodeVerifyOut{}, op
 	}
-	verified := false
-	health := map[string]any{}
-	for _, item := range vr.Results {
-		if item.Name == matched.Name {
-			verified = item.OK
-			health = map[string]any{"status": item.Health, "detail": item.Detail, "ms": item.MS}
-			break
-		}
-	}
-	s.writeJSON(w, http.StatusOK, map[string]any{
-		"ok":                  true,
-		"joined":              true,
-		"verified":            verified,
+	health := map[string]any{"status": item.Health, "detail": item.Detail, "ms": item.MS}
+	s.Diag.Emit("node_add_verified", map[string]any{
 		"node_name":           matched.Name,
-		"node_role":           matched.Role,
-		"node_count":          len(nodes),
+		"role":                matched.Role,
+		"verified":            item.OK,
 		"sub_token_unchanged": subUnchanged,
-		"health":              health,
 	})
+	return NodeVerifyOut{
+		Joined:            true,
+		Verified:          item.OK,
+		NodeName:          matched.Name,
+		NodeRole:          matched.Role,
+		NodeCount:         len(nodes),
+		SubTokenUnchanged: subUnchanged,
+		Health:            health,
+	}, nil
+}
+
+func (s *Server) ClearVaultHandle(handle string) {
+	if h := strings.TrimSpace(handle); h != "" {
+		s.Vault.Delete(h)
+	}
 }

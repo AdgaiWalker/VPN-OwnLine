@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -108,13 +109,15 @@ func TestJoinTokenAutoPairGatingAndConflict(t *testing.T) {
 		t.Fatalf("expected landing jp-exit-2, got %#v", resp["landing"])
 	}
 
-	// Duplicate node name returns 409 Conflict early.
-	rec = postJSONRequest(s, "/api/node/join-token", map[string]any{
-		"name": "us-exit-1",
-		"role": "exit",
-	})
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("duplicate name expected 409, got %d: %s", rec.Code, rec.Body.String())
+	// Duplicate node name returns 409 Conflict early (case-insensitive).
+	for _, dup := range []string{"us-exit-1", "US-EXIT-1"} {
+		rec = postJSONRequest(s, "/api/node/join-token", map[string]any{
+			"name": dup,
+			"role": "exit",
+		})
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("duplicate name %q expected 409, got %d: %s", dup, rec.Code, rec.Body.String())
+		}
 	}
 }
 
@@ -294,15 +297,27 @@ func TestPostNodeJoinValidationBeforeConsumeAndProvenance(t *testing.T) {
 		t.Fatalf("valid join expected 200, got %d: %s", okRec.Code, okRec.Body.String())
 	}
 	var out struct {
-		OK         bool                `json:"ok"`
-		Node       core.Node           `json:"node"`
-		Provenance provenance.Manifest `json:"provenance"`
+		OK            bool                `json:"ok"`
+		Node          core.Node           `json:"node"`
+		Provenance    provenance.Manifest `json:"provenance"`
+		ProvenanceB64 string              `json:"provenance_b64"`
 	}
 	if err := json.Unmarshal(okRec.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
 	if !out.OK || out.Node.Name != "sg-exit-2" || out.Node.Source != "reverse_join" {
 		t.Fatalf("unexpected join response: %+v", out)
+	}
+	if out.ProvenanceB64 == "" {
+		t.Fatal("expected provenance_b64 in join response")
+	}
+	decodedProv, err := base64.StdEncoding.DecodeString(out.ProvenanceB64)
+	if err != nil {
+		t.Fatalf("invalid provenance_b64: %v", err)
+	}
+	var manifestFromB64 provenance.Manifest
+	if err := json.Unmarshal(decodedProv, &manifestFromB64); err != nil || manifestFromB64.Signature != out.Provenance.Signature {
+		t.Fatalf("decoded provenance_b64 mismatch: %+v err=%v", manifestFromB64, err)
 	}
 	secret, err := provenance.LoadMasterSecret(dir, false)
 	if err != nil {
@@ -355,5 +370,93 @@ func TestPostNodeJoinValidationBeforeConsumeAndProvenance(t *testing.T) {
 	})
 	if expRec.Code != http.StatusNotFound || !strings.Contains(expRec.Body.String(), "JOIN_TOKEN_EXPIRED") {
 		t.Fatalf("expired token expected 404 JOIN_TOKEN_EXPIRED, got %d: %s", expRec.Code, expRec.Body.String())
+	}
+}
+
+func TestJoinHardeningEmptyHostFallbackOrderAndMultiRelayAutoPair(t *testing.T) {
+	dir := t.TempDir()
+	s := NewServer(dir)
+	seedExitNodeForJoin(t, s, "us-exit-1", "203.0.113.10")
+
+	// 1. Join script must not fall back to private LAN hostname -I, must write systemd unit + ufw allow BEFORE /join/register.
+	tokRec := s.joinTokens.Create("cn-relay-2", "relay", 8443, nil, 900)
+	req := httptest.NewRequest(http.MethodGet, "/join/"+tokRec.Token, nil)
+	req.Host = "panel.example.invalid:8443"
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET join script expected 200, got %d", rec.Code)
+	}
+	script := rec.Body.String()
+	if strings.Contains(script, "hostname -I") {
+		t.Fatal("join script must not fall back to private LAN IP via hostname -I")
+	}
+	unitIdx := strings.Index(script, "/etc/systemd/system/sing-box.service")
+	ufwIdx := strings.Index(script, "ufw allow")
+	regIdx := strings.Index(script, "${SERVER_URL}/join/register")
+	if unitIdx < 0 || ufwIdx < 0 || regIdx < 0 || unitIdx > regIdx || ufwIdx > regIdx {
+		t.Fatalf("expected systemd unit (%d) and ufw allow (%d) before /join/register (%d)", unitIdx, ufwIdx, regIdx)
+	}
+
+	// 2. Empty host in /join/register falls back to caller's public RemoteAddr.
+	b, _ := json.Marshal(map[string]any{
+		"token": tokRec.Token,
+		"host":  "",
+		"port":  8443,
+		"uuid":  "55555555-5555-4555-8555-555555555555",
+		"pbk":   "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG",
+		"sid":   "1234abcd",
+	})
+	jreq := httptest.NewRequest(http.MethodPost, "/join/register", bytes.NewReader(b))
+	jreq.Host = "panel.example.invalid:8443"
+	jreq.RemoteAddr = "198.51.100.77:54321"
+	jreq.Header.Set("Content-Type", "application/json")
+	jrec := httptest.NewRecorder()
+	s.ServeHTTP(jrec, jreq)
+	if jrec.Code != http.StatusOK {
+		t.Fatalf("empty host fallback expected 200, got %d: %s", jrec.Code, jrec.Body.String())
+	}
+	n2, found, err := s.nodes.Get("cn-relay-2")
+	if err != nil || !found || n2.Host != "198.51.100.77" {
+		t.Fatalf("expected caller RemoteAddr 198.51.100.77, got %+v (found=%v err=%v)", n2, found, err)
+	}
+
+	// 3. Multi-relay AutoPairRelayFor targets the explicitly named relay instead of the first relay.
+	if err := s.nodes.Add(core.Node{
+		Name: "cn-relay-1", Host: "198.51.100.66", Port: 8443, Role: "relay", Type: "vless",
+		UUID: "66666666-6666-4666-8666-666666666666", PublicKey: "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG",
+		ShortID: "abcd1234", SNI: "www.apple.com", Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Ensure cn-relay-1 is first and cn-relay-2 is second, then auto-pair specifically cn-relay-2.
+	nodes, _ := s.nodes.List()
+	reordered := []core.Node{}
+	for _, want := range []string{"us-exit-1", "cn-relay-1", "cn-relay-2"} {
+		for _, n := range nodes {
+			if n.Name == want {
+				reordered = append(reordered, n)
+			}
+		}
+	}
+	if err := s.nodes.SaveAll(reordered); err != nil {
+		t.Fatal(err)
+	}
+	pairRec := postJSONRequest(s, "/api/relay/auto-pair", map[string]any{"name": "cn-relay-2"})
+	if pairRec.Code != http.StatusOK {
+		t.Fatalf("auto-pair expected 200, got %d: %s", pairRec.Code, pairRec.Body.String())
+	}
+	var pairResp map[string]any
+	_ = json.Unmarshal(pairRec.Body.Bytes(), &pairResp)
+	if pairResp["paired"] != true || pairResp["node"] != "cn-relay-2" {
+		t.Fatalf("expected cn-relay-2 paired, got %+v", pairResp)
+	}
+	r1, _, _ := s.nodes.Get("cn-relay-1")
+	r2, _, _ := s.nodes.Get("cn-relay-2")
+	if r1.Landing != nil {
+		t.Fatalf("cn-relay-1 must remain untouched, got landing=%+v", r1.Landing)
+	}
+	if r2.Landing == nil || r2.Landing.Host != "203.0.113.10" {
+		t.Fatalf("cn-relay-2 expected landing 203.0.113.10, got %+v", r2.Landing)
 	}
 }

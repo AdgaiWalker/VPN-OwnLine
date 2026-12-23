@@ -2,10 +2,12 @@ package localsetup
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -253,25 +255,22 @@ func TestNodeAddTOFU(t *testing.T) {
 	}
 
 	// Unpinned preflight discovers ED25519 fingerprint without running remote commands.
-	res := f.request("/api/agent/node/ssh-preflight", testObj{"ssh_handle": h.Handle}, 200)
-	if res["fingerprint"] != fp || execCalls.Load() != 0 {
-		t.Fatalf("expected fp=%q with 0 remote execs, got %+v exec=%d", fp, res, execCalls.Load())
+	res, err := f.NodeSSHPreflight(context.Background(), h.Handle, "")
+	if err != nil || res.Fingerprint != fp || execCalls.Load() != 0 {
+		t.Fatalf("expected fp=%q with 0 remote execs, got %+v err=%v exec=%d", fp, res, err, execCalls.Load())
 	}
 
-	// Mismatched pinned fingerprint aborts with 409 TARGET_CHANGED and 0 remote execs.
-	bad := f.request("/api/agent/node/ssh-preflight", testObj{
-		"ssh_handle": h.Handle, "pinned_fingerprint": "SHA256:tampered-host-key",
-	}, 409)
-	if bad["code"] != "TARGET_CHANGED" || execCalls.Load() != 0 {
-		t.Fatalf("expected TARGET_CHANGED with 0 execs, got %+v exec=%d", bad, execCalls.Load())
+	// Mismatched pinned fingerprint aborts with TARGET_CHANGED and 0 remote execs.
+	_, err = f.NodeSSHPreflight(context.Background(), h.Handle, "SHA256:tampered-host-key")
+	var op *NodeOpError
+	if !errors.As(err, &op) || op.Code != "TARGET_CHANGED" || op.Status != 409 || execCalls.Load() != 0 {
+		t.Fatalf("expected TARGET_CHANGED with 0 execs, got %+v (%v) exec=%d", op, err, execCalls.Load())
 	}
 
 	// Matching pinned fingerprint executes preflight cleanly.
-	okRes := f.request("/api/agent/node/ssh-preflight", testObj{
-		"ssh_handle": h.Handle, "pinned_fingerprint": fp,
-	}, 200)
-	if okRes["ready"] != true || okRes["existing_conflict"] != false || execCalls.Load() != 1 {
-		t.Fatalf("unexpected pinned preflight: %+v exec=%d", okRes, execCalls.Load())
+	okRes, err := f.NodeSSHPreflight(context.Background(), h.Handle, fp)
+	if err != nil || !okRes.Ready || okRes.ExistingConflict || execCalls.Load() != 1 {
+		t.Fatalf("unexpected pinned preflight: %+v err=%v exec=%d", okRes, err, execCalls.Load())
 	}
 }
 

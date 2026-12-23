@@ -172,10 +172,24 @@ func TestNodeAddSSHStdinZeroArgvLeak(t *testing.T) {
 	if !errors.As(eErr, &p) || p.Code != "JOIN_TOKEN_EXPIRED" || p.Status != 404 {
 		t.Fatalf("expected JOIN_TOKEN_EXPIRED (404), got %+v (%v)", p, eErr)
 	}
+
+	// 6. injectNodeHostStdin prepends OWNLINE_NODE_HOST for public hosts, skips loopback/private IPs.
+	pub := injectNodeHostStdin("203.0.113.20", joinScript)
+	if !strings.HasPrefix(pub, "export OWNLINE_NODE_HOST='203.0.113.20'\n") || !strings.HasSuffix(pub, joinScript) {
+		t.Fatalf("expected public OWNLINE_NODE_HOST stdin prefix, got %q", pub)
+	}
+	if got := injectNodeHostStdin("10.0.0.5", joinScript); got != joinScript {
+		t.Fatalf("private IP must not inject OWNLINE_NODE_HOST: %q", got)
+	}
+	if got := injectNodeHostStdin("127.0.0.1", joinScript); got != joinScript {
+		t.Fatalf("loopback IP must not inject OWNLINE_NODE_HOST: %q", got)
+	}
 }
 
 func TestPanelClientNodeJoinMethods(t *testing.T) {
 	const tok = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	var verifyCalls atomic.Int32
+	var lastAutoPairName string
 	panel := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, pw, hasAuth := r.BasicAuth()
 		if strings.HasPrefix(r.URL.Path, "/join/") {
@@ -205,9 +219,16 @@ func TestPanelClientNodeJoinMethods(t *testing.T) {
 			}
 			fmt.Fprintf(w, `{"ok":true,"token":%q,"join_path":"/join/%s","role":%q,"name":%q,"port":443,"expires_in":900}`, tok, tok, req.Role, req.Name)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/nodes":
-			_, _ = io.WriteString(w, `[{"name":"us-1","host":"203.0.113.10","port":443,"role":"exit","type":"vless","source":"builtin","enabled":true},{"name":"ext-1","host":"203.0.113.99","port":443,"role":"exit","type":"vless","source":"external","enabled":true}]`)
+			_, _ = io.WriteString(w, `[{"name":"us-1","host":"203.0.113.10","port":443,"role":"exit","type":"vless","source":"builtin","enabled":true},{"name":"us-2","host":"203.0.113.11","port":443,"role":"exit","type":"vless","source":"builtin","enabled":true},{"name":"ext-1","host":"203.0.113.99","port":443,"role":"exit","type":"vless","source":"external","enabled":true}]`)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/relay/auto-pair":
-			_, _ = io.WriteString(w, `{"ok":true,"paired":true,"node":"cn-1","active_target":"203.0.113.10"}`)
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			lastAutoPairName = body["name"]
+			nodeName := lastAutoPairName
+			if nodeName == "" {
+				nodeName = "cn-1"
+			}
+			fmt.Fprintf(w, `{"ok":true,"paired":true,"node":%q,"active_target":"203.0.113.10"}`, nodeName)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/relay/bind":
 			var body map[string]string
 			_ = json.NewDecoder(r.Body).Decode(&body)
@@ -217,9 +238,10 @@ func TestPanelClientNodeJoinMethods(t *testing.T) {
 			}
 			_, _ = io.WriteString(w, `{"ok":true}`)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/verify":
+			verifyCalls.Add(1)
 			var body map[string]string
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			if body["name"] != "us-1" {
+			if body["name"] != "us-1" && body["name"] != "us-2" {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
@@ -263,20 +285,26 @@ func TestPanelClientNodeJoinMethods(t *testing.T) {
 	}
 
 	nodes, err := cli.ListNodes(ctx)
-	if err != nil || len(nodes) != 2 || nodes[0].Name != "us-1" {
+	if err != nil || len(nodes) != 3 || nodes[0].Name != "us-1" {
 		t.Fatalf("ListNodes failed: %+v %v", nodes, err)
 	}
 
-	pair, err := cli.RelayAutoPair(ctx)
-	if err != nil || !pair.Paired || pair.Node != "cn-1" {
-		t.Fatalf("RelayAutoPair failed: %+v %v", pair, err)
+	pair, err := cli.RelayAutoPair(ctx, "cn-2")
+	if err != nil || !pair.Paired || pair.Node != "cn-2" || lastAutoPairName != "cn-2" {
+		t.Fatalf("RelayAutoPair failed: %+v last=%q err=%v", pair, lastAutoPairName, err)
 	}
 	if err := cli.RelayBind(ctx, "cn-1", "us-1"); err != nil {
 		t.Fatalf("RelayBind failed: %v", err)
 	}
 
+	// Single-node VerifyNode issues only 1 POST /api/verify even with multiple nodes.
+	single, err := cli.VerifyNode(ctx, "us-2")
+	if err != nil || !single.OK || single.Name != "us-2" || verifyCalls.Load() != 1 {
+		t.Fatalf("VerifyNode failed: %+v calls=%d err=%v", single, verifyCalls.Load(), err)
+	}
+
 	vr, err := cli.VerifyNodes(ctx)
-	if err != nil || !vr.OK || len(vr.Results) != 1 || vr.Results[0].Name != "us-1" || vr.Results[0].Health != "ok" {
+	if err != nil || !vr.OK || len(vr.Results) != 2 || vr.Results[0].Name != "us-1" || vr.Results[0].Health != "ok" {
 		t.Fatalf("VerifyNodes failed: %+v %v", vr, err)
 	}
 }

@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -176,7 +177,7 @@ func (s *Server) handlePostJoinToken(w http.ResponseWriter, r *http.Request, bod
 	nodes, _ := s.nodes.List()
 	if name != "" {
 		for _, n := range nodes {
-			if n.Name == name {
+			if strings.EqualFold(n.Name, name) {
 				writeJSON(w, http.StatusConflict, map[string]any{
 					"ok":    false,
 					"code":  "NODE_EXISTS",
@@ -261,17 +262,12 @@ func renderJoinOutboundsJSON(landing *core.LandingTarget) (string, string) {
 	return escaped, routeFinal
 }
 
-func renderJoinScript(base string, rec joinTokenRecord, sb contracts.DependencyComponent) string {
-	nameJSONBytes, err := json.Marshal(rec.Name)
-	if err != nil {
-		nameJSONBytes = []byte(`""`)
-	}
-	outboundsJSON, routeFinal := renderJoinOutboundsJSON(rec.Landing)
-	const tmpl = `#!/usr/bin/env bash
+const reverseJoinScriptTemplate = `#!/usr/bin/env bash
 # Evergreen OwnLine Reverse Join Script
 set -euo pipefail
 umask 077
 [ "$(id -u)" = "0" ] || { echo "[ERROR] root required" >&2; exit 1; }
+command -v systemctl >/dev/null 2>&1 || { echo "[ERROR] systemctl required" >&2; exit 1; }
 
 for p in /etc/sing-box /etc/sing-box/config.json /etc/sing-box/.evergreen-provenance.json /opt/sing-box /etc/systemd/system/sing-box.service /lib/systemd/system/sing-box.service /usr/lib/systemd/system/sing-box.service; do
   if [ -e "$p" ] || [ -L "$p" ]; then
@@ -279,7 +275,7 @@ for p in /etc/sing-box /etc/sing-box/config.json /etc/sing-box/.evergreen-proven
     exit 3
   fi
 done
-if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet sing-box 2>/dev/null; then
+if systemctl is-active --quiet sing-box 2>/dev/null; then
   echo "NODE_CONFLICT: sing-box.service is active" >&2
   exit 3
 fi
@@ -334,16 +330,14 @@ fi
 
 NODE_HOST="${OWNLINE_NODE_HOST:-}"
 if [ -z "$NODE_HOST" ]; then
-  NODE_HOST="$(curl -fsSL --proto '=https' --max-time 5 https://api.ipify.org 2>/dev/null || true)"
+  NODE_HOST="$(curl -fsSL --proto '=https' --connect-timeout 3 --max-time 5 https://api.ipify.org 2>/dev/null || true)"
 fi
 if [ -z "$NODE_HOST" ]; then
-  NODE_HOST="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+  NODE_HOST="$(curl -fsSL --proto '=https' --connect-timeout 3 --max-time 5 https://ifconfig.me/ip 2>/dev/null || true)"
 fi
 NODE_HOST="$(printf '%s' "$NODE_HOST" | tr -d '[:space:]')"
-if [ -z "$NODE_HOST" ]; then
-  echo "[ERROR] unable to determine node host address" >&2
-  exit 6
-fi
+# Leave NODE_HOST empty rather than using a private LAN address;
+# master /join/register resolves the real public source IP when host is empty.
 
 cat > /opt/sing-box/config.json <<EOF_CFG
 {
@@ -379,31 +373,6 @@ CONFIG_SHA256="$(sha256sum /opt/sing-box/config.json | awk '{print $1}')"
 
 /opt/sing-box/sing-box check -c /opt/sing-box/config.json
 
-REG_PAYLOAD="$(printf '{"token":"%s","name":%s,"role":"%s","host":"%s","port":%d,"uuid":"%s","pbk":"%s","sid":"%s","sni":"%s","config_sha256":"%s"}' \
-  "$JOIN_TOKEN" "$NODE_NAME_JSON" "$ROLE" "$NODE_HOST" "$LISTEN_PORT" "$NODE_UUID" "$PUB_KEY" "$NODE_SID" "$NODE_SNI" "$CONFIG_SHA256")"
-REG_HTTP_CODE="$(printf '%s' "$REG_PAYLOAD" | curl -sS --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 30 -H 'Content-Type: application/json' --data-binary @- -o "$TMP/reg_resp" -w '%{http_code}' "${SERVER_URL}/join/register" || printf '000')"
-unset JOIN_TOKEN REG_PAYLOAD PRIV_KEY
-
-if [ "$REG_HTTP_CODE" = "404" ]; then
-  echo "JOIN_TOKEN_EXPIRED: join token is invalid or expired" >&2
-  exit 8
-fi
-case "$REG_HTTP_CODE" in
-  2[0-9][0-9]) ;;
-  *) echo "[ERROR] node register failed (HTTP ${REG_HTTP_CODE})" >&2; exit 8 ;;
-esac
-
-if command -v jq >/dev/null 2>&1; then
-  jq -c '.provenance' "$TMP/reg_resp" > /etc/sing-box/.evergreen-provenance.json
-else
-  sed -n 's/.*"provenance":\({[^}]*}\).*/\1/p' "$TMP/reg_resp" > /etc/sing-box/.evergreen-provenance.json
-fi
-chmod 600 /etc/sing-box/.evergreen-provenance.json
-if [ ! -s /etc/sing-box/.evergreen-provenance.json ] || ! grep -q '"signature"' /etc/sing-box/.evergreen-provenance.json; then
-  echo "[ERROR] missing signed provenance manifest" >&2
-  exit 7
-fi
-
 cat > /etc/systemd/system/sing-box.service <<'EOF_UNIT'
 [Unit]
 Description=sing-box service (OwnLine managed node)
@@ -428,11 +397,51 @@ LimitNOFILE=65535
 WantedBy=multi-user.target
 EOF_UNIT
 chmod 644 /etc/systemd/system/sing-box.service
+
+if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -qi "Status: active"; then
+  ufw allow "${LISTEN_PORT}/tcp" >/dev/null 2>&1 || true
+fi
+
+REG_PAYLOAD="$(printf '{"token":"%s","name":%s,"role":"%s","host":"%s","port":%d,"uuid":"%s","pbk":"%s","sid":"%s","sni":"%s","config_sha256":"%s"}' \
+  "$JOIN_TOKEN" "$NODE_NAME_JSON" "$ROLE" "$NODE_HOST" "$LISTEN_PORT" "$NODE_UUID" "$PUB_KEY" "$NODE_SID" "$NODE_SNI" "$CONFIG_SHA256")"
+REG_HTTP_CODE="$(printf '%s' "$REG_PAYLOAD" | curl -sS --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 30 -H 'Content-Type: application/json' --data-binary @- -o "$TMP/reg_resp" -w '%{http_code}' "${SERVER_URL}/join/register" || printf '000')"
+unset JOIN_TOKEN REG_PAYLOAD PRIV_KEY
+
+if [ "$REG_HTTP_CODE" = "404" ]; then
+  echo "JOIN_TOKEN_EXPIRED: join token is invalid or expired" >&2
+  exit 8
+fi
+case "$REG_HTTP_CODE" in
+  2[0-9][0-9]) ;;
+  *) echo "[ERROR] node register failed (HTTP ${REG_HTTP_CODE})" >&2; exit 8 ;;
+esac
+
+PROV_B64="$(sed -n 's/.*"provenance_b64":"\([A-Za-z0-9+/=]*\)".*/\1/p' "$TMP/reg_resp" | tr -d '[:space:]')"
+if [ -n "$PROV_B64" ]; then
+  printf '%s' "$PROV_B64" | base64 -d > /etc/sing-box/.evergreen-provenance.json
+elif command -v jq >/dev/null 2>&1; then
+  jq -c '.provenance' "$TMP/reg_resp" > /etc/sing-box/.evergreen-provenance.json
+else
+  sed -n 's/.*"provenance":\({[^}]*}\).*/\1/p' "$TMP/reg_resp" > /etc/sing-box/.evergreen-provenance.json
+fi
+chmod 600 /etc/sing-box/.evergreen-provenance.json
+if [ ! -s /etc/sing-box/.evergreen-provenance.json ] || ! grep -q '"signature"' /etc/sing-box/.evergreen-provenance.json; then
+  echo "[ERROR] missing signed provenance manifest" >&2
+  exit 7
+fi
+
 systemctl daemon-reload
 systemctl enable --now sing-box
 systemctl is-active --quiet sing-box
 echo "[INFO] Node joined and sing-box started role=${ROLE} port=${LISTEN_PORT}"
 `
+
+func renderJoinScript(base string, rec joinTokenRecord, sb contracts.DependencyComponent) string {
+	nameJSONBytes, err := json.Marshal(rec.Name)
+	if err != nil {
+		nameJSONBytes = []byte(`""`)
+	}
+	outboundsJSON, routeFinal := renderJoinOutboundsJSON(rec.Landing)
 	return strings.NewReplacer(
 		"__SINGBOX_VERSION__", joinShellSingleQuote(sb.Version),
 		"__SHA256_AMD64__", joinShellSingleQuote(sb.Checksums["amd64"]),
@@ -444,7 +453,7 @@ echo "[INFO] Node joined and sing-box started role=${ROLE} port=${LISTEN_PORT}"
 		"__ROLE__", joinShellSingleQuote(rec.Role),
 		"__OUTBOUNDS_JSON__", outboundsJSON,
 		"__ROUTE_FINAL__", routeFinal,
-	).Replace(tmpl)
+	).Replace(reverseJoinScriptTemplate)
 }
 
 func (s *Server) handleGetJoinScript(w http.ResponseWriter, r *http.Request) {
@@ -478,8 +487,11 @@ func (s *Server) handleGetJoinScript(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(script))
 }
 
-func validateNodeJoinBody(rec joinTokenRecord, body map[string]any) (core.Node, []core.Node, string, string, error) {
+func validateNodeJoinBody(rec joinTokenRecord, body map[string]any, clientIP string) (core.Node, []core.Node, string, string, error) {
 	host := stringField(body, "host")
+	if host == "" || strings.EqualFold(host, "auto") {
+		host = strings.TrimSpace(clientIP)
+	}
 	if !isValidJoinHost(host) {
 		return core.Node{}, nil, "", "", fmt.Errorf("invalid host")
 	}
@@ -601,7 +613,7 @@ func (s *Server) handlePostNodeJoin(w http.ResponseWriter, r *http.Request, body
 		})
 		return
 	}
-	entry, records, cfgSHA, _, err := validateNodeJoinBody(rec, body)
+	entry, records, cfgSHA, _, err := validateNodeJoinBody(rec, body, extractClientIP(r))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -613,10 +625,10 @@ func (s *Server) handlePostNodeJoin(w http.ResponseWriter, r *http.Request, body
 	}
 	existingNames := make(map[string]bool, len(existing))
 	for _, n := range existing {
-		existingNames[n.Name] = true
+		existingNames[strings.ToLower(n.Name)] = true
 	}
 	for _, candidate := range records {
-		if existingNames[candidate.Name] {
+		if existingNames[strings.ToLower(candidate.Name)] {
 			writeJSON(w, http.StatusConflict, map[string]any{
 				"ok":    false,
 				"code":  "NODE_EXISTS",
@@ -643,11 +655,14 @@ func (s *Server) handlePostNodeJoin(w http.ResponseWriter, r *http.Request, body
 		return
 	}
 	manifest := provenance.SignProvenance(entry.Host, cfgSHA, secret, time.Now().Unix(), "ownlined")
+	provJSON, _ := json.Marshal(manifest)
+	provB64 := base64.StdEncoding.EncodeToString(provJSON)
 	s.invalidateSubCache()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":         true,
-		"node":       entry,
-		"provenance": manifest,
-		"message":    "node joined",
+		"ok":             true,
+		"node":           entry,
+		"provenance":     manifest,
+		"provenance_b64": provB64,
+		"message":        "node joined",
 	})
 }

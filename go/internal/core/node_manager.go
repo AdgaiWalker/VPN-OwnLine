@@ -562,13 +562,24 @@ func (m *NodeManager) UnbindRelay(name string) (map[string]any, error) {
 }
 
 func (m *NodeManager) AutoPairRelay() (map[string]any, error) {
+	return m.AutoPairRelayFor("")
+}
+
+func (m *NodeManager) AutoPairRelayFor(name string) (map[string]any, error) {
+	targetName := strings.TrimSpace(name)
 	var out map[string]any
 	_, err := m.Update(func(cur []Node) ([]Node, error) {
 		relayIdx := -1
 		exits := make([]int, 0)
 		for i := range cur {
-			if cur[i].Role == "relay" && relayIdx < 0 {
-				relayIdx = i
+			if cur[i].Role == "relay" {
+				if targetName != "" {
+					if strings.EqualFold(cur[i].Name, targetName) && relayIdx < 0 {
+						relayIdx = i
+					}
+				} else if relayIdx < 0 {
+					relayIdx = i
+				}
 			} else if isExitCandidate(cur[i]) {
 				exits = append(exits, i)
 			}

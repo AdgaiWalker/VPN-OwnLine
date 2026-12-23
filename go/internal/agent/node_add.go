@@ -19,6 +19,8 @@ type NodeAddParams struct {
 	Port        int    `json:"port,omitempty"`
 	LandingHost string `json:"landing_host,omitempty"`
 	AutoPair    bool   `json:"auto_pair,omitempty"`
+	ApprovalID  string `json:"approval_id,omitempty"`
+	CheckToken  string `json:"check_token,omitempty"`
 }
 
 // NodeAddResult is the safe, non-secret response from Service.NodeAdd.
@@ -162,6 +164,7 @@ var (
 
 	nodeNamePattern    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 	landingHostPattern = regexp.MustCompile(`^[A-Za-z0-9._:\[\]-]{1,253}$`)
+	checkTokenPattern  = regexp.MustCompile(`^chk_[0-9a-f]{32}$`)
 )
 
 func (s *Service) nodeAddExecutor() (NodeAddExecutor, bool) {
@@ -249,6 +252,15 @@ func validateNodeAddParams(p NodeAddParams) (NodeAddParams, *NodeAddResult) {
 	p.Name = strings.TrimSpace(p.Name)
 	p.Role = strings.TrimSpace(p.Role)
 	p.LandingHost = strings.TrimSpace(p.LandingHost)
+	p.ApprovalID = strings.TrimSpace(p.ApprovalID)
+	p.CheckToken = strings.TrimSpace(p.CheckToken)
+
+	if p.ApprovalID != "" && !validRef.MatchString(p.ApprovalID) {
+		return p, &NodeAddResult{OK: false, Code: "CLI_INVALID_ARGS", Message: "approval_id 格式无效。"}
+	}
+	if p.CheckToken != "" && !checkTokenPattern.MatchString(p.CheckToken) {
+		return p, &NodeAddResult{OK: false, Code: "CLI_INVALID_ARGS", Message: "check_token 格式无效。"}
+	}
 
 	if p.Mode == "" {
 		p.Mode = "reverse"
@@ -595,35 +607,22 @@ func (s *Service) nodeAddSSHCheck(ctx context.Context, p NodeAddParams, ex NodeA
 			return attachJobMeta(NodeAddResult{OK: false, Code: "PREFLIGHT_NOT_READY", Message: "目标节点环境尚未满足入网条件。"}, *j)
 		}
 		if !m.fpApproved || m.pinnedFP == "" || m.pinnedFP != pf.Fingerprint {
-			fpSummary := Fields{
-				"master_origin": j.MasterOrigin,
-				"target_host":   pf.TargetHost,
-				"fingerprint":   pf.Fingerprint,
-				"host_key_type": pf.HostKeyType,
-				"node_name":     j.NodeName,
-				"node_role":     j.NodeRole,
+			if errRes := s.trustNodeFingerprint(ctx, j, m, p, pf, sshHandle, ex); errRes != nil {
+				return attachJobMeta(*errRes, *j)
 			}
-			approved, res := s.checkNodeAddApproval(ctx, j, m, "trust_fingerprint", "awaiting_fingerprint_approval", "FINGERPRINT_CONFIRMATION_REQUIRED", fpSummary)
-			if !approved {
-				if res.Code == "APPROVAL_DENIED" {
-					if h := m.clearSlot("ssh"); h != "" {
-						ex.ClearVaultHandle(h)
-					}
-				}
-				res.Fingerprint = pf.Fingerprint
-				res.HostKeyType = pf.HostKeyType
-				return attachJobMeta(*res, *j)
-			}
-			m.pinnedFP = pf.Fingerprint
-			m.hostKeyType = pf.HostKeyType
-			m.fpApproved = true
 		} else if m.hostKeyType == "" && pf.HostKeyType != "" {
 			m.hostKeyType = pf.HostKeyType
 		}
 		if m.nodeCheck == "" {
 			m.nodeCheck = randomCheckToken()
 		}
+		if p.CheckToken != "" && p.CheckToken != m.nodeCheck {
+			return attachJobMeta(NodeAddResult{OK: false, Code: "CHECK_TOKEN_MISMATCH", Message: "预检令牌与当前会话不匹配，请重新执行 check。"}, *j)
+		}
 		if m.nodeAction == "node_add" && m.nodeApproval != "" {
+			if p.ApprovalID != "" && p.ApprovalID != m.nodeApproval {
+				return attachJobMeta(NodeAddResult{OK: false, Code: "APPROVAL_MISMATCH", Message: "审批编号与当前待确认请求不匹配。"}, *j)
+			}
 			return attachJobMeta(NodeAddResult{
 				OK:             true,
 				ActionRequired: true,
@@ -658,6 +657,63 @@ func (s *Service) nodeAddSSHCheck(ctx context.Context, p NodeAddParams, ex NodeA
 	})
 }
 
+func (s *Service) trustNodeFingerprint(ctx context.Context, j *Job, m *session, p NodeAddParams, pf NodeSSHPreflightResult, sshHandle string, ex NodeAddExecutor) *NodeAddResult {
+	if p.ApprovalID != "" && m.nodeAction == "trust_fingerprint" && m.nodeApproval != "" && p.ApprovalID != m.nodeApproval {
+		return &NodeAddResult{OK: false, Code: "APPROVAL_MISMATCH", Message: "审批编号与当前指纹确认请求不匹配。"}
+	}
+	fpSummary := Fields{
+		"master_origin": j.MasterOrigin,
+		"target_host":   pf.TargetHost,
+		"fingerprint":   pf.Fingerprint,
+		"host_key_type": pf.HostKeyType,
+		"node_name":     j.NodeName,
+		"node_role":     j.NodeRole,
+	}
+	approved, res := s.checkNodeAddApproval(ctx, j, m, "trust_fingerprint", "awaiting_fingerprint_approval", "FINGERPRINT_CONFIRMATION_REQUIRED", fpSummary)
+	if !approved {
+		if res.Code == "APPROVAL_DENIED" {
+			if h := m.clearSlot("ssh"); h != "" {
+				ex.ClearVaultHandle(h)
+			}
+		}
+		res.Fingerprint = pf.Fingerprint
+		res.HostKeyType = pf.HostKeyType
+		return res
+	}
+	m.pinnedFP = pf.Fingerprint
+	m.hostKeyType = pf.HostKeyType
+	m.fpApproved = true
+
+	// Immediately run authenticated POSIX preflight with the newly pinned host key
+	// so SSH auth errors, unsupported OS, or /etc/sing-box conflicts fail in check
+	// before prompting the user for node_add confirmation.
+	pinnedPF, err := ex.PreflightNodeSSH(ctx, sshHandle, m.pinnedFP)
+	if err != nil {
+		code, retry := nodeAddErrCode(err)
+		if code == "TARGET_CHANGED" {
+			if h := m.clearSlot("ssh"); h != "" {
+				ex.ClearVaultHandle(h)
+			}
+			m.fpApproved, m.pinnedFP = false, ""
+		}
+		return &NodeAddResult{OK: false, Code: code, Message: "已信任指纹，但目标节点 SSH 预检失败。", Retryable: retry}
+	}
+	if pinnedPF.TargetHost != "" {
+		j.TargetHost = pinnedPF.TargetHost
+	}
+	if pinnedPF.ExistingConflict {
+		if h := m.clearSlot("ssh"); h != "" {
+			ex.ClearVaultHandle(h)
+		}
+		j.move("attention")
+		return &NodeAddResult{OK: false, Code: "NODE_CONFLICT", Message: "目标节点已存在服务或配置冲突，已中止并清理 SSH 句柄。"}
+	}
+	if !pinnedPF.Ready || pinnedPF.Fingerprint == "" || pinnedPF.Fingerprint != m.pinnedFP {
+		return &NodeAddResult{OK: false, Code: "PREFLIGHT_NOT_READY", Message: "目标节点环境尚未满足入网条件。"}
+	}
+	return nil
+}
+
 func (s *Service) nodeAddSSHStart(ctx context.Context, p NodeAddParams, ex NodeAddExecutor) NodeAddResult {
 	if p.JobID == "" {
 		return NodeAddResult{OK: false, Code: "CLI_INVALID_ARGS", Message: "start 步骤必须指定 job_id。"}
@@ -689,6 +745,12 @@ func (s *Service) nodeAddSSHStart(ctx context.Context, p NodeAddParams, ex NodeA
 		m := s.memory(j.ID)
 		if m.nodeCheck == "" || !m.fpApproved || m.pinnedFP == "" {
 			return attachJobMeta(NodeAddResult{OK: false, Code: "SSH_CHECK_REQUIRED", Message: "请先完成 check 预检与指纹确认。", NextStep: "check"}, *j)
+		}
+		if p.CheckToken != "" && p.CheckToken != m.nodeCheck {
+			return attachJobMeta(NodeAddResult{OK: false, Code: "CHECK_TOKEN_MISMATCH", Message: "预检令牌与当前会话不匹配，请重新执行 check。", NextStep: "check"}, *j)
+		}
+		if p.ApprovalID != "" && m.nodeAction == "node_add" && m.nodeApproval != "" && p.ApprovalID != m.nodeApproval {
+			return attachJobMeta(NodeAddResult{OK: false, Code: "APPROVAL_MISMATCH", Message: "审批编号与当前扩容确认请求不匹配。"}, *j)
 		}
 		var pendingRes *NodeAddResult
 		panelHandle, pendingRes = s.ensureSlotReady(ctx, j, m, "panel_auth")
@@ -722,15 +784,23 @@ func (s *Service) nodeAddSSHStart(ctx context.Context, p NodeAddParams, ex NodeA
 
 func (s *Service) executeNodeAddJoin(ctx context.Context, j Job, panelHandle, sshHandle, pinnedFP string, ex NodeAddExecutor) NodeAddResult {
 	defer s.clearSlotAndVault(context.Background(), j.ID, "ssh", ex)
+	resetCheck := func() {
+		s.withSession(j.ID, func(m *session) {
+			m.nodeCheck, m.nodeApproval, m.nodeAction = "", "", ""
+		})
+	}
 
 	if ctx.Err() != nil {
+		resetCheck()
 		return attachJobMeta(NodeAddResult{OK: false, Code: "CANCELLED", Message: "本次扩容任务已取消。"}, j)
 	}
 	pf, err := ex.PreflightNodeSSH(ctx, sshHandle, pinnedFP)
 	if err != nil || pf.Fingerprint == "" || pf.Fingerprint != pinnedFP {
+		resetCheck()
 		return attachJobMeta(NodeAddResult{OK: false, Code: "TARGET_CHANGED", Message: "目标节点主机指纹已变更，已中止入网且未执行安装。"}, j)
 	}
 	if pf.ExistingConflict {
+		resetCheck()
 		return attachJobMeta(NodeAddResult{OK: false, Code: "NODE_CONFLICT", Message: "目标节点已存在服务冲突，已中止入网。"}, j)
 	}
 	spec := NodeJoinTokenSpec{
@@ -742,18 +812,21 @@ func (s *Service) executeNodeAddJoin(ctx context.Context, j Job, panelHandle, ss
 	}
 	joinRes, err := ex.ExecuteNodeSSHJoin(ctx, panelHandle, sshHandle, pinnedFP, spec)
 	if err != nil {
+		resetCheck()
 		code, retry := nodeAddErrCode(err)
 		msg := "目标节点入网执行失败。"
 		if code == "JOIN_TOKEN_EXPIRED" {
-			msg = "一次性入网令牌已过期，请从 check 或 start 步骤重新发起重试。"
+			msg = "一次性入网令牌已过期，请从 prepare/check 步骤重新发起重试。"
 			retry = true
 		}
 		return attachJobMeta(NodeAddResult{OK: false, Code: code, Message: msg, Retryable: retry}, j)
 	}
 	if joinRes.PanelInstalled {
+		resetCheck()
 		return attachJobMeta(NodeAddResult{OK: false, Code: "SECOND_PANEL_FORBIDDEN", Message: "严禁在第 2 台节点安装第二个管理面板。"}, j)
 	}
 	if !joinRes.Joined {
+		resetCheck()
 		return attachJobMeta(NodeAddResult{OK: false, Code: "NODE_JOIN_FAILED", Message: "目标节点未完成注册。"}, j)
 	}
 	return s.finalizeNodeAdd(ctx, j, panelHandle, ex)

@@ -2,39 +2,44 @@ package ownlinecli
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"net/http"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/agent"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/localsetup"
 )
 
+const nodeWorkflowTimeout = 5 * time.Minute
+
 type nodeAddControl struct {
 	agent.LoopbackControl
+	host localsetup.NodeHost
 }
 
-func nodeErrFromResponse(code int, resp map[string]any, fallback string) error {
-	errCode, _ := resp["code"].(string)
-	msg, _ := resp["message"].(string)
-	if errCode == "" {
-		errCode = fallback
+func mapNodeHostErr(err error, fallback string) error {
+	if err == nil {
+		return nil
 	}
-	switch errCode {
-	case "JOIN_TOKEN_EXPIRED":
-		return agent.ErrJoinTokenExpired
-	case "TARGET_CHANGED", "HOST_KEY_CHANGED":
-		return agent.ErrTargetChanged
-	case "NODE_CONFLICT", "NODE_EXISTS", "EXISTING_INSTALL":
-		return agent.ErrNodeConflict
+	var op *localsetup.NodeOpError
+	if errors.As(err, &op) {
+		switch op.Code {
+		case "JOIN_TOKEN_EXPIRED":
+			return agent.ErrJoinTokenExpired
+		case "TARGET_CHANGED", "HOST_KEY_CHANGED":
+			return agent.ErrTargetChanged
+		case "NODE_CONFLICT", "NODE_EXISTS", "EXISTING_INSTALL":
+			return agent.ErrNodeConflict
+		default:
+			return &agent.NodeAddError{Code: op.Code, Message: op.Message}
+		}
 	}
-	if code == http.StatusNotFound && errCode == "JOIN_TOKEN_EXPIRED" {
-		return agent.ErrJoinTokenExpired
-	}
-	return &agent.NodeAddError{Code: errCode, Message: msg}
+	return &agent.NodeAddError{Code: fallback, Message: err.Error()}
 }
 
 func intField(m map[string]any, k string) int {
@@ -50,164 +55,121 @@ func intField(m map[string]any, k string) int {
 	}
 }
 
-func int64Field(m map[string]any, k string) int64 {
-	switch v := m[k].(type) {
-	case float64:
-		return int64(v)
-	case int64:
-		return v
-	case int:
-		return int64(v)
-	default:
-		return 0
-	}
-}
-
 func stringField(m map[string]any, k string) string {
 	s, _ := m[k].(string)
 	return s
 }
 
 func (c nodeAddControl) CheckMasterForNodeAdd(ctx context.Context, panelHandle, nodeName string) (agent.MasterCheckResult, error) {
-	status, resp := agent.LocalRequest(ctx, &c.State, "/api/agent/node/check-master", agent.Fields{
-		"panel_handle": panelHandle,
-		"node_name":    nodeName,
-	})
-	if status != http.StatusOK || resp["ok"] != true {
-		return agent.MasterCheckResult{}, nodeErrFromResponse(status, resp, "NODE_ADD_FAILED")
+	res, err := c.host.NodeCheckMaster(ctx, panelHandle, nodeName)
+	if err != nil {
+		return agent.MasterCheckResult{}, mapNodeHostErr(err, "NODE_ADD_FAILED")
 	}
 	return agent.MasterCheckResult{
-		MasterOrigin:   stringField(resp, "master_origin"),
-		Version:        stringField(resp, "version"),
-		Compatible:     resp["compatible"] == true,
-		NameConflict:   resp["name_conflict"] == true,
-		NodeCount:      intField(resp, "node_count"),
-		SubTokenDigest: stringField(resp, "sub_token_digest"),
+		MasterOrigin:   res.MasterOrigin,
+		Version:        res.Version,
+		Compatible:     res.Compatible,
+		NameConflict:   res.NameConflict,
+		NodeCount:      res.NodeCount,
+		SubTokenDigest: res.SubTokenDigest,
 	}, nil
 }
 
 func (c nodeAddControl) IssueNodeJoinToken(ctx context.Context, panelHandle string, req agent.NodeJoinTokenSpec) (agent.NodeJoinTokenOutput, error) {
-	status, resp := agent.LocalRequest(ctx, &c.State, "/api/agent/node/join-token", agent.Fields{
-		"panel_handle": panelHandle,
-		"name":         req.Name,
-		"role":         req.Role,
-		"port":         req.Port,
-		"auto_pair":    req.AutoPair,
-		"landing_host": req.LandingHost,
+	res, err := c.host.NodeIssueJoinToken(ctx, panelHandle, localsetup.NodeJoinTokenSpec{
+		Name:        req.Name,
+		Role:        req.Role,
+		Port:        req.Port,
+		AutoPair:    req.AutoPair,
+		LandingHost: req.LandingHost,
 	})
-	if status != http.StatusOK || resp["ok"] != true {
-		return agent.NodeJoinTokenOutput{}, nodeErrFromResponse(status, resp, "NODE_ADD_FAILED")
+	if err != nil {
+		return agent.NodeJoinTokenOutput{}, mapNodeHostErr(err, "NODE_ADD_FAILED")
 	}
 	return agent.NodeJoinTokenOutput{
-		Command:      stringField(resp, "command"),
-		ExpiresIn:    intField(resp, "expires_in"),
-		ExpiresAt:    int64Field(resp, "expires_at"),
-		MasterOrigin: stringField(resp, "master_origin"),
+		Command:      res.Command,
+		ExpiresIn:    res.ExpiresIn,
+		ExpiresAt:    res.ExpiresAt,
+		MasterOrigin: res.MasterOrigin,
 	}, nil
 }
 
 func (c nodeAddControl) PreflightNodeSSH(ctx context.Context, sshHandle, pinnedFP string) (agent.NodeSSHPreflightResult, error) {
-	status, resp := agent.LocalRequest(ctx, &c.State, "/api/agent/node/ssh-preflight", agent.Fields{
-		"ssh_handle":         sshHandle,
-		"pinned_fingerprint": pinnedFP,
-	})
-	if status != http.StatusOK || resp["ok"] != true {
-		return agent.NodeSSHPreflightResult{}, nodeErrFromResponse(status, resp, "SSH_PREFLIGHT_FAILED")
+	res, err := c.host.NodeSSHPreflight(ctx, sshHandle, pinnedFP)
+	if err != nil {
+		return agent.NodeSSHPreflightResult{}, mapNodeHostErr(err, "SSH_PREFLIGHT_FAILED")
 	}
 	return agent.NodeSSHPreflightResult{
-		TargetHost:       stringField(resp, "target_host"),
-		Port:             intField(resp, "port"),
-		Username:         stringField(resp, "username"),
-		Fingerprint:      stringField(resp, "fingerprint"),
-		HostKeyType:      stringField(resp, "host_key_type"),
-		Ready:            resp["ready"] == true,
-		ExistingConflict: resp["existing_conflict"] == true,
-		ConflictReason:   stringField(resp, "conflict_reason"),
+		TargetHost:       res.TargetHost,
+		Port:             res.Port,
+		Username:         res.Username,
+		Fingerprint:      res.Fingerprint,
+		HostKeyType:      res.HostKeyType,
+		Ready:            res.Ready,
+		ExistingConflict: res.ExistingConflict,
+		ConflictReason:   res.ConflictReason,
 	}, nil
 }
 
 func (c nodeAddControl) ExecuteNodeSSHJoin(ctx context.Context, panelHandle, sshHandle, pinnedFP string, req agent.NodeJoinTokenSpec) (agent.NodeSSHJoinResult, error) {
-	status, resp := agent.LocalRequest(ctx, &c.State, "/api/agent/node/ssh-join", agent.Fields{
-		"panel_handle":       panelHandle,
-		"ssh_handle":         sshHandle,
-		"pinned_fingerprint": pinnedFP,
-		"name":               req.Name,
-		"role":               req.Role,
-		"port":               req.Port,
-		"auto_pair":          req.AutoPair,
-		"landing_host":       req.LandingHost,
+	res, err := c.host.NodeSSHJoin(ctx, panelHandle, sshHandle, pinnedFP, localsetup.NodeJoinTokenSpec{
+		Name:        req.Name,
+		Role:        req.Role,
+		Port:        req.Port,
+		AutoPair:    req.AutoPair,
+		LandingHost: req.LandingHost,
 	})
-	if status != http.StatusOK || resp["ok"] != true {
-		return agent.NodeSSHJoinResult{}, nodeErrFromResponse(status, resp, "NODE_JOIN_FAILED")
+	if err != nil {
+		return agent.NodeSSHJoinResult{}, mapNodeHostErr(err, "NODE_JOIN_FAILED")
 	}
 	return agent.NodeSSHJoinResult{
-		Joined:             resp["joined"] == true,
-		NodeName:           stringField(resp, "node_name"),
-		NodeRole:           stringField(resp, "node_role"),
-		PanelInstalled:     resp["panel_installed"] == true,
-		ProvenanceVerified: resp["provenance_verified"] == true,
+		Joined:             res.Joined,
+		NodeName:           res.NodeName,
+		NodeRole:           res.NodeRole,
+		PanelInstalled:     res.PanelInstalled,
+		ProvenanceVerified: res.ProvenanceVerified,
 	}, nil
 }
 
 func (c nodeAddControl) PairRelayNode(ctx context.Context, panelHandle, nodeName, landingHost string) error {
-	status, resp := agent.LocalRequest(ctx, &c.State, "/api/agent/node/relay-pair", agent.Fields{
-		"panel_handle": panelHandle,
-		"node_name":    nodeName,
-		"landing_host": landingHost,
-	})
-	if status != http.StatusOK || resp["ok"] != true {
-		return nodeErrFromResponse(status, resp, "RELAY_PAIR_FAILED")
-	}
-	return nil
+	return mapNodeHostErr(c.host.NodeRelayPair(ctx, panelHandle, nodeName, landingHost), "RELAY_PAIR_FAILED")
 }
 
 func (c nodeAddControl) PollAndVerifyNode(ctx context.Context, panelHandle, nodeName string) (agent.NodeVerifyResult, error) {
-	status, resp := agent.LocalRequest(ctx, &c.State, "/api/agent/node/verify", agent.Fields{
-		"panel_handle": panelHandle,
-		"node_name":    nodeName,
-	})
-	if status != http.StatusOK || resp["ok"] != true {
-		return agent.NodeVerifyResult{}, nodeErrFromResponse(status, resp, "NODE_VERIFY_FAILED")
+	res, err := c.host.NodeVerify(ctx, panelHandle, nodeName)
+	if err != nil {
+		return agent.NodeVerifyResult{}, mapNodeHostErr(err, "NODE_VERIFY_FAILED")
 	}
-	health, _ := resp["health"].(map[string]any)
 	return agent.NodeVerifyResult{
-		Joined:            resp["joined"] == true,
-		Verified:          resp["verified"] == true,
-		NodeName:          stringField(resp, "node_name"),
-		NodeRole:          stringField(resp, "node_role"),
-		NodeCount:         intField(resp, "node_count"),
-		SubTokenUnchanged: resp["sub_token_unchanged"] == true,
-		Health:            health,
+		Joined:            res.Joined,
+		Verified:          res.Verified,
+		NodeName:          res.NodeName,
+		NodeRole:          res.NodeRole,
+		NodeCount:         res.NodeCount,
+		SubTokenUnchanged: res.SubTokenUnchanged,
+		Health:            res.Health,
 	}, nil
 }
 
 func (c nodeAddControl) ClearVaultHandle(handle string) {
-	if strings.TrimSpace(handle) == "" {
-		return
-	}
-	agent.LocalRequest(context.Background(), &c.State, "/api/vault/clear", agent.Fields{"handle": handle})
+	c.host.ClearVaultHandle(handle)
 }
 
 // CLINodeWorkflow hosts the dual-slot add_node agent.Service inside the local daemon
-// so session state (vault handles, pinned fingerprint, approval ID, running guards)
-// persists across individual CLI invocations.
+// with direct in-process execution on localsetup.NodeHost (no intra-process HTTP hop).
 func CLINodeWorkflow(version, statePath string) localsetup.NodeWorkflowFactory {
 	if statePath == "" {
 		statePath = localsetup.DefaultStatePath()
 	}
-	return func(state localsetup.StateInfo, openBrowser func(string)) localsetup.NodeWorkflow {
-		ctrl := nodeAddControl{LoopbackControl: agent.LoopbackControl{State: state, OpenBrowser: openBrowser}}
+	return func(state localsetup.StateInfo, host localsetup.NodeHost, openBrowser func(string)) localsetup.NodeWorkflow {
+		ctrl := nodeAddControl{
+			LoopbackControl: agent.LoopbackControl{State: state, OpenBrowser: openBrowser},
+			host:            host,
+		}
 		service := agent.NewService(version, ctrl)
 		service.Jobs.Dir = filepath.Join(filepath.Dir(statePath), "jobs")
 		return func(ctx context.Context, body map[string]any) (int, any) {
 			action := stringField(body, "action")
-			if openBrowser == nil {
-				return http.StatusOK, agent.NodeAddResult{
-					OK:      false,
-					Code:    "APPROVAL_UI_UNAVAILABLE",
-					Message: "请在可打开本机 OwnLine 窗口的桌面会话中继续。",
-				}
-			}
 			switch action {
 			case "add":
 				params := agent.NodeAddParams{
@@ -219,14 +181,32 @@ func CLINodeWorkflow(version, statePath string) localsetup.NodeWorkflowFactory {
 					Port:        intField(body, "port"),
 					LandingHost: stringField(body, "landing_host"),
 					AutoPair:    body["auto_pair"] == true,
+					ApprovalID:  stringField(body, "approval_id"),
+					CheckToken:  stringField(body, "check_token"),
 				}
 				res := service.NodeAdd(ctx, params)
+				if res.ActionRequired && openBrowser == nil {
+					return http.StatusOK, agent.NodeAddResult{
+						OK:      false,
+						Code:    "APPROVAL_UI_UNAVAILABLE",
+						Message: "请在可打开本机 OwnLine 窗口的桌面会话中完成凭据填写或确认。",
+						JobID:   res.JobID,
+					}
+				}
 				if res.Mode == "ssh" {
 					res.Command = ""
 				}
 				return http.StatusOK, res
 			case "status":
 				res := service.NodeStatus(ctx, stringField(body, "job_id"))
+				if res.ActionRequired && openBrowser == nil {
+					return http.StatusOK, agent.NodeStatusResult{
+						OK:      false,
+						Code:    "APPROVAL_UI_UNAVAILABLE",
+						Message: "缺少本机总控面板授权，请在可打开本机 OwnLine 窗口的桌面会话中先完成登录。",
+						JobID:   res.JobID,
+					}
+				}
 				return http.StatusOK, res
 			default:
 				return http.StatusBadRequest, agent.Fields{"ok": false, "code": "CLI_INVALID_ARGS"}
@@ -269,8 +249,8 @@ func runNodeAdd(args []string, cfg RunConfig) int {
 	autoPair := fs.Bool("auto-pair", false, "auto-pair relay node with an eligible exit node")
 	step := fs.String("step", "", "step: prepare|issue (reverse) or prepare|check|start (ssh)")
 	jobID := fs.String("job-id", "", "existing add-node job ID")
-	_ = fs.String("approval-id", "", "optional approval reference (enforced server-side)")
-	_ = fs.String("check-token", "", "optional check token (enforced server-side)")
+	approvalID := fs.String("approval-id", "", "optional approval reference (validated against pending session)")
+	checkToken := fs.String("check-token", "", "optional check token (validated against pending session)")
 	asJSON := fs.Bool("json", true, "json output")
 	usage := fmt.Sprintf("usage: %s node add [--mode reverse|ssh] --role <exit|relay> --name <name> [--port port] [--landing host] [--auto-pair] [--step prepare|issue|check|start] [--job-id id] [--approval-id id] [--check-token tok] [--json]", prog)
 	if help, err := parseFlags(fs, args, stdout, usage); help {
@@ -292,7 +272,7 @@ func runNodeAdd(args []string, cfg RunConfig) int {
 	if st == nil {
 		return emitError(stdout, "DAEMON_NOT_RUNNING", "本机服务未运行。请先启动 OwnLine 或重新发起 prepare。")
 	}
-	code, resp := daemonPost(st, "/api/agent/node-workflow", agent.Fields{
+	code, resp := agent.LocalRequestWithTimeout(context.Background(), st, "/api/agent/node-workflow", agent.Fields{
 		"action":       "add",
 		"mode":         effMode,
 		"step":         effStep,
@@ -302,7 +282,9 @@ func runNodeAdd(args []string, cfg RunConfig) int {
 		"port":         *port,
 		"landing_host": strings.TrimSpace(*landing),
 		"auto_pair":    *autoPair,
-	})
+		"approval_id":  strings.TrimSpace(*approvalID),
+		"check_token":  strings.TrimSpace(*checkToken),
+	}, nodeWorkflowTimeout)
 	if code != http.StatusOK {
 		return emitError(stdout, "NODE_WORKFLOW_UNAVAILABLE", "本机节点扩容入口不可用，请核对守护进程版本。")
 	}

@@ -404,6 +404,11 @@ func TestNodeAddSecretIsolation(t *testing.T) {
 			t.Fatalf("SSH remote argv leaked %q: %s", needle, argvBlob)
 		}
 	}
+	for _, ev := range []string{"node_add_master_checked", "node_add_ssh_joined", "node_add_verified"} {
+		if !strings.Contains(string(diagBytes), ev) {
+			t.Fatalf("local_diag.jsonl missing lifecycle event %q", ev)
+		}
+	}
 	if strings.Contains(masterBlob, fx.sshPass) {
 		t.Fatalf("master panel request body received Node-2 SSH password")
 	}
@@ -422,5 +427,94 @@ func TestNodeAddRelayAutoPair(t *testing.T) {
 	_, _ = fx2.runSSHAddToCompletion("cn-relay-noauto", "relay", false)
 	if got := fx2.autoPairs.Load(); got != 0 {
 		t.Fatalf("without --auto-pair expected 0 auto-pair calls, got %d", got)
+	}
+
+	// Case 3: multi-relay --auto-pair pairs the newly added 2nd relay, leaving relay-1 untouched.
+	fx3 := newCLINodeFixture(t, "cn-relay-2", "relay")
+	nm := core.NewNodeManager(fx3.masterDir)
+	if err := nm.Add(core.Node{
+		Name: "cn-relay-1", Host: "198.51.100.88", Port: 8443, Role: "relay", Type: "vless",
+		UUID: "77777777-7777-4777-8777-777777777777", PublicKey: "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG",
+		ShortID: "abcd1234", SNI: "www.apple.com", Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fx3.runSSHAddToCompletion("cn-relay-2", "relay", true)
+	r1, _, _ := nm.Get("cn-relay-1")
+	r2, _, _ := nm.Get("cn-relay-2")
+	if r1.Landing != nil {
+		t.Fatalf("pre-existing cn-relay-1 must not be mutated, got %+v", r1.Landing)
+	}
+	if r2.Landing == nil || r2.Landing.Name != "us-exit-1" {
+		t.Fatalf("newly added cn-relay-2 expected landing us-exit-1, got %+v", r2.Landing)
+	}
+
+	// Case 4: single-node verify calls POST /api/verify only once even with 3 nodes on master.
+	fx3.mu.Lock()
+	verifyCount := 0
+	for _, reqLine := range fx3.masterReqs {
+		if strings.HasPrefix(reqLine, "/api/verify ") {
+			verifyCount++
+		}
+	}
+	fx3.mu.Unlock()
+	if verifyCount != 1 {
+		t.Fatalf("expected single-node POST /api/verify count 1, got %d", verifyCount)
+	}
+
+	// Case 5: auto-pair with zero exit nodes fails with RELAY_AUTO_PAIR_UNAVAILABLE instead of false paired=true.
+	fx4 := newCLINodeFixture(t, "cn-relay-orphan", "relay")
+	if err := core.NewNodeManager(fx4.masterDir).SaveAll([]core.Node{}); err != nil {
+		t.Fatal(err)
+	}
+	rc, out, m := fx4.run("node", "add", "--mode", "ssh", "--role", "relay", "--name", "cn-relay-orphan", "--auto-pair", "--step", "prepare")
+	if rc != 2 {
+		t.Fatalf("prepare expected exit 2, got %d: %s", rc, out)
+	}
+	jid := stringField(m, "job_id")
+	_, _ = fx4.setup.Vault.SubmitRequest(fx4.nextPage("/vault").Query().Get("req"), map[string]string{
+		"dashboard_url": fx4.master.URL, "username": fx4.panelUser, "password": fx4.panelPass,
+	})
+	_, _, _ = fx4.run("node", "add", "--mode", "ssh", "--step", "prepare", "--job-id", jid)
+	_, _ = fx4.setup.Vault.SubmitRequest(fx4.nextPage("/vault").Query().Get("req"), map[string]string{
+		"host": "127.0.0.1", "ssh_port": fmt.Sprintf("%d", fx4.sshPort), "username": "root", "password": fx4.sshPass,
+	})
+	_, _, _ = fx4.run("node", "add", "--mode", "ssh", "--step", "check", "--job-id", jid)
+	fx4.approve("trust_fingerprint")
+	_, _, _ = fx4.run("node", "add", "--mode", "ssh", "--step", "check", "--job-id", jid)
+	fx4.approve("node_add")
+	rc, out, m = fx4.run("node", "add", "--mode", "ssh", "--step", "start", "--job-id", jid)
+	if rc != 1 || m["code"] != "RELAY_AUTO_PAIR_UNAVAILABLE" || m["relay_paired"] == true {
+		t.Fatalf("expected RELAY_AUTO_PAIR_UNAVAILABLE (rc=1), got rc=%d %s", rc, out)
+	}
+}
+
+func TestNodeStatusHeadlessNoBrowser(t *testing.T) {
+	t.Setenv("OWNLINE_HEADLESS", "1")
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "state.json")
+	t.Setenv("OWNLINE_LOCAL_STATE", statePath)
+	setup, err := localsetup.NewServer(localsetup.ServerOptions{
+		DiagLogPath:  filepath.Join(dir, "diag.jsonl"),
+		NodeWorkflow: CLINodeWorkflow("v1.3.14", statePath),
+		OpenLocal:    nil,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go setup.Serve()
+	t.Cleanup(func() { _ = setup.Close() })
+	if err := localsetup.WriteStateFile(statePath, setup); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	rc := Run([]string{"node", "status", "--job-id", "job_0123456789abcdef0123456789abcdef"}, RunConfig{
+		ProgramName: "ownline", Version: "v1.3.14", Stdin: strings.NewReader(""), Stdout: &buf, Stderr: &buf,
+	})
+	var m map[string]any
+	_ = json.Unmarshal(buf.Bytes(), &m)
+	// Headless node status must NOT be blocked upfront with APPROVAL_UI_UNAVAILABLE; it reaches NodeStatus -> JOB_NOT_FOUND.
+	if rc != 1 || m["code"] != "JOB_NOT_FOUND" {
+		t.Fatalf("expected headless node status to reach JOB_NOT_FOUND, got rc=%d out=%s", rc, buf.String())
 	}
 }

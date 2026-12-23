@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"strings"
 	"time"
 
@@ -286,6 +287,18 @@ systemctl is-active --quiet sing-box
 	return ProvisionNodeResult{OK: true, Architecture: goArch, Role: role, Nodes: nodesToRender}, nil
 }
 
+func injectNodeHostStdin(host, script string) string {
+	h := strings.TrimSpace(host)
+	if h == "" {
+		return script
+	}
+	ip := net.ParseIP(strings.Trim(h, "[]"))
+	if ip == nil || (!ip.IsLoopback() && !ip.IsPrivate() && !ip.IsLinkLocalUnicast()) {
+		return "export OWNLINE_NODE_HOST=" + ShellQuote(h) + "\n" + script
+	}
+	return script
+}
+
 // ExecuteJoinScriptViaSSH runs a reverse-join script over SSH strictly via stdin
 // after enforcing TOFU host-key pinning and preflight conflict checks.
 func ExecuteJoinScriptViaSSH(ctx context.Context, target Target, creds Credentials, script string) error {
@@ -335,8 +348,9 @@ func ExecuteJoinScriptViaSSH(ctx context.Context, target Target, creds Credentia
 		return err
 	}
 
+	stdinScript := injectNodeHostStdin(norm.Host, script)
 	cmd := wrapSudo("DEBIAN_FRONTEND=noninteractive bash -s", useSudo)
-	res, err := cli.Run(ctx, cmd, []byte(script), nil)
+	res, err := cli.Run(ctx, cmd, []byte(stdinScript), nil)
 	if err != nil {
 		return &Problem{Code: "NODE_JOIN_FAILED", Message: "remote join script execution failed", Status: 502}
 	}

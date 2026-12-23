@@ -776,3 +776,79 @@ func TestNodeAddApprovalAndVaultClear(t *testing.T) {
 		t.Fatalf("expected failure to clear ssh handle, got %+v cleared=%v", r2, fc2.clearedHandles)
 	}
 }
+
+func TestNodeAddPinnedPreflightAfterFingerprintTrustAndExplicitTokens(t *testing.T) {
+	// 1. After trust_fingerprint is approved, check MUST immediately run pinned PreflightNodeSSH
+	// and abort on NODE_CONFLICT before ever opening node_add approval.
+	fc := newFakeNodeAddControl()
+	fc.panelSubmitted, fc.sshSubmitted = true, true
+	var pinnedCalls atomic.Int32
+	fc.preflightFn = func(_ context.Context, _ string, pinnedFP string) (NodeSSHPreflightResult, error) {
+		if pinnedFP == "" {
+			return NodeSSHPreflightResult{
+				TargetHost:  "203.0.113.20",
+				Port:        22,
+				Username:    "root",
+				Fingerprint: testPinnedFP,
+				HostKeyType: "ED25519",
+				Ready:       true,
+			}, nil
+		}
+		pinnedCalls.Add(1)
+		return NodeSSHPreflightResult{
+			TargetHost:       "203.0.113.20",
+			Port:             22,
+			Username:         "root",
+			Fingerprint:      pinnedFP,
+			HostKeyType:      "ED25519",
+			Ready:            false,
+			ExistingConflict: true,
+			ConflictReason:   "/etc/sing-box already exists",
+		}, nil
+	}
+	s := newTestNodeAddService(t, fc)
+	prep := prepareReadySSH(t, s, NodeAddParams{Role: "exit", Name: "node-postfp-conflict"})
+
+	c1 := s.NodeAdd(context.Background(), NodeAddParams{JobID: prep.JobID, Mode: "ssh", Step: "check"})
+	if !c1.OK || !c1.ActionRequired || c1.Code != "FINGERPRINT_CONFIRMATION_REQUIRED" {
+		t.Fatalf("expected FINGERPRINT_CONFIRMATION_REQUIRED, got %+v", c1)
+	}
+	fc.fpApproved = true
+	c2 := s.NodeAdd(context.Background(), NodeAddParams{JobID: prep.JobID, Mode: "ssh", Step: "check"})
+	if c2.OK || c2.Code != "NODE_CONFLICT" || pinnedCalls.Load() != 1 || !fc.cleared(testSSHHandle) {
+		t.Fatalf("expected immediate pinned NODE_CONFLICT with ssh cleared, got %+v pinnedCalls=%d", c2, pinnedCalls.Load())
+	}
+	for _, act := range fc.seenApprovalPairs {
+		if act == "node_add" {
+			t.Fatal("node_add approval must not be opened when post-fingerprint preflight detects conflict")
+		}
+	}
+
+	// 2. Explicit mismatched approval_id / check_token must be rejected instead of silently ignored.
+	fcTok := newFakeNodeAddControl()
+	fcTok.panelSubmitted, fcTok.sshSubmitted, fcTok.fpApproved = true, true, true
+	sTok := newTestNodeAddService(t, fcTok)
+	pTok := prepareReadySSH(t, sTok, NodeAddParams{Role: "exit", Name: "node-tokens"})
+	cTok := sTok.NodeAdd(context.Background(), NodeAddParams{JobID: pTok.JobID, Mode: "ssh", Step: "check"})
+	if !cTok.OK || !cTok.ActionRequired {
+		t.Fatalf("expected pending node_add confirmation, got %+v", cTok)
+	}
+	badCheck := sTok.NodeAdd(context.Background(), NodeAddParams{
+		JobID:      pTok.JobID,
+		Mode:       "ssh",
+		Step:       "start",
+		CheckToken: "chk_00000000000000000000000000000000",
+	})
+	if badCheck.OK || badCheck.Code != "CHECK_TOKEN_MISMATCH" {
+		t.Fatalf("expected CHECK_TOKEN_MISMATCH, got %+v", badCheck)
+	}
+	badAppr := sTok.NodeAdd(context.Background(), NodeAddParams{
+		JobID:      pTok.JobID,
+		Mode:       "ssh",
+		Step:       "start",
+		ApprovalID: "ap_wrong_0123456789abcdef0123",
+	})
+	if badAppr.OK || badAppr.Code != "APPROVAL_MISMATCH" {
+		t.Fatalf("expected APPROVAL_MISMATCH, got %+v", badAppr)
+	}
+}
