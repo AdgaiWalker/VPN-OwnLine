@@ -77,6 +77,7 @@ flowchart LR
 
 - **先做只读诊断**：运行 `ownline doctor --json` 与 `ownline status --json`，或在对话中让助手先执行 `ownline skill` 加载版本匹配的操作手册，检查本机环境和已有任务，不做修改。
 - **首次装机与安全边界**：空白机从零部署依次走 `ownline install --step prepare` → `check` → `start`（退出码 `2` 时在本机页面完成凭据填写、指纹核对或安装确认）。SSH 密码、私钥、云密钥与订阅链接不要发给 Agent，只在本机 OwnLine 页面填写；首次安装后返回的一次性初始面板密码登录后立即修改。
+- **多节点安全扩容**：已有总控面板时，日常管理直接使用 `https://...:8443/`；如需将第 2 台 / 第 N 台空白机纳管回同一总控面板，可运行 `ownline node add --mode reverse|ssh --role <exit|relay> --name <name> [--auto-pair]` 与 `ownline node status --job-id <id>`（绝不安装第二个面板、第 2 台机 SSH 凭据绝不发往总控、原有订阅链接自动获得新节点）。
 - **宿主适配与验证**：Antigravity / Codex CLI / Claude Code 的自动注册目录、管理命令与离线验证方式见 [宿主适配与验证](./docs/OwnLine-宿主适配与验证.md)。
 
 ### 方式 3：自备服务器终端一行命令装配（极客备选）
