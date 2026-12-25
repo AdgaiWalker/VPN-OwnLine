@@ -1,9 +1,11 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -248,6 +250,85 @@ func (s *Server) handleGetTrafficStats(w http.ResponseWriter) {
 	writeJSON(w, http.StatusOK, s.computeTrafficStats())
 }
 
+// readTailMatchingLogs scans path backwards from EOF in 16KB chunks so tailing large logs
+// is O(limit) rather than O(file_size), returning entries in chronological order.
+func readTailMatchingLogs(path string, limit int, levelFilter, srcFilter string) ([]map[string]any, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	size := fi.Size()
+	if size == 0 {
+		return []map[string]any{}, nil
+	}
+
+	const chunkSize = 16 * 1024
+	pos := size
+	var carry []byte
+	matched := make([]map[string]any, 0, limit)
+
+	parseLine := func(rawLine []byte) {
+		ln := strings.TrimSpace(string(rawLine))
+		if ln == "" {
+			return
+		}
+		entry := map[string]any{"raw": ln, "level": "INFO", "src": "SYSTEM", "msg": ln}
+		if strings.HasPrefix(ln, "{") {
+			var parsed map[string]any
+			if json.Unmarshal([]byte(ln), &parsed) == nil {
+				entry = parsed
+			}
+		}
+		lvl := strings.ToUpper(stringField(entry, "level"))
+		src := strings.ToUpper(stringField(entry, "src"))
+		if levelFilter != "ALL" && lvl != levelFilter {
+			return
+		}
+		if srcFilter != "ALL" && src != srcFilter {
+			return
+		}
+		matched = append(matched, entry)
+	}
+
+	for pos > 0 && len(matched) < limit {
+		readLen := int64(chunkSize)
+		if pos < readLen {
+			readLen = pos
+		}
+		pos -= readLen
+		buf := make([]byte, readLen)
+		if _, err := f.ReadAt(buf, pos); err != nil && err != io.EOF {
+			return nil, err
+		}
+		if len(carry) > 0 {
+			buf = append(buf, carry...)
+			carry = nil
+		}
+		for len(matched) < limit {
+			idx := bytes.LastIndexByte(buf, '\n')
+			if idx < 0 {
+				carry = buf
+				break
+			}
+			parseLine(buf[idx+1:])
+			buf = buf[:idx]
+		}
+	}
+	if len(matched) < limit && len(carry) > 0 {
+		parseLine(carry)
+	}
+	// Reverse to chronological order.
+	for i, j := 0, len(matched)-1; i < j; i, j = i+1, j-1 {
+		matched[i], matched[j] = matched[j], matched[i]
+	}
+	return matched, nil
+}
+
 func (s *Server) handleGetLogs(w http.ResponseWriter, r *http.Request) {
 	limit := 100
 	if raw := r.URL.Query().Get("limit"); raw != "" {
@@ -263,37 +344,10 @@ func (s *Server) handleGetLogs(w http.ResponseWriter, r *http.Request) {
 	if srcFilter == "" {
 		srcFilter = "ALL"
 	}
-	raw, err := os.ReadFile(filepath.Join(s.dataDir, "events.log"))
+	logs, err := readTailMatchingLogs(filepath.Join(s.dataDir, "events.log"), limit, levelFilter, srcFilter)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "logs": []any{}})
 		return
-	}
-	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	logs := make([]map[string]any, 0, len(lines))
-	for _, ln := range lines {
-		ln = strings.TrimSpace(ln)
-		if ln == "" {
-			continue
-		}
-		entry := map[string]any{"raw": ln, "level": "INFO", "src": "SYSTEM", "msg": ln}
-		if strings.HasPrefix(ln, "{") {
-			var parsed map[string]any
-			if json.Unmarshal([]byte(ln), &parsed) == nil {
-				entry = parsed
-			}
-		}
-		lvl := strings.ToUpper(stringField(entry, "level"))
-		src := strings.ToUpper(stringField(entry, "src"))
-		if levelFilter != "ALL" && lvl != levelFilter {
-			continue
-		}
-		if srcFilter != "ALL" && src != srcFilter {
-			continue
-		}
-		logs = append(logs, entry)
-	}
-	if len(logs) > limit {
-		logs = logs[len(logs)-limit:]
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "logs": logs})
 }
@@ -410,14 +464,37 @@ func (s *Server) handleGetCheckUpdate(w http.ResponseWriter, r *http.Request) {
 	force := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("force")))
 	isForce := force == "1" || force == "true" || force == "yes"
 
-	s.updateCacheMu.Lock()
-	if !isForce && s.updateCache != nil && time.Since(s.updateCacheAt) < 15*time.Minute {
-		cached := s.updateCache
+	for {
+		s.updateCacheMu.Lock()
+		if !isForce && s.updateCache != nil && time.Since(s.updateCacheAt) < 15*time.Minute {
+			cached := s.updateCache
+			s.updateCacheMu.Unlock()
+			writeJSON(w, http.StatusOK, cached)
+			return
+		}
+		if s.updateInFlight != nil {
+			waitCh := s.updateInFlight
+			s.updateCacheMu.Unlock()
+			select {
+			case <-waitCh:
+				isForce = false
+				continue
+			case <-r.Context().Done():
+				writeJSON(w, http.StatusRequestTimeout, map[string]any{"ok": false, "error": "request cancelled"})
+				return
+			}
+		}
+		done := make(chan struct{})
+		s.updateInFlight = done
 		s.updateCacheMu.Unlock()
-		writeJSON(w, http.StatusOK, cached)
-		return
+		defer func() {
+			s.updateCacheMu.Lock()
+			s.updateInFlight = nil
+			s.updateCacheMu.Unlock()
+			close(done)
+		}()
+		break
 	}
-	s.updateCacheMu.Unlock()
 
 	res := map[string]any{
 		"ok":              true,

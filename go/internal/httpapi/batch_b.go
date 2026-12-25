@@ -87,9 +87,15 @@ func (s *Server) handlePostDomainChange(w http.ResponseWriter, r *http.Request, 
 		wantTLSInternal = v
 	}
 	caddyPath := s.caddyfilePath()
-	if raw, err := os.ReadFile(caddyPath); err == nil {
-		updated := rewriteCaddyDomain(string(raw), dom, wantTLSInternal)
-		if err := validateAndReloadCaddy(r.Context(), s.dataDir, caddyPath, []byte(updated)); err != nil {
+	if _, statErr := os.Stat(caddyPath); statErr == nil {
+		if err := store.WithFileLock(caddyPath, func(lockedPath string) error {
+			raw, rerr := os.ReadFile(lockedPath)
+			if rerr != nil {
+				return rerr
+			}
+			updated := rewriteCaddyDomain(string(raw), dom, wantTLSInternal)
+			return validateAndReloadCaddy(r.Context(), s.dataDir, lockedPath, []byte(updated))
+		}); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "domain switch failed"})
 			return
 		}

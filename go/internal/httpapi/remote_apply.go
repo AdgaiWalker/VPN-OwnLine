@@ -21,9 +21,15 @@ import (
 // Keeping it only for the lifetime of the process lets an edit made in the
 // same session be applied automatically, while a process restart degrades to
 // the explicit remote_manual_required response.
+const (
+	remoteSSHCredTTL  = 15 * time.Minute
+	maxRemoteSSHCreds = 32
+)
+
 type remoteSSHCred struct {
-	Target sshkit.Target
-	Creds  sshkit.Credentials
+	Target    sshkit.Target
+	Creds     sshkit.Credentials
+	expiresAt time.Time
 }
 
 type remoteApplyRecord struct {
@@ -71,21 +77,51 @@ func remoteHostKey(host string) string {
 	return strings.ToLower(strings.TrimSpace(host))
 }
 
+func (s *Server) purgeExpiredRemoteSSHCredsLocked(now time.Time) {
+	for k, v := range s.remoteSSH {
+		if !v.expiresAt.IsZero() && !now.Before(v.expiresAt) {
+			v.Creds = sshkit.Credentials{}
+			delete(s.remoteSSH, k)
+		}
+	}
+}
+
 func (s *Server) rememberRemoteSSHCred(host string, target sshkit.Target, creds sshkit.Credentials) {
 	if strings.TrimSpace(host) == "" || (creds.Password == "" && strings.TrimSpace(creds.PrivateKey) == "") {
 		return
 	}
+	now := time.Now()
 	s.remoteSSHMu.Lock()
 	defer s.remoteSSHMu.Unlock()
 	if s.remoteSSH == nil {
 		s.remoteSSH = make(map[string]remoteSSHCred)
 	}
-	s.remoteSSH[remoteHostKey(host)] = remoteSSHCred{Target: target, Creds: creds}
+	s.purgeExpiredRemoteSSHCredsLocked(now)
+	if len(s.remoteSSH) >= maxRemoteSSHCreds {
+		var oldestKey string
+		var oldestTime time.Time
+		for k, v := range s.remoteSSH {
+			if oldestKey == "" || v.expiresAt.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = v.expiresAt
+			}
+		}
+		if oldestKey != "" {
+			delete(s.remoteSSH, oldestKey)
+		}
+	}
+	s.remoteSSH[remoteHostKey(host)] = remoteSSHCred{
+		Target:    target,
+		Creds:     creds,
+		expiresAt: now.Add(remoteSSHCredTTL),
+	}
 }
 
 func (s *Server) remoteSSHCredFor(host string) (remoteSSHCred, bool) {
+	now := time.Now()
 	s.remoteSSHMu.Lock()
 	defer s.remoteSSHMu.Unlock()
+	s.purgeExpiredRemoteSSHCredsLocked(now)
 	cred, ok := s.remoteSSH[remoteHostKey(host)]
 	return cred, ok
 }
@@ -93,7 +129,11 @@ func (s *Server) remoteSSHCredFor(host string) (remoteSSHCred, bool) {
 func (s *Server) forgetRemoteSSHCred(host string) {
 	s.remoteSSHMu.Lock()
 	defer s.remoteSSHMu.Unlock()
-	delete(s.remoteSSH, remoteHostKey(host))
+	key := remoteHostKey(host)
+	if v, ok := s.remoteSSH[key]; ok {
+		v.Creds = sshkit.Credentials{}
+		delete(s.remoteSSH, key)
+	}
 }
 
 func remoteSudoPrefix(username string) string {
@@ -119,45 +159,57 @@ func readRemoteSingBoxConfig(ctx context.Context, target sshkit.Target, creds ss
 	return []byte(res.Stdout), nil
 }
 
+func buildRemoteApplyScript(cfg, manifest []byte) string {
+	cfgB64 := base64.StdEncoding.EncodeToString(cfg)
+	manCmd := ""
+	if len(manifest) > 0 {
+		manB64 := base64.StdEncoding.EncodeToString(manifest)
+		manCmd = fmt.Sprintf("printf '%%s' '%s' | base64 -d > \"$prov_tmp\" && chmod 600 \"$prov_tmp\" && mv -f \"$prov_tmp\" \"$prov\"\n", manB64)
+	}
+	return fmt.Sprintf(`set -eu
+exec 9>/run/ownline-service.lock 2>/dev/null || true
+if command -v flock >/dev/null 2>&1; then flock -x -w 15 9 || true; fi
+cfg=/opt/sing-box/config.json
+prov=/etc/sing-box/.evergreen-provenance.json
+tmp=$(mktemp /opt/sing-box/.config.apply.XXXXXX)
+prov_tmp=$(mktemp /etc/sing-box/.prov.apply.XXXXXX 2>/dev/null || mktemp /tmp/ownline-prov.XXXXXX)
+prev=$(mktemp /tmp/ownline-singbox-prev.XXXXXX)
+prev_prov=$(mktemp /tmp/ownline-prov-prev.XXXXXX)
+trap 'rm -f "$tmp" "$prov_tmp" "$prev" "$prev_prov"' EXIT
+cp -p "$cfg" "$prev"
+if [ -f "$prov" ]; then cp -p "$prov" "$prev_prov"; fi
+rollback_all() {
+  cp -p "$prev" "$cfg"
+  if [ -s "$prev_prov" ]; then cp -p "$prev_prov" "$prov" && chmod 600 "$prov"; fi
+  systemctl restart sing-box >/dev/null 2>&1 || true
+}
+printf '%%s' '%s' | base64 -d > "$tmp"
+chown root:sing-box "$tmp"
+chmod 0640 "$tmp"
+/opt/sing-box/sing-box check -c "$tmp"
+if ! install -o root -g sing-box -m 0640 "$tmp" "$cfg"; then
+  rollback_all
+  exit 1
+fi
+%sif ! systemctl restart sing-box; then
+  rollback_all
+  exit 1
+fi
+if ! systemctl is-active --quiet sing-box; then
+  rollback_all
+  exit 1
+fi
+echo OWNLINE_APPLY_OK
+`, cfgB64, manCmd)
+}
+
 func writeRemoteSingBoxConfig(ctx context.Context, target sshkit.Target, creds sshkit.Credentials, cfg, manifest []byte) error {
 	cli, err := sshkit.DialSSH(ctx, target, creds)
 	if err != nil {
 		return err
 	}
 	defer cli.Close()
-	cfgB64 := base64.StdEncoding.EncodeToString(cfg)
-	manCmd := ""
-	if len(manifest) > 0 {
-		manB64 := base64.StdEncoding.EncodeToString(manifest)
-		manCmd = fmt.Sprintf("printf '%%s' '%s' | base64 -d > /etc/sing-box/.evergreen-provenance.json && chmod 600 /etc/sing-box/.evergreen-provenance.json\n", manB64)
-	}
-	script := fmt.Sprintf(`set -eu
-cfg=/opt/sing-box/config.json
-tmp=$(mktemp /opt/sing-box/.config.apply.XXXXXX)
-prev=$(mktemp /tmp/ownline-singbox-prev.XXXXXX)
-trap 'rm -f "$tmp" "$prev"' EXIT
-cp -p "$cfg" "$prev"
-printf '%%s' '%s' | base64 -d > "$tmp"
-chown root:sing-box "$tmp"
-chmod 0640 "$tmp"
-/opt/sing-box/sing-box check -c "$tmp"
-if ! install -o root -g sing-box -m 0640 "$tmp" "$cfg"; then
-  cp -p "$prev" "$cfg"
-  systemctl restart sing-box >/dev/null 2>&1 || true
-  exit 1
-fi
-%sif ! systemctl restart sing-box; then
-  cp -p "$prev" "$cfg"
-  systemctl restart sing-box >/dev/null 2>&1 || true
-  exit 1
-fi
-if ! systemctl is-active --quiet sing-box; then
-  cp -p "$prev" "$cfg"
-  systemctl restart sing-box >/dev/null 2>&1 || true
-  exit 1
-fi
-echo OWNLINE_APPLY_OK
-`, cfgB64, manCmd)
+	script := buildRemoteApplyScript(cfg, manifest)
 	cmd := "sh -s"
 	if p := strings.TrimSpace(remoteSudoPrefix(target.Username)); p != "" {
 		cmd = p + "bash -c 'sh -s'"

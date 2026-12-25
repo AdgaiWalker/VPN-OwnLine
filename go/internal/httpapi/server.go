@@ -122,6 +122,7 @@ type Server struct {
 	updateCacheMu    sync.Mutex
 	updateCache      map[string]any
 	updateCacheAt    time.Time
+	updateInFlight   chan struct{}
 	joinTokens       *joinTokenStore
 	ticketsMu        sync.Mutex
 	tickets          map[string]checkedTicket

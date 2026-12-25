@@ -102,6 +102,7 @@ func validateAndReloadCaddy(ctx context.Context, dataDir, caddyPath string, desi
 		if hadPrev {
 			_ = store.AtomicWriteFile(caddyPath, prevBytes, 0o640)
 			chownRootGroup(caddyPath, "caddy")
+			_ = reloadCaddyFn(ctx, dataDir)
 		}
 		return fmt.Errorf("caddy reload failed (rolled back): %w", err)
 	}
@@ -109,43 +110,47 @@ func validateAndReloadCaddy(ctx context.Context, dataDir, caddyPath string, desi
 }
 
 func updateCaddyCredentials(ctx context.Context, dataDir, caddyPath, currentPass, newPass, newUser string) (string, error) {
-	raw, err := os.ReadFile(caddyPath)
-	if err != nil {
-		return "", err
-	}
-	cfg := string(raw)
-	if !strings.Contains(cfg, "# ownline-managed-password-v1\n") {
-		return "", fmt.Errorf("unmanaged caddyfile")
-	}
-	_, curUser, curHash, ok := inspectCaddyCredentials(cfg)
-	if !ok {
-		return "", fmt.Errorf("missing basic_auth block")
-	}
-	if err := bcrypt.CompareHashAndPassword([]byte(curHash), []byte(currentPass)); err != nil {
-		return "", fmt.Errorf("invalid current password")
-	}
-	targetUser := curUser
-	if strings.TrimSpace(newUser) != "" {
-		targetUser = strings.TrimSpace(newUser)
-	}
-	pwToHash := currentPass
-	if newPass != "" {
-		pwToHash = newPass
-	}
-	hashed, err := bcrypt.GenerateFromPassword([]byte(pwToHash), bcryptCost)
-	if err != nil {
-		return "", err
-	}
-	hashLiteral := string(hashed)
-	// Use ReplaceAllStringFunc so '$' characters in the bcrypt hash are NEVER expanded as regex group refs.
-	updated := caddyBasicAuthRe.ReplaceAllStringFunc(cfg, func(match string) string {
-		sub := caddyBasicAuthRe.FindStringSubmatch(match)
-		if len(sub) != 4 {
-			return match
+	var targetUser string
+	err := store.WithFileLock(caddyPath, func(lockedPath string) error {
+		raw, err := os.ReadFile(lockedPath)
+		if err != nil {
+			return err
 		}
-		return sub[1] + targetUser + " " + hashLiteral
+		cfg := string(raw)
+		if !strings.Contains(cfg, "# ownline-managed-password-v1\n") {
+			return fmt.Errorf("unmanaged caddyfile")
+		}
+		_, curUser, curHash, ok := inspectCaddyCredentials(cfg)
+		if !ok {
+			return fmt.Errorf("missing basic_auth block")
+		}
+		if err := bcrypt.CompareHashAndPassword([]byte(curHash), []byte(currentPass)); err != nil {
+			return fmt.Errorf("invalid current password")
+		}
+		targetUser = curUser
+		if strings.TrimSpace(newUser) != "" {
+			targetUser = strings.TrimSpace(newUser)
+		}
+		pwToHash := currentPass
+		if newPass != "" {
+			pwToHash = newPass
+		}
+		hashed, err := bcrypt.GenerateFromPassword([]byte(pwToHash), bcryptCost)
+		if err != nil {
+			return err
+		}
+		hashLiteral := string(hashed)
+		// Use ReplaceAllStringFunc so '$' characters in the bcrypt hash are NEVER expanded as regex group refs.
+		updated := caddyBasicAuthRe.ReplaceAllStringFunc(cfg, func(match string) string {
+			sub := caddyBasicAuthRe.FindStringSubmatch(match)
+			if len(sub) != 4 {
+				return match
+			}
+			return sub[1] + targetUser + " " + hashLiteral
+		})
+		return validateAndReloadCaddy(ctx, dataDir, lockedPath, []byte(updated))
 	})
-	if err := validateAndReloadCaddy(ctx, dataDir, caddyPath, []byte(updated)); err != nil {
+	if err != nil {
 		return "", err
 	}
 	return targetUser, nil

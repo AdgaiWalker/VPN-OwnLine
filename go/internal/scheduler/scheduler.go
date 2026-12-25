@@ -428,23 +428,20 @@ func (s *Scheduler) enforceLocalQuotaBreaker(ctx context.Context, nodes []core.N
 	})
 }
 
-// RunIPCheckOnce queries real IP health metadata for enabled nodes and updates iphealth.json ONLY when a real lookup succeeds.
+// RunIPCheckOnce queries real IP health metadata concurrently (bounded to 4 workers)
+// and updates iphealth.json ONLY when at least one real lookup succeeds.
 func (s *Scheduler) RunIPCheckOnce(ctx context.Context) {
 	nodes, err := s.nodes.List()
 	if err != nil || len(nodes) == 0 {
 		return
 	}
-	p := filepath.Join(s.opts.DataDir, "iphealth.json")
-	cur, _ := store.LoadJSON(p, map[string]any{})
-	if cur == nil {
-		cur = map[string]any{}
+	type ipJob struct {
+		targetIP string
+		vpsHost  string
 	}
 	seen := map[string]bool{}
-	updated := 0
+	var jobs []ipJob
 	for _, n := range nodes {
-		if ctx.Err() != nil {
-			return
-		}
 		if !n.Enabled {
 			continue
 		}
@@ -452,57 +449,95 @@ func (s *Scheduler) RunIPCheckOnce(ctx context.Context) {
 		if targetIP == "" {
 			targetIP = strings.TrimSpace(n.Host)
 		}
-		if targetIP == "" || seen[targetIP] || net.ParseIP(targetIP) == nil {
+		if targetIP == "" || seen[targetIP] {
 			continue
 		}
-		if ip := net.ParseIP(targetIP); ip.IsLoopback() || ip.IsPrivate() {
+		ip := net.ParseIP(targetIP)
+		if ip == nil || ip.IsLoopback() || ip.IsPrivate() {
 			continue
 		}
 		seen[targetIP] = true
-
-		url := fmt.Sprintf(s.opts.IPCheckEndpoint, targetIP)
-		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-		if rerr != nil {
-			continue
-		}
-		resp, derr := s.opts.HTTPClient.Do(req)
-		if derr != nil {
-			continue
-		}
-		var info struct {
-			Status  string `json:"status"`
-			Country string `json:"country"`
-			City    string `json:"city"`
-			AS      string `json:"as"`
-			Org     string `json:"org"`
-			Hosting bool   `json:"hosting"`
-			Proxy   bool   `json:"proxy"`
-			Mobile  bool   `json:"mobile"`
-		}
-		decErr := json.NewDecoder(resp.Body).Decode(&info)
-		_ = resp.Body.Close()
-		if decErr != nil || resp.StatusCode != http.StatusOK || info.Status != "success" {
-			continue
-		}
-		asn := info.AS
-		if idx := strings.IndexByte(asn, ' '); idx > 0 {
-			asn = asn[:idx]
-		}
-		cur[targetIP] = map[string]any{
-			"country":  info.Country,
-			"city":     info.City,
-			"asn":      asn,
-			"org":      info.Org,
-			"hosting":  info.Hosting,
-			"proxy":    info.Proxy,
-			"mobile":   info.Mobile,
-			"status":   "success",
-			"vps_host": n.Host,
-		}
-		updated++
+		jobs = append(jobs, ipJob{targetIP: targetIP, vpsHost: n.Host})
 	}
-	if updated == 0 {
-		// Never fabricate a fresh _ts if no real lookup succeeded.
+	if len(jobs) == 0 || ctx.Err() != nil {
+		return
+	}
+	p := filepath.Join(s.opts.DataDir, "iphealth.json")
+	cur, _ := store.LoadJSON(p, map[string]any{})
+	if cur == nil {
+		cur = map[string]any{}
+	}
+
+	const maxWorkers = 4
+	sem := make(chan struct{}, maxWorkers)
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	updated := 0
+ipLoop:
+	for _, jb := range jobs {
+		if ctx.Err() != nil {
+			break ipLoop
+		}
+		select {
+		case <-ctx.Done():
+			break ipLoop
+		case sem <- struct{}{}:
+		}
+		if ctx.Err() != nil {
+			<-sem
+			break ipLoop
+		}
+		wg.Add(1)
+		go func(job ipJob) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			url := fmt.Sprintf(s.opts.IPCheckEndpoint, job.targetIP)
+			req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+			if rerr != nil {
+				return
+			}
+			resp, derr := s.opts.HTTPClient.Do(req)
+			if derr != nil {
+				return
+			}
+			var info struct {
+				Status  string `json:"status"`
+				Country string `json:"country"`
+				City    string `json:"city"`
+				AS      string `json:"as"`
+				Org     string `json:"org"`
+				Hosting bool   `json:"hosting"`
+				Proxy   bool   `json:"proxy"`
+				Mobile  bool   `json:"mobile"`
+			}
+			decErr := json.NewDecoder(resp.Body).Decode(&info)
+			_ = resp.Body.Close()
+			if decErr != nil || resp.StatusCode != http.StatusOK || info.Status != "success" {
+				return
+			}
+			asn := info.AS
+			if idx := strings.IndexByte(asn, ' '); idx > 0 {
+				asn = asn[:idx]
+			}
+			mu.Lock()
+			cur[job.targetIP] = map[string]any{
+				"country":  info.Country,
+				"city":     info.City,
+				"asn":      asn,
+				"org":      info.Org,
+				"hosting":  info.Hosting,
+				"proxy":    info.Proxy,
+				"mobile":   info.Mobile,
+				"status":   "success",
+				"vps_host": job.vpsHost,
+			}
+			updated++
+			mu.Unlock()
+		}(jb)
+	}
+	wg.Wait()
+	if updated == 0 || ctx.Err() != nil {
+		// Never fabricate a fresh _ts if no real lookup succeeded or shutdown occurred.
 		return
 	}
 	cur["_ts"] = time.Now().UTC().Format(time.RFC3339)
