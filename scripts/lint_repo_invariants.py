@@ -16,7 +16,7 @@ SKIP_DIRS = frozenset({
     ".hypothesis", ".codegraph", "node_modules", "__pycache__", "dist",
     "dist-ci", "build", "out", "vendor",
 })
-ALLOWED_ROOT_MDS = frozenset({"AGENTS.md", "README.md", "GLOSSARY.md"})
+ALLOWED_ROOT_MDS = frozenset({"AGENTS.md", "README.md"})
 ALLOWED_EXACT_MDS = frozenset({"skills/ownline-local/SKILL.md"})
 ALLOWED_MD_PREFIXES = ("docs/", ".github/ISSUE_TEMPLATE/")
 FORBIDDEN_TRACKED_PREFIXES = (

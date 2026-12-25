@@ -219,7 +219,7 @@ class DocsHarnessTests(unittest.TestCase):
         raw = (ROOT / "zero-drift.toml").read_text(encoding="utf-8")
         parsed = zd.parse_toml_fallback(raw)
         self.assertEqual(parsed["meta"]["min_tool_version"], "0.1.0")
-        self.assertEqual(parsed["entrypoint"]["max_bytes"], 2048)
+        self.assertEqual(parsed["entrypoint"]["max_bytes"], 1024)
         if tomllib is not None:
             self.assertEqual(parsed, tomllib.loads(raw))
 

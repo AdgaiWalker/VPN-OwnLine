@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -120,6 +121,48 @@ func TestInvariantI6ExtractClientIPIgnoresSpoofedXFFFromNonLoopback(t *testing.T
 	r.RemoteAddr = "127.0.0.1:54321"
 	if got := extractClientIP(r); got != "1.2.3.4" {
 		t.Fatalf("loopback proxy peer should honor X-Forwarded-For, got %q", got)
+	}
+}
+
+func TestInvariantWARPRequiresLiveLoopbackVerification(t *testing.T) {
+	s := NewServer(t.TempDir())
+	if err := s.nodes.AddBatch([]core.Node{{
+		Name:    "local-exit",
+		Host:    "203.0.113.30",
+		Port:    443,
+		Role:    "exit",
+		Type:    "vless",
+		Enabled: true,
+		Local:   true,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	origVerify := verifyWARPFn
+	defer func() { verifyWARPFn = origVerify }()
+
+	var probedPort int
+	verifyWARPFn = func(_ context.Context, port int) error {
+		probedPort = port
+		return fmt.Errorf("loopback socks5 proxy on port %d unreachable", port)
+	}
+
+	payload, _ := json.Marshal(map[string]any{"name": "local-exit", "enabled": true})
+	r := httptest.NewRequest(http.MethodPost, "https://panel.example.invalid/api/warp/toggle", bytes.NewReader(payload))
+	r.Host = "panel.example.invalid"
+	r.Header.Set("Origin", "https://panel.example.invalid")
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when loopback WARP proxy is unreachable, got %d: %s", w.Code, w.Body.String())
+	}
+	if probedPort != 40000 {
+		t.Fatalf("expected default WARP loopback port 40000 to be verified, got %d", probedPort)
+	}
+	n, found, err := s.nodes.Get("local-exit")
+	if err != nil || !found || n.WARPEnabled {
+		t.Fatalf("WARP must remain disabled after failed verification, got found=%v enabled=%v err=%v", found, n.WARPEnabled, err)
 	}
 }
 

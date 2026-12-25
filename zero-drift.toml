@@ -14,7 +14,6 @@ forbid_paths = [
 include_globs = [
   "AGENTS.md",
   "README.md",
-  "GLOSSARY.md",
   "skills/ownline-local/SKILL.md",
   "docs/**/*.md",
 ]
@@ -22,8 +21,8 @@ exclude_globs = []
 
 [entrypoint]
 path = "AGENTS.md"
-max_lines = 25
-max_bytes = 2048
+max_lines = 15
+max_bytes = 1024
 
 [compat]
 optional = true
