@@ -45,20 +45,11 @@ function maskSubUrl(url: string): string {
 function ClientHubBody({ onClose }: { onClose: () => void }) {
   const [revealUrl, setRevealUrl] = useState(false);
   const url = subUrl.value;
-  const ios = isIosClient();
-  const links = url
-    ? ios
-      ? [
-          { href: `shadowrocket://add/sub://${utf8ToBase64(url)}?remark=${encodeURIComponent("OwnLine")}`, icon: "/assets/icons/shadowrocket.svg", label: "导入 Shadowrocket", primary: true },
-          { href: `flclash://install-config?url=${encodeURIComponent(`${url}?format=clash`)}`, icon: "/assets/icons/flclash.svg", label: "导入 FL Clash", primary: false },
-          { href: `clash://install-config?url=${encodeURIComponent(`${url}?format=clash`)}`, icon: "/assets/icons/clash.svg", label: "导入 Clash / Mihomo", primary: false },
-        ]
-      : [
-          { href: `flclash://install-config?url=${encodeURIComponent(`${url}?format=clash`)}`, icon: "/assets/icons/flclash.svg", label: "导入 FL Clash", primary: true },
-          { href: `clash://install-config?url=${encodeURIComponent(`${url}?format=clash`)}`, icon: "/assets/icons/clash.svg", label: "导入 Clash / Mihomo", primary: false },
-          { href: `shadowrocket://add/sub://${utf8ToBase64(url)}?remark=${encodeURIComponent("OwnLine")}`, icon: "/assets/icons/shadowrocket.svg", label: "导入 Shadowrocket", primary: false },
-        ]
-    : [];
+  const clashEnc = url ? encodeURIComponent(`${url}?format=clash`) : "";
+  const sr = { href: `shadowrocket://add/sub://${utf8ToBase64(url)}?remark=OwnLine`, icon: "/assets/icons/shadowrocket.svg", label: "导入 Shadowrocket" };
+  const fl = { href: `flclash://install-config?url=${clashEnc}`, icon: "/assets/icons/flclash.svg", label: "导入 FL Clash" };
+  const cl = { href: `clash://install-config?url=${clashEnc}`, icon: "/assets/icons/clash.svg", label: "导入 Clash / Mihomo" };
+  const links = url ? (isIosClient() ? [sr, fl, cl] : [fl, cl, sr]).map((l, i) => ({ ...l, primary: i === 0 })) : [];
 
   const rotateSub = () => {
     activeModal.value = {
@@ -177,65 +168,45 @@ function IspBody({ nodeName, onClose }: { nodeName: string; onClose: () => void 
   const curIsp = curView?.isp || nodes.value.find((n) => n.name === nodeName)?.isp || null;
   const parsed = parseWebshareProxy(raw);
 
-  const save = (e: Event) => {
-    e.preventDefault();
-    if (!parsed) return notify("请粘贴有效的 SOCKS5 / HTTP 住宅代理地址");
+  const applyIsp = (isp: typeof parsed | null, okMsg: string, manualMsg: (r: Record<string, unknown>) => string, failPrefix: string, confirmFn: () => boolean) =>
     void run(async () => {
       try {
-        const res = await dashboardApi.postEditNode({ name: nodeName, isp: parsed });
-        notify(
-          syncApplied(res.config_sync)
-            ? `已为 ${nodeName} 切换并生效家宽出口`
-            : `已保存 ${nodeName} 的家宽配置，但远端尚未应用：${String(res.config_sync_reason || "请登录该节点手动应用")}`,
-        );
+        const res = await dashboardApi.postEditNode({ name: nodeName, isp });
+        notify(syncApplied(res.config_sync) ? okMsg : manualMsg(res));
         await refreshBootstrap();
         onClose();
       } catch (err) {
-        if (isNetworkFailure(err)) {
-          const applied = await waitForConfirmed(() => {
-            const cur = nodes.value.find((n) => n.name === nodeName);
-            return Boolean(
-              cur?.isp &&
-                cur.isp.server === parsed.server &&
-                (cur.isp.server_port || 0) === (parsed.server_port || 0),
-            );
-          });
-          if (applied) {
-            notify(`已为 ${nodeName} 切换并生效家宽出口（连接重建后已确认）`);
-            onClose();
-            return;
-          }
-        }
-        notify(`保存失败：${err instanceof Error ? err.message : String(err)}`);
-      }
-    });
-  };
-
-  const clearIsp = () => void run(async () => {
-    try {
-      const res = await dashboardApi.postEditNode({ name: nodeName, isp: null });
-      notify(
-        syncApplied(res.config_sync)
-          ? `已移除 ${nodeName} 家宽挂载并重载生效`
-          : `已移除 ${nodeName} 家宽挂载，但远端尚未应用`,
-      );
-      await refreshBootstrap();
-      onClose();
-    } catch (err) {
-      if (isNetworkFailure(err)) {
-        const applied = await waitForConfirmed(() => {
-          const cur = nodes.value.find((n) => n.name === nodeName);
-          return !cur?.isp;
-        });
-        if (applied) {
-          notify(`已移除 ${nodeName} 家宽挂载并重载生效（连接重建后已确认）`);
+        if (isNetworkFailure(err) && await waitForConfirmed(confirmFn)) {
+          notify(`${okMsg}（连接重建后已确认）`);
           onClose();
           return;
         }
+        notify(`${failPrefix}：${err instanceof Error ? err.message : String(err)}`);
       }
-      notify(`移除失败：${err instanceof Error ? err.message : String(err)}`);
-    }
-  });
+    });
+
+  const save = (e: Event) => {
+    e.preventDefault();
+    if (!parsed) return notify("请粘贴有效的 SOCKS5 / HTTP 住宅代理地址");
+    applyIsp(
+      parsed,
+      `已为 ${nodeName} 切换并生效家宽出口`,
+      (res) => `已保存 ${nodeName} 的家宽配置，但远端尚未应用：${String(res.config_sync_reason || "请登录该节点手动应用")}`,
+      "保存失败",
+      () => {
+        const cur = nodes.value.find((n) => n.name === nodeName);
+        return Boolean(cur?.isp && cur.isp.server === parsed.server && (cur.isp.server_port || 0) === (parsed.server_port || 0));
+      },
+    );
+  };
+
+  const clearIsp = () => applyIsp(
+    null,
+    `已移除 ${nodeName} 家宽挂载并重载生效`,
+    () => `已移除 ${nodeName} 家宽挂载，但远端尚未应用`,
+    "移除失败",
+    () => !nodes.value.find((n) => n.name === nodeName)?.isp,
+  );
 
   return (
     <form onSubmit={save}>
@@ -459,13 +430,9 @@ function BackupBody({ mode, fileText, onClose }: { mode: "export" | "import"; fi
         onClose();
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        if (mode === "import" && /failed to fetch|networkerror|load failed|network request failed|network error/i.test(msg)) {
+        if (mode === "import" && isNetworkFailure(err)) {
           notify("连接中断：恢复可能已完成，已刷新确认");
-          try {
-            await refreshBootstrap();
-          } catch {
-            // bootstrap refresh will retry on next live sync
-          }
+          await refreshBootstrap().catch(() => {});
           onClose();
           return;
         }

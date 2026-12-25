@@ -30,25 +30,25 @@ func (s *Server) handlePostPasswordChange(w http.ResponseWriter, r *http.Request
 	confirmPass, _ := body["confirm"].(string)
 	reqUser := stringField(body, "username")
 	if reqUser != "" && !validUsernameRe.MatchString(reqUser) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid username format"})
+		writeErr(w, http.StatusBadRequest, "invalid username format")
 		return
 	}
 	changingPW := newPass != "" || confirmPass != ""
 	if changingPW {
 		if oldPass == "" || newPass != confirmPass || (newPass == oldPass && reqUser == "") || len(newPass) < sshkit.MinPasswordLength || len([]byte(newPass)) > 72 || strings.ContainsAny(newPass, "\r\n\x00") {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "new password must be 6..72 bytes, match confirmation, and differ from current"})
+			writeErr(w, http.StatusBadRequest, "new password must be 6..72 bytes, match confirmation, and differ from current")
 			return
 		}
 	} else if oldPass == "" || reqUser == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "current password and username required"})
+		writeErr(w, http.StatusBadRequest, "current password and username required")
 		return
 	}
 	if !s.passwordRL.Allow("password-change") {
-		writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "too many password attempts"})
+		writeErr(w, http.StatusTooManyRequests, "too many password attempts")
 		return
 	}
 	if !s.passwordMu.TryLock() {
-		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "password change already in progress"})
+		writeErr(w, http.StatusConflict, "password change already in progress")
 		return
 	}
 	defer s.passwordMu.Unlock()
@@ -56,10 +56,10 @@ func (s *Server) handlePostPasswordChange(w http.ResponseWriter, r *http.Request
 	targetUser, err := updateCaddyCredentials(r.Context(), s.dataDir, s.caddyfilePath(), oldPass, newPass, reqUser)
 	if err != nil {
 		if strings.Contains(err.Error(), "invalid current") || strings.Contains(err.Error(), "unmanaged") {
-			writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "current password invalid or caddyfile unsupported"})
+			writeErr(w, http.StatusForbidden, "current password invalid or caddyfile unsupported")
 			return
 		}
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "failed to update credentials"})
+		writeErr(w, http.StatusInternalServerError, "failed to update credentials")
 		return
 	}
 	_ = os.Remove(filepath.Join(s.dataDir, ".initial-password-required"))
@@ -79,7 +79,7 @@ func (s *Server) handlePostDomainChange(w http.ResponseWriter, r *http.Request, 
 	dom = strings.TrimRight(strings.TrimSpace(dom), ".")
 	isIPLiteral := net.ParseIP(dom) != nil
 	if !isIPLiteral && !validDomainRe.MatchString(dom) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid domain name"})
+		writeErr(w, http.StatusBadRequest, "invalid domain name")
 		return
 	}
 	wantTLSInternal := isIPLiteral
@@ -96,12 +96,12 @@ func (s *Server) handlePostDomainChange(w http.ResponseWriter, r *http.Request, 
 			updated := rewriteCaddyDomain(string(raw), dom, wantTLSInternal)
 			return validateAndReloadCaddy(r.Context(), s.dataDir, lockedPath, []byte(updated))
 		}); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "domain switch failed"})
+			writeErr(w, http.StatusInternalServerError, "domain switch failed")
 			return
 		}
 	}
 	if _, err := s.settings.SetDomain(dom); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "failed to save domain"})
+		writeErr(w, http.StatusInternalServerError, "failed to save domain")
 		return
 	}
 	s.invalidateSubCache()
@@ -116,7 +116,7 @@ func (s *Server) handlePostRotate(w http.ResponseWriter, r *http.Request, body m
 	}
 	newTok := randomHexID(32)
 	if _, err := s.settings.SetSubToken(newTok); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	s.invalidateSubCache()
@@ -127,16 +127,16 @@ func (s *Server) handlePostRotate(w http.ResponseWriter, r *http.Request, body m
 func (s *Server) handlePostQuotaSettings(w http.ResponseWriter, body map[string]any) {
 	raw, exists := body["threshold"]
 	if !exists {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "missing threshold"})
+		writeErr(w, http.StatusBadRequest, "missing threshold")
 		return
 	}
 	th, ok := intFromAny(raw, -1)
 	if !ok || th < 1 || th > 100 {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "threshold must be an integer between 1 and 100"})
+		writeErr(w, http.StatusBadRequest, "threshold must be an integer between 1 and 100")
 		return
 	}
 	if err := s.settings.SaveQuotaThreshold(th); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "threshold": th})
@@ -145,19 +145,19 @@ func (s *Server) handlePostQuotaSettings(w http.ResponseWriter, body map[string]
 func (s *Server) handlePostQuotaReconcile(w http.ResponseWriter, body map[string]any) {
 	rawOff, exists := body["official_gb"]
 	if !exists || rawOff == nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "missing official_gb"})
+		writeErr(w, http.StatusBadRequest, "missing official_gb")
 		return
 	}
 	offGB, ok := rawOff.(float64)
 	if !ok || math.IsNaN(offGB) || math.IsInf(offGB, 0) || offGB < 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid official_gb"})
+		writeErr(w, http.StatusBadRequest, "invalid official_gb")
 		return
 	}
 	var offRDay any
 	if rawRDay, has := body["official_reset_day"]; has && rawRDay != nil && rawRDay != "" {
 		rd, rdOK := intFromAny(rawRDay, -1)
 		if !rdOK || rd < 1 || rd > 31 {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "official_reset_day must be 1..31"})
+			writeErr(w, http.StatusBadRequest, "official_reset_day must be 1..31")
 			return
 		}
 		offRDay = rd
@@ -187,16 +187,16 @@ func (s *Server) handlePostQuotaReconcile(w http.ResponseWriter, body map[string
 func (s *Server) handlePostReconcileApply(w http.ResponseWriter, r *http.Request, body map[string]any) {
 	name := stringField(body, "name")
 	if name == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "missing node name"})
+		writeErr(w, http.StatusBadRequest, "missing node name")
 		return
 	}
 	n, found, err := s.nodes.Get(name)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if !found {
-		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "node not found"})
+		writeErr(w, http.StatusNotFound, "node not found")
 		return
 	}
 	if n.Source == "external" {
@@ -251,16 +251,16 @@ func (s *Server) handlePostRemoveNode(w http.ResponseWriter, r *http.Request, bo
 	name := strings.TrimSpace(stringField(body, "name"))
 	confirmed, _ := body["cleanup_confirmed"].(bool)
 	if !confirmed {
-		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "code": "CONFIRMATION_REQUIRED", "error": "removing a node requires cleanup_confirmed=true"})
+		writeCodeErr(w, http.StatusConflict, "CONFIRMATION_REQUIRED", "removing a node requires cleanup_confirmed=true")
 		return
 	}
 	if name == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "REMOVE_FAILED", "error": "missing node name"})
+		writeCodeErr(w, http.StatusBadRequest, "REMOVE_FAILED", "missing node name")
 		return
 	}
 	prevNodes, err := tx.List()
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	removed, err := tx.RemoveServer(name, true)
@@ -271,7 +271,7 @@ func (s *Server) handlePostRemoveNode(w http.ResponseWriter, r *http.Request, bo
 			code = http.StatusNotFound
 			errCode = "NODE_NOT_FOUND"
 		}
-		writeJSON(w, code, map[string]any{"ok": false, "code": errCode, "error": err.Error()})
+		writeCodeErr(w, code, errCode, err.Error())
 		return
 	}
 	removedLocalEnabled := false
@@ -291,7 +291,7 @@ func (s *Server) handlePostRemoveNode(w http.ResponseWriter, r *http.Request, bo
 		remaining, lerr := tx.List()
 		if lerr != nil {
 			_ = tx.SaveAll(prevNodes)
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "failed to verify remaining nodes"})
+			writeErr(w, http.StatusInternalServerError, "failed to verify remaining nodes")
 			return
 		}
 		stillLocal := false
@@ -304,20 +304,14 @@ func (s *Server) handlePostRemoveNode(w http.ResponseWriter, r *http.Request, bo
 		if stillLocal {
 			if aerr := s.applyLocalSingBoxConfig(r.Context()); aerr != nil {
 				_ = tx.SaveAll(prevNodes)
-				writeJSON(w, http.StatusInternalServerError, map[string]any{
-					"ok":    false,
-					"error": "sing-box apply failed (nodes.json rolled back): " + aerr.Error(),
-				})
+				writeErr(w, http.StatusInternalServerError, "sing-box apply failed (nodes.json rolled back): "+aerr.Error())
 				return
 			}
 			configSync = "applied_local"
 		} else {
 			if serr := stopSingBoxFn(r.Context(), s.dataDir); serr != nil {
 				_ = tx.SaveAll(prevNodes)
-				writeJSON(w, http.StatusInternalServerError, map[string]any{
-					"ok":    false,
-					"error": "sing-box stop failed (nodes.json rolled back): " + serr.Error(),
-				})
+				writeErr(w, http.StatusInternalServerError, "sing-box stop failed (nodes.json rolled back): "+serr.Error())
 				return
 			}
 			configSync = "stopped_local"
@@ -342,33 +336,33 @@ func (s *Server) handlePostRemoveNode(w http.ResponseWriter, r *http.Request, bo
 func (s *Server) handlePostRestore(w http.ResponseWriter, r *http.Request, body map[string]any, tx *core.NodeManager) {
 	rawNodes, ok := body["nodes"].([]any)
 	if !ok || len(rawNodes) == 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "backup must contain a non-empty nodes array"})
+		writeErr(w, http.StatusBadRequest, "backup must contain a non-empty nodes array")
 		return
 	}
 	restored := make([]core.Node, 0, len(rawNodes))
 	for _, item := range rawNodes {
 		m, ok := item.(map[string]any)
 		if !ok || stringField(m, "host") == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid node entry in backup"})
+			writeErr(w, http.StatusBadRequest, "invalid node entry in backup")
 			return
 		}
 		if p, pOK := intFromAny(m["port"], 0); !pOK || p < 1 || p > 65535 {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid node port in backup"})
+			writeErr(w, http.StatusBadRequest, "invalid node port in backup")
 			return
 		}
 		delete(m, "quota_control_managed")
 		b, err := json.Marshal(m)
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid node payload"})
+			writeErr(w, http.StatusBadRequest, "invalid node payload")
 			return
 		}
 		var n core.Node
 		if err := json.Unmarshal(b, &n); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid node payload"})
+			writeErr(w, http.StatusBadRequest, "invalid node payload")
 			return
 		}
 		if err := n.ValidateExitMode(); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		restored = append(restored, n)
@@ -378,7 +372,7 @@ func (s *Server) handlePostRestore(w http.ResponseWriter, r *http.Request, body 
 	if tokRaw, exists := body["sub_token"]; exists && tokRaw != nil && tokRaw != "" {
 		tok, ok := tokRaw.(string)
 		if !ok || !hexSubTokenRe.MatchString(tok) {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid sub_token in backup"})
+			writeErr(w, http.StatusBadRequest, "invalid sub_token in backup")
 			return
 		}
 		restoredToken = tok
@@ -386,7 +380,7 @@ func (s *Server) handlePostRestore(w http.ResponseWriter, r *http.Request, body 
 	}
 	prevNodes, err := tx.List()
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	nodesUnchanged := false
@@ -396,7 +390,7 @@ func (s *Server) handlePostRestore(w http.ResponseWriter, r *http.Request, body 
 		}
 	}
 	if err := tx.SaveAll(restored); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	configSync := "remote_manual_required"
@@ -414,10 +408,7 @@ func (s *Server) handlePostRestore(w http.ResponseWriter, r *http.Request, body 
 	} else if hasLocalEnabled {
 		if aerr := s.applyLocalSingBoxConfig(r.Context()); aerr != nil {
 			_ = tx.SaveAll(prevNodes)
-			writeJSON(w, http.StatusInternalServerError, map[string]any{
-				"ok":    false,
-				"error": "sing-box apply failed (nodes.json rolled back): " + aerr.Error(),
-			})
+			writeErr(w, http.StatusInternalServerError, "sing-box apply failed (nodes.json rolled back): "+aerr.Error())
 			return
 		}
 		configSync = "applied_local"
@@ -428,7 +419,7 @@ func (s *Server) handlePostRestore(w http.ResponseWriter, r *http.Request, body 
 			if hasLocalEnabled {
 				_ = s.applyLocalSingBoxConfig(r.Context())
 			}
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "failed to restore sub_token"})
+			writeErr(w, http.StatusInternalServerError, "failed to restore sub_token")
 			return
 		}
 	}
@@ -445,15 +436,15 @@ func (s *Server) handlePostVerify(w http.ResponseWriter, body map[string]any) {
 	name := stringField(body, "name")
 	n, found, err := s.nodes.Get(name)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if !found {
-		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "node not found"})
+		writeErr(w, http.StatusNotFound, "node not found")
 		return
 	}
 	if n.Source == "external" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "external node cannot be verified"})
+		writeErr(w, http.StatusBadRequest, "external node cannot be verified")
 		return
 	}
 	health := "ok"
@@ -483,44 +474,51 @@ func (s *Server) handlePostVerify(w http.ResponseWriter, body map[string]any) {
 	})
 }
 
+func (s *Server) launchUpgradeUnit(ctx context.Context, unitPrefix string, statusPayload map[string]any, subArgs ...string) (string, error) {
+	jobID := randomHexID(16)
+	statusDir := filepath.Join(s.dataDir, ".upgrade-jobs")
+	_ = os.MkdirAll(statusDir, 0o700)
+	statusPayload["ok"] = true
+	statusPayload["status"] = "queued"
+	statusPayload["job_id"] = jobID
+	statusFile := filepath.Join(statusDir, jobID+".json")
+	_ = store.DumpJSON(statusFile, statusPayload)
+
+	ownlinedBin := filepath.Join(s.webDir(), "ownlined")
+	if _, err := os.Stat(ownlinedBin); err != nil {
+		exe, e := os.Executable()
+		if e != nil || exe == "" {
+			return "", errors.New("ownlined binary not found")
+		}
+		ownlinedBin = exe
+	}
+	args := []string{
+		"--unit=" + unitPrefix + jobID,
+		"--property=WorkingDirectory=" + s.webDir(),
+		"--setenv=LADDER_DATA=" + s.dataDir,
+		"--setenv=OWNLINE_UPGRADE_JOB_ID=" + jobID,
+		"--setenv=OWNLINE_UPGRADE_STATUS_DIR=" + statusDir,
+		ownlinedBin,
+	}
+	args = append(args, subArgs...)
+	args = append(args, "--data-dir", s.dataDir, "--status-file", statusFile)
+	if out, err := exec.CommandContext(ctx, "systemd-run", args...).CombinedOutput(); err != nil {
+		return "", fmt.Errorf("failed to launch %s: %s", unitPrefix, strings.TrimSpace(string(out)))
+	}
+	return jobID, nil
+}
+
 func (s *Server) handlePostSystemUpgrade(w http.ResponseWriter, r *http.Request, body map[string]any) {
 	targetVer := stringField(body, "target_version")
 	if targetVer == "" {
 		targetVer = "latest"
 	}
-	jobID := randomHexID(16)
-	statusDir := filepath.Join(s.dataDir, ".upgrade-jobs")
-	_ = os.MkdirAll(statusDir, 0o700)
-	_ = store.DumpJSON(filepath.Join(statusDir, jobID+".json"), map[string]any{
-		"ok":             true,
-		"status":         "queued",
-		"target_version": targetVer,
-		"job_id":         jobID,
-	})
-
-	ownlinedBin := filepath.Join(s.webDir(), "ownlined")
-	if _, err := os.Stat(ownlinedBin); err != nil {
-		if exe, e := os.Executable(); e == nil && exe != "" {
-			ownlinedBin = exe
-		} else {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "ownlined binary not found"})
-			return
-		}
-	}
-	unitName := "ownline-upgrade-" + jobID
-	cmdArgs := []string{
-		"--unit=" + unitName,
-		"--property=WorkingDirectory=" + s.webDir(),
-		"--setenv=LADDER_DATA=" + s.dataDir,
-		"--setenv=OWNLINE_UPGRADE_JOB_ID=" + jobID,
-		"--setenv=OWNLINE_UPGRADE_STATUS_DIR=" + statusDir,
-		ownlinedBin, "upgrade", "--prepare", targetVer,
-		"--web-dir", s.webDir(), "--data-dir", s.dataDir,
-		"--status-file", filepath.Join(statusDir, jobID+".json"),
-	}
-	cmd := exec.CommandContext(r.Context(), "systemd-run", cmdArgs...)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "failed to launch upgrade unit: " + strings.TrimSpace(string(out))})
+	jobID, err := s.launchUpgradeUnit(r.Context(), "ownline-upgrade-",
+		map[string]any{"target_version": targetVer},
+		"upgrade", "--prepare", targetVer, "--web-dir", s.webDir(),
+	)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job_id": jobID, "target_version": targetVer})
@@ -529,53 +527,28 @@ func (s *Server) handlePostSystemUpgrade(w http.ResponseWriter, r *http.Request,
 func (s *Server) handlePostSystemUpgradeKernel(w http.ResponseWriter, r *http.Request, body map[string]any) {
 	comp := strings.ToLower(stringField(body, "component"))
 	if comp != "sing-box" && comp != "caddy" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "component must be sing-box or caddy"})
+		writeErr(w, http.StatusBadRequest, "component must be sing-box or caddy")
 		return
 	}
 	dryRun, _ := body["dry_run"].(bool)
-	nodeName := stringField(body, "node")
-	if nodeName != "" {
+	if nodeName := stringField(body, "node"); nodeName != "" {
 		if comp != "sing-box" {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "remote node kernel upgrade supports sing-box only"})
+			writeErr(w, http.StatusBadRequest, "remote node kernel upgrade supports sing-box only")
 			return
 		}
 		s.handleRemoteNodeKernelUpgrade(w, r.Context(), nodeName, dryRun)
 		return
 	}
-	jobID := randomHexID(16)
-	statusDir := filepath.Join(s.dataDir, ".upgrade-jobs")
-	_ = os.MkdirAll(statusDir, 0o700)
-	_ = store.DumpJSON(filepath.Join(statusDir, jobID+".json"), map[string]any{
-		"ok":        true,
-		"status":    "queued",
-		"component": comp,
-		"dry_run":   dryRun,
-		"job_id":    jobID,
-	})
-
-	ownlinedBin := filepath.Join(s.webDir(), "ownlined")
-	if _, err := os.Stat(ownlinedBin); err != nil {
-		if exe, e := os.Executable(); e == nil && exe != "" {
-			ownlinedBin = exe
-		} else {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "ownlined binary not found"})
-			return
-		}
-	}
-	args := []string{
-		"--unit=ownline-kernel-upgrade-" + jobID,
-		"--setenv=LADDER_DATA=" + s.dataDir,
-		"--setenv=OWNLINE_UPGRADE_JOB_ID=" + jobID,
-		"--setenv=OWNLINE_UPGRADE_STATUS_DIR=" + statusDir,
-		ownlinedBin, "upgrade-kernel", "--component", comp,
-		"--data-dir", s.dataDir,
-		"--status-file", filepath.Join(statusDir, jobID+".json"),
-	}
+	subArgs := []string{"upgrade-kernel", "--component", comp}
 	if dryRun {
-		args = append(args, "--dry-run")
+		subArgs = append(subArgs, "--dry-run")
 	}
-	if out, err := exec.CommandContext(r.Context(), "systemd-run", args...).CombinedOutput(); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "failed to launch kernel upgrade: " + strings.TrimSpace(string(out))})
+	jobID, err := s.launchUpgradeUnit(r.Context(), "ownline-kernel-upgrade-",
+		map[string]any{"component": comp, "dry_run": dryRun},
+		subArgs...,
+	)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job_id": jobID, "component": comp, "dry_run": dryRun})
@@ -584,16 +557,16 @@ func (s *Server) handlePostSystemUpgradeKernel(w http.ResponseWriter, r *http.Re
 func (s *Server) handleRemoteNodeKernelUpgrade(w http.ResponseWriter, ctx context.Context, nodeName string, dryRun bool) {
 	n, found, err := s.nodes.Get(nodeName)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if !found {
-		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "node not found"})
+		writeErr(w, http.StatusNotFound, "node not found")
 		return
 	}
 	masterSecret, err := provenance.LoadMasterSecret(s.dataDir, false)
 	if err != nil {
-		writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "master secret unavailable for provenance verification"})
+		writeErr(w, http.StatusForbidden, "master secret unavailable for provenance verification")
 		return
 	}
 	expectedID := n.ProvenanceID
@@ -611,12 +584,12 @@ func (s *Server) handleRemoteNodeKernelUpgrade(w http.ResponseWriter, ctx contex
 	keyPath := filepath.Join(os.Getenv("HOME"), ".ssh", "id_ed25519")
 	keyBytes, kerr := os.ReadFile(keyPath)
 	if kerr != nil {
-		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "managed node SSH key not available on master"})
+		writeErr(w, http.StatusConflict, "managed node SSH key not available on master")
 		return
 	}
 	client, cerr := sshkit.DialSSH(ctx, sshkit.Target{Host: n.Host, Port: sshPort, Username: sshUser}, sshkit.Credentials{PrivateKey: string(keyBytes)})
 	if cerr != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "failed to connect managed node via SSH"})
+		writeErr(w, http.StatusBadGateway, "failed to connect managed node via SSH")
 		return
 	}
 	defer client.Close()
@@ -628,12 +601,12 @@ func (s *Server) handleRemoteNodeKernelUpgrade(w http.ResponseWriter, ctx contex
 		return res.Stdout, res.ExitCode, rerr
 	})
 	if verr != nil {
-		writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "provenance verification failed: " + verr.Error()})
+		writeErr(w, http.StatusForbidden, "provenance verification failed: "+verr.Error())
 		return
 	}
 	script, serr := provenance.RemoteKernelUpgradeScript(snap, dryRun)
 	if serr != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": serr.Error()})
+		writeErr(w, http.StatusInternalServerError, serr.Error())
 		return
 	}
 	uctx, cancel := context.WithTimeout(ctx, 180*time.Second)
@@ -653,5 +626,5 @@ func mapNodeMgrErr(w http.ResponseWriter, err error) {
 	} else if errors.Is(err, core.ErrConfirmationRequired) || errors.Is(err, core.ErrNodeExists) {
 		code = http.StatusConflict
 	}
-	writeJSON(w, code, map[string]any{"ok": false, "error": err.Error()})
+	writeErr(w, code, err.Error())
 }

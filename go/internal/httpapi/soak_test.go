@@ -67,17 +67,17 @@ func TestOwnlinedAcceleratedSoak(t *testing.T) {
 	}
 	nodes := []core.Node{
 		{
-			Name:    "sv-vless",
-			Type:    "vless",
-			Role:    "exit",
-			Host:    "127.0.0.1",
-			Port:    port1,
+			Name:      "sv-vless",
+			Type:      "vless",
+			Role:      "exit",
+			Host:      "127.0.0.1",
+			Port:      port1,
 			UUID:      "11111111-1111-4111-8111-111111111111",
 			PublicKey: "cHVibGljLWtleS1mb3Itc29hay10ZXN0LTEyMzQ1Njc",
 			ShortID:   "abcd1234",
 			SNI:       "www.apple.com",
-			Enabled: true,
-			Health:  "ok",
+			Enabled:   true,
+			Health:    "ok",
 		},
 		{
 			Name:         "sv-hy2",

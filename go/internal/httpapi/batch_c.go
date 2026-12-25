@@ -101,18 +101,18 @@ func (s *Server) handlePostTencentInstances(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	if sid == "" || skey == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "tencent credentials required"})
+		writeErr(w, http.StatusBadRequest, "tencent credentials required")
 		return
 	}
 	tc, err := providers.NewTencentClient(sid, skey, providers.TencentOptions{})
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	defer tc.Close()
 	instances, err := tc.ListInstances(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
+		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "instances": instances, "incomplete_regions": []string{}})
@@ -121,14 +121,14 @@ func (s *Server) handlePostTencentInstances(w http.ResponseWriter, r *http.Reque
 func (s *Server) handleGetJob(w http.ResponseWriter, r *http.Request, sanitized bool) {
 	jid := strings.TrimSpace(r.URL.Query().Get("id"))
 	if sanitized && !jobID12Re.MatchString(jid) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid job id"})
+		writeErr(w, http.StatusBadRequest, "invalid job id")
 		return
 	}
 	s.jobsMu.Lock()
 	j, ok := s.jobs[jid]
 	s.jobsMu.Unlock()
 	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "job not found"})
+		writeErr(w, http.StatusNotFound, "job not found")
 		return
 	}
 	if sanitized {
@@ -156,7 +156,7 @@ func (s *Server) handleGetJob(w http.ResponseWriter, r *http.Request, sanitized 
 func (s *Server) handlePostPing(w http.ResponseWriter) {
 	nodes, err := s.nodes.List()
 	if err != nil {
-		writeJSON(w, 500, map[string]any{"ok": false, "error": "cannot read node list"})
+		writeErr(w, 500, "cannot read node list")
 		return
 	}
 	status := map[string]any{
@@ -221,7 +221,7 @@ func (s *Server) handlePostPing(w http.ResponseWriter) {
 			return current, nil
 		})
 		if err != nil {
-			writeJSON(w, 500, map[string]any{"ok": false, "error": "cannot save probe results"})
+			writeErr(w, 500, "cannot save probe results")
 			return
 		}
 	}
@@ -246,11 +246,11 @@ func (s *Server) handlePostProbeVantage(w http.ResponseWriter, body map[string]a
 		}
 	}
 	if picked == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "vantage node not found"})
+		writeErr(w, http.StatusBadRequest, "vantage node not found")
 		return
 	}
 	if _, err := s.settings.SetProbeVantage(picked); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "vantage": picked})
@@ -260,7 +260,7 @@ func (s *Server) handlePostRepair(w http.ResponseWriter, r *http.Request, body m
 	name := stringField(body, "name")
 	allBad, _ := body["all_bad"].(bool)
 	if !allBad && name == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "specify node name or all_bad=true"})
+		writeErr(w, http.StatusBadRequest, "specify node name or all_bad=true")
 		return
 	}
 	nodes, _ := s.nodes.List()
@@ -333,7 +333,7 @@ func (s *Server) handlePostRepair(w http.ResponseWriter, r *http.Request, body m
 		})
 	}
 	if !allBad && len(results) == 0 {
-		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "node not found"})
+		writeErr(w, http.StatusNotFound, "node not found")
 		return
 	}
 	allOK := true

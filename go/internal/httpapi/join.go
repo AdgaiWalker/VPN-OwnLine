@@ -175,23 +175,19 @@ func (s *Server) handlePostJoinToken(w http.ResponseWriter, r *http.Request, bod
 	}
 	port, ok := intFromAny(body["port"], defPort)
 	if !ok || port < 1 || port > 65535 {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid port"})
+		writeErr(w, http.StatusBadRequest, "invalid port")
 		return
 	}
 	name := stringField(body, "name")
 	if name != "" && (len(name) > 128 || hasControlChars(name)) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid node name"})
+		writeErr(w, http.StatusBadRequest, "invalid node name")
 		return
 	}
 	nodes, _ := s.nodes.List()
 	if name != "" {
 		for _, n := range nodes {
 			if strings.EqualFold(n.Name, name) {
-				writeJSON(w, http.StatusConflict, map[string]any{
-					"ok":    false,
-					"code":  "NODE_EXISTS",
-					"error": "node name already exists",
-				})
+				writeCodeErr(w, http.StatusConflict, "NODE_EXISTS", "node name already exists")
 				return
 			}
 		}
@@ -467,7 +463,7 @@ func renderJoinScript(base string, rec joinTokenRecord, sb contracts.DependencyC
 
 func (s *Server) handleGetJoinScript(w http.ResponseWriter, r *http.Request) {
 	if !s.publicRL.Allow(extractClientIP(r)) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "rate limit exceeded"})
+		writeErr(w, http.StatusTooManyRequests, "rate limit exceeded")
 		return
 	}
 	tok := strings.TrimSpace(strings.TrimPrefix(strings.TrimRight(r.URL.Path, "/"), "/join/"))
@@ -480,12 +476,12 @@ func (s *Server) handleGetJoinScript(w http.ResponseWriter, r *http.Request) {
 	}
 	base := joinBaseURL(r.Host)
 	if base == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid master host"})
+		writeErr(w, http.StatusBadRequest, "invalid master host")
 		return
 	}
 	deps, err := contracts.LoadDependencies()
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "dependency contract unavailable"})
+		writeErr(w, http.StatusInternalServerError, "dependency contract unavailable")
 		return
 	}
 	sb := deps.Components["sing-box"]
@@ -609,27 +605,23 @@ func validateNodeJoinBody(rec joinTokenRecord, body map[string]any, clientIP str
 
 func (s *Server) handlePostNodeJoin(w http.ResponseWriter, r *http.Request, body map[string]any) {
 	if !s.publicRL.Allow(extractClientIP(r)) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "rate limit exceeded"})
+		writeErr(w, http.StatusTooManyRequests, "rate limit exceeded")
 		return
 	}
 	rawTok := stringField(body, "token")
 	rec, ok := s.joinTokens.Lookup(rawTok, false)
 	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]any{
-			"ok":    false,
-			"code":  "JOIN_TOKEN_EXPIRED",
-			"error": "invalid or expired join token",
-		})
+		writeCodeErr(w, http.StatusNotFound, "JOIN_TOKEN_EXPIRED", "invalid or expired join token")
 		return
 	}
 	entry, records, cfgSHA, _, err := validateNodeJoinBody(rec, body, extractClientIP(r))
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	secret, serr := provenance.LoadMasterSecret(s.dataDir, true)
 	if serr != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "provenance key unavailable"})
+		writeErr(w, http.StatusInternalServerError, "provenance key unavailable")
 		return
 	}
 	var (
@@ -677,7 +669,7 @@ func (s *Server) handlePostNodeJoin(w http.ResponseWriter, r *http.Request, body
 		return nil
 	})
 	if lockErr != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "cannot lock node data"})
+		writeErr(w, http.StatusInternalServerError, "cannot lock node data")
 		return
 	}
 	if errBody != nil {

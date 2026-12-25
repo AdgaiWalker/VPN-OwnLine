@@ -526,7 +526,7 @@ func (s *Server) handleGetQR(w http.ResponseWriter, r *http.Request) {
 	}
 	pngBytes, err := renderQRPNG(rawURL)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	w.Header().Set("Content-Type", "image/png")

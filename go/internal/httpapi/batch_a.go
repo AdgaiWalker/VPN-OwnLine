@@ -65,17 +65,17 @@ func (s *Server) handleGetUser(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGetSnapshotJSON(w http.ResponseWriter, filename string) {
 	snapPath := filepath.Join(s.dataDir, filename)
 	if _, err := os.Stat(snapPath); os.IsNotExist(err) {
-		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "status snapshot not generated yet"})
+		writeErr(w, http.StatusNotFound, "status snapshot not generated yet")
 		return
 	}
 	raw, err := os.ReadFile(snapPath)
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "snapshot unavailable"})
+		writeErr(w, http.StatusServiceUnavailable, "snapshot unavailable")
 		return
 	}
 	var check any
 	if err := json.Unmarshal(raw, &check); err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "snapshot invalid"})
+		writeErr(w, http.StatusServiceUnavailable, "snapshot invalid")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -166,7 +166,7 @@ func (s *Server) buildNodesEnriched() ([]map[string]any, error) {
 func (s *Server) handleGetNodesEnriched(w http.ResponseWriter) {
 	out, err := s.buildNodesEnriched()
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -200,7 +200,7 @@ func (s *Server) handleGetBootstrap(w http.ResponseWriter, r *http.Request) {
 	}
 	nodes, err := s.buildNodesEnriched()
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	statusMap, statusErr := store.LoadJSON(filepath.Join(s.dataDir, "status.json"), map[string]any{})
@@ -220,7 +220,7 @@ func (s *Server) handleGetBootstrap(w http.ResponseWriter, r *http.Request) {
 	}
 	body, merr := json.Marshal(payload)
 	if merr != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "serialization error"})
+		writeErr(w, http.StatusInternalServerError, "serialization error")
 		return
 	}
 	s.bootstrapCacheMu.Lock()
@@ -358,7 +358,7 @@ func (s *Server) handleGetSyslogs(w http.ResponseWriter, r *http.Request) {
 		svc = "sing-box"
 	}
 	if !allowedSyslog[svc] {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "unsupported service"})
+		writeErr(w, http.StatusBadRequest, "unsupported service")
 		return
 	}
 	lines := 50
@@ -444,17 +444,17 @@ func (s *Server) handleGetReconcileStatus(w http.ResponseWriter, r *http.Request
 func (s *Server) handleGetUpgradeStatus(w http.ResponseWriter, r *http.Request) {
 	jid := strings.TrimSpace(r.URL.Query().Get("id"))
 	if !upgradeJobIDRe.MatchString(jid) {
-		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "upgrade job not found"})
+		writeErr(w, http.StatusNotFound, "upgrade job not found")
 		return
 	}
 	p := filepath.Join(s.dataDir, ".upgrade-jobs", jid+".json")
 	if _, err := os.Stat(p); err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "upgrade job not found"})
+		writeErr(w, http.StatusNotFound, "upgrade job not found")
 		return
 	}
 	data, err := store.LoadJSON(p, map[string]any{})
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "upgrade job unreadable"})
+		writeErr(w, http.StatusNotFound, "upgrade job unreadable")
 		return
 	}
 	writeJSON(w, http.StatusOK, data)
@@ -480,7 +480,7 @@ func (s *Server) handleGetCheckUpdate(w http.ResponseWriter, r *http.Request) {
 				isForce = false
 				continue
 			case <-r.Context().Done():
-				writeJSON(w, http.StatusRequestTimeout, map[string]any{"ok": false, "error": "request cancelled"})
+				writeErr(w, http.StatusRequestTimeout, "request cancelled")
 				return
 			}
 		}
@@ -535,7 +535,7 @@ func (s *Server) handleGetCheckUpdate(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGetBackupWithLinks(w http.ResponseWriter) {
 	nodes, err := s.nodes.List()
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	usage, _ := store.LoadJSON(filepath.Join(s.dataDir, "usage.json"), map[string]any{})

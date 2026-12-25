@@ -204,7 +204,7 @@ func (d deviceRecord) view(now int64, routes deviceRouteSet) map[string]any {
 }
 
 func deviceError(w http.ResponseWriter, status int, code, msg string) {
-	writeJSON(w, status, map[string]any{"ok": false, "code": code, "error": msg})
+	writeCodeErr(w, status, code, msg)
 }
 
 func deviceStoreError(w http.ResponseWriter, err error) {

@@ -45,7 +45,7 @@ func defaultSingBoxCheck(ctx context.Context, singBoxDir, cfgPath string) error 
 	return nil
 }
 
-func defaultRestartSingBox(ctx context.Context, dataDir string) error {
+func defaultControlSingBox(ctx context.Context, dataDir, action string) error {
 	if os.Getenv("LADDER_SKIP_SYSTEMCTL") == "1" {
 		return nil
 	}
@@ -57,22 +57,15 @@ func defaultRestartSingBox(ctx context.Context, dataDir string) error {
 			return errors.New("sing-box.service unavailable")
 		}
 	}
-	return provenance.VerifyLocalAndRunSystemctl(ctx, dataDir, "restart", "sing-box")
+	return provenance.VerifyLocalAndRunSystemctl(ctx, dataDir, action, "sing-box")
+}
+
+func defaultRestartSingBox(ctx context.Context, dataDir string) error {
+	return defaultControlSingBox(ctx, dataDir, "restart")
 }
 
 func defaultStopSingBox(ctx context.Context, dataDir string) error {
-	if os.Getenv("LADDER_SKIP_SYSTEMCTL") == "1" {
-		return nil
-	}
-	if _, err := exec.LookPath("systemctl"); err != nil {
-		return errors.New("systemctl unavailable")
-	}
-	if _, err := os.Stat("/etc/systemd/system/sing-box.service"); err != nil {
-		if _, err2 := os.Stat("/lib/systemd/system/sing-box.service"); err2 != nil {
-			return errors.New("sing-box.service unavailable")
-		}
-	}
-	return provenance.VerifyLocalAndRunSystemctl(ctx, dataDir, "stop", "sing-box")
+	return defaultControlSingBox(ctx, dataDir, "stop")
 }
 
 func (s *Server) singBoxDirPath() string {
@@ -348,7 +341,7 @@ func (s *Server) hasAffectedLocalNode(name, host string) bool {
 func (s *Server) withNodeWrite(w http.ResponseWriter, fn func(*core.NodeManager)) {
 	err := s.nodes.WithExclusive(func(tx *core.NodeManager) error { fn(tx); return nil })
 	if err != nil {
-		writeJSON(w, 500, map[string]any{"ok": false, "error": "cannot lock node data"})
+		writeErr(w, 500, "cannot lock node data")
 	}
 }
 
@@ -356,7 +349,7 @@ func (s *Server) mutateAndSyncSingBox(w http.ResponseWriter, r *http.Request, na
 	s.withNodeWrite(w, func(tx *core.NodeManager) {
 		prevNodes, readErr := tx.List()
 		if readErr != nil {
-			writeJSON(w, 500, map[string]any{"ok": false, "error": "cannot read nodes"})
+			writeErr(w, 500, "cannot read nodes")
 			return
 		}
 		res, err := mutate(tx)
@@ -375,13 +368,10 @@ func (s *Server) mutateAndSyncSingBox(w http.ResponseWriter, r *http.Request, na
 		if s.hasAffectedLocalNode(name, host) {
 			if aerr := s.applyLocalSingBoxConfig(r.Context()); aerr != nil {
 				if err := tx.SaveAll(prevNodes); err != nil {
-					writeJSON(w, 500, map[string]any{"ok": false, "error": "apply and node rollback failed"})
+					writeErr(w, 500, "apply and node rollback failed")
 					return
 				}
-				writeJSON(w, http.StatusInternalServerError, map[string]any{
-					"ok":    false,
-					"error": "sing-box apply failed (nodes.json rolled back): " + aerr.Error(),
-				})
+				writeErr(w, http.StatusInternalServerError, "sing-box apply failed (nodes.json rolled back): "+aerr.Error())
 				return
 			}
 			res["config_sync"] = "applied_local"
@@ -400,7 +390,7 @@ func (s *Server) handlePostCloudResetPassword(w http.ResponseWriter, r *http.Req
 	}
 	newPass, _ := body["password"].(string)
 	if strings.TrimSpace(newPass) == "" || hasControlChars(newPass) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "NEW_PASSWORD_REQUIRED", "error": "请先设置新的云服务器密码"})
+		writeCodeErr(w, http.StatusBadRequest, "NEW_PASSWORD_REQUIRED", "请先设置新的云服务器密码")
 		return
 	}
 	sid := stringField(body, "secret_id")
@@ -415,7 +405,7 @@ func (s *Server) handlePostCloudResetPassword(w http.ResponseWriter, r *http.Req
 		}
 	}
 	if sid == "" || skey == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "cloud provider credentials required in request or tc.json"})
+		writeErr(w, http.StatusBadRequest, "cloud provider credentials required in request or tc.json")
 		return
 	}
 	region := stringField(body, "region")
@@ -438,17 +428,17 @@ func (s *Server) handlePostCloudResetPassword(w http.ResponseWriter, r *http.Req
 		}
 	}
 	if region == "" || instID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "target cloud instance_id and region could not be resolved"})
+		writeErr(w, http.StatusBadRequest, "target cloud instance_id and region could not be resolved")
 		return
 	}
 	cli, err := providers.NewTencentClient(sid, skey, providers.TencentOptions{Product: "lighthouse"})
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	defer cli.Close()
 	if err := cli.ResetLighthousePassword(r.Context(), region, instID, newPass); err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
+		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "instance_id": instID, "region": region, "message": "cloud password reset submitted"})

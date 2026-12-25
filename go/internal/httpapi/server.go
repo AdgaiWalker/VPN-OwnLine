@@ -178,6 +178,14 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	_, _ = w.Write(body)
 }
 
+func writeErr(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]any{"ok": false, "error": msg})
+}
+
+func writeCodeErr(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, map[string]any{"ok": false, "code": code, "error": msg})
+}
+
 func validateOrigin(r *http.Request) bool {
 	if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
 		return false
@@ -199,16 +207,16 @@ func validateOrigin(r *http.Request) bool {
 
 func parseJSONObject(w http.ResponseWriter, r *http.Request) (map[string]any, bool) {
 	if r.ContentLength > MaxBodyBytes {
-		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "error": "request body too large"})
+		writeErr(w, http.StatusRequestEntityTooLarge, "request body too large")
 		return nil, false
 	}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, MaxBodyBytes+1))
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "failed reading request body"})
+		writeErr(w, http.StatusBadRequest, "failed reading request body")
 		return nil, false
 	}
 	if len(raw) > MaxBodyBytes {
-		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "error": "request body too large"})
+		writeErr(w, http.StatusRequestEntityTooLarge, "request body too large")
 		return nil, false
 	}
 	trimmed := strings.TrimSpace(string(raw))
@@ -217,12 +225,12 @@ func parseJSONObject(w http.ResponseWriter, r *http.Request) (map[string]any, bo
 	}
 	var anyVal any
 	if err := json.Unmarshal([]byte(trimmed), &anyVal); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid json body"})
+		writeErr(w, http.StatusBadRequest, "invalid json body")
 		return nil, false
 	}
 	obj, ok := anyVal.(map[string]any)
 	if !ok {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "request body must be a JSON object"})
+		writeErr(w, http.StatusBadRequest, "request body must be a JSON object")
 		return nil, false
 	}
 	return obj, true
@@ -552,7 +560,7 @@ func (s *Server) handleGetSystemVersion(w http.ResponseWriter) {
 func (s *Server) handleGetSystemDependencies(w http.ResponseWriter) {
 	deps, err := contracts.LoadDependencies()
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	installed := map[string]string{
@@ -661,13 +669,13 @@ func (s *Server) handlePostFeedback(w http.ResponseWriter, body map[string]any) 
 	rawDiag, hasDiag := body["diagnostics"]
 	if msg == "" {
 		if !hasDiag || rawDiag == nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "feedback message cannot be empty"})
+			writeErr(w, http.StatusBadRequest, "feedback message cannot be empty")
 			return
 		}
 		msg = "one-click diagnostics report"
 	}
 	if len([]rune(msg)) > 4000 {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "feedback message exceeds 4000 chars"})
+		writeErr(w, http.StatusBadRequest, "feedback message exceeds 4000 chars")
 		return
 	}
 
@@ -686,7 +694,7 @@ func (s *Server) handlePostFeedback(w http.ResponseWriter, body map[string]any) 
 		"diagnostics": sanitizeDiagnostics(rawDiag),
 	}
 	if err := appendBoundedJSONL(filepath.Join(s.dataDir, "feedback.jsonl"), entry, 500, 1024*1024); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "failed to persist feedback"})
+		writeErr(w, http.StatusInternalServerError, "failed to persist feedback")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -700,7 +708,7 @@ func (s *Server) handlePostUXEpisode(w http.ResponseWriter, body map[string]any)
 	ep, _ := body["episode"].(string)
 	outcome, _ := body["outcome"].(string)
 	if !uxEpisodeTypes[ep] || !uxOutcomes[outcome] {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid ux episode schema"})
+		writeErr(w, http.StatusBadRequest, "invalid ux episode schema")
 		return
 	}
 	surface, _ := body["surface"].(string)
@@ -708,7 +716,7 @@ func (s *Server) handlePostUXEpisode(w http.ResponseWriter, body map[string]any)
 		surface = "dashboard"
 	}
 	if !uxSurfaces[surface] {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid ux episode surface"})
+		writeErr(w, http.StatusBadRequest, "invalid ux episode surface")
 		return
 	}
 	platform, _ := body["platform"].(string)
@@ -716,7 +724,7 @@ func (s *Server) handlePostUXEpisode(w http.ResponseWriter, body map[string]any)
 		platform = "unknown"
 	}
 	if !uxPlatforms[platform] {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid ux episode platform"})
+		writeErr(w, http.StatusBadRequest, "invalid ux episode platform")
 		return
 	}
 
@@ -728,30 +736,10 @@ func (s *Server) handlePostUXEpisode(w http.ResponseWriter, body map[string]any)
 		"outcome":  outcome,
 	}
 	if err := appendBoundedJSONL(filepath.Join(s.dataDir, "ux_episodes.jsonl"), record, 500, 512*1024); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "failed to persist ux episode"})
+		writeErr(w, http.StatusInternalServerError, "failed to persist ux episode")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-func (s *Server) handleGetBackup(w http.ResponseWriter) {
-	nodes, err := s.nodes.List()
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
-		return
-	}
-	settings := s.loadSettings()
-	subTok, _ := settings["sub_token"].(string)
-	payload := map[string]any{
-		"ok":          true,
-		"exported_at": time.Now().UTC().Format(time.RFC3339),
-		"node_count":  len(nodes),
-		"nodes":       nodes,
-		"sub_token":   subTok,
-		"links":       []string{},
-	}
-	w.Header().Set("Content-Disposition", `attachment; filename="ladder-nodes-backup.json"`)
-	writeJSON(w, http.StatusOK, payload)
 }
 
 func intFromAny(v any, fallback int) (int, bool) {
@@ -780,11 +768,7 @@ func (s *Server) handlePostAddNode(w http.ResponseWriter, r *http.Request, body 
 		host = stringField(body, "ip")
 	}
 	if name == "" || host == "" || len(name) > 128 || hasControlChars(name) || hasControlChars(host) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{
-			"ok":    false,
-			"code":  "INVALID_NODE",
-			"error": "valid name and host are required",
-		})
+		writeCodeErr(w, http.StatusBadRequest, "INVALID_NODE", "valid name and host are required")
 		return
 	}
 	port := 443
@@ -824,29 +808,21 @@ func (s *Server) handlePostAddNode(w http.ResponseWriter, r *http.Request, body 
 		return
 	}
 	if pass == "" && privKey == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{
-			"ok":    false,
-			"code":  "MISSING_SSH_CREDENTIALS",
-			"error": "remote node provisioning requires SSH password or key",
-		})
+		writeCodeErr(w, http.StatusBadRequest, "MISSING_SSH_CREDENTIALS", "remote node provisioning requires SSH password or key")
 		return
 	}
 	for _, candidate := range []string{name, name + "-HY2"} {
 		if _, exists, gerr := s.nodes.Get(candidate); gerr != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "failed to inspect existing nodes"})
+			writeErr(w, http.StatusInternalServerError, "failed to inspect existing nodes")
 			return
 		} else if exists {
-			writeJSON(w, http.StatusConflict, map[string]any{
-				"ok":    false,
-				"code":  "NODE_EXISTS",
-				"error": "node name already exists: " + candidate,
-			})
+			writeCodeErr(w, http.StatusConflict, "NODE_EXISTS", "node name already exists: "+candidate)
 			return
 		}
 	}
 	secret, secretErr := provenance.LoadMasterSecret(s.dataDir, true)
 	if secretErr != nil {
-		writeJSON(w, 500, map[string]any{"ok": false, "error": "cannot load controller provenance key"})
+		writeErr(w, 500, "cannot load controller provenance key")
 		return
 	}
 	res, err := sshkit.ProvisionRemoteNode(r.Context(), sshkit.ProvisionNodeRequest{
@@ -889,10 +865,10 @@ func (s *Server) handlePostAddNode(w http.ResponseWriter, r *http.Request, body 
 	if !dryRun {
 		if err := s.nodes.AddBatch(res.Nodes); err != nil {
 			if errors.Is(err, core.ErrNodeExists) {
-				writeJSON(w, 409, map[string]any{"ok": false, "code": "NODE_EXISTS", "error": "provisioned node name conflict"})
+				writeCodeErr(w, 409, "NODE_EXISTS", "provisioned node name conflict")
 				return
 			}
-			writeJSON(w, 500, map[string]any{"ok": false, "error": "failed to persist provisioned nodes"})
+			writeErr(w, 500, "failed to persist provisioned nodes")
 			return
 		}
 		// Keep the SSH credential in memory only for this process. Remote
@@ -923,12 +899,12 @@ func stringField(m map[string]any, key string) string {
 func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body map[string]any, tx *core.NodeManager) {
 	name := stringField(body, "name")
 	if name == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "missing node name"})
+		writeErr(w, http.StatusBadRequest, "missing node name")
 		return
 	}
 	prevNodes, readErr := tx.List()
 	if readErr != nil {
-		writeJSON(w, 500, map[string]any{"ok": false, "error": "cannot read nodes"})
+		writeErr(w, 500, "cannot read nodes")
 		return
 	}
 	ispProvided := false
@@ -1018,7 +994,13 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 		if _, exists := body["health"]; exists {
 			n.Health = stringField(body, "health")
 		}
-		if rawExp, hasExp := body["expire_at"]; hasExp {
+		rawExp, hasExp := body["expire_at"]
+		if !hasExp {
+			if lcMap, ok := body["lifecycle"].(map[string]any); ok {
+				rawExp, hasExp = lcMap["expire_at"]
+			}
+		}
+		if hasExp {
 			exp, ok := rawExp.(string)
 			if !ok {
 				return core.ErrInvalidNode
@@ -1033,23 +1015,6 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 				}
 			}
 			n.ExpireAt = exp
-		} else if lcMap, ok := body["lifecycle"].(map[string]any); ok {
-			if rawExp, hasExp := lcMap["expire_at"]; hasExp {
-				exp, ok := rawExp.(string)
-				if !ok {
-					return core.ErrInvalidNode
-				}
-				exp = strings.TrimSpace(exp)
-				if exp != "" {
-					if hasControlChars(exp) {
-						return core.ErrInvalidNode
-					}
-					if _, err := time.Parse("2006-01-02", exp); err != nil {
-						return core.ErrInvalidNode
-					}
-				}
-				n.ExpireAt = exp
-			}
 		}
 		if rawISP, exists := body["isp"]; exists {
 			ispProvided = true
@@ -1153,7 +1118,7 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 		if errors.Is(err, core.ErrNodeNotFound) {
 			code = http.StatusNotFound
 		}
-		writeJSON(w, code, map[string]any{"ok": false, "error": err.Error()})
+		writeErr(w, code, err.Error())
 		return
 	}
 	if updated.Name != name {
@@ -1172,7 +1137,7 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 				if errors.Is(cerr, core.ErrNodeExists) {
 					code = http.StatusConflict
 				}
-				writeJSON(w, code, map[string]any{"ok": false, "error": "companion HY2 node rename failed: " + cerr.Error()})
+				writeErr(w, code, "companion HY2 node rename failed: "+cerr.Error())
 				return
 			}
 			runtimeAffected = true
@@ -1207,7 +1172,7 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 			if changedSibling {
 				if serr := tx.SaveAll(all); serr != nil {
 					_ = tx.SaveAll(prevNodes)
-					writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": serr.Error()})
+					writeErr(w, http.StatusInternalServerError, serr.Error())
 					return
 				}
 			}
@@ -1218,10 +1183,7 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 		if updated.Local {
 			if aerr := s.applyLocalSingBoxConfig(r.Context()); aerr != nil {
 				_ = tx.SaveAll(prevNodes)
-				writeJSON(w, http.StatusInternalServerError, map[string]any{
-					"ok":    false,
-					"error": "sing-box apply failed (nodes.json rolled back): " + aerr.Error(),
-				})
+				writeErr(w, http.StatusInternalServerError, "sing-box apply failed (nodes.json rolled back): "+aerr.Error())
 				return
 			}
 			resp["config_sync"] = "applied_local"
@@ -1229,10 +1191,7 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 			applied, aerr := s.applyRemoteHostConfig(r.Context(), tx, updated)
 			if aerr != nil {
 				_ = tx.SaveAll(prevNodes)
-				writeJSON(w, http.StatusBadGateway, map[string]any{
-					"ok":    false,
-					"error": "remote sing-box apply failed (nodes.json rolled back): " + aerr.Error(),
-				})
+				writeErr(w, http.StatusBadGateway, "remote sing-box apply failed (nodes.json rolled back): "+aerr.Error())
 				return
 			}
 			if applied {
@@ -1291,7 +1250,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if s.initialPasswordRequired() {
-			writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "initial password change required"})
+			writeErr(w, http.StatusForbidden, "initial password change required")
 			return
 		}
 
@@ -1368,7 +1327,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "/errors":
 			cat, err := contracts.LoadErrors()
 			if err != nil {
-				writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+				writeErr(w, http.StatusInternalServerError, err.Error())
 				return
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "catalog": cat})
@@ -1403,18 +1362,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		default:
-			writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "not found"})
+			writeErr(w, http.StatusNotFound, "not found")
 			return
 		}
 	}
 
 	if r.Method == http.MethodPost {
 		if !validateOrigin(r) {
-			writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "cross-site request rejected"})
+			writeErr(w, http.StatusForbidden, "cross-site request rejected")
 			return
 		}
 		if s.initialPasswordRequired() && norm != "/password/change" && norm != "/credentials/change" && norm != "/node/join" && norm != "/join/register" {
-			writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "initial password change required"})
+			writeErr(w, http.StatusForbidden, "initial password change required")
 			return
 		}
 		body, ok := parseJSONObject(w, r)
@@ -1548,11 +1507,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			dryRun, _ := body["dry_run"].(bool)
 			confirm, _ := body["confirm"].(bool)
 			if !dryRun && !confirm {
-				writeJSON(w, http.StatusConflict, map[string]any{
-					"ok":    false,
-					"code":  "CONFIRMATION_REQUIRED",
-					"error": "reset password requires explicit confirm=true",
-				})
+				writeCodeErr(w, http.StatusConflict, "CONFIRMATION_REQUIRED", "reset password requires explicit confirm=true")
 				return
 			}
 			if dryRun {
@@ -1563,7 +1518,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		case "/removenode", "/delnode":
 			if confirmed, _ := body["cleanup_confirmed"].(bool); !confirmed {
-				writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "code": "CONFIRMATION_REQUIRED", "error": "removing a node requires cleanup_confirmed=true"})
+				writeCodeErr(w, http.StatusConflict, "CONFIRMATION_REQUIRED", "removing a node requires cleanup_confirmed=true")
 				return
 			}
 			s.withNodeWrite(w, func(tx *core.NodeManager) { s.handlePostRemoveNode(w, r, body, tx) })
@@ -1587,10 +1542,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.handlePostSystemUpgradeKernel(w, r, body)
 			return
 		default:
-			writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "not found"})
+			writeErr(w, http.StatusNotFound, "not found")
 			return
 		}
 	}
 
-	writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+	writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 }

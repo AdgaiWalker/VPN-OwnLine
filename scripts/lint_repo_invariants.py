@@ -23,8 +23,7 @@ FORBIDDEN_TRACKED_PREFIXES = (
     ".ops-private/", ".backups-private/", "archive/", "research/",
     "prompt/", "docs/核心文档/", "docs/设计/", "docs/归档/",
 )
-SECRET_VARS = frozenset({"secret_id", "secret_key", "SecretId", "SecretKey", "ssh_password", "private_key", "passphrase"})
-SECRET_VARS_B, _RE_CACHE = tuple(v.encode() for v in SECRET_VARS), {}
+_RE_CACHE: dict = {}
 
 MAX_FUNCTION_LINES = 120
 GRANDFATHERED_LONG_FUNCTIONS: dict[tuple[str, str], int] = {}

@@ -236,7 +236,7 @@ func (s *Server) invalidateSubCache() {
 
 func (s *Server) handleGetSubscription(w http.ResponseWriter, r *http.Request) {
 	if !s.publicRL.Allow(extractClientIP(r)) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "rate limit exceeded"})
+		writeErr(w, http.StatusTooManyRequests, "rate limit exceeded")
 		return
 	}
 	tok := s.getSubToken()
@@ -247,7 +247,7 @@ func (s *Server) handleGetSubscription(w http.ResponseWriter, r *http.Request) {
 		reqTok = parts[2]
 	}
 	if tok == "" || reqTok == "" || subtle.ConstantTimeCompare([]byte(reqTok), []byte(tok)) != 1 {
-		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "invalid subscription token"})
+		writeErr(w, http.StatusNotFound, "invalid subscription token")
 		return
 	}
 
@@ -301,20 +301,20 @@ func (s *Server) handleGetSubscription(w http.ResponseWriter, r *http.Request) {
 
 	all, err := s.nodes.List()
 	if err != nil {
-		writeJSON(w, 503, map[string]any{"ok": false, "error": "node state unavailable"})
+		writeErr(w, 503, "node state unavailable")
 		return
 	}
 	usage, usageErr := store.LoadJSON(filepath.Join(s.dataDir, "usage.json"), map[string]any{})
 	status, _ := store.LoadJSON(filepath.Join(s.dataDir, "status.json"), map[string]any{})
 	nodes, err := s.subscriptionNodes(all, usage, status)
 	if err != nil || usageErr != nil || len(nodes) == 0 {
-		writeJSON(w, 503, map[string]any{"ok": false, "error": "no available subscription nodes"})
+		writeErr(w, 503, "no available subscription nodes")
 		return
 	}
 	// The eligible set can change without nodes.json changing, including on TTL expiry.
 	raw, err := json.Marshal(nodes)
 	if err != nil {
-		writeJSON(w, 500, map[string]any{"ok": false, "error": "invalid subscription data"})
+		writeErr(w, 500, "invalid subscription data")
 		return
 	}
 	cacheKey := fmt.Sprintf("%s|%s|%x", format, profile, sha256.Sum256(raw))
@@ -336,7 +336,7 @@ func (s *Server) handleGetSubscription(w http.ResponseWriter, r *http.Request) {
 			var err error
 			body, err = render.RenderClashYAML(nodes)
 			if err != nil {
-				writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+				writeErr(w, http.StatusInternalServerError, err.Error())
 				return
 			}
 		}

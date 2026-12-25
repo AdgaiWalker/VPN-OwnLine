@@ -97,20 +97,14 @@ export function LocalSetupApp() {
     }
   }
 
-  async function loadSkillStatus() {
-    try {
-      const res = await requestJson<Partial<SkillStatus>>("/api/skill/status", { timeoutMs: 5000 });
-      if (!stoppedRef.current && res && typeof res.registered === "boolean") {
-        setSkill({
-          registered: res.registered,
-          managed_count: res.managed_count,
-          translocated: res.translocated,
-          message: res.message,
-        });
-      }
-    } catch {
-      // Ignore on older daemons without skill endpoints.
+  function applySkillRes(res: Partial<SkillStatus> | undefined) {
+    if (!stoppedRef.current && res && typeof res.registered === "boolean") {
+      setSkill({ registered: res.registered, managed_count: res.managed_count, translocated: res.translocated, message: res.message });
     }
+  }
+
+  async function loadSkillStatus() {
+    await requestJson<Partial<SkillStatus>>("/api/skill/status", { timeoutMs: 5000 }).then(applySkillRes).catch(() => {});
   }
 
   useEffect(() => {
@@ -334,16 +328,7 @@ export function LocalSetupApp() {
     if (!skill || skillBusy) return;
     setSkillBusy(true);
     try {
-      const endpoint = skill.registered ? "/api/skill/remove" : "/api/skill/setup";
-      const res = await requestJson<Partial<SkillStatus>>(endpoint, { method: "POST", body: {}, timeoutMs: 10000 });
-      if (!stoppedRef.current && res && typeof res.registered === "boolean") {
-        setSkill({
-          registered: res.registered,
-          managed_count: res.managed_count,
-          translocated: res.translocated,
-          message: res.message,
-        });
-      }
+      applySkillRes(await requestJson<Partial<SkillStatus>>(skill.registered ? "/api/skill/remove" : "/api/skill/setup", { method: "POST", body: {}, timeoutMs: 10000 }));
     } catch {
       void loadSkillStatus();
     } finally {
