@@ -292,20 +292,46 @@ func (m *NodeManager) Update(fn func([]Node) ([]Node, error)) (nodes []Node, err
 
 func (m *NodeManager) Add(node Node) error { return m.AddBatch([]Node{node}) }
 
+// ValidateExitMode enforces mutual exclusion across WARP, ISP, and Landing relay targets
+// and rejects self-referencing relay loops.
+func (n Node) ValidateExitMode() error {
+	modes := 0
+	if n.WARPEnabled {
+		modes++
+	}
+	if n.ISP != nil {
+		modes++
+	}
+	if n.Landing != nil {
+		modes++
+		if strings.TrimSpace(n.Landing.Host) != "" && strings.EqualFold(strings.TrimSpace(n.Landing.Host), strings.TrimSpace(n.Host)) {
+			return fmt.Errorf("%w: relay landing host cannot equal node host", ErrInvalidNode)
+		}
+	}
+	if modes > 1 {
+		return fmt.Errorf("%w: node exit modes (WARP, ISP, Landing) are mutually exclusive", ErrInvalidNode)
+	}
+	return nil
+}
+
 func (m *NodeManager) AddBatch(nodes []Node) error {
 	_, err := m.Update(func(cur []Node) ([]Node, error) {
 		names := map[string]bool{}
 		for _, n := range cur {
-			names[n.Name] = true
+			names[strings.ToLower(strings.TrimSpace(n.Name))] = true
 		}
 		for _, n := range nodes {
 			if strings.TrimSpace(n.Name) == "" || strings.TrimSpace(n.Host) == "" {
 				return cur, ErrInvalidNode
 			}
-			if names[n.Name] {
+			if err := n.ValidateExitMode(); err != nil {
+				return cur, err
+			}
+			key := strings.ToLower(strings.TrimSpace(n.Name))
+			if names[key] {
 				return cur, ErrNodeExists
 			}
-			names[n.Name] = true
+			names[key] = true
 		}
 		return append(cur, nodes...), nil
 	})
@@ -315,6 +341,9 @@ func (m *NodeManager) AddBatch(nodes []Node) error {
 func (m *NodeManager) Upsert(node Node) error {
 	if node.Name == "" || node.Host == "" {
 		return ErrInvalidNode
+	}
+	if err := node.ValidateExitMode(); err != nil {
+		return err
 	}
 	_, err := m.Update(func(cur []Node) ([]Node, error) {
 		for i := range cur {
@@ -354,8 +383,11 @@ func (m *NodeManager) Edit(name string, mutate func(n *Node) error) (Node, error
 		if candidate.Name == "" || candidate.Host == "" {
 			return cur, ErrInvalidNode
 		}
+		if err := candidate.ValidateExitMode(); err != nil {
+			return cur, err
+		}
 		for i := range cur {
-			if i != idx && cur[i].Name == candidate.Name {
+			if i != idx && strings.EqualFold(strings.TrimSpace(cur[i].Name), strings.TrimSpace(candidate.Name)) {
 				return cur, ErrInvalidNode
 			}
 		}

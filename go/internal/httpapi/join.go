@@ -95,6 +95,15 @@ func (j *joinTokenStore) Lookup(tok string, consume bool) (joinTokenRecord, bool
 	return rec, true
 }
 
+func (j *joinTokenStore) Restore(rec joinTokenRecord) {
+	if rec.Token == "" || rec.ExpiresAt <= time.Now().Unix() {
+		return
+	}
+	j.mu.Lock()
+	j.tokens[rec.Token] = rec
+	j.mu.Unlock()
+}
+
 func joinBaseURL(hostHeader string) string {
 	h := strings.TrimSpace(hostHeader)
 	if h == "" || !joinHostRe.MatchString(h) {
@@ -618,40 +627,65 @@ func (s *Server) handlePostNodeJoin(w http.ResponseWriter, r *http.Request, body
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	existing, listErr := s.nodes.List()
-	if listErr != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "failed to read nodes"})
-		return
-	}
-	existingNames := make(map[string]bool, len(existing))
-	for _, n := range existing {
-		existingNames[strings.ToLower(n.Name)] = true
-	}
-	for _, candidate := range records {
-		if existingNames[strings.ToLower(candidate.Name)] {
-			writeJSON(w, http.StatusConflict, map[string]any{
-				"ok":    false,
-				"code":  "NODE_EXISTS",
-				"error": "node already exists",
-			})
-			return
-		}
-	}
 	secret, serr := provenance.LoadMasterSecret(s.dataDir, true)
 	if serr != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "provenance key unavailable"})
 		return
 	}
-	if _, consumed := s.joinTokens.Lookup(rawTok, true); !consumed {
-		writeJSON(w, http.StatusNotFound, map[string]any{
-			"ok":    false,
-			"code":  "JOIN_TOKEN_EXPIRED",
-			"error": "invalid or expired join token",
-		})
+	var (
+		statusCode int
+		errBody    map[string]any
+		addErr     error
+	)
+	lockErr := s.nodes.WithExclusive(func(tx *core.NodeManager) error {
+		existing, listErr := tx.List()
+		if listErr != nil {
+			statusCode = http.StatusInternalServerError
+			errBody = map[string]any{"ok": false, "error": "failed to read nodes"}
+			return nil
+		}
+		existingNames := make(map[string]bool, len(existing))
+		for _, n := range existing {
+			existingNames[strings.ToLower(strings.TrimSpace(n.Name))] = true
+		}
+		for _, candidate := range records {
+			if existingNames[strings.ToLower(strings.TrimSpace(candidate.Name))] {
+				statusCode = http.StatusConflict
+				errBody = map[string]any{
+					"ok":    false,
+					"code":  "NODE_EXISTS",
+					"error": "node already exists",
+				}
+				return nil
+			}
+		}
+		consumedRec, consumed := s.joinTokens.Lookup(rawTok, true)
+		if !consumed {
+			statusCode = http.StatusNotFound
+			errBody = map[string]any{
+				"ok":    false,
+				"code":  "JOIN_TOKEN_EXPIRED",
+				"error": "invalid or expired join token",
+			}
+			return nil
+		}
+		if err := tx.AddBatch(records); err != nil {
+			s.joinTokens.Restore(consumedRec)
+			addErr = err
+			return nil
+		}
+		return nil
+	})
+	if lockErr != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "cannot lock node data"})
 		return
 	}
-	if err := s.nodes.AddBatch(records); err != nil {
-		mapNodeMgrErr(w, err)
+	if errBody != nil {
+		writeJSON(w, statusCode, errBody)
+		return
+	}
+	if addErr != nil {
+		mapNodeMgrErr(w, addErr)
 		return
 	}
 	manifest := provenance.SignProvenance(entry.Host, cfgSHA, secret, time.Now().Unix(), "ownlined")

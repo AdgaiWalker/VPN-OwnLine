@@ -61,38 +61,95 @@ var (
 	}
 )
 
+type bootstrapCacheKey struct {
+	host            string
+	user            string
+	minuteBucket    int64
+	writeEpoch      uint64
+	dataDirMeta     store.FileMeta
+	nodesMeta       store.FileMeta
+	quotaStateMeta  store.FileMeta
+	quotaPausedMeta store.FileMeta
+}
+
+type subFastCacheKey struct {
+	format          string
+	profile         string
+	minuteBucket    int64
+	writeEpoch      uint64
+	dataDirMeta     store.FileMeta
+	nodesMeta       store.FileMeta
+	quotaStateMeta  store.FileMeta
+	quotaPausedMeta store.FileMeta
+}
+
+type subFastCacheEntry struct {
+	body        []byte
+	contentType string
+	filename    string
+	userInfo    string
+}
+
+type subTokenCacheEntry struct {
+	writeEpoch   uint64
+	settingsMeta store.FileMeta
+	caddyMeta    store.FileMeta
+	token        string
+}
+
+type caddyUserCacheEntry struct {
+	caddyMeta store.FileMeta
+	user      string
+}
+
 type Server struct {
-	dataDir       string
-	nodes         *core.NodeManager
-	settings      *core.SettingsStore
-	publicRL      *rateLimiter
-	passwordRL    *rateLimiter
-	passwordMu    sync.Mutex
-	subCacheMu    sync.RWMutex
-	subCache      map[string][]byte
-	updateCacheMu sync.Mutex
-	updateCache   map[string]any
-	updateCacheAt time.Time
-	joinTokens    *joinTokenStore
-	ticketsMu     sync.Mutex
-	tickets       map[string]checkedTicket
-	jobsMu        sync.Mutex
-	jobs          map[string]*nodeJob
-	remoteSSHMu   sync.Mutex
-	remoteSSH     map[string]remoteSSHCred
+	dataDir          string
+	nodesPath        string
+	settingsPath     string
+	quotaStatePath   string
+	nodes            *core.NodeManager
+	settings         *core.SettingsStore
+	publicRL         *rateLimiter
+	passwordRL       *rateLimiter
+	passwordMu       sync.Mutex
+	subCacheMu       sync.RWMutex
+	subCache         map[string][]byte
+	subFastCache     map[subFastCacheKey]subFastCacheEntry
+	subTokenCache    subTokenCacheEntry
+	caddyUserCache   caddyUserCacheEntry
+	bootstrapCacheMu sync.RWMutex
+	bootstrapCache   map[bootstrapCacheKey][]byte
+	updateCacheMu    sync.Mutex
+	updateCache      map[string]any
+	updateCacheAt    time.Time
+	joinTokens       *joinTokenStore
+	ticketsMu        sync.Mutex
+	tickets          map[string]checkedTicket
+	jobsMu           sync.Mutex
+	jobs             map[string]*nodeJob
+	remoteSSHMu      sync.Mutex
+	remoteSSH        map[string]remoteSSHCred
 }
 
 func NewServer(dataDir string) *Server {
+	if abs, err := filepath.Abs(dataDir); err == nil {
+		dataDir = abs
+	}
 	return &Server{
-		dataDir:    dataDir,
-		nodes:      core.NewNodeManager(dataDir),
-		settings:   core.NewSettingsStore(dataDir),
-		publicRL:   newRateLimiter(60, 60*time.Second),
-		passwordRL: newRateLimiter(5, 300*time.Second),
-		subCache:   make(map[string][]byte),
-		joinTokens: newJoinTokenStore(),
-		tickets:    make(map[string]checkedTicket),
-		jobs:       make(map[string]*nodeJob),
+		dataDir:        dataDir,
+		nodesPath:      filepath.Join(dataDir, "nodes.json"),
+		settingsPath:   filepath.Join(dataDir, "settings.json"),
+		quotaStatePath: filepath.Join(dataDir, "quota_state.json"),
+		nodes:          core.NewNodeManager(dataDir),
+		settings:       core.NewSettingsStore(dataDir),
+		publicRL:       newRateLimiter(60, 60*time.Second),
+		passwordRL:     newRateLimiter(5, 300*time.Second),
+		subCache:       make(map[string][]byte),
+		subFastCache:   make(map[subFastCacheKey]subFastCacheEntry),
+		bootstrapCache: make(map[bootstrapCacheKey][]byte),
+		joinTokens:     newJoinTokenStore(),
+		tickets:        make(map[string]checkedTicket),
+		jobs:           make(map[string]*nodeJob),
 	}
 }
 

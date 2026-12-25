@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/guard"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/render"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
 )
@@ -25,25 +26,33 @@ var (
 )
 
 func (s *Server) resolveRequestUsername(r *http.Request) string {
-	user := ""
 	auth := r.Header.Get("Authorization")
 	if strings.HasPrefix(auth, "Basic ") {
 		if dec, err := base64.StdEncoding.DecodeString(strings.TrimSpace(auth[6:])); err == nil {
 			if idx := strings.IndexByte(string(dec), ':'); idx > 0 {
-				user = string(dec[:idx])
+				return string(dec[:idx])
 			}
 		}
 	}
-	if user == "" {
-		if raw, err := os.ReadFile(s.caddyfilePath()); err == nil {
+	caddyPath := s.caddyfilePath()
+	caddyMeta := store.StatMeta(caddyPath)
+	s.subCacheMu.RLock()
+	cached := s.caddyUserCache
+	s.subCacheMu.RUnlock()
+	if cached.user != "" && cached.caddyMeta == caddyMeta {
+		return cached.user
+	}
+	user := "admin"
+	if caddyMeta.Exists {
+		if raw, err := os.ReadFile(caddyPath); err == nil {
 			if m := basicAuthUserRe.FindSubmatch(raw); len(m) == 2 {
 				user = string(m[1])
 			}
 		}
 	}
-	if user == "" {
-		user = "admin"
-	}
+	s.subCacheMu.Lock()
+	s.caddyUserCache = caddyUserCacheEntry{caddyMeta: caddyMeta, user: user}
+	s.subCacheMu.Unlock()
 	return user
 }
 
@@ -161,7 +170,32 @@ func (s *Server) handleGetNodesEnriched(w http.ResponseWriter) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+func (s *Server) bootstrapKey(r *http.Request, user string) bootstrapCacheKey {
+	return bootstrapCacheKey{
+		host:            strings.TrimSpace(r.Host),
+		user:            user,
+		minuteBucket:    time.Now().Unix() / 60,
+		writeEpoch:      store.WriteEpoch(),
+		dataDirMeta:     store.StatMeta(s.dataDir),
+		nodesMeta:       store.StatMeta(s.nodesPath),
+		quotaStateMeta:  store.StatMeta(s.quotaStatePath),
+		quotaPausedMeta: store.StatMeta(guard.QuotaPausedPath),
+	}
+}
+
 func (s *Server) handleGetBootstrap(w http.ResponseWriter, r *http.Request) {
+	user := s.resolveRequestUsername(r)
+	key := s.bootstrapKey(r, user)
+	s.bootstrapCacheMu.RLock()
+	cached, hit := s.bootstrapCache[key]
+	s.bootstrapCacheMu.RUnlock()
+	if hit {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		setSecurityHeaders(w)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(cached)
+		return
+	}
 	nodes, err := s.buildNodesEnriched()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
@@ -171,9 +205,9 @@ func (s *Server) handleGetBootstrap(w http.ResponseWriter, r *http.Request) {
 	if statusErr != nil || statusMap == nil {
 		statusMap = map[string]any{"_unavailable": true}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	payload := map[string]any{
 		"ok":                true,
-		"user":              map[string]any{"ok": true, "username": s.resolveRequestUsername(r)},
+		"user":              map[string]any{"ok": true, "username": user},
 		"password_required": s.initialPasswordRequired(),
 		"settings":          s.buildSettingsPayload(r),
 		"nodes":             nodes,
@@ -181,7 +215,22 @@ func (s *Server) handleGetBootstrap(w http.ResponseWriter, r *http.Request) {
 		"status":            statusMap,
 		"traffic":           s.computeTrafficStats(),
 		"remote_apply":      s.loadRemoteApplyState(),
-	})
+	}
+	body, merr := json.Marshal(payload)
+	if merr != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "serialization error"})
+		return
+	}
+	s.bootstrapCacheMu.Lock()
+	if len(s.bootstrapCache) >= 32 {
+		clear(s.bootstrapCache)
+	}
+	s.bootstrapCache[key] = body
+	s.bootstrapCacheMu.Unlock()
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	setSecurityHeaders(w)
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(body)
 }
 
 func (s *Server) computeTrafficStats() map[string]any {

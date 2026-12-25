@@ -21,3 +21,12 @@ func lockFile(path string) (func(), error) {
 		_ = f.Close()
 	}, nil
 }
+
+const rawCacheSupported = true
+
+func fileStamp(fi os.FileInfo) (dev, ino uint64, mtimeNS, size int64) {
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && st != nil {
+		return uint64(st.Dev), st.Ino, fi.ModTime().UnixNano(), fi.Size()
+	}
+	return 0, 0, fi.ModTime().UnixNano(), fi.Size()
+}

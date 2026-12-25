@@ -237,8 +237,14 @@ func (s *Server) applyLocalSingBoxConfig(ctx context.Context) error {
 	}
 
 	// Stage and validate with real sing-box check -c before touching live config.
-	stagePath := filepath.Join(sbDir, ".config.json.stage")
+	stageFile, err := os.CreateTemp(sbDir, ".config.json.stage-*")
+	if err != nil {
+		return err
+	}
+	stagePath := stageFile.Name()
+	_ = stageFile.Close()
 	if err := store.AtomicWriteFile(stagePath, desiredBytes, 0o640); err != nil {
+		_ = os.Remove(stagePath)
 		return err
 	}
 	defer os.Remove(stagePath)
@@ -263,11 +269,27 @@ func (s *Server) applyLocalSingBoxConfig(ctx context.Context) error {
 	if err := json.Unmarshal(prevProv, &prior); err != nil {
 		return err
 	}
-	if ok, _ := provenance.VerifyProvenance(prior, secret); !ok || prior.ConfigSHA256 != provenance.ComputeConfigSHA256(prevCfg) {
+	prevSHA := provenance.ComputeConfigSHA256(prevCfg)
+	validPrior := false
+	if ok, _ := provenance.VerifyProvenance(prior, secret); ok {
+		if prior.ConfigSHA256 == prevSHA {
+			validPrior = true
+		} else if prior.PrevConfigSHA256 == prevSHA && prior.PrevSignature == provenance.ComputeSignature(prior.NodeID, prior.InstalledAt, prevSHA, secret) {
+			validPrior = true
+		}
+	}
+	if !validPrior {
 		return errors.New("live configuration no longer matches the signed manifest")
 	}
 	next := provenance.SignProvenance(prior.NodeID, provenance.ComputeConfigSHA256(desiredBytes), secret, prior.InstalledAt, prior.MasterID)
-	manifest, err := json.MarshalIndent(next, "", "  ")
+	dual := next
+	dual.PrevConfigSHA256 = prevSHA
+	dual.PrevSignature = provenance.ComputeSignature(prior.NodeID, prior.InstalledAt, prevSHA, secret)
+	dualManifest, err := json.MarshalIndent(dual, "", "  ")
+	if err != nil {
+		return err
+	}
+	finalManifest, err := json.MarshalIndent(next, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -278,11 +300,14 @@ func (s *Server) applyLocalSingBoxConfig(ctx context.Context) error {
 		chownRootGroup(livePath, "sing-box")
 		return nil
 	}
-	if err := writeConfig(desiredBytes); err != nil {
+	// Phase 1: write dual-signed manifest first so a crash before or after config rename
+	// always leaves livePath verified by provenance.VerifyLocal (prevents control-plane bricking).
+	if err := store.AtomicWriteFile(provPath, append(dualManifest, '\n'), 0o600); err != nil {
 		return err
 	}
-	if err := store.AtomicWriteFile(provPath, append(manifest, '\n'), 0o600); err != nil {
-		return errors.Join(err, writeConfig(prevCfg))
+	// Phase 2: atomically swap live config.json.
+	if err := writeConfig(desiredBytes); err != nil {
+		return errors.Join(err, store.AtomicWriteFile(provPath, prevProv, 0o600))
 	}
 	if err := restartSingBoxFn(ctx, s.dataDir); err != nil {
 		rollback := errors.Join(writeConfig(prevCfg), store.AtomicWriteFile(provPath, prevProv, 0o600))
@@ -293,6 +318,10 @@ func (s *Server) applyLocalSingBoxConfig(ctx context.Context) error {
 			return fmt.Errorf("restart and recovery failed: %w", errors.Join(err, rollback))
 		}
 		return fmt.Errorf("sing-box restart failed (rolled back): %w", err)
+	}
+	// Phase 3: commit clean single-hash manifest now that restart succeeded.
+	if err := store.AtomicWriteFile(provPath, append(finalManifest, '\n'), 0o600); err != nil {
+		return err
 	}
 	return nil
 }

@@ -288,7 +288,8 @@ func (s *Server) openDelivery(w http.ResponseWriter) {
 		return
 	}
 	s.openLocal(receiptURL)
-	s.writeJSON(w, 202, map[string]any{"ok": true, "code": "RECEIPT_OPENED", "browser_opened": true, "receipt_url": receiptURL})
+	// Never return the browser-only #id.proof fragment in API responses when the browser is opened directly.
+	s.writeJSON(w, 202, map[string]any{"ok": true, "code": "RECEIPT_OPENED", "browser_opened": true})
 }
 
 func (s *Server) handleDecision(w http.ResponseWriter, body map[string]any, decide bool) {

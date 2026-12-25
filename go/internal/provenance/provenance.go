@@ -28,12 +28,14 @@ const (
 )
 
 type Manifest struct {
-	System       string `json:"system"`
-	MasterID     string `json:"master_id"`
-	NodeID       string `json:"node_id"`
-	InstalledAt  int64  `json:"installed_at"`
-	ConfigSHA256 string `json:"config_sha256"`
-	Signature    string `json:"signature"`
+	System           string `json:"system"`
+	MasterID         string `json:"master_id"`
+	NodeID           string `json:"node_id"`
+	InstalledAt      int64  `json:"installed_at"`
+	ConfigSHA256     string `json:"config_sha256"`
+	Signature        string `json:"signature"`
+	PrevConfigSHA256 string `json:"prev_config_sha256,omitempty"`
+	PrevSignature    string `json:"prev_signature,omitempty"`
 }
 
 type TargetSnapshot struct {
@@ -305,6 +307,8 @@ func VerifyLocalAndRunSystemctl(ctx context.Context, dataDir, action, service st
 }
 
 // VerifyLocal checks the signed ownership record and, for sing-box, the live configuration.
+// During a two-phase config transition, a dual-signed manifest may also carry PrevConfigSHA256
+// and PrevSignature so a crash between manifest write and config rename never bricks VerifyLocal.
 func VerifyLocal(dataDir, manifestPath, configPath string) error {
 	secret, err := LoadMasterSecret(dataDir, false)
 	if err != nil {
@@ -326,9 +330,17 @@ func VerifyLocal(dataDir, manifestPath, configPath string) error {
 		if err != nil {
 			return fmt.Errorf("cannot verify sing-box config: %w", err)
 		}
-		if !hmac.Equal([]byte(m.ConfigSHA256), []byte(ComputeConfigSHA256(cfgBytes))) {
-			return errors.New("sing-box config sha256 mismatch with provenance")
+		liveSHA := ComputeConfigSHA256(cfgBytes)
+		if hmac.Equal([]byte(m.ConfigSHA256), []byte(liveSHA)) {
+			return nil
 		}
+		if m.PrevConfigSHA256 != "" && m.PrevSignature != "" {
+			prevExpected := ComputeSignature(m.NodeID, m.InstalledAt, m.PrevConfigSHA256, secret)
+			if hmac.Equal([]byte(prevExpected), []byte(m.PrevSignature)) && hmac.Equal([]byte(m.PrevConfigSHA256), []byte(liveSHA)) {
+				return nil
+			}
+		}
+		return errors.New("sing-box config sha256 mismatch with provenance")
 	}
 	return nil
 }

@@ -8,12 +8,29 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
+type cachedRawEntry struct {
+	dev     uint64
+	ino     uint64
+	mtimeNS int64
+	size    int64
+	raw     []byte
+}
+
 var (
-	regMu sync.Mutex
-	locks = make(map[string]*sync.Mutex)
+	regMu      sync.Mutex
+	locks      = make(map[string]*sync.Mutex)
+	rawCacheMu sync.RWMutex
+	rawCache   = make(map[string]cachedRawEntry)
+	writeEpoch atomic.Uint64
 )
+
+// WriteEpoch returns a monotonic counter incremented on every in-process store write.
+func WriteEpoch() uint64 {
+	return writeEpoch.Load()
+}
 
 func memLock(absPath string) *sync.Mutex {
 	regMu.Lock()
@@ -24,6 +41,64 @@ func memLock(absPath string) *sync.Mutex {
 		locks[absPath] = m
 	}
 	return m
+}
+
+func invalidateRawCache(absPath string) {
+	rawCacheMu.Lock()
+	delete(rawCache, absPath)
+	rawCacheMu.Unlock()
+}
+
+func storeRawCache(absPath string, fi os.FileInfo, raw []byte) {
+	if !rawCacheSupported {
+		return
+	}
+	dev, ino, mtimeNS, size := fileStamp(fi)
+	cp := make([]byte, len(raw))
+	copy(cp, raw)
+	rawCacheMu.Lock()
+	if len(rawCache) > 512 {
+		clear(rawCache)
+	}
+	rawCache[absPath] = cachedRawEntry{
+		dev:     dev,
+		ino:     ino,
+		mtimeNS: mtimeNS,
+		size:    size,
+		raw:     cp,
+	}
+	rawCacheMu.Unlock()
+}
+
+// FileMeta is a zero-allocation, cross-process file identity snapshot.
+type FileMeta struct {
+	Exists  bool
+	Dev     uint64
+	Ino     uint64
+	MtimeNS int64
+	Size    int64
+}
+
+// StatMeta returns the current (exists, dev, ino, mtime_ns, size) for path with zero heap allocations
+// when path is already absolute.
+func StatMeta(path string) FileMeta {
+	if !filepath.IsAbs(path) {
+		if abs, err := filepath.Abs(path); err == nil {
+			path = abs
+		}
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return FileMeta{}
+	}
+	dev, ino, mtimeNS, size := fileStamp(fi)
+	return FileMeta{
+		Exists:  true,
+		Dev:     dev,
+		Ino:     ino,
+		MtimeNS: mtimeNS,
+		Size:    size,
+	}
 }
 
 func isSensitive(path string) bool {
@@ -82,6 +157,8 @@ func AtomicWriteFile(path string, data []byte, perm os.FileMode) error {
 		return err
 	}
 	cleanup = false
+	invalidateRawCache(abs)
+	writeEpoch.Add(1)
 	return nil
 }
 
@@ -143,7 +220,24 @@ func writeAtomic(abs string, value any) error {
 		return err
 	}
 	cleanup = false
+	if fi, serr := os.Stat(abs); serr == nil {
+		storeRawCache(abs, fi, raw)
+	} else {
+		invalidateRawCache(abs)
+	}
+	writeEpoch.Add(1)
 	return nil
+}
+
+func decodeJSON[T any](raw []byte, fallback T) (T, error) {
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return fallback, errors.New("unexpected null JSON document")
+	}
+	var parsed T
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return fallback, err
+	}
+	return parsed, nil
 }
 
 // readJSON runs under the caller's file lock. Only absence permits initialization.
@@ -155,22 +249,51 @@ func readJSON[T any](path string, fallback T) (T, error) {
 	if err != nil {
 		return fallback, err
 	}
-	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-		return fallback, errors.New("unexpected null JSON document")
-	}
-	var parsed T
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return fallback, err
-	}
-	return parsed, nil
+	return decodeJSON(raw, fallback)
 }
 
+// LoadJSON reads path using a stat-validated (dev, ino, mtime, size) in-memory cache on hits
+// to avoid per-read exclusive flock and disk I/O, falling back to full locked disk read on miss.
 func LoadJSON[T any](path string, fallback T) (T, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return fallback, err
+	}
+	if rawCacheSupported {
+		if fi, serr := os.Stat(abs); serr == nil {
+			dev, ino, mtimeNS, size := fileStamp(fi)
+			rawCacheMu.RLock()
+			e, ok := rawCache[abs]
+			rawCacheMu.RUnlock()
+			if ok && e.dev == dev && e.ino == ino && e.mtimeNS == mtimeNS && e.size == size {
+				return decodeJSON(e.raw, fallback)
+			}
+		} else if os.IsNotExist(serr) {
+			invalidateRawCache(abs)
+			return fallback, nil
+		}
+	}
+
 	out := fallback
-	err := withLock(path, func(abs string) error {
-		var err error
-		out, err = readJSON(abs, fallback)
-		return err
+	err = withLock(abs, func(lockedAbs string) error {
+		raw, rerr := os.ReadFile(lockedAbs)
+		if os.IsNotExist(rerr) {
+			invalidateRawCache(lockedAbs)
+			out = fallback
+			return nil
+		}
+		if rerr != nil {
+			return rerr
+		}
+		parsed, derr := decodeJSON(raw, fallback)
+		if derr != nil {
+			return derr
+		}
+		if fi, serr := os.Stat(lockedAbs); serr == nil {
+			storeRawCache(lockedAbs, fi, raw)
+		}
+		out = parsed
+		return nil
 	})
 	return out, err
 }

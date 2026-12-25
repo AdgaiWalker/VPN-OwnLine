@@ -173,31 +173,58 @@ func ProbeNode(ctx context.Context, n core.Node) (bool, int64, string) {
 	return true, ms, ""
 }
 
-// RunProbeOnce probes all enabled nodes (TCP for VLESS, UDP/service for Hysteria2) and updates status.json (0600).
+// RunProbeOnce probes all enabled nodes concurrently (bounded to 8 workers) and updates status.json (0600).
 func (s *Scheduler) RunProbeOnce(ctx context.Context) {
 	nodes, err := s.nodes.List()
 	if err != nil {
 		return
 	}
+	eligible := make([]core.Node, 0, len(nodes))
+	for _, n := range nodes {
+		if n.Enabled && n.Name != "" && n.Host != "" && n.Port > 0 {
+			eligible = append(eligible, n)
+		}
+	}
 	status := map[string]any{
 		"_ts": time.Now().UTC().Format(time.RFC3339),
 	}
-	for _, n := range nodes {
-		if ctx.Err() != nil {
-			return
+	if len(eligible) > 0 {
+		const maxWorkers = 8
+		sem := make(chan struct{}, maxWorkers)
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+	probeLoop:
+		for _, node := range eligible {
+			if ctx.Err() != nil {
+				break probeLoop
+			}
+			select {
+			case <-ctx.Done():
+				break probeLoop
+			case sem <- struct{}{}:
+			}
+			if ctx.Err() != nil {
+				<-sem
+				break probeLoop
+			}
+			wg.Add(1)
+			go func(n core.Node) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				ok, ms, reason := ProbeNode(ctx, n)
+				if ctx.Err() != nil {
+					return
+				}
+				mu.Lock()
+				if !ok {
+					status[n.Name] = map[string]any{"ok": false, "reason": reason}
+				} else {
+					status[n.Name] = map[string]any{"ok": true, "ms": ms}
+				}
+				mu.Unlock()
+			}(node)
 		}
-		if !n.Enabled || n.Name == "" || n.Host == "" || n.Port <= 0 {
-			continue
-		}
-		ok, ms, reason := ProbeNode(ctx, n)
-		if ctx.Err() != nil {
-			return
-		}
-		if !ok {
-			status[n.Name] = map[string]any{"ok": false, "reason": reason}
-		} else {
-			status[n.Name] = map[string]any{"ok": true, "ms": ms}
-		}
+		wg.Wait()
 	}
 	if ctx.Err() != nil {
 		return
@@ -502,7 +529,11 @@ func (s *Scheduler) RunBackupOnce(_ context.Context) {
 		"nodes":       nodes,
 		"settings":    settings,
 	}
-	if err := store.DumpJSON(dst, snap); err != nil {
+	rawSnap, merr := json.MarshalIndent(snap, "", " ")
+	if merr != nil {
+		return
+	}
+	if err := store.AtomicWriteFile(dst, append(rawSnap, '\n'), 0o600); err != nil {
 		return
 	}
 	// Rotate: keep only the newest 7 daily snapshots.

@@ -361,6 +361,10 @@ func (s *Server) handlePostRestore(w http.ResponseWriter, r *http.Request, body 
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid node payload"})
 			return
 		}
+		if err := n.ValidateExitMode(); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
 		restored = append(restored, n)
 	}
 	var restoredToken string

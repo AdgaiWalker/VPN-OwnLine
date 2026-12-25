@@ -27,10 +27,11 @@ var (
 )
 
 type rateLimiter struct {
-	mu      sync.Mutex
-	maxReq  int
-	window  time.Duration
-	buckets map[string][]time.Time
+	mu        sync.Mutex
+	maxReq    int
+	window    time.Duration
+	buckets   map[string][]time.Time
+	lastSweep time.Time
 }
 
 func newRateLimiter(maxReq int, window time.Duration) *rateLimiter {
@@ -50,9 +51,27 @@ func (rl *rateLimiter) Allow(key string) bool {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 	if len(rl.buckets) > 1024 {
-		for k, ts := range rl.buckets {
-			if len(ts) == 0 || ts[len(ts)-1].Before(cutoff) {
+		sweepEvery := rl.window / 2
+		if sweepEvery < 5*time.Second {
+			sweepEvery = 5 * time.Second
+		}
+		if now.Sub(rl.lastSweep) >= sweepEvery {
+			rl.lastSweep = now
+			for k, ts := range rl.buckets {
+				if len(ts) == 0 || ts[len(ts)-1].Before(cutoff) {
+					delete(rl.buckets, k)
+				}
+			}
+		}
+		// Hard memory cap: evict a bounded batch if active keys still exceed 4096.
+		if len(rl.buckets) > 4096 {
+			evicted := 0
+			for k := range rl.buckets {
 				delete(rl.buckets, k)
+				evicted++
+				if evicted >= 256 {
+					break
+				}
 			}
 		}
 	}
@@ -72,32 +91,45 @@ func (rl *rateLimiter) Allow(key string) bool {
 }
 
 func extractClientIP(r *http.Request) string {
-	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		parts := strings.Split(xff, ",")
-		if p := strings.TrimSpace(parts[0]); p != "" {
-			return p
+	peer := strings.TrimSpace(r.RemoteAddr)
+	if host, _, err := net.SplitHostPort(peer); err == nil && host != "" {
+		peer = host
+	}
+	// Only trust X-Forwarded-For when the immediate peer is a trusted loopback reverse proxy (Caddy).
+	if ip := net.ParseIP(peer); ip != nil && ip.IsLoopback() {
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			parts := strings.Split(xff, ",")
+			if p := strings.TrimSpace(parts[0]); p != "" {
+				return p
+			}
 		}
 	}
-	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
-	if err == nil && host != "" {
-		return host
-	}
-	return strings.TrimSpace(r.RemoteAddr)
+	return peer
 }
 
 func (s *Server) getSubToken() string {
+	epoch := store.WriteEpoch()
+	settingsMeta := store.StatMeta(s.settingsPath)
+	caddyMeta := store.StatMeta(s.caddyfilePath())
+	s.subCacheMu.RLock()
+	cached := s.subTokenCache
+	s.subCacheMu.RUnlock()
+	if cached.token != "" && cached.writeEpoch == epoch && cached.settingsMeta == settingsMeta && cached.caddyMeta == caddyMeta {
+		return cached.token
+	}
+	tok := ""
 	settings := s.loadSettings()
-	if tok, ok := settings["sub_token"].(string); ok && strings.TrimSpace(tok) != "" {
-		return strings.TrimSpace(tok)
+	if v, ok := settings["sub_token"].(string); ok && strings.TrimSpace(v) != "" {
+		tok = strings.TrimSpace(v)
+	} else if raw, err := os.ReadFile(s.caddyfilePath()); err == nil {
+		if m := caddySubRe.FindSubmatch(raw); len(m) == 2 {
+			tok = string(m[1])
+		}
 	}
-	raw, err := os.ReadFile(s.caddyfilePath())
-	if err != nil {
-		return ""
-	}
-	if m := caddySubRe.FindSubmatch(raw); len(m) == 2 {
-		return string(m[1])
-	}
-	return ""
+	s.subCacheMu.Lock()
+	s.subTokenCache = subTokenCacheEntry{writeEpoch: epoch, settingsMeta: settingsMeta, caddyMeta: caddyMeta, token: tok}
+	s.subCacheMu.Unlock()
+	return tok
 }
 
 func (s *Server) buildSubURL(hostHeader string) (domain, token, subURL string) {
@@ -194,7 +226,12 @@ func (s *Server) subscriptionNodes(nodes []core.Node, usage, status map[string]a
 func (s *Server) invalidateSubCache() {
 	s.subCacheMu.Lock()
 	s.subCache = make(map[string][]byte)
+	s.subFastCache = make(map[subFastCacheKey]subFastCacheEntry)
+	s.subTokenCache = subTokenCacheEntry{}
 	s.subCacheMu.Unlock()
+	s.bootstrapCacheMu.Lock()
+	s.bootstrapCache = make(map[bootstrapCacheKey][]byte)
+	s.bootstrapCacheMu.Unlock()
 }
 
 func (s *Server) handleGetSubscription(w http.ResponseWriter, r *http.Request) {
@@ -235,6 +272,33 @@ func (s *Server) handleGetSubscription(w http.ResponseWriter, r *http.Request) {
 	}
 
 	profile := strings.TrimSpace(r.URL.Query().Get("profile"))
+	fastKey := subFastCacheKey{
+		format:          format,
+		profile:         profile,
+		minuteBucket:    time.Now().Unix() / 60,
+		writeEpoch:      store.WriteEpoch(),
+		dataDirMeta:     store.StatMeta(s.dataDir),
+		nodesMeta:       store.StatMeta(s.nodesPath),
+		quotaStateMeta:  store.StatMeta(s.quotaStatePath),
+		quotaPausedMeta: store.StatMeta(guard.QuotaPausedPath),
+	}
+	s.subCacheMu.RLock()
+	fastHit, okFast := s.subFastCache[fastKey]
+	s.subCacheMu.RUnlock()
+	if okFast {
+		w.Header().Set("Content-Type", fastHit.contentType)
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fastHit.filename))
+		w.Header().Set("Profile-Update-Interval", "12")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if fastHit.userInfo != "" {
+			w.Header().Set("Subscription-Userinfo", fastHit.userInfo)
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(fastHit.body)
+		return
+	}
+
 	all, err := s.nodes.List()
 	if err != nil {
 		writeJSON(w, 503, map[string]any{"ok": false, "error": "node state unavailable"})
@@ -276,19 +340,6 @@ func (s *Server) handleGetSubscription(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-	case "shadowrocket":
-		contentType = "text/plain; charset=utf-8"
-		filename = "ownline.conf"
-		if hit {
-			body = cached
-		} else {
-			var err error
-			body, err = render.RenderShadowrocketConf(nodes)
-			if err != nil {
-				writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
-				return
-			}
-		}
 	default:
 		contentType = "text/plain; charset=utf-8"
 		filename = "ownline.txt"
@@ -299,21 +350,31 @@ func (s *Server) handleGetSubscription(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	ui := s.computeUserInfoHeader(nodes, usage)
+	s.subCacheMu.Lock()
 	if !hit {
-		s.subCacheMu.Lock()
 		if len(s.subCache) >= 128 {
 			s.subCache = make(map[string][]byte)
 		}
 		s.subCache[cacheKey] = body
-		s.subCacheMu.Unlock()
 	}
+	if len(s.subFastCache) >= 128 {
+		clear(s.subFastCache)
+	}
+	s.subFastCache[fastKey] = subFastCacheEntry{
+		body:        body,
+		contentType: contentType,
+		filename:    filename,
+		userInfo:    ui,
+	}
+	s.subCacheMu.Unlock()
 
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
 	w.Header().Set("Profile-Update-Interval", "12")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if ui := s.computeUserInfoHeader(nodes, usage); ui != "" {
+	if ui != "" {
 		w.Header().Set("Subscription-Userinfo", ui)
 	}
 	w.WriteHeader(http.StatusOK)

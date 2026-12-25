@@ -62,27 +62,11 @@ func stringField(m map[string]any, k string) string {
 
 func (c nodeAddControl) CheckMasterForNodeAdd(ctx context.Context, panelHandle, nodeName string) (agent.MasterCheckResult, error) {
 	res, err := c.host.NodeCheckMaster(ctx, panelHandle, nodeName)
-	if err != nil {
-		return agent.MasterCheckResult{}, mapNodeHostErr(err, "NODE_ADD_FAILED")
-	}
-	return agent.MasterCheckResult{
-		MasterOrigin:   res.MasterOrigin,
-		Version:        res.Version,
-		Compatible:     res.Compatible,
-		NameConflict:   res.NameConflict,
-		NodeCount:      res.NodeCount,
-		SubTokenDigest: res.SubTokenDigest,
-	}, nil
+	return res, mapNodeHostErr(err, "NODE_ADD_FAILED")
 }
 
 func (c nodeAddControl) IssueNodeJoinToken(ctx context.Context, panelHandle string, req agent.NodeJoinTokenSpec) (agent.NodeJoinTokenOutput, error) {
-	res, err := c.host.NodeIssueJoinToken(ctx, panelHandle, localsetup.NodeJoinTokenSpec{
-		Name:        req.Name,
-		Role:        req.Role,
-		Port:        req.Port,
-		AutoPair:    req.AutoPair,
-		LandingHost: req.LandingHost,
-	})
+	res, err := c.host.NodeIssueJoinToken(ctx, panelHandle, req)
 	if err != nil {
 		return agent.NodeJoinTokenOutput{}, mapNodeHostErr(err, "NODE_ADD_FAILED")
 	}
@@ -96,39 +80,12 @@ func (c nodeAddControl) IssueNodeJoinToken(ctx context.Context, panelHandle stri
 
 func (c nodeAddControl) PreflightNodeSSH(ctx context.Context, sshHandle, pinnedFP string) (agent.NodeSSHPreflightResult, error) {
 	res, err := c.host.NodeSSHPreflight(ctx, sshHandle, pinnedFP)
-	if err != nil {
-		return agent.NodeSSHPreflightResult{}, mapNodeHostErr(err, "SSH_PREFLIGHT_FAILED")
-	}
-	return agent.NodeSSHPreflightResult{
-		TargetHost:       res.TargetHost,
-		Port:             res.Port,
-		Username:         res.Username,
-		Fingerprint:      res.Fingerprint,
-		HostKeyType:      res.HostKeyType,
-		Ready:            res.Ready,
-		ExistingConflict: res.ExistingConflict,
-		ConflictReason:   res.ConflictReason,
-	}, nil
+	return res, mapNodeHostErr(err, "SSH_PREFLIGHT_FAILED")
 }
 
 func (c nodeAddControl) ExecuteNodeSSHJoin(ctx context.Context, panelHandle, sshHandle, pinnedFP string, req agent.NodeJoinTokenSpec) (agent.NodeSSHJoinResult, error) {
-	res, err := c.host.NodeSSHJoin(ctx, panelHandle, sshHandle, pinnedFP, localsetup.NodeJoinTokenSpec{
-		Name:        req.Name,
-		Role:        req.Role,
-		Port:        req.Port,
-		AutoPair:    req.AutoPair,
-		LandingHost: req.LandingHost,
-	})
-	if err != nil {
-		return agent.NodeSSHJoinResult{}, mapNodeHostErr(err, "NODE_JOIN_FAILED")
-	}
-	return agent.NodeSSHJoinResult{
-		Joined:             res.Joined,
-		NodeName:           res.NodeName,
-		NodeRole:           res.NodeRole,
-		PanelInstalled:     res.PanelInstalled,
-		ProvenanceVerified: res.ProvenanceVerified,
-	}, nil
+	res, err := c.host.NodeSSHJoin(ctx, panelHandle, sshHandle, pinnedFP, req)
+	return res, mapNodeHostErr(err, "NODE_JOIN_FAILED")
 }
 
 func (c nodeAddControl) PairRelayNode(ctx context.Context, panelHandle, nodeName, landingHost string) error {
@@ -137,18 +94,7 @@ func (c nodeAddControl) PairRelayNode(ctx context.Context, panelHandle, nodeName
 
 func (c nodeAddControl) PollAndVerifyNode(ctx context.Context, panelHandle, nodeName string) (agent.NodeVerifyResult, error) {
 	res, err := c.host.NodeVerify(ctx, panelHandle, nodeName)
-	if err != nil {
-		return agent.NodeVerifyResult{}, mapNodeHostErr(err, "NODE_VERIFY_FAILED")
-	}
-	return agent.NodeVerifyResult{
-		Joined:            res.Joined,
-		Verified:          res.Verified,
-		NodeName:          res.NodeName,
-		NodeRole:          res.NodeRole,
-		NodeCount:         res.NodeCount,
-		SubTokenUnchanged: res.SubTokenUnchanged,
-		Health:            res.Health,
-	}, nil
+	return res, mapNodeHostErr(err, "NODE_VERIFY_FAILED")
 }
 
 func (c nodeAddControl) ClearVaultHandle(handle string) {

@@ -7,6 +7,8 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/localsetup"
 )
 
 // NodeAddParams describes inputs for Service.NodeAdd.
@@ -78,13 +80,14 @@ type NodeStatusResult struct {
 	NextStep          string         `json:"next_step,omitempty"`
 }
 
-type NodeJoinTokenSpec struct {
-	Name        string `json:"name"`
-	Role        string `json:"role"`
-	Port        int    `json:"port"`
-	AutoPair    bool   `json:"auto_pair"`
-	LandingHost string `json:"landing_host,omitempty"`
-}
+// Aliased directly to localsetup's canonical node-add DTOs to eliminate cross-package struct mirroring.
+type (
+	NodeJoinTokenSpec      = localsetup.NodeJoinTokenSpec
+	MasterCheckResult      = localsetup.NodeMasterCheck
+	NodeSSHPreflightResult = localsetup.NodeSSHPreflight
+	NodeSSHJoinResult      = localsetup.NodeSSHJoinOut
+	NodeVerifyResult       = localsetup.NodeVerifyOut
+)
 
 type NodeJoinTokenOutput struct {
 	Token        string `json:"token,omitempty"`
@@ -92,44 +95,6 @@ type NodeJoinTokenOutput struct {
 	ExpiresIn    int    `json:"expires_in"`
 	ExpiresAt    int64  `json:"expires_at"`
 	MasterOrigin string `json:"master_origin"`
-}
-
-type MasterCheckResult struct {
-	MasterOrigin   string `json:"master_origin"`
-	Version        string `json:"version"`
-	Compatible     bool   `json:"compatible"`
-	NameConflict   bool   `json:"name_conflict"`
-	NodeCount      int    `json:"node_count"`
-	SubTokenDigest string `json:"sub_token_digest,omitempty"`
-}
-
-type NodeSSHPreflightResult struct {
-	TargetHost       string `json:"target_host"`
-	Port             int    `json:"port"`
-	Username         string `json:"username"`
-	Fingerprint      string `json:"fingerprint"`
-	HostKeyType      string `json:"host_key_type"`
-	Ready            bool   `json:"ready"`
-	ExistingConflict bool   `json:"existing_conflict"`
-	ConflictReason   string `json:"conflict_reason,omitempty"`
-}
-
-type NodeSSHJoinResult struct {
-	Joined             bool   `json:"joined"`
-	NodeName           string `json:"node_name"`
-	NodeRole           string `json:"node_role"`
-	PanelInstalled     bool   `json:"panel_installed"`
-	ProvenanceVerified bool   `json:"provenance_verified"`
-}
-
-type NodeVerifyResult struct {
-	Joined            bool           `json:"joined"`
-	Verified          bool           `json:"verified"`
-	NodeName          string         `json:"node_name"`
-	NodeRole          string         `json:"node_role"`
-	NodeCount         int            `json:"node_count"`
-	SubTokenUnchanged bool           `json:"sub_token_unchanged"`
-	Health            map[string]any `json:"health,omitempty"`
 }
 
 // NodeAddExecutor is an optional capability resolved via type assertion on
