@@ -60,9 +60,11 @@ func TestTrafficStatsMultiHostTelemetryAndCloudHybrid(t *testing.T) {
 		{Name: "cn-relay-HY2", Host: "192.0.2.10", Role: "relay", Type: "hysteria2", Local: true, Enabled: true},
 		{Name: "us-exit", Host: "203.0.113.20", Role: "exit", Type: "vless", Enabled: true},
 		{Name: "us-exit-HY2", Host: "203.0.113.20", Role: "exit", Type: "hysteria2", Enabled: true},
+		{Name: "sg-cloud", Host: "198.51.100.30", Role: "exit", Type: "vless", Enabled: true},
 	}
 
-	// Host 1: Tencent Cloud monthly package (CNY 30/mo), fresh cloud usage 120/500 GB.
+	// Host 1: Explicit package rule (CNY 30/mo) + local_nic telemetry (3 RX / 5 TX GiB, tx_only)
+	// alongside fresh cloud usage 120/500 GB. Per I16-B, explicit billing.json rules win.
 	bs := NewBillingStore(dir)
 	if _, err := bs.UpsertRule("192.0.2.10", HostBillingRule{
 		Mode:           BillingModePackage,
@@ -116,9 +118,11 @@ func TestTrafficStatsMultiHostTelemetryAndCloudHybrid(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Host 3 (198.51.100.30) has NO explicit billing.json rule, so fresh cloud usage.json is used.
 	usage := map[string]any{
-		"_ts":        now.Format(time.RFC3339),
-		"192.0.2.10": map[string]any{"used": 120.0, "total": 500.0, "start": "2026-12-01", "end": "2027-01-01", "_ts": now.Format(time.RFC3339)},
+		"_ts":           now.Format(time.RFC3339),
+		"192.0.2.10":    map[string]any{"used": 120.0, "total": 500.0, "start": "2026-12-01", "end": "2027-01-01", "_ts": now.Format(time.RFC3339)},
+		"198.51.100.30": map[string]any{"used": 120.0, "total": 500.0, "start": "2026-12-01", "end": "2027-01-01", "_ts": now.Format(time.RFC3339)},
 	}
 	stats := TrafficStats(dir, nodes, usage, 85, now)
 
@@ -136,23 +140,27 @@ func TestTrafficStatsMultiHostTelemetryAndCloudHybrid(t *testing.T) {
 	}
 
 	byHost := stats["nodes"].(map[string]any)
-	if len(byHost) != 2 {
-		t.Fatalf("expected VLESS+HY2 deduplicated to 2 physical hosts, got %d (%+v)", len(byHost), byHost)
+	if len(byHost) != 3 {
+		t.Fatalf("expected VLESS+HY2 deduplicated to 3 physical hosts, got %d (%+v)", len(byHost), byHost)
 	}
 	us := byHost["203.0.113.20"].(map[string]any)
 	if us["name"] != "us-exit" || us["used_gb"] != 6.0 || us["rx_gb"] != 2.0 || us["tx_gb"] != 4.0 || us["cycle_cost"] != 0.6 || us["remaining_balance"] != 9.4 {
 		t.Fatalf("unexpected prepaid US host enrichment: %+v", us)
 	}
 	cn := byHost["192.0.2.10"].(map[string]any)
-	if cn["name"] != "cn-relay" || cn["used_gb"] != 120.0 || cn["total_gb"] != 500.0 || cn["stale"] != false {
-		t.Fatalf("fresh Tencent Cloud host must keep official package data: %+v", cn)
+	if cn["name"] != "cn-relay" || cn["used_gb"] != 5.0 || cn["total_gb"] != 500.0 || cn["stale"] != false {
+		t.Fatalf("explicit package rule must take precedence over cloud usage.json (I16-B): %+v", cn)
+	}
+	sg := byHost["198.51.100.30"].(map[string]any)
+	if sg["name"] != "sg-cloud" || sg["used_gb"] != 120.0 || sg["total_gb"] != 500.0 || sg["stale"] != false {
+		t.Fatalf("host without explicit rule must fall back to fresh cloud usage.json: %+v", sg)
 	}
 
 	tot := stats["total"].(map[string]any)
-	if tot["this_month_gb"] != 126.0 || tot["today_gb"] != 26.0 {
-		t.Fatalf("unexpected totals (cloud 20 + agent 6 = 26 today, 120+6=126 month): %+v", tot)
+	if tot["this_month_gb"] != 131.0 || tot["today_gb"] != 26.0 {
+		t.Fatalf("unexpected totals (cloud 20 + agent 6 = 26 today, 5+6+120=131 month): %+v", tot)
 	}
-	if tot["host_count"] != 2 || tot["online_agents"] != 1 || tot["mixed_relay_and_exit"] != true {
+	if tot["host_count"] != 3 || tot["online_agents"] != 1 || tot["mixed_relay_and_exit"] != true {
 		t.Fatalf("unexpected fleet metadata: %+v", tot)
 	}
 	costs := tot["estimated_cost_by_currency"].(map[string]float64)
@@ -160,7 +168,7 @@ func TestTrafficStatsMultiHostTelemetryAndCloudHybrid(t *testing.T) {
 		t.Fatalf("unexpected multi-currency cost summary: %+v", costs)
 	}
 	roles := tot["by_role_billed_gb"].(map[string]float64)
-	if roles["relay"] != 5.0 || roles["exit"] != 6.0 {
+	if roles["relay"] != 5.0 || roles["exit"] != 126.0 {
 		t.Fatalf("unexpected role breakdown: %+v", roles)
 	}
 }

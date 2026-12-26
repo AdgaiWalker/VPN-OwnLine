@@ -34,9 +34,10 @@ var (
 // BalanceAnchor provides drift-free prepaid balance accounting:
 // remaining = Amount - (currentCycleCost - CostAtAnchor).
 type BalanceAnchor struct {
-	Amount       float64 `json:"amount"`
-	CostAtAnchor float64 `json:"cost_at_anchor"`
-	UpdatedAt    string  `json:"updated_at,omitempty"`
+	Amount         float64 `json:"amount"`
+	CostAtAnchor   float64 `json:"cost_at_anchor"`
+	UpdatedAt      string  `json:"updated_at,omitempty"`
+	SettledCycleID string  `json:"settled_cycle_id,omitempty"`
 }
 
 // TrafficCalibration stores per-direction signed byte offsets so changing
@@ -164,6 +165,29 @@ func SplitTargetTotal(target, curRx, curTx int64) (rx, tx int64) {
 		rx = target
 	}
 	return rx, target - rx
+}
+
+func round4(v float64) float64 {
+	return math.Round(v*10000) / 10000
+}
+
+// ComputePrepaidCycleCost returns the rounded current-cycle cost for a prepaid
+// billing rule using calibrated directional bytes, or 0 for non-prepaid modes.
+func ComputePrepaidCycleCost(rule HostBillingRule, cycleRxBytes, cycleTxBytes int64) float64 {
+	mode := strings.ToLower(strings.TrimSpace(rule.Mode))
+	if mode != BillingModePrepaid {
+		return 0
+	}
+	effRx := EffectiveBytes(cycleRxBytes, rule.Calibration.OffsetRxBytes)
+	effTx := EffectiveBytes(cycleTxBytes, rule.Calibration.OffsetTxBytes)
+	dir, ok := NormalizeBillingDirection(rule.Direction)
+	if !ok {
+		dir = DirectionTxOnly
+	}
+	billedBytes := ComputeDirectionalBytes(dir, effRx, effTx)
+	billedGB := float64(billedBytes) / float64(BytesPerGiB)
+	billableGB := max(0, billedGB-max(0, rule.FreeTierGB))
+	return round4(billableGB * max(0, rule.UnitPricePerGB))
 }
 
 func isFiniteNonNeg(v float64) bool {
@@ -326,6 +350,66 @@ func (s *BillingStore) UpsertRule(host string, rule HostBillingRule, now time.Ti
 	return saved, err
 }
 
+// UpsertRuleAnchored validates and saves a host's billing configuration while
+// preserving calibration offsets, topup history, and SettledCycleID. When a
+// prepaid host changes unit price, free tier, or billing direction without
+// explicitly changing BalanceAnchor.Amount, the balance is re-anchored against
+// the current cycle spend so past usage is never repriced retroactively.
+func (s *BillingStore) UpsertRuleAnchored(host string, rule HostBillingRule, cycleRxBytes, cycleTxBytes int64, now time.Time) (HostBillingRule, error) {
+	key := billingHostKey(host)
+	if key == "" {
+		return HostBillingRule{}, ErrBillingHostMissing
+	}
+	norm := normalizeBillingRule(rule)
+	if err := ValidateBillingRule(norm); err != nil {
+		return HostBillingRule{}, err
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	var saved HostBillingRule
+	_, err := store.UpdateJSON(s.path, BillingDoc{Version: 1, Hosts: map[string]HostBillingRule{}}, func(cur BillingDoc) (BillingDoc, error) {
+		if cur.Hosts == nil {
+			cur.Hosts = map[string]HostBillingRule{}
+		}
+		ts := now.UTC().Format(time.RFC3339)
+		if prev, exists := cur.Hosts[key]; exists {
+			if norm.Calibration == (TrafficCalibration{}) {
+				norm.Calibration = prev.Calibration
+			}
+			if len(norm.Topups) == 0 && len(prev.Topups) > 0 {
+				norm.Topups = prev.Topups
+			}
+			if prev.Mode == BillingModePrepaid && norm.Mode == BillingModePrepaid {
+				prevNorm := normalizeBillingRule(prev)
+				rateOrDirChanged := norm.UnitPricePerGB != prevNorm.UnitPricePerGB ||
+					norm.FreeTierGB != prevNorm.FreeTierGB ||
+					norm.Direction != prevNorm.Direction
+				amountUnchanged := norm.BalanceAnchor == (BalanceAnchor{}) || norm.BalanceAnchor.Amount == prev.BalanceAnchor.Amount
+				if amountUnchanged && rateOrDirChanged {
+					oldCost := ComputePrepaidCycleCost(prevNorm, cycleRxBytes, cycleTxBytes)
+					remainingBefore := prev.BalanceAnchor.Amount - (oldCost - prev.BalanceAnchor.CostAtAnchor)
+					newCost := ComputePrepaidCycleCost(norm, cycleRxBytes, cycleTxBytes)
+					norm.BalanceAnchor = BalanceAnchor{
+						Amount:         round4(remainingBefore),
+						CostAtAnchor:   round4(newCost),
+						UpdatedAt:      ts,
+						SettledCycleID: prev.BalanceAnchor.SettledCycleID,
+					}
+				} else {
+					norm.BalanceAnchor.SettledCycleID = prev.BalanceAnchor.SettledCycleID
+				}
+			}
+		}
+		norm.UpdatedAt = ts
+		cur.Version = 1
+		cur.Hosts[key] = norm
+		saved = norm
+		return cur, nil
+	})
+	return saved, err
+}
+
 // RecordTopup adds a prepaid topup amount to BalanceAnchor and logs a bounded topup record.
 func (s *BillingStore) RecordTopup(host string, amount float64, note string, now time.Time) (HostBillingRule, error) {
 	key := billingHostKey(host)
@@ -349,11 +433,62 @@ func (s *BillingStore) RecordTopup(host string, amount float64, note string, now
 			rule.Mode = BillingModePrepaid
 		}
 		ts := now.UTC().Format(time.RFC3339)
-		rule.BalanceAnchor.Amount = math.Round((rule.BalanceAnchor.Amount+amount)*10000) / 10000
+		rule.BalanceAnchor.Amount = round4(rule.BalanceAnchor.Amount + amount)
 		rule.BalanceAnchor.UpdatedAt = ts
 		rule.Topups = append(rule.Topups, TopupRecord{
 			At:     ts,
-			Amount: math.Round(amount*10000) / 10000,
+			Amount: round4(amount),
+			Note:   strings.TrimSpace(note),
+		})
+		if len(rule.Topups) > MaxTopupHistory {
+			rule.Topups = rule.Topups[len(rule.Topups)-MaxTopupHistory:]
+		}
+		rule.UpdatedAt = ts
+		cur.Version = 1
+		cur.Hosts[key] = rule
+		saved = rule
+		return cur, nil
+	})
+	return saved, err
+}
+
+// RecordTopupAnchored re-anchors the prepaid balance at currentCycleCost before
+// crediting amount so prior cycle spend never keeps the breaker stuck tripped.
+func (s *BillingStore) RecordTopupAnchored(host string, amount, currentCycleCost float64, note string, now time.Time) (HostBillingRule, error) {
+	key := billingHostKey(host)
+	if key == "" {
+		return HostBillingRule{}, ErrBillingHostMissing
+	}
+	if !isFinite(amount) || amount <= 0 {
+		return HostBillingRule{}, fmt.Errorf("%w: topup amount must be > 0", ErrInvalidBillingRule)
+	}
+	if !isFiniteNonNeg(currentCycleCost) {
+		return HostBillingRule{}, fmt.Errorf("%w: current_cycle_cost must be finite and >= 0", ErrInvalidBillingRule)
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	var saved HostBillingRule
+	_, err := store.UpdateJSON(s.path, BillingDoc{Version: 1, Hosts: map[string]HostBillingRule{}}, func(cur BillingDoc) (BillingDoc, error) {
+		if cur.Hosts == nil {
+			cur.Hosts = map[string]HostBillingRule{}
+		}
+		rule, ok := cur.Hosts[key]
+		if !ok {
+			rule = DefaultBillingRule()
+			rule.Mode = BillingModePrepaid
+		}
+		ts := now.UTC().Format(time.RFC3339)
+		remainingBefore := rule.BalanceAnchor.Amount - (currentCycleCost - rule.BalanceAnchor.CostAtAnchor)
+		rule.BalanceAnchor = BalanceAnchor{
+			Amount:         round4(remainingBefore + amount),
+			CostAtAnchor:   round4(currentCycleCost),
+			UpdatedAt:      ts,
+			SettledCycleID: rule.BalanceAnchor.SettledCycleID,
+		}
+		rule.Topups = append(rule.Topups, TopupRecord{
+			At:     ts,
+			Amount: round4(amount),
 			Note:   strings.TrimSpace(note),
 		})
 		if len(rule.Topups) > MaxTopupHistory {
@@ -462,10 +597,17 @@ func (s *BillingStore) CalibrateBalance(host string, actualBalance, currentCycle
 // SettleClosedCycle deducts the unanchored spend of a closed prepaid cycle once
 // and resets per-cycle calibration offsets for the new cycle.
 func (s *BillingStore) SettleClosedCycle(host string, closedCycleCost float64, now time.Time) error {
+	return s.SettleClosedCycleIdempotent(host, "", closedCycleCost, now)
+}
+
+// SettleClosedCycleIdempotent deducts the unanchored spend of cycleID at most
+// once per host and resets per-cycle calibration offsets for the new cycle.
+func (s *BillingStore) SettleClosedCycleIdempotent(host, cycleID string, closedCycleCost float64, now time.Time) error {
 	key := billingHostKey(host)
 	if key == "" {
 		return nil
 	}
+	cycleID = strings.TrimSpace(cycleID)
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
@@ -474,12 +616,18 @@ func (s *BillingStore) SettleClosedCycle(host string, closedCycleCost float64, n
 		if !ok {
 			return cur, nil
 		}
+		if cycleID != "" && rule.BalanceAnchor.SettledCycleID == cycleID {
+			return cur, nil
+		}
 		ts := now.UTC().Format(time.RFC3339)
 		if rule.Mode == BillingModePrepaid && isFiniteNonNeg(closedCycleCost) {
 			unsettled := closedCycleCost - rule.BalanceAnchor.CostAtAnchor
-			rule.BalanceAnchor.Amount = math.Round((rule.BalanceAnchor.Amount-unsettled)*10000) / 10000
+			rule.BalanceAnchor.Amount = round4(rule.BalanceAnchor.Amount - unsettled)
 			rule.BalanceAnchor.CostAtAnchor = 0
 			rule.BalanceAnchor.UpdatedAt = ts
+		}
+		if cycleID != "" {
+			rule.BalanceAnchor.SettledCycleID = cycleID
 		}
 		rule.Calibration = TrafficCalibration{}
 		rule.UpdatedAt = ts

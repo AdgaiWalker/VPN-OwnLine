@@ -84,6 +84,14 @@ func TestPBT_EvaluateBillingMonotonicityAndAllowance(t *testing.T) {
 
 		e1 := EvaluateBilling(rule, rx1, tx1, false, false)
 		e2 := EvaluateBilling(rule, rx2, tx2, false, false)
+		if mode == core.BillingModePrepaid {
+			if want := core.ComputePrepaidCycleCost(rule, rx1, tx1); e1.CycleCost != want {
+				t.Fatalf("iter %d: EvaluateBilling CycleCost=%v != ComputePrepaidCycleCost=%v", i, e1.CycleCost, want)
+			}
+			if want := core.ComputePrepaidCycleCost(rule, rx2, tx2); e2.CycleCost != want {
+				t.Fatalf("iter %d: EvaluateBilling CycleCost=%v != ComputePrepaidCycleCost=%v", i, e2.CycleCost, want)
+			}
+		}
 		if e1.ShouldPause && !e2.ShouldPause {
 			t.Fatalf("iter %d (%s/%s): ShouldPause regressed as traffic increased: e1=%+v e2=%+v", i, mode, dir, e1, e2)
 		}

@@ -32,6 +32,7 @@ type NetCounter struct {
 type CounterTrackState struct {
 	Value          uint64 `json:"value"`
 	Rebound        uint64 `json:"rebound,omitempty"`
+	ReboundBase    uint64 `json:"rebound_base,omitempty"`
 	ReboundSamples int    `json:"rebound_samples,omitempty"`
 	Initialized    bool   `json:"initialized,omitempty"`
 }
@@ -45,8 +46,14 @@ func (s *CounterTrackState) Advance(current uint64) uint64 {
 		return 0
 	}
 	if current < s.Value {
-		if s.Value > s.Rebound {
+		if s.Rebound == 0 {
 			s.Rebound = s.Value
+			s.ReboundBase = current
+		} else {
+			s.Rebound = max(s.Rebound, s.Value)
+			if current < s.ReboundBase {
+				s.ReboundBase = current
+			}
 		}
 		s.ReboundSamples = 0
 		s.Value = current
@@ -54,22 +61,29 @@ func (s *CounterTrackState) Advance(current uint64) uint64 {
 	}
 	if s.Rebound > 0 {
 		if current >= s.Rebound {
-			rebound := s.Rebound
+			delta := current - s.Rebound
 			s.Rebound = 0
+			s.ReboundBase = 0
 			s.ReboundSamples = 0
 			s.Value = current
-			return current - rebound
+			return delta
 		}
-		delta := current - s.Value
+		step := current - s.Value
 		s.Value = current
-		if delta > 0 {
+		if step > 0 {
 			s.ReboundSamples++
-			if s.ReboundSamples >= CounterReboundActiveSamples {
-				s.Rebound = 0
-				s.ReboundSamples = 0
-			}
 		}
-		return delta
+		if s.ReboundSamples >= CounterReboundActiveSamples {
+			var delta uint64
+			if current > s.ReboundBase {
+				delta = current - s.ReboundBase
+			}
+			s.Rebound = 0
+			s.ReboundBase = 0
+			s.ReboundSamples = 0
+			return delta
+		}
+		return 0
 	}
 	delta := current - s.Value
 	s.Value = current
@@ -81,6 +95,7 @@ func (s *CounterTrackState) Advance(current uint64) uint64 {
 func (s *CounterTrackState) ResetForReboot(current uint64) uint64 {
 	s.Value = current
 	s.Rebound = 0
+	s.ReboundBase = 0
 	s.ReboundSamples = 0
 	s.Initialized = true
 	return current

@@ -412,11 +412,13 @@ func TrafficStats(dir string, nodes []Node, usage map[string]any, threshold int,
 				dataSource = tel.Source
 			} else if n.Local {
 				dataSource = "local_nic"
-			} else if fresh {
+			} else if !hasRule && fresh {
 				dataSource = "cloud_api"
 			}
 
-			useTelemetry := (hasRule && normRule.Mode == BillingModePrepaid) || (!fresh && hasTel)
+			// Align precedence with buildBillingPayload: explicit billing.json rules
+			// always govern metrics; fresh cloud usage.json is used only when !hasRule.
+			useTelemetry := hasRule || (!fresh && hasTel)
 			if useTelemetry {
 				used = billedGB
 				entry["used_gb"] = used
@@ -424,7 +426,8 @@ func TrafficStats(dir string, nodes []Node, usage map[string]any, threshold int,
 					limit = roundGB(normRule.PackageLimitGB)
 					entry["total_gb"] = limit
 					entry["percent"] = math.Round(billedGBRaw/normRule.PackageLimitGB*1000) / 10
-				} else if normRule.Mode == BillingModePrepaid {
+				} else {
+					limit = 0
 					entry["total_gb"] = 0.0
 					entry["percent"] = nil
 				}
@@ -449,9 +452,8 @@ func TrafficStats(dir string, nodes []Node, usage map[string]any, threshold int,
 
 			var cycleCost float64
 			if normRule.Mode == BillingModePrepaid {
-				billableGB := max(0, billedGBRaw-max(0, normRule.FreeTierGB))
-				cycleCost = math.Round(billableGB*max(0, normRule.UnitPricePerGB)*10000) / 10000
-				remBal := math.Round((normRule.BalanceAnchor.Amount-(cycleCost-normRule.BalanceAnchor.CostAtAnchor))*10000) / 10000
+				cycleCost = ComputePrepaidCycleCost(normRule, tel.CycleRxBytes, tel.CycleTxBytes)
+				remBal := round4(normRule.BalanceAnchor.Amount - (cycleCost - normRule.BalanceAnchor.CostAtAnchor))
 				entry["cycle_cost"] = cycleCost
 				entry["remaining_balance"] = remBal
 			}

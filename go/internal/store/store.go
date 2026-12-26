@@ -19,12 +19,15 @@ type cachedRawEntry struct {
 	raw     []byte
 }
 
+const lockShards = 256
+
 var (
-	regMu      sync.Mutex
-	locks      = make(map[string]*sync.Mutex)
-	rawCacheMu sync.RWMutex
-	rawCache   = make(map[string]cachedRawEntry)
-	writeEpoch atomic.Uint64
+	lockStripes   [lockShards]sync.Mutex
+	opLockStripes [lockShards]sync.Mutex
+	pathEpochs    [lockShards]atomic.Uint64
+	rawCacheMu    sync.RWMutex
+	rawCache      = make(map[string]cachedRawEntry)
+	writeEpoch    atomic.Uint64
 )
 
 // WriteEpoch returns a monotonic counter incremented on every in-process store write.
@@ -32,15 +35,38 @@ func WriteEpoch() uint64 {
 	return writeEpoch.Load()
 }
 
-func memLock(absPath string) *sync.Mutex {
-	regMu.Lock()
-	defer regMu.Unlock()
-	m, ok := locks[absPath]
-	if !ok {
-		m = &sync.Mutex{}
-		locks[absPath] = m
+func pathShard(absPath string) uint64 {
+	cleaned := filepath.Clean(absPath)
+	var h uint64 = 14695981039346656037 // FNV-1a 64-bit offset basis
+	for i := 0; i < len(cleaned); i++ {
+		h ^= uint64(cleaned[i])
+		h *= 1099511628211 // FNV-1a 64-bit prime
 	}
-	return m
+	return h % lockShards
+}
+
+// PathEpoch returns an O(1) lock-free monotonic write counter for the shard containing path.
+func PathEpoch(path string) uint64 {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		abs = path
+	}
+	return pathEpochs[pathShard(abs)].Load()
+}
+
+func isOpLockPath(cleaned string) bool {
+	return strings.HasSuffix(cleaned, ".operation") ||
+		strings.HasSuffix(cleaned, ".transition") ||
+		strings.HasSuffix(cleaned, ".lock")
+}
+
+func memLock(absPath string) *sync.Mutex {
+	cleaned := filepath.Clean(absPath)
+	idx := pathShard(cleaned)
+	if isOpLockPath(cleaned) {
+		return &opLockStripes[idx]
+	}
+	return &lockStripes[idx]
 }
 
 func invalidateRawCache(absPath string) {
@@ -103,7 +129,10 @@ func StatMeta(path string) FileMeta {
 
 func isSensitive(path string) bool {
 	low := strings.ToLower(filepath.Base(path))
-	if low == "settings.json" || low == "tc.json" || low == "nodes.json" {
+	switch low {
+	case "settings.json", "tc.json", "nodes.json",
+		"billing.json", "telemetry.json", "local_nic_state.json",
+		"traffic_history.json", "quota_state.json", "usage.json":
 		return true
 	}
 	for _, tok := range []string{"secret", "token", "cred"} {
@@ -158,6 +187,7 @@ func AtomicWriteFile(path string, data []byte, perm os.FileMode) error {
 	}
 	cleanup = false
 	invalidateRawCache(abs)
+	pathEpochs[pathShard(abs)].Add(1)
 	writeEpoch.Add(1)
 	return nil
 }
@@ -225,6 +255,7 @@ func writeAtomic(abs string, value any) error {
 	} else {
 		invalidateRawCache(abs)
 	}
+	pathEpochs[pathShard(abs)].Add(1)
 	writeEpoch.Add(1)
 	return nil
 }
