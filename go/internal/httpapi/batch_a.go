@@ -84,17 +84,70 @@ func (s *Server) handleGetSnapshotJSON(w http.ResponseWriter, filename string) {
 	_, _ = w.Write(raw)
 }
 
-func (s *Server) buildNodesEnriched() ([]map[string]any, error) {
-	nodes, err := s.nodes.List()
-	if err != nil {
-		return nil, err
+type requestSnapshot struct {
+	now            time.Time
+	nodes          []core.Node
+	nodesErr       error
+	usage          map[string]any
+	usageErr       error
+	status         map[string]any
+	statusErr      error
+	ipHealth       map[string]any
+	qState         map[string]any
+	qStateErr      error
+	settings       map[string]any
+	threshold      int
+	billingDoc     core.BillingDoc
+	billingErr     error
+	telDoc         core.TelemetryDoc
+	telErr         error
+	agentTokensDoc core.AgentTokenDoc
+	hostPaused     bool
+}
+
+func (s *Server) loadRequestSnapshot(now time.Time) requestSnapshot {
+	nodes, nodesErr := s.nodes.List()
+	usage, usageErr := store.LoadJSON(s.usagePath, map[string]any{})
+	status, statusErr := store.LoadJSON(s.statusPath, map[string]any{})
+	ipHealth, _ := store.LoadJSON(s.ipHealthPath, map[string]any{})
+	qState, qStateErr := store.LoadJSON(s.quotaStatePath, map[string]any{})
+	settings, _ := s.settings.LoadSettings()
+	billingDoc, billingErr := s.billing.LoadAll()
+	telDoc, telErr := s.telemetry.LoadAll()
+	agentTokensDoc, _ := s.agentTokens.LoadAll()
+	return requestSnapshot{
+		now:            now,
+		nodes:          nodes,
+		nodesErr:       nodesErr,
+		usage:          usage,
+		usageErr:       usageErr,
+		status:         status,
+		statusErr:      statusErr,
+		ipHealth:       ipHealth,
+		qState:         qState,
+		qStateErr:      qStateErr,
+		settings:       settings,
+		threshold:      s.quotaThreshold(),
+		billingDoc:     billingDoc,
+		billingErr:     billingErr,
+		telDoc:         telDoc,
+		telErr:         telErr,
+		agentTokensDoc: agentTokensDoc,
+		hostPaused:     guard.IsQuotaPaused(),
 	}
-	statusMap, _ := store.LoadJSON(filepath.Join(s.dataDir, "status.json"), map[string]any{})
-	usageMap, _ := store.LoadJSON(filepath.Join(s.dataDir, "usage.json"), map[string]any{})
-	ipHealthMap, _ := store.LoadJSON(filepath.Join(s.dataDir, "iphealth.json"), map[string]any{})
+}
+
+func (s *Server) buildNodesEnrichedFrom(snap requestSnapshot) ([]map[string]any, error) {
+	if snap.nodesErr != nil {
+		return nil, snap.nodesErr
+	}
+	nodes := snap.nodes
+	statusMap := snap.status
+	usageMap := snap.usage
+	ipHealthMap := snap.ipHealth
 
 	visible := map[string]bool{}
-	eligible, err := s.subscriptionNodes(nodes, usageMap, statusMap)
+	eligible, err := s.subscriptionNodesFrom(nodes, usageMap, statusMap, snap.qState, snap.qStateErr, snap.hostPaused, snap.threshold, snap.now)
 	if err != nil {
 		return nil, err
 	}
@@ -164,6 +217,30 @@ func (s *Server) buildNodesEnriched() ([]map[string]any, error) {
 	return out, nil
 }
 
+func (s *Server) buildNodesEnriched() ([]map[string]any, error) {
+	nodes, err := s.nodes.List()
+	if err != nil {
+		return nil, err
+	}
+	statusMap, statusErr := store.LoadJSON(s.statusPath, map[string]any{})
+	usageMap, usageErr := store.LoadJSON(s.usagePath, map[string]any{})
+	ipHealthMap, _ := store.LoadJSON(s.ipHealthPath, map[string]any{})
+	qState, qStateErr := store.LoadJSON(s.quotaStatePath, map[string]any{})
+	return s.buildNodesEnrichedFrom(requestSnapshot{
+		now:        time.Now(),
+		nodes:      nodes,
+		status:     statusMap,
+		statusErr:  statusErr,
+		usage:      usageMap,
+		usageErr:   usageErr,
+		ipHealth:   ipHealthMap,
+		qState:     qState,
+		qStateErr:  qStateErr,
+		threshold:  s.quotaThreshold(),
+		hostPaused: guard.IsQuotaPaused(),
+	})
+}
+
 func (s *Server) handleGetNodesEnriched(w http.ResponseWriter) {
 	out, err := s.buildNodesEnriched()
 	if err != nil {
@@ -175,17 +252,27 @@ func (s *Server) handleGetNodesEnriched(w http.ResponseWriter) {
 
 func (s *Server) bootstrapKey(r *http.Request, user string) bootstrapCacheKey {
 	return bootstrapCacheKey{
-		host:            strings.TrimSpace(r.Host),
-		user:            user,
-		minuteBucket:    time.Now().Unix() / 60,
-		writeEpoch:      store.WriteEpoch(),
-		dataDirMeta:     store.StatMeta(s.dataDir),
-		nodesMeta:       store.StatMeta(s.nodesPath),
-		quotaStateMeta:  store.StatMeta(s.quotaStatePath),
-		quotaPausedMeta: store.StatMeta(guard.QuotaPausedPath),
-		billingMeta:     store.StatMeta(s.billing.Path()),
-		telemetryMeta:   store.StatMeta(s.telemetry.Path()),
-		agentTokensMeta: store.StatMeta(filepath.Join(s.dataDir, "agent_tokens.json")),
+		host:             strings.TrimSpace(r.Host),
+		user:             user,
+		minuteBucket:     time.Now().Unix() / 60,
+		nodesEpoch:       store.PathEpoch(s.nodesPath),
+		settingsEpoch:    store.PathEpoch(s.settingsPath),
+		quotaStateEpoch:  store.PathEpoch(s.quotaStatePath),
+		billingEpoch:     store.PathEpoch(s.billing.Path()),
+		telemetryEpoch:   store.PathEpoch(s.telemetry.Path()),
+		agentTokensEpoch: store.PathEpoch(s.agentTokens.Path()),
+		usageEpoch:       store.PathEpoch(s.usagePath),
+		statusEpoch:      store.PathEpoch(s.statusPath),
+		dataDirMeta:      store.StatMeta(s.dataDir),
+		nodesMeta:        store.StatMeta(s.nodesPath),
+		settingsMeta:     store.StatMeta(s.settingsPath),
+		quotaStateMeta:   store.StatMeta(s.quotaStatePath),
+		quotaPausedMeta:  store.StatMeta(guard.QuotaPausedPath),
+		billingMeta:      store.StatMeta(s.billing.Path()),
+		telemetryMeta:    store.StatMeta(s.telemetry.Path()),
+		agentTokensMeta:  store.StatMeta(s.agentTokens.Path()),
+		usageMeta:        store.StatMeta(s.usagePath),
+		statusMeta:       store.StatMeta(s.statusPath),
 	}
 }
 
@@ -202,16 +289,22 @@ func (s *Server) handleGetBootstrap(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(cached)
 		return
 	}
-	nodes, err := s.buildNodesEnriched()
+	snap := s.loadRequestSnapshot(time.Now().UTC())
+	if snap.telErr == nil && s.replayPendingBillingSettlements(&snap) {
+		snap.billingDoc, snap.billingErr = s.billing.LoadAll()
+		snap.telDoc, snap.telErr = s.telemetry.LoadAll()
+		snap.qState, snap.qStateErr = store.LoadJSON(s.quotaStatePath, map[string]any{})
+	}
+	nodes, err := s.buildNodesEnrichedFrom(snap)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	statusMap, statusErr := store.LoadJSON(filepath.Join(s.dataDir, "status.json"), map[string]any{})
-	if statusErr != nil || statusMap == nil {
+	statusMap := snap.status
+	if snap.statusErr != nil || statusMap == nil {
 		statusMap = map[string]any{"_unavailable": true}
 	}
-	billingPayload, billingErr := s.buildBillingPayload(time.Now().UTC())
+	billingPayload, billingErr := s.buildBillingPayloadFrom(snap)
 	if billingErr != nil || billingPayload == nil {
 		billingPayload = map[string]any{
 			"ok":      false,
@@ -233,12 +326,12 @@ func (s *Server) handleGetBootstrap(w http.ResponseWriter, r *http.Request) {
 		"ok":                true,
 		"user":              map[string]any{"ok": true, "username": user},
 		"password_required": s.initialPasswordRequired(),
-		"settings":          s.buildSettingsPayload(r),
+		"settings":          s.buildSettingsPayloadFrom(r, snap.settings, snap.threshold),
 		"nodes":             nodes,
-		"quota":             s.buildQuotaGuardPayload(),
+		"quota":             s.buildQuotaGuardPayloadFrom(snap),
 		"billing":           billingPayload,
 		"status":            statusMap,
-		"traffic":           s.computeTrafficStats(),
+		"traffic":           s.computeTrafficStatsFrom(snap),
 		"remote_apply":      s.loadRemoteApplyState(),
 	}
 	body, merr := json.Marshal(payload)
@@ -258,15 +351,26 @@ func (s *Server) handleGetBootstrap(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(body)
 }
 
-func (s *Server) computeTrafficStats() map[string]any {
-	usage, err := store.LoadJSON(filepath.Join(s.dataDir, "usage.json"), map[string]any{})
-	nodes, nodeErr := s.nodes.List()
-	stats := core.TrafficStats(s.dataDir, nodes, usage, s.quotaThreshold(), time.Now())
-	if err != nil || nodeErr != nil {
+func (s *Server) computeTrafficStatsFrom(snap requestSnapshot) map[string]any {
+	stats := core.TrafficStats(s.dataDir, snap.nodes, snap.usage, snap.threshold, snap.now)
+	if snap.usageErr != nil || snap.nodesErr != nil {
 		stats["ok"] = false
 		stats["partial"] = true
 	}
 	return stats
+}
+
+func (s *Server) computeTrafficStats() map[string]any {
+	usage, err := store.LoadJSON(s.usagePath, map[string]any{})
+	nodes, nodeErr := s.nodes.List()
+	return s.computeTrafficStatsFrom(requestSnapshot{
+		now:       time.Now(),
+		nodes:     nodes,
+		nodesErr:  nodeErr,
+		usage:     usage,
+		usageErr:  err,
+		threshold: s.quotaThreshold(),
+	})
 }
 
 func (s *Server) handleGetTrafficStats(w http.ResponseWriter) {

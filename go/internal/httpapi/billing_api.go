@@ -3,9 +3,9 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"math"
 	"net/http"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -18,24 +18,65 @@ import (
 func round2f(v float64) float64 { return math.Round(v*100) / 100 }
 func round4f(v float64) float64 { return math.Round(v*10000) / 10000 }
 
-func (s *Server) buildBillingPayload(now time.Time) (map[string]any, error) {
+func (s *Server) replayPendingBillingSettlements(snap *requestSnapshot) bool {
+	replayed := false
+	for hostKey, tel := range snap.telDoc.Hosts {
+		if tel.PendingSettlement == nil {
+			continue
+		}
+		host := strings.TrimSpace(tel.Host)
+		if host == "" {
+			host = hostKey
+		}
+		ps := *tel.PendingSettlement
+		if serr := s.billing.SettleClosedCycleIdempotent(host, ps.CycleID, ps.ClosedCycleCost, snap.now); serr != nil {
+			log.Printf("billing settlement replay deferred for host %s cycle %s: %v", host, ps.CycleID, serr)
+			continue
+		}
+		refreshed, hasRule, rerr := s.billing.GetHost(host)
+		if rerr != nil {
+			log.Printf("billing rule reload deferred during settlement replay for host %s: %v", host, rerr)
+			continue
+		}
+		eval := guard.EvaluateBilling(refreshed, tel.CycleRxBytes, tel.CycleTxBytes, false, tel.ManualPaused)
+		if cerr := s.telemetry.CommitBreakerAndSettlement(host, eval.State, eval.Reason, nil, ps.CycleID); cerr != nil {
+			log.Printf("telemetry settlement commit deferred during replay for host %s cycle %s: %v", host, ps.CycleID, cerr)
+			continue
+		}
+		if hasRule {
+			snap.billingDoc.Hosts[hostKey] = refreshed
+		}
+		tel.PendingSettlement = nil
+		tel.BreakerState = eval.State
+		tel.BreakerReason = eval.Reason
+		snap.telDoc.Hosts[hostKey] = tel
+		_, _ = s.syncHostQuotaState(host, eval.ShouldPause, eval.Reason)
+		replayed = true
+	}
+	return replayed
+}
+
+func (s *Server) buildBillingPayloadFrom(snap requestSnapshot) (map[string]any, error) {
+	now := snap.now
 	if now.IsZero() {
 		now = time.Now().UTC()
+		snap.now = now
 	}
-	nodes, err := s.nodes.List()
-	if err != nil {
-		return nil, err
+	if snap.nodesErr != nil {
+		return nil, snap.nodesErr
 	}
-	billingDoc, err := s.billing.LoadAll()
-	if err != nil {
-		return nil, err
+	if snap.billingErr != nil {
+		return nil, snap.billingErr
 	}
-	telDoc, err := s.telemetry.LoadAll()
-	if err != nil {
-		return nil, err
+	if snap.telErr != nil {
+		return nil, snap.telErr
 	}
-	usageMap, _ := store.LoadJSON(filepath.Join(s.dataDir, "usage.json"), map[string]any{})
-	tripPct := float64(s.quotaThreshold())
+	nodes := snap.nodes
+	billingDoc := snap.billingDoc
+	telDoc := snap.telDoc
+	usageMap := snap.usage
+	agentTokensDoc := snap.agentTokensDoc
+	tripPct := float64(snap.threshold)
 	warnPct := max(1.0, tripPct-10.0)
 
 	type hostMeta struct {
@@ -163,7 +204,7 @@ func (s *Server) buildBillingPayload(now time.Time) (map[string]any, error) {
 			"role":             meta.role,
 			"local":            meta.local,
 			"rule_configured":  hasRule,
-			"agent_registered": s.agentTokens.HasToken(meta.host),
+			"agent_registered": hasAgentToken(agentTokensDoc, meta.host),
 			"agent_online":     online,
 			"last_seen_at":     tel.LastSeenAt,
 			"singbox_active":   tel.SingBoxActive,
@@ -196,6 +237,34 @@ func (s *Server) buildBillingPayload(now time.Time) (map[string]any, error) {
 		},
 		"hosts": hostsOut,
 	}, nil
+}
+
+func (s *Server) buildBillingPayload(now time.Time) (map[string]any, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	nodes, nodesErr := s.nodes.List()
+	billingDoc, billingErr := s.billing.LoadAll()
+	telDoc, telErr := s.telemetry.LoadAll()
+	usageMap, usageErr := store.LoadJSON(s.usagePath, map[string]any{})
+	agentTokensDoc, _ := s.agentTokens.LoadAll()
+	snap := requestSnapshot{
+		now:            now,
+		nodes:          nodes,
+		nodesErr:       nodesErr,
+		billingDoc:     billingDoc,
+		billingErr:     billingErr,
+		telDoc:         telDoc,
+		telErr:         telErr,
+		usage:          usageMap,
+		usageErr:       usageErr,
+		agentTokensDoc: agentTokensDoc,
+		threshold:      s.quotaThreshold(),
+	}
+	if snap.telErr == nil {
+		s.replayPendingBillingSettlements(&snap)
+	}
+	return s.buildBillingPayloadFrom(snap)
 }
 
 func (s *Server) handleGetBilling(w http.ResponseWriter) {
@@ -240,7 +309,8 @@ func (s *Server) handlePostBillingRule(w http.ResponseWriter, body map[string]an
 		writeErr(w, http.StatusBadRequest, "invalid rule json")
 		return
 	}
-	saved, err := s.billing.UpsertRule(host, rule, time.Now().UTC())
+	tel, _, _ := s.telemetry.GetHost(host)
+	saved, err := s.billing.UpsertRuleAnchored(host, rule, tel.CycleRxBytes, tel.CycleTxBytes, time.Now().UTC())
 	if err != nil {
 		if errors.Is(err, core.ErrInvalidBillingRule) || errors.Is(err, core.ErrBillingHostMissing) {
 			writeErr(w, http.StatusBadRequest, err.Error())
@@ -353,7 +423,10 @@ func (s *Server) handlePostBillingTopup(w http.ResponseWriter, body map[string]a
 		writeErr(w, http.StatusBadRequest, "amount must be a positive number")
 		return
 	}
-	saved, err := s.billing.RecordTopup(host, *amt, stringField(body, "note"), time.Now().UTC())
+	curRule, _, _ := s.billing.GetHost(host)
+	tel, _, _ := s.telemetry.GetHost(host)
+	curEval := guard.EvaluateBilling(curRule, tel.CycleRxBytes, tel.CycleTxBytes, false, false)
+	saved, err := s.billing.RecordTopupAnchored(host, *amt, curEval.CycleCost, stringField(body, "note"), time.Now().UTC())
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return

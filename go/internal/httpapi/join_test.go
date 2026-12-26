@@ -800,12 +800,12 @@ func TestNodeAttachAgentScriptAndSingleUse(t *testing.T) {
 	}
 
 	// Expired attach token returns 404.
-	expRec := globalAttachTokens.Create(dir, "legacy-remote", "198.51.100.55", 60)
-	globalAttachTokens.mu.Lock()
-	r := globalAttachTokens.tokens[expRec.Token]
+	expRec := s.attachTokens.Create(dir, "legacy-remote", "198.51.100.55", 60)
+	s.attachTokens.mu.Lock()
+	r := s.attachTokens.tokens[expRec.Token]
 	r.ExpiresAt = time.Now().Unix() - 1
-	globalAttachTokens.tokens[expRec.Token] = r
-	globalAttachTokens.mu.Unlock()
+	s.attachTokens.tokens[expRec.Token] = r
+	s.attachTokens.mu.Unlock()
 	expGet := httptest.NewRecorder()
 	expReq := httptest.NewRequest(http.MethodGet, "/join/attach/"+expRec.Token, nil)
 	expReq.Host = "panel.example.invalid:8443"

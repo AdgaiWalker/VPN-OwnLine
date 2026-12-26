@@ -38,6 +38,8 @@ type joinTokenRecord struct {
 	ExpiresAt int64
 }
 
+const maxPendingTokens = 256
+
 type joinTokenStore struct {
 	mu     sync.Mutex
 	tokens map[string]joinTokenRecord
@@ -52,6 +54,25 @@ func (j *joinTokenStore) cleanLocked(now int64) {
 		if v.ExpiresAt <= now {
 			delete(j.tokens, k)
 		}
+	}
+}
+
+func (j *joinTokenStore) evictOldestLocked() {
+	for len(j.tokens) >= maxPendingTokens {
+		var oldestKey string
+		var oldestAt int64
+		first := true
+		for k, v := range j.tokens {
+			if first || v.CreatedAt < oldestAt || (v.CreatedAt == oldestAt && k < oldestKey) {
+				oldestKey = k
+				oldestAt = v.CreatedAt
+				first = false
+			}
+		}
+		if first {
+			break
+		}
+		delete(j.tokens, oldestKey)
 	}
 }
 
@@ -72,6 +93,7 @@ func (j *joinTokenStore) Create(name, role string, port int, landing *core.Landi
 	}
 	j.mu.Lock()
 	j.cleanLocked(now)
+	j.evictOldestLocked()
 	j.tokens[tok] = rec
 	j.mu.Unlock()
 	return rec
@@ -96,10 +118,15 @@ func (j *joinTokenStore) Lookup(tok string, consume bool) (joinTokenRecord, bool
 }
 
 func (j *joinTokenStore) Restore(rec joinTokenRecord) {
-	if rec.Token == "" || rec.ExpiresAt <= time.Now().Unix() {
+	now := time.Now().Unix()
+	if rec.Token == "" || rec.ExpiresAt <= now {
 		return
 	}
 	j.mu.Lock()
+	j.cleanLocked(now)
+	if _, exists := j.tokens[rec.Token]; !exists {
+		j.evictOldestLocked()
+	}
 	j.tokens[rec.Token] = rec
 	j.mu.Unlock()
 }

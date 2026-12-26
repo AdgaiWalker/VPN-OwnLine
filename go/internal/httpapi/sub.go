@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -108,26 +107,38 @@ func extractClientIP(r *http.Request) string {
 }
 
 func (s *Server) getSubToken() string {
-	epoch := store.WriteEpoch()
+	caddyPath := s.caddyfilePath()
+	settingsEpoch := store.PathEpoch(s.settingsPath)
+	caddyEpoch := store.PathEpoch(caddyPath)
 	settingsMeta := store.StatMeta(s.settingsPath)
-	caddyMeta := store.StatMeta(s.caddyfilePath())
+	caddyMeta := store.StatMeta(caddyPath)
 	s.subCacheMu.RLock()
 	cached := s.subTokenCache
 	s.subCacheMu.RUnlock()
-	if cached.token != "" && cached.writeEpoch == epoch && cached.settingsMeta == settingsMeta && cached.caddyMeta == caddyMeta {
+	if cached.token != "" &&
+		cached.settingsEpoch == settingsEpoch &&
+		cached.caddyEpoch == caddyEpoch &&
+		cached.settingsMeta == settingsMeta &&
+		cached.caddyMeta == caddyMeta {
 		return cached.token
 	}
 	tok := ""
 	settings := s.loadSettings()
 	if v, ok := settings["sub_token"].(string); ok && strings.TrimSpace(v) != "" {
 		tok = strings.TrimSpace(v)
-	} else if raw, err := os.ReadFile(s.caddyfilePath()); err == nil {
+	} else if raw, err := os.ReadFile(caddyPath); err == nil {
 		if m := caddySubRe.FindSubmatch(raw); len(m) == 2 {
 			tok = string(m[1])
 		}
 	}
 	s.subCacheMu.Lock()
-	s.subTokenCache = subTokenCacheEntry{writeEpoch: epoch, settingsMeta: settingsMeta, caddyMeta: caddyMeta, token: tok}
+	s.subTokenCache = subTokenCacheEntry{
+		settingsEpoch: settingsEpoch,
+		caddyEpoch:    caddyEpoch,
+		settingsMeta:  settingsMeta,
+		caddyMeta:     caddyMeta,
+		token:         tok,
+	}
 	s.subCacheMu.Unlock()
 	return tok
 }
@@ -176,9 +187,11 @@ func (s *Server) computeUserInfoHeader(nodes []core.Node, usage map[string]any) 
 		tel, hasTel := telDoc.Hosts[hk]
 		rawU, hasCloudRow := usage[n.Host].(map[string]any)
 		cloudFresh := hasCloudRow && core.UsageFresh(usage, n.Host, now)
-		preferBilling := hasRule && (rule.Mode == core.BillingModePrepaid || (rule.Mode == core.BillingModePackage && !cloudFresh))
+		// I16-B: explicit billing.json rules always govern metrics; fresh cloud
+		// usage.json is used only as fallback when !hasRule.
+		useBilling := hasRule || (!cloudFresh && hasTel)
 
-		if preferBilling || (!hasCloudRow && (hasRule || hasTel)) {
+		if useBilling {
 			if !hasRule {
 				rule = core.DefaultBillingRule()
 			}
@@ -220,21 +233,20 @@ func (s *Server) computeUserInfoHeader(nodes []core.Node, usage map[string]any) 
 	return fmt.Sprintf("upload=%d; download=%d; total=%d", uploadBytes, downloadBytes, totalBytes)
 }
 
-func (s *Server) subscriptionNodes(nodes []core.Node, usage, status map[string]any) ([]core.Node, error) {
-	state, err := store.LoadJSON(filepath.Join(s.dataDir, "quota_state.json"), struct {
-		Stopped []string `json:"stopped_ips"`
-	}{})
-	if err != nil {
-		return nil, err
+func (s *Server) subscriptionNodesFrom(nodes []core.Node, usage, status, qState map[string]any, qStateErr error, paused bool, threshold int, now time.Time) ([]core.Node, error) {
+	if qStateErr != nil {
+		return nil, qStateErr
 	}
 	blocked, failed := map[string]bool{}, map[string]bool{}
-	for _, host := range state.Stopped {
-		blocked[host] = true
-		blocked[strings.ToLower(strings.TrimSpace(host))] = true
+	if rawList, ok := qState["stopped_ips"].([]any); ok {
+		for _, item := range rawList {
+			if host, ok := item.(string); ok && host != "" {
+				blocked[host] = true
+				blocked[strings.ToLower(strings.TrimSpace(host))] = true
+			}
+		}
 	}
-	paused := guard.IsQuotaPaused()
-	threshold := float64(s.quotaThreshold())
-	now := time.Now()
+	thresholdF := float64(threshold)
 	checkStatus := core.UsageFresh(status, "", now)
 	for _, n := range nodes {
 		hk := strings.ToLower(strings.TrimSpace(n.Host))
@@ -248,7 +260,7 @@ func (s *Server) subscriptionNodes(nodes []core.Node, usage, status map[string]a
 			row, _ := usage[n.Host].(map[string]any)
 			used, _ := row["used"].(float64)
 			total, _ := row["total"].(float64)
-			if total > 0 && used*100 >= total*threshold {
+			if total > 0 && used*100 >= total*thresholdF {
 				blocked[n.Host] = true
 			}
 		}
@@ -260,6 +272,34 @@ func (s *Server) subscriptionNodes(nodes []core.Node, usage, status map[string]a
 		}
 	}
 	return core.SubscriptionNodes(nodes, blocked, failed), nil
+}
+
+func (s *Server) subscriptionNodes(nodes []core.Node, usage, status map[string]any) ([]core.Node, error) {
+	qState, err := store.LoadJSON(s.quotaStatePath, map[string]any{})
+	return s.subscriptionNodesFrom(nodes, usage, status, qState, err, guard.IsQuotaPaused(), s.quotaThreshold(), time.Now())
+}
+
+func (s *Server) buildSubFastCacheKey(format, profile string) subFastCacheKey {
+	return subFastCacheKey{
+		format:             format,
+		profile:            profile,
+		minuteBucket:       time.Now().Unix() / 60,
+		nodesEpoch:         store.PathEpoch(s.nodesPath),
+		quotaStateEpoch:    store.PathEpoch(s.quotaStatePath),
+		quotaSettingsEpoch: store.PathEpoch(s.quotaSettingsPath),
+		billingEpoch:       store.PathEpoch(s.billing.Path()),
+		telemetryEpoch:     store.PathEpoch(s.telemetry.Path()),
+		usageEpoch:         store.PathEpoch(s.usagePath),
+		statusEpoch:        store.PathEpoch(s.statusPath),
+		nodesMeta:          store.StatMeta(s.nodesPath),
+		quotaStateMeta:     store.StatMeta(s.quotaStatePath),
+		quotaSettingsMeta:  store.StatMeta(s.quotaSettingsPath),
+		quotaPausedMeta:    store.StatMeta(guard.QuotaPausedPath),
+		billingMeta:        store.StatMeta(s.billing.Path()),
+		telemetryMeta:      store.StatMeta(s.telemetry.Path()),
+		usageMeta:          store.StatMeta(s.usagePath),
+		statusMeta:         store.StatMeta(s.statusPath),
+	}
 }
 
 func (s *Server) invalidateSubCache() {
@@ -311,16 +351,7 @@ func (s *Server) handleGetSubscription(w http.ResponseWriter, r *http.Request) {
 	}
 
 	profile := strings.TrimSpace(r.URL.Query().Get("profile"))
-	fastKey := subFastCacheKey{
-		format:          format,
-		profile:         profile,
-		minuteBucket:    time.Now().Unix() / 60,
-		writeEpoch:      store.WriteEpoch(),
-		dataDirMeta:     store.StatMeta(s.dataDir),
-		nodesMeta:       store.StatMeta(s.nodesPath),
-		quotaStateMeta:  store.StatMeta(s.quotaStatePath),
-		quotaPausedMeta: store.StatMeta(guard.QuotaPausedPath),
-	}
+	fastKey := s.buildSubFastCacheKey(format, profile)
 	s.subCacheMu.RLock()
 	fastHit, okFast := s.subFastCache[fastKey]
 	s.subCacheMu.RUnlock()
@@ -343,8 +374,8 @@ func (s *Server) handleGetSubscription(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 503, "node state unavailable")
 		return
 	}
-	usage, usageErr := store.LoadJSON(filepath.Join(s.dataDir, "usage.json"), map[string]any{})
-	status, _ := store.LoadJSON(filepath.Join(s.dataDir, "status.json"), map[string]any{})
+	usage, usageErr := store.LoadJSON(s.usagePath, map[string]any{})
+	status, _ := store.LoadJSON(s.statusPath, map[string]any{})
 	nodes, err := s.subscriptionNodes(all, usage, status)
 	if err != nil || usageErr != nil || len(nodes) == 0 {
 		writeErr(w, 503, "no available subscription nodes")

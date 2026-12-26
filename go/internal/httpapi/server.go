@@ -62,28 +62,48 @@ var (
 )
 
 type bootstrapCacheKey struct {
-	host            string
-	user            string
-	minuteBucket    int64
-	writeEpoch      uint64
-	dataDirMeta     store.FileMeta
-	nodesMeta       store.FileMeta
-	quotaStateMeta  store.FileMeta
-	quotaPausedMeta store.FileMeta
-	billingMeta     store.FileMeta
-	telemetryMeta   store.FileMeta
-	agentTokensMeta store.FileMeta
+	host             string
+	user             string
+	minuteBucket     int64
+	nodesEpoch       uint64
+	settingsEpoch    uint64
+	quotaStateEpoch  uint64
+	billingEpoch     uint64
+	telemetryEpoch   uint64
+	agentTokensEpoch uint64
+	usageEpoch       uint64
+	statusEpoch      uint64
+	dataDirMeta      store.FileMeta
+	nodesMeta        store.FileMeta
+	settingsMeta     store.FileMeta
+	quotaStateMeta   store.FileMeta
+	quotaPausedMeta  store.FileMeta
+	billingMeta      store.FileMeta
+	telemetryMeta    store.FileMeta
+	agentTokensMeta  store.FileMeta
+	usageMeta        store.FileMeta
+	statusMeta       store.FileMeta
 }
 
 type subFastCacheKey struct {
-	format          string
-	profile         string
-	minuteBucket    int64
-	writeEpoch      uint64
-	dataDirMeta     store.FileMeta
-	nodesMeta       store.FileMeta
-	quotaStateMeta  store.FileMeta
-	quotaPausedMeta store.FileMeta
+	format             string
+	profile            string
+	minuteBucket       int64
+	nodesEpoch         uint64
+	quotaStateEpoch    uint64
+	quotaSettingsEpoch uint64
+	billingEpoch       uint64
+	telemetryEpoch     uint64
+	usageEpoch         uint64
+	statusEpoch        uint64
+	nodesMeta          store.FileMeta
+	quotaStateMeta     store.FileMeta
+	quotaSettingsMeta  store.FileMeta
+	quotaPausedMeta    store.FileMeta
+	billingMeta        store.FileMeta
+	telemetryMeta      store.FileMeta
+	usageMeta          store.FileMeta
+	statusMeta         store.FileMeta
 }
 
 type subFastCacheEntry struct {
@@ -94,10 +114,11 @@ type subFastCacheEntry struct {
 }
 
 type subTokenCacheEntry struct {
-	writeEpoch   uint64
-	settingsMeta store.FileMeta
-	caddyMeta    store.FileMeta
-	token        string
+	settingsEpoch uint64
+	caddyEpoch    uint64
+	settingsMeta  store.FileMeta
+	caddyMeta     store.FileMeta
+	token         string
 }
 
 type caddyUserCacheEntry struct {
@@ -106,10 +127,14 @@ type caddyUserCacheEntry struct {
 }
 
 type Server struct {
-	dataDir          string
-	nodesPath        string
-	settingsPath     string
-	quotaStatePath   string
+	dataDir           string
+	nodesPath         string
+	settingsPath      string
+	quotaStatePath    string
+	quotaSettingsPath string
+	usagePath         string
+	statusPath        string
+	ipHealthPath      string
 	nodes            *core.NodeManager
 	settings         *core.SettingsStore
 	billing          *core.BillingStore
@@ -131,6 +156,7 @@ type Server struct {
 	updateCacheAt    time.Time
 	updateInFlight   chan struct{}
 	joinTokens       *joinTokenStore
+	attachTokens     *attachTokenStore
 	ticketsMu        sync.Mutex
 	tickets          map[string]checkedTicket
 	jobsMu           sync.Mutex
@@ -144,10 +170,14 @@ func NewServer(dataDir string) *Server {
 		dataDir = abs
 	}
 	return &Server{
-		dataDir:        dataDir,
-		nodesPath:      filepath.Join(dataDir, "nodes.json"),
-		settingsPath:   filepath.Join(dataDir, "settings.json"),
-		quotaStatePath: filepath.Join(dataDir, "quota_state.json"),
+		dataDir:           dataDir,
+		nodesPath:         filepath.Join(dataDir, "nodes.json"),
+		settingsPath:      filepath.Join(dataDir, "settings.json"),
+		quotaStatePath:    filepath.Join(dataDir, "quota_state.json"),
+		quotaSettingsPath: filepath.Join(dataDir, "quota_settings.json"),
+		usagePath:         filepath.Join(dataDir, "usage.json"),
+		statusPath:        filepath.Join(dataDir, "status.json"),
+		ipHealthPath:      filepath.Join(dataDir, "iphealth.json"),
 		nodes:          core.NewNodeManager(dataDir),
 		settings:       core.NewSettingsStore(dataDir),
 		billing:        core.NewBillingStore(dataDir),
@@ -160,6 +190,7 @@ func NewServer(dataDir string) *Server {
 		subFastCache:   make(map[subFastCacheKey]subFastCacheEntry),
 		bootstrapCache: make(map[bootstrapCacheKey][]byte),
 		joinTokens:     newJoinTokenStore(),
+		attachTokens:   newAttachTokenStore(),
 		tickets:        make(map[string]checkedTicket),
 		jobs:           make(map[string]*nodeJob),
 	}
@@ -264,8 +295,7 @@ func (s *Server) quotaThreshold() int {
 	return s.settings.LoadQuotaThreshold()
 }
 
-func (s *Server) buildSettingsPayload(r *http.Request) map[string]any {
-	settings := s.loadSettings()
+func (s *Server) buildSettingsPayloadFrom(r *http.Request, settings map[string]any, threshold int) map[string]any {
 	domain, _ := settings["domain"].(string)
 	if strings.TrimSpace(domain) == "" {
 		domain = strings.TrimSpace(r.Host)
@@ -283,12 +313,16 @@ func (s *Server) buildSettingsPayload(r *http.Request) map[string]any {
 		"sub_token":                subTok,
 		"sub_url":                  subURL,
 		"probe_vantage":            settings["probe_vantage"],
-		"quota_threshold":          s.quotaThreshold(),
+		"quota_threshold":          threshold,
 		"tencent_discovery":        true,
 		"tencent_configured":       tcErr == nil,
 		"backup_restore_supported": true,
 		"node_check_supported":     true,
 	}
+}
+
+func (s *Server) buildSettingsPayload(r *http.Request) map[string]any {
+	return s.buildSettingsPayloadFrom(r, s.loadSettings(), s.quotaThreshold())
 }
 
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
@@ -393,11 +427,21 @@ func (s *Server) handleGetRelayStatus(w http.ResponseWriter) {
 	})
 }
 
-func (s *Server) buildQuotaGuardPayload() map[string]any {
-	usage, _ := store.LoadJSON(filepath.Join(s.dataDir, "usage.json"), map[string]any{})
-	qState, _ := store.LoadJSON(filepath.Join(s.dataDir, "quota_state.json"), map[string]any{})
-	billingDoc, _ := s.billing.LoadAll()
-	telDoc, _ := s.telemetry.LoadAll()
+func hasAgentToken(doc core.AgentTokenDoc, host string) bool {
+	key := strings.ToLower(strings.TrimSpace(host))
+	if key == "" {
+		return false
+	}
+	rec, ok := doc.Hosts[key]
+	return ok && rec.TokenSHA256 != ""
+}
+
+func (s *Server) buildQuotaGuardPayloadFrom(snap requestSnapshot) map[string]any {
+	usage := snap.usage
+	qState := snap.qState
+	billingDoc := snap.billingDoc
+	telDoc := snap.telDoc
+	agentTokensDoc := snap.agentTokensDoc
 	stopped := map[string]bool{}
 	if rawList, ok := qState["stopped_ips"].([]any); ok {
 		for _, item := range rawList {
@@ -416,17 +460,17 @@ func (s *Server) buildQuotaGuardPayload() map[string]any {
 		}
 	}
 
-	tripPct := s.quotaThreshold()
+	tripPct := snap.threshold
 	warnPct := tripPct - 10
 	if warnPct < 1 {
 		warnPct = 1
 	}
-	now := time.Now()
+	now := snap.now
 	nowUTC := now.UTC()
 	fresh := core.UsageFresh(usage, "", now)
-	hostPaused := guard.IsQuotaPaused()
+	hostPaused := snap.hostPaused
 
-	nodes, _ := s.nodes.List()
+	nodes := snap.nodes
 	hostOrder := make([]string, 0)
 	byHost := make(map[string][]core.Node)
 	for _, n := range nodes {
@@ -460,7 +504,7 @@ func (s *Server) buildQuotaGuardPayload() map[string]any {
 			rule = core.DefaultBillingRule()
 		}
 		tel, hasTel := telDoc.Hosts[hostKey]
-		agentReg := s.agentTokens.HasToken(ip)
+		agentReg := hasAgentToken(agentTokensDoc, ip)
 		telFresh := hasTel && tel.Online(nowUTC, core.DefaultAgentOfflineTTL)
 		online := local || telFresh
 
@@ -478,8 +522,9 @@ func (s *Server) buildQuotaGuardPayload() map[string]any {
 			tVal, tOK = rawU["total"].(float64)
 		}
 		hasCloudUsage := hostFresh && rawU != nil && uOK && tOK && uVal >= 0 && tVal > 0 && !math.IsNaN(uVal) && !math.IsNaN(tVal)
-		isCloudAPI := hasCloudUsage && (rawSrc == "" || rawSrc == "cloud_api" || rawSrc == "tencent_api" || rawSrc == "tencent" || rawSrc == "tc")
-		useBillingMetrics := (hasTel || hasRule) && (!isCloudAPI || strings.EqualFold(strings.TrimSpace(rule.Mode), core.BillingModePrepaid))
+		// I16-B: explicit billing.json rules always govern metrics; fresh cloud
+		// usage.json is used only as fallback when !hasRule.
+		useBillingMetrics := hasRule || (hasTel && !hasCloudUsage)
 
 		var eval guard.BillingStatus
 		breakerReason := reasons[hostKey]
@@ -600,6 +645,26 @@ func (s *Server) buildQuotaGuardPayload() map[string]any {
 		"usage_fresh": fresh,
 		"guards":      guards,
 	}
+}
+
+func (s *Server) buildQuotaGuardPayload() map[string]any {
+	nodes, _ := s.nodes.List()
+	usage, _ := store.LoadJSON(s.usagePath, map[string]any{})
+	qState, _ := store.LoadJSON(s.quotaStatePath, map[string]any{})
+	billingDoc, _ := s.billing.LoadAll()
+	telDoc, _ := s.telemetry.LoadAll()
+	agentTokensDoc, _ := s.agentTokens.LoadAll()
+	return s.buildQuotaGuardPayloadFrom(requestSnapshot{
+		now:            time.Now(),
+		nodes:          nodes,
+		usage:          usage,
+		qState:         qState,
+		billingDoc:     billingDoc,
+		telDoc:         telDoc,
+		agentTokensDoc: agentTokensDoc,
+		threshold:      s.quotaThreshold(),
+		hostPaused:     guard.IsQuotaPaused(),
+	})
 }
 
 func (s *Server) handleGetQuotaGuard(w http.ResponseWriter) {

@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
-	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/provenance"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/sshkit"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
 )
@@ -555,11 +554,7 @@ func (s *Server) handlePostSystemUpgradeKernel(w http.ResponseWriter, r *http.Re
 	}
 	dryRun, _ := body["dry_run"].(bool)
 	if nodeName := stringField(body, "node"); nodeName != "" {
-		if comp != "sing-box" {
-			writeErr(w, http.StatusBadRequest, "remote node kernel upgrade supports sing-box only")
-			return
-		}
-		s.handleRemoteNodeKernelUpgrade(w, r.Context(), nodeName, dryRun)
+		writeErr(w, http.StatusBadRequest, "remote node kernel upgrade requires host-pinned SSH workflow")
 		return
 	}
 	subArgs := []string{"upgrade-kernel", "--component", comp}
@@ -575,71 +570,6 @@ func (s *Server) handlePostSystemUpgradeKernel(w http.ResponseWriter, r *http.Re
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job_id": jobID, "component": comp, "dry_run": dryRun})
-}
-
-func (s *Server) handleRemoteNodeKernelUpgrade(w http.ResponseWriter, ctx context.Context, nodeName string, dryRun bool) {
-	n, found, err := s.nodes.Get(nodeName)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if !found {
-		writeErr(w, http.StatusNotFound, "node not found")
-		return
-	}
-	masterSecret, err := provenance.LoadMasterSecret(s.dataDir, false)
-	if err != nil {
-		writeErr(w, http.StatusForbidden, "master secret unavailable for provenance verification")
-		return
-	}
-	expectedID := n.ProvenanceID
-	if expectedID == "" {
-		expectedID = strings.ToLower(strings.TrimRight(strings.TrimSpace(n.Host), "."))
-	}
-	sshPort := n.SSHPort
-	if sshPort <= 0 {
-		sshPort = 22
-	}
-	sshUser := n.SSHUser
-	if sshUser == "" {
-		sshUser = "root"
-	}
-	keyPath := filepath.Join(os.Getenv("HOME"), ".ssh", "id_ed25519")
-	keyBytes, kerr := os.ReadFile(keyPath)
-	if kerr != nil {
-		writeErr(w, http.StatusConflict, "managed node SSH key not available on master")
-		return
-	}
-	client, cerr := sshkit.DialSSH(ctx, sshkit.Target{Host: n.Host, Port: sshPort, Username: sshUser}, sshkit.Credentials{PrivateKey: string(keyBytes)})
-	if cerr != nil {
-		writeErr(w, http.StatusBadGateway, "failed to connect managed node via SSH")
-		return
-	}
-	defer client.Close()
-
-	snap, verr := provenance.VerifyTargetPOSIX(expectedID, masterSecret, "/opt/sing-box/config.json", provenance.ProvenancePathLinux, func(cmd string) (string, int, error) {
-		rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		defer cancel()
-		res, rerr := client.Run(rctx, cmd, nil, nil)
-		return res.Stdout, res.ExitCode, rerr
-	})
-	if verr != nil {
-		writeErr(w, http.StatusForbidden, "provenance verification failed: "+verr.Error())
-		return
-	}
-	script, serr := provenance.RemoteKernelUpgradeScript(snap, dryRun)
-	if serr != nil {
-		writeErr(w, http.StatusInternalServerError, serr.Error())
-		return
-	}
-	uctx, cancel := context.WithTimeout(ctx, 180*time.Second)
-	defer cancel()
-	res, rerr := client.Run(uctx, script, nil, nil)
-	if res.ExitCode != 0 || rerr != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "remote kernel upgrade failed", "detail": strings.TrimSpace(res.Stderr)})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "node": n.Name, "dry_run": dryRun, "output": strings.TrimSpace(res.Stdout)})
 }
 
 func mapNodeMgrErr(w http.ResponseWriter, err error) {

@@ -1,12 +1,10 @@
 package httpapi
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"io"
+	"log"
 	"net/http"
-	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -198,9 +196,12 @@ func (s *Server) handlePostAgentHeartbeat(w http.ResponseWriter, r *http.Request
 		return
 	}
 	prevTel, _, _ := s.telemetry.GetHost(host)
-	prevTripped := prevTel.BreakerState == "tripped" || prevTel.QuotaPaused
 
-	applyRes, err := s.telemetry.ApplyHeartbeat(core.HeartbeatApplyInput{
+	var (
+		eval         guard.BillingStatus
+		evalCaptured bool
+	)
+	applyRes, err := s.telemetry.ApplyHeartbeatWithBreaker(core.HeartbeatApplyInput{
 		Host:          host,
 		Source:        "agent",
 		Seq:           req.Seq,
@@ -212,24 +213,51 @@ func (s *Server) handlePostAgentHeartbeat(w http.ResponseWriter, r *http.Request
 		QuotaPaused:   req.QuotaPaused,
 		ConfigSHA256:  strings.TrimSpace(req.ConfigSHA256),
 		AgentVersion:  strings.TrimSpace(req.AgentVersion),
-	}, rule, now)
+	}, rule, now, func(prevTripped bool, h core.HostTelemetry, closed *core.ClosedCycleSnapshot) (string, string, bool) {
+		if closed != nil || h.PendingSettlement != nil {
+			return "", "", false
+		}
+		eval = guard.EvaluateBilling(rule, h.CycleRxBytes, h.CycleTxBytes, prevTripped, h.ManualPaused)
+		evalCaptured = true
+		return eval.State, eval.Reason, true
+	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "failed recording heartbeat")
 		return
 	}
 
-	// Settle prepaid spend once when a cycle closes automatically on rollover.
-	if applyRes.ClosedCycle != nil {
-		closedEval := guard.EvaluateBilling(rule, applyRes.ClosedCycle.AccumulatedRx, applyRes.ClosedCycle.AccumulatedTx, false, false)
-		_ = s.billing.SettleClosedCycle(host, closedEval.CycleCost, now)
-		if refreshed, _, rerr := s.billing.GetHost(host); rerr == nil {
-			rule = refreshed
+	tel := applyRes.Telemetry
+	// Settle prepaid spend idempotently when a cycle closes or a prior settlement is pending.
+	ps := tel.PendingSettlement
+	if ps == nil && applyRes.ClosedCycle != nil {
+		ps = &core.PendingCycleSettlement{
+			CycleID:         applyRes.ClosedCycle.CycleStartAt.UTC().Format(time.RFC3339),
+			ClosedCycleCost: applyRes.ClosedCycle.CycleCost,
 		}
-		prevTripped = false
+	}
+	if ps != nil {
+		if serr := s.billing.SettleClosedCycleIdempotent(host, ps.CycleID, ps.ClosedCycleCost, now); serr != nil {
+			log.Printf("billing settlement deferred for host %s cycle %s: %v", host, ps.CycleID, serr)
+		} else if refreshed, _, rerr := s.billing.GetHost(host); rerr != nil {
+			log.Printf("billing rule reload deferred after settlement for host %s: %v", host, rerr)
+		} else {
+			rule = refreshed
+			eval = guard.EvaluateBilling(rule, tel.CycleRxBytes, tel.CycleTxBytes, false, tel.ManualPaused)
+			evalCaptured = true
+			if cerr := s.telemetry.CommitBreakerAndSettlement(host, eval.State, eval.Reason, nil, ps.CycleID); cerr != nil {
+				log.Printf("telemetry settlement commit deferred for host %s cycle %s: %v", host, ps.CycleID, cerr)
+			} else {
+				tel.BreakerState = eval.State
+				tel.BreakerReason = eval.Reason
+				tel.PendingSettlement = nil
+			}
+		}
+	}
+	if !evalCaptured {
+		prevTripped := prevTel.BreakerState == "tripped" || prevTel.QuotaPaused
+		eval = guard.EvaluateBilling(rule, tel.CycleRxBytes, tel.CycleTxBytes, prevTripped, tel.ManualPaused)
 	}
 
-	tel := applyRes.Telemetry
-	eval := guard.EvaluateBilling(rule, tel.CycleRxBytes, tel.CycleTxBytes, prevTripped, tel.ManualPaused)
 	if !applyRes.Deduped && (req.RxDeltaBytes > 0 || req.TxDeltaBytes > 0) {
 		rebaselined := applyRes.ClosedCycle != nil && tel.CycleRxBytes == 0 && tel.CycleTxBytes == 0
 		if !rebaselined {
@@ -246,7 +274,6 @@ func (s *Server) handlePostAgentHeartbeat(w http.ResponseWriter, r *http.Request
 			_ = core.RecordTelemetryDaily(s.dataDir, host, req.RxDeltaBytes, req.TxDeltaBytes, billedDelta, costDelta, eval.Currency, "agent", now)
 		}
 	}
-	_ = s.telemetry.SetBreakerState(host, eval.State, eval.Reason, nil)
 	_, _ = s.syncHostQuotaState(host, eval.ShouldPause, eval.Reason)
 	if !eval.ShouldPause && req.SingBoxActive && !req.QuotaPaused {
 		s.clearHostStaleProbeFailure(host)
@@ -292,41 +319,5 @@ func (s *Server) handleGetAgentBinary(w http.ResponseWriter, r *http.Request) {
 		writeCodeErr(w, http.StatusNotFound, "ARCH_MISMATCH", "master binary architecture differs from node")
 		return
 	}
-	exePath, err := os.Executable()
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "master executable unavailable")
-		return
-	}
-	resolved, err := filepath.EvalSymlinks(exePath)
-	if err == nil && resolved != "" {
-		exePath = resolved
-	}
-	f, err := os.Open(exePath)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "master executable unreadable")
-		return
-	}
-	defer f.Close()
-
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		writeErr(w, http.StatusInternalServerError, "failed hashing master executable")
-		return
-	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		writeErr(w, http.StatusInternalServerError, "failed rewinding master executable")
-		return
-	}
-	sumHex := hex.EncodeToString(h.Sum(nil))
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("X-OwnLine-Version", CurrentVersion)
-	w.Header().Set("X-OwnLine-Arch", runtime.GOARCH)
-	w.Header().Set("X-OwnLine-SHA256", sumHex)
-	w.WriteHeader(http.StatusOK)
-	if r.Method == http.MethodHead {
-		return
-	}
-	_, _ = io.Copy(w, f)
+	serveOwnlinedBinary(w, r)
 }

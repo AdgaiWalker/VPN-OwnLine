@@ -35,13 +35,34 @@ type attachTokenStore struct {
 	tokens map[string]attachTokenRecord
 }
 
-var globalAttachTokens = &attachTokenStore{tokens: make(map[string]attachTokenRecord)}
+func newAttachTokenStore() *attachTokenStore {
+	return &attachTokenStore{tokens: make(map[string]attachTokenRecord)}
+}
 
 func (a *attachTokenStore) cleanLocked(now int64) {
 	for k, v := range a.tokens {
 		if v.ExpiresAt <= now {
 			delete(a.tokens, k)
 		}
+	}
+}
+
+func (a *attachTokenStore) evictOldestLocked() {
+	for len(a.tokens) >= maxPendingTokens {
+		var oldestKey string
+		var oldestAt int64
+		first := true
+		for k, v := range a.tokens {
+			if first || v.CreatedAt < oldestAt || (v.CreatedAt == oldestAt && k < oldestKey) {
+				oldestKey = k
+				oldestAt = v.CreatedAt
+				first = false
+			}
+		}
+		if first {
+			break
+		}
+		delete(a.tokens, oldestKey)
 	}
 }
 
@@ -61,6 +82,7 @@ func (a *attachTokenStore) Create(dataDir, nodeName, host string, ttlSec int64) 
 	}
 	a.mu.Lock()
 	a.cleanLocked(now)
+	a.evictOldestLocked()
 	a.tokens[tok] = rec
 	a.mu.Unlock()
 	return rec
@@ -88,16 +110,19 @@ func (a *attachTokenStore) ConsumeScript(dataDir, tok string) (attachTokenRecord
 }
 
 func (a *attachTokenStore) RestoreScript(rec attachTokenRecord) {
-	if rec.Token == "" || rec.ExpiresAt <= time.Now().Unix() {
+	now := time.Now().Unix()
+	if rec.Token == "" || rec.ExpiresAt <= now {
 		return
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.cleanLocked(now)
 	if cur, ok := a.tokens[rec.Token]; ok {
 		cur.ScriptFetched = false
 		a.tokens[rec.Token] = cur
 		return
 	}
+	a.evictOldestLocked()
 	rec.ScriptFetched = false
 	a.tokens[rec.Token] = rec
 }
@@ -343,7 +368,7 @@ func (s *Server) handlePostNodeAttachAgent(w http.ResponseWriter, r *http.Reques
 	if base == "" {
 		base = "https://127.0.0.1:8443"
 	}
-	rec := globalAttachTokens.Create(s.dataDir, target.Name, target.Host, attachTokenTTLSec)
+	rec := s.attachTokens.Create(s.dataDir, target.Name, target.Host, attachTokenTTLSec)
 	attachPath := "/join/attach/" + rec.Token
 	resp := map[string]any{
 		"ok":               true,
@@ -379,7 +404,7 @@ func (s *Server) handleGetAttachScript(w http.ResponseWriter, r *http.Request, t
 		writeErr(w, http.StatusBadRequest, "invalid master host")
 		return
 	}
-	rec, ok := globalAttachTokens.ConsumeScript(s.dataDir, strings.TrimSpace(tok))
+	rec, ok := s.attachTokens.ConsumeScript(s.dataDir, strings.TrimSpace(tok))
 	if !ok {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusNotFound)
@@ -388,7 +413,7 @@ func (s *Server) handleGetAttachScript(w http.ResponseWriter, r *http.Request, t
 	}
 	agentToken, err := s.agentTokens.Issue(rec.Host, time.Now().UTC())
 	if err != nil {
-		globalAttachTokens.RestoreScript(rec)
+		s.attachTokens.RestoreScript(rec)
 		writeErr(w, http.StatusInternalServerError, "failed issuing agent token")
 		return
 	}
@@ -401,7 +426,7 @@ func (s *Server) handleGetAttachScript(w http.ResponseWriter, r *http.Request, t
 
 func (s *Server) handleGetAttachBinary(w http.ResponseWriter, r *http.Request, tok string) {
 	tok = strings.TrimSpace(tok)
-	if _, ok := globalAttachTokens.LookupBinary(s.dataDir, tok); !ok {
+	if _, ok := s.attachTokens.LookupBinary(s.dataDir, tok); !ok {
 		writeCodeErr(w, http.StatusNotFound, "ATTACH_TOKEN_EXPIRED", "invalid or expired attach token")
 		return
 	}
@@ -411,13 +436,23 @@ func (s *Server) handleGetAttachBinary(w http.ResponseWriter, r *http.Request, t
 		return
 	}
 	if r.Method != http.MethodHead {
-		if _, ok := globalAttachTokens.ConsumeBinary(s.dataDir, tok); !ok {
+		if _, ok := s.attachTokens.ConsumeBinary(s.dataDir, tok); !ok {
 			writeCodeErr(w, http.StatusNotFound, "ATTACH_TOKEN_EXPIRED", "invalid or expired attach token")
 			return
 		}
 	}
 	serveOwnlinedBinary(w, r)
 }
+
+type cachedExeSHA256 struct {
+	mu      sync.Mutex
+	path    string
+	mtimeNS int64
+	size    int64
+	sha256  string
+}
+
+var ownlinedBinaryCache cachedExeSHA256
 
 func serveOwnlinedBinary(w http.ResponseWriter, r *http.Request) {
 	exePath, err := os.Executable()
@@ -436,16 +471,40 @@ func serveOwnlinedBinary(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		writeErr(w, http.StatusInternalServerError, "failed hashing master executable")
+	fi, err := f.Stat()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "master executable stat failed")
 		return
 	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		writeErr(w, http.StatusInternalServerError, "failed rewinding master executable")
-		return
+	mtimeNS := fi.ModTime().UnixNano()
+	size := fi.Size()
+
+	ownlinedBinaryCache.mu.Lock()
+	sumHex := ""
+	if ownlinedBinaryCache.path == exePath && ownlinedBinaryCache.mtimeNS == mtimeNS && ownlinedBinaryCache.size == size && ownlinedBinaryCache.sha256 != "" {
+		sumHex = ownlinedBinaryCache.sha256
 	}
-	sumHex := hex.EncodeToString(h.Sum(nil))
+	ownlinedBinaryCache.mu.Unlock()
+
+	if sumHex == "" {
+		h := sha256.New()
+		if _, err := io.Copy(h, f); err != nil {
+			writeErr(w, http.StatusInternalServerError, "failed hashing master executable")
+			return
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			writeErr(w, http.StatusInternalServerError, "failed rewinding master executable")
+			return
+		}
+		sumHex = hex.EncodeToString(h.Sum(nil))
+		ownlinedBinaryCache.mu.Lock()
+		ownlinedBinaryCache.path = exePath
+		ownlinedBinaryCache.mtimeNS = mtimeNS
+		ownlinedBinaryCache.size = size
+		ownlinedBinaryCache.sha256 = sumHex
+		ownlinedBinaryCache.mu.Unlock()
+	}
+
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")

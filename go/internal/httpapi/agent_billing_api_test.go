@@ -762,11 +762,20 @@ func TestBootstrapIncludesBillingAndQuotaGuardMerge(t *testing.T) {
 	jpHost2 := boot2["billing"].(map[string]any)["hosts"].(map[string]any)[prepaidHost].(map[string]any)
 	assertNear(t, "refreshed remaining_balance after external billing.json edit", jpHost2["status"].(map[string]any)["remaining_balance"].(float64), 11.5, 0.0001)
 
-	// Cloud API precedence check: fresh tencent_api usage overrides package metrics while preserving telemetry overlay.
-	if err := s.nodes.Add(core.Node{
-		Name: "cn-tc", Host: cloudHost, Port: 443, Role: "exit", Type: "vless",
-		UUID: "33333333-3333-4333-8333-333333333333", PublicKey: "abcdefghijklmnopqrstuvwxyz0123456789ABCDEF",
-		ShortID: "55667788", SNI: "www.apple.com", Enabled: true, Source: "reverse_join",
+	// I16-B precedence check: explicit billing.json rules always govern metrics;
+	// fresh cloud usage.json is used only as fallback when no explicit rule exists.
+	const cloudOnlyHost = "198.51.100.89"
+	if err := s.nodes.AddBatch([]core.Node{
+		{
+			Name: "cn-tc", Host: cloudHost, Port: 443, Role: "exit", Type: "vless",
+			UUID: "33333333-3333-4333-8333-333333333333", PublicKey: "abcdefghijklmnopqrstuvwxyz0123456789ABCDEF",
+			ShortID: "55667788", SNI: "www.apple.com", Enabled: true, Source: "reverse_join",
+		},
+		{
+			Name: "sg-cloud-only", Host: cloudOnlyHost, Port: 443, Role: "exit", Type: "vless",
+			UUID: "44444444-4444-4444-8444-444444444444", PublicKey: "abcdefghijklmnopqrstuvwxyz0123456789ABCDEF",
+			ShortID: "99aabbcc", SNI: "www.apple.com", Enabled: true, Source: "reverse_join",
+		},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -796,6 +805,9 @@ func TestBootstrapIncludesBillingAndQuotaGuardMerge(t *testing.T) {
 		cloudHost: map[string]any{
 			"used": 42.0, "total": 100.0, "source": "tencent_api",
 		},
+		cloudOnlyHost: map[string]any{
+			"used": 42.0, "total": 100.0, "source": "tencent_api",
+		},
 		prepaidHost: map[string]any{
 			"used": 99.0, "total": 100.0, "source": "tencent_api",
 		},
@@ -803,16 +815,22 @@ func TestBootstrapIncludesBillingAndQuotaGuardMerge(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, guardMixed := doTestJSON(t, s, http.MethodGet, "/api/quota/guard", nil)
-	gCloud := findGuardByIP(t, guardMixed, cloudHost)
-	if gCloud["source"] != "tencent_api" || gCloud["stale"] != false || gCloud["agent_online"] != true || gCloud["billing_mode"] != "package" {
-		t.Fatalf("expected cloud API precedence with telemetry overlay, got %+v", gCloud)
+	gCloudRule := findGuardByIP(t, guardMixed, cloudHost)
+	if gCloudRule["source"] != "agent" || gCloudRule["stale"] != false || gCloudRule["agent_online"] != true || gCloudRule["billing_mode"] != "package" {
+		t.Fatalf("explicit package rule must take precedence over cloud usage.json (I16-B), got %+v", gCloudRule)
 	}
-	assertNear(t, "cloud used_gb", gCloud["used_gb"].(float64), 42.0, 0.01)
-	assertNear(t, "cloud total_gb", gCloud["total_gb"].(float64), 100.0, 0.01)
-	assertNear(t, "cloud overlay tx_gb", gCloud["tx_gb"].(float64), 5.0, 0.01)
-	if gCloud["remaining_balance"] != nil {
-		t.Fatalf("expected nil remaining_balance for package host, got %v", gCloud["remaining_balance"])
+	assertNear(t, "package rule used_gb", gCloudRule["used_gb"].(float64), 5.0, 0.01)
+	assertNear(t, "package rule total_gb", gCloudRule["total_gb"].(float64), 100.0, 0.01)
+	assertNear(t, "package rule tx_gb", gCloudRule["tx_gb"].(float64), 5.0, 0.01)
+	if gCloudRule["remaining_balance"] != nil {
+		t.Fatalf("expected nil remaining_balance for package host, got %v", gCloudRule["remaining_balance"])
 	}
+	gCloudFallback := findGuardByIP(t, guardMixed, cloudOnlyHost)
+	if gCloudFallback["source"] != "tencent_api" || gCloudFallback["stale"] != false {
+		t.Fatalf("host without explicit rule must fall back to fresh cloud usage.json, got %+v", gCloudFallback)
+	}
+	assertNear(t, "cloud fallback used_gb", gCloudFallback["used_gb"].(float64), 42.0, 0.01)
+	assertNear(t, "cloud fallback total_gb", gCloudFallback["total_gb"].(float64), 100.0, 0.01)
 	// Prepaid rule explicitly overrides even a fresh cloud API usage.json entry.
 	gPrepaidOverride := findGuardByIP(t, guardMixed, prepaidHost)
 	if gPrepaidOverride["source"] != "agent" || gPrepaidOverride["billing_mode"] != "prepaid" {
