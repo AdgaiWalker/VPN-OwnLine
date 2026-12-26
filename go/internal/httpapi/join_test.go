@@ -2,18 +2,22 @@ package httpapi
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/nodeagent"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/provenance"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
 )
@@ -458,5 +462,354 @@ func TestJoinHardeningEmptyHostFallbackOrderAndMultiRelayAutoPair(t *testing.T) 
 	}
 	if r2.Landing == nil || r2.Landing.Host != "203.0.113.10" {
 		t.Fatalf("cn-relay-2 expected landing 203.0.113.10, got %+v", r2.Landing)
+	}
+}
+
+func TestJoinAgentBinaryInstallUnitAndTokenIssuance(t *testing.T) {
+	dir := t.TempDir()
+	s := NewServer(dir)
+	tokRec := s.joinTokens.Create("sg-agent-1", "exit", 443, nil, 900)
+
+	// 1. Join script installs ownlined + ownline-agent.service with SHA256 verification and release fallback.
+	getReq := httptest.NewRequest(http.MethodGet, "/join/"+tokRec.Token, nil)
+	getReq.Host = "panel.example.invalid:8443"
+	getRec := httptest.NewRecorder()
+	s.ServeHTTP(getRec, getReq)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET join script expected 200, got %d: %s", getRec.Code, getRec.Body.String())
+	}
+	script := getRec.Body.String()
+	for _, required := range []string{
+		"OWNLINE_VERSION='" + CurrentVersion + "'",
+		"/join/agent/binary?token=%s&arch=%s",
+		"x-ownline-sha256:",
+		"https://github.com/AdgaiWalker/VPN-OwnLine/releases/download/${OWNLINE_VERSION}",
+		"SHA256SUMS.txt",
+		"ownlined-linux-${ARCH}",
+		"/opt/ownline/ownlined",
+		"chmod 755 /opt/ownline/ownlined.new",
+		"/etc/ownline/agent.json",
+		"chown root:root /etc/ownline/agent.json",
+		"chmod 600 /etc/ownline/agent.json",
+		"unset AGENT_TOKEN",
+		"unset JOIN_TOKEN",
+		"/etc/systemd/system/ownline-agent.service",
+		"ExecStart=/opt/ownline/ownlined agent --config /etc/ownline/agent.json",
+		"Restart=always",
+		"RestartSec=10",
+		"After=network-online.target sing-box.service",
+		"systemctl enable --now ownline-agent",
+	} {
+		if !strings.Contains(script, required) {
+			t.Fatalf("join script missing required agent snippet %q", required)
+		}
+	}
+	for _, forbidden := range []string{"caddy.service", "admin.service", "InsecureSkipVerify", "/etc/timezone", "/etc/localtime", "--insecure"} {
+		if strings.Contains(script, forbidden) {
+			t.Fatalf("join script must not contain %q", forbidden)
+		}
+	}
+	dlIdx := strings.Index(script, "/join/agent/binary")
+	regIdx := strings.Index(script, "${SERVER_URL}/join/register")
+	cfgIdx := strings.Index(script, "cat > /etc/ownline/agent.json")
+	if dlIdx < 0 || regIdx < 0 || cfgIdx < 0 || dlIdx > regIdx || cfgIdx < regIdx {
+		t.Fatalf("expected binary download (%d) before /join/register (%d) and agent.json (%d) after /join/register", dlIdx, regIdx, cfgIdx)
+	}
+	if bashBin, err := exec.LookPath("bash"); err == nil {
+		cmd := exec.Command(bashBin, "-n")
+		cmd.Stdin = strings.NewReader(script)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("bash -n failed on join script: %v\n%s", err, string(out))
+		}
+	}
+
+	// 2. Binary download endpoint checks arch and serves X-OwnLine-SHA256 without consuming join token.
+	wrongArch := "arm64"
+	if runtime.GOARCH == "arm64" {
+		wrongArch = "amd64"
+	}
+	missReq := httptest.NewRequest(http.MethodGet, "/join/agent/binary?token="+tokRec.Token+"&arch="+wrongArch, nil)
+	missRec := httptest.NewRecorder()
+	s.ServeHTTP(missRec, missReq)
+	if missRec.Code != http.StatusNotFound || !strings.Contains(missRec.Body.String(), "ARCH_MISMATCH") {
+		t.Fatalf("expected 404 ARCH_MISMATCH for cross-arch binary, got %d: %s", missRec.Code, missRec.Body.String())
+	}
+
+	binReq := httptest.NewRequest(http.MethodGet, "/join/agent/binary?token="+tokRec.Token+"&arch="+runtime.GOARCH, nil)
+	binRec := httptest.NewRecorder()
+	s.ServeHTTP(binRec, binReq)
+	if binRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for same-arch binary, got %d: %s", binRec.Code, binRec.Body.String())
+	}
+	sum := sha256.Sum256(binRec.Body.Bytes())
+	if got, want := strings.ToLower(binRec.Header().Get("X-OwnLine-SHA256")), hex.EncodeToString(sum[:]); got == "" || got != want {
+		t.Fatalf("X-OwnLine-SHA256 mismatch: got=%q want=%q", got, want)
+	}
+
+	// 3. /join/register succeeds, returns agent_token once, never writes it into nodes.json, and heartbeat works.
+	regRec := postJSONRequest(s, "/join/register", map[string]any{
+		"token": tokRec.Token,
+		"host":  "198.51.100.88",
+		"port":  443,
+		"uuid":  "77777777-7777-4777-8777-777777777777",
+		"pbk":   "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG",
+		"sid":   "1234abcd",
+	})
+	if regRec.Code != http.StatusOK {
+		t.Fatalf("register expected 200, got %d: %s", regRec.Code, regRec.Body.String())
+	}
+	var regResp struct {
+		OK         bool      `json:"ok"`
+		Node       core.Node `json:"node"`
+		AgentToken string    `json:"agent_token"`
+	}
+	if err := json.Unmarshal(regRec.Body.Bytes(), &regResp); err != nil {
+		t.Fatal(err)
+	}
+	if !regResp.OK || len(regResp.AgentToken) != 64 {
+		t.Fatalf("expected 64-hex agent_token, got ok=%v len=%d", regResp.OK, len(regResp.AgentToken))
+	}
+	nodesRaw, err := os.ReadFile(filepath.Join(dir, "nodes.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(nodesRaw), regResp.AgentToken) {
+		t.Fatal("SECURITY VIOLATION: plaintext agent_token persisted in nodes.json")
+	}
+	if ok, err := s.agentTokens.Verify("198.51.100.88", regResp.AgentToken); err != nil || !ok {
+		t.Fatalf("issued agent_token failed verification: ok=%v err=%v", ok, err)
+	}
+
+	hbBody, _ := json.Marshal(nodeagent.HeartbeatRequest{Host: "198.51.100.88", Seq: 1, TxDeltaBytes: 1024, SingBoxActive: true})
+	hbReq := httptest.NewRequest(http.MethodPost, "https://panel.example.invalid/join/agent/heartbeat", bytes.NewReader(hbBody))
+	hbReq.Header.Set("Content-Type", "application/json")
+	hbReq.Header.Set("Authorization", "Bearer "+regResp.AgentToken)
+	hbReq.Header.Set("X-OwnLine-Host", "198.51.100.88")
+	hbRec := httptest.NewRecorder()
+	s.ServeHTTP(hbRec, hbReq)
+	if hbRec.Code != http.StatusOK {
+		t.Fatalf("heartbeat with joined agent_token expected 200, got %d: %s", hbRec.Code, hbRec.Body.String())
+	}
+}
+
+func TestNodeAttachAgentScriptAndSingleUse(t *testing.T) {
+	dir := t.TempDir()
+	s := NewServer(dir)
+	other := NewServer(t.TempDir())
+	if err := s.nodes.AddBatch([]core.Node{
+		{
+			Name: "master-local", Host: "203.0.113.1", Port: 443, Role: "exit", Type: "vless",
+			UUID: "11111111-1111-4111-8111-111111111111", PublicKey: "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG",
+			ShortID: "a1b2c3d4", SNI: "www.apple.com", Enabled: true, Local: true,
+		},
+		{
+			Name: "legacy-remote", Host: "198.51.100.55", Port: 443, Role: "exit", Type: "vless",
+			UUID: "22222222-2222-4222-8222-222222222222", PublicKey: "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG",
+			ShortID: "b1c2d3e4", SNI: "www.apple.com", Enabled: true, Source: "reverse_join",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reject local node.
+	localRec := postJSONRequest(s, "/api/node/attach-agent", map[string]any{"name": "master-local"})
+	if localRec.Code != http.StatusBadRequest {
+		t.Fatalf("local node attach expected 400, got %d: %s", localRec.Code, localRec.Body.String())
+	}
+	// Unknown node returns 404.
+	missingRec := postJSONRequest(s, "/api/node/attach-agent", map[string]any{"name": "does-not-exist"})
+	if missingRec.Code != http.StatusNotFound {
+		t.Fatalf("missing node attach expected 404, got %d: %s", missingRec.Code, missingRec.Body.String())
+	}
+
+	// Issue one-time attach command without exposing agent_token in JSON.
+	rec := postJSONRequest(s, "/api/node/attach-agent", map[string]any{"name": "legacy-remote"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("attach-agent expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp["ok"] != true || resp["node"] != "legacy-remote" || resp["host"] != "198.51.100.55" || resp["master_url"] != "https://panel.example.invalid:8443" {
+		t.Fatalf("unexpected attach-agent metadata: %+v", resp)
+	}
+	if resp["agent_registered"] != false {
+		t.Fatalf("expected agent_registered=false before fetch, got %v", resp["agent_registered"])
+	}
+	if _, leaked := resp["agent_token"]; leaked {
+		t.Fatal("attach-agent must not return agent_token unless issue_token=true")
+	}
+	tok, _ := resp["token"].(string)
+	attachPath, _ := resp["attach_path"].(string)
+	cmd, _ := resp["command"].(string)
+	wantCmd := "curl -fsSL --proto '=https' --proto-redir '=https' https://panel.example.invalid:8443" + attachPath + " | bash"
+	if len(tok) != 64 || attachPath != "/join/attach/"+tok || cmd != wantCmd {
+		t.Fatalf("unexpected attach command/path: tok=%q path=%q cmd=%q", tok, attachPath, cmd)
+	}
+
+	// Cross-server isolation: another Server instance must reject this attach token.
+	crossReq := httptest.NewRequest(http.MethodGet, attachPath, nil)
+	crossReq.Host = "panel.example.invalid:8443"
+	crossRec := httptest.NewRecorder()
+	other.ServeHTTP(crossRec, crossReq)
+	if crossRec.Code != http.StatusNotFound {
+		t.Fatalf("cross-server attach fetch expected 404, got %d", crossRec.Code)
+	}
+
+	// HEAD must not consume the attach script token.
+	headReq := httptest.NewRequest(http.MethodHead, attachPath, nil)
+	headReq.Host = "panel.example.invalid:8443"
+	headRec := httptest.NewRecorder()
+	s.ServeHTTP(headRec, headReq)
+	if headRec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("HEAD attach script expected 405, got %d", headRec.Code)
+	}
+
+	// First GET returns hardened bash script that never touches sing-box config/UUID/service.
+	sReq := httptest.NewRequest(http.MethodGet, attachPath, nil)
+	sReq.Host = "panel.example.invalid:8443"
+	sRec := httptest.NewRecorder()
+	s.ServeHTTP(sRec, sReq)
+	if sRec.Code != http.StatusOK {
+		t.Fatalf("GET %s expected 200, got %d: %s", attachPath, sRec.Code, sRec.Body.String())
+	}
+	script := sRec.Body.String()
+	for _, required := range []string{
+		"/join/attach-binary/%s?arch=%s",
+		"x-ownline-sha256:",
+		"SHA256SUMS.txt",
+		"/opt/ownline/ownlined",
+		"/etc/ownline/agent.json",
+		"chown root:root /etc/ownline/agent.json",
+		"chmod 600 /etc/ownline/agent.json",
+		"unset AGENT_TOKEN",
+		"unset ATTACH_TOKEN",
+		"/etc/systemd/system/ownline-agent.service",
+		"systemctl enable --now ownline-agent",
+	} {
+		if !strings.Contains(script, required) {
+			t.Fatalf("attach script missing required snippet %q", required)
+		}
+	}
+	for _, forbidden := range []string{
+		"/opt/sing-box/config.json",
+		"generate uuid",
+		"reality-keypair",
+		"systemctl enable --now sing-box",
+		"systemctl restart sing-box",
+		"systemctl stop sing-box",
+		"systemctl start sing-box",
+		"caddy",
+		"admin.service",
+		"InsecureSkipVerify",
+		"/etc/timezone",
+		"/etc/localtime",
+		"--insecure",
+	} {
+		if strings.Contains(script, forbidden) {
+			t.Fatalf("attach script must not contain %q", forbidden)
+		}
+	}
+	for _, ln := range strings.Split(script, "\n") {
+		if strings.HasPrefix(ln, "SERVER_URL=") {
+			continue
+		}
+		if strings.Contains(ln, "8443") {
+			t.Fatalf("attach script must not reference port 8443 outside SERVER_URL: %s", ln)
+		}
+	}
+	if bashBin, err := exec.LookPath("bash"); err == nil {
+		bcmd := exec.Command(bashBin, "-n")
+		bcmd.Stdin = strings.NewReader(script)
+		if out, err := bcmd.CombinedOutput(); err != nil {
+			t.Fatalf("bash -n failed on attach script: %v\n%s", err, string(out))
+		}
+	}
+
+	// Second GET returns 404 (single-use).
+	sReq2 := httptest.NewRequest(http.MethodGet, attachPath, nil)
+	sReq2.Host = "panel.example.invalid:8443"
+	sRec2 := httptest.NewRecorder()
+	s.ServeHTTP(sRec2, sReq2)
+	if sRec2.Code != http.StatusNotFound {
+		t.Fatalf("second GET attach script expected 404, got %d", sRec2.Code)
+	}
+
+	// Attach binary download: cross-arch 404 without consuming, same-arch 200 with SHA256, second GET 404.
+	wrongArch := "arm64"
+	if runtime.GOARCH == "arm64" {
+		wrongArch = "amd64"
+	}
+	bMiss := httptest.NewRecorder()
+	s.ServeHTTP(bMiss, httptest.NewRequest(http.MethodGet, "/join/attach-binary/"+tok+"?arch="+wrongArch, nil))
+	if bMiss.Code != http.StatusNotFound || !strings.Contains(bMiss.Body.String(), "ARCH_MISMATCH") {
+		t.Fatalf("cross-arch attach binary expected 404 ARCH_MISMATCH, got %d: %s", bMiss.Code, bMiss.Body.String())
+	}
+	bHit := httptest.NewRecorder()
+	s.ServeHTTP(bHit, httptest.NewRequest(http.MethodGet, "/join/attach-binary/"+tok+"?arch="+runtime.GOARCH, nil))
+	if bHit.Code != http.StatusOK {
+		t.Fatalf("same-arch attach binary expected 200, got %d: %s", bHit.Code, bHit.Body.String())
+	}
+	sum := sha256.Sum256(bHit.Body.Bytes())
+	if got, want := strings.ToLower(bHit.Header().Get("X-OwnLine-SHA256")), hex.EncodeToString(sum[:]); got == "" || got != want {
+		t.Fatalf("attach binary X-OwnLine-SHA256 mismatch: got=%q want=%q", got, want)
+	}
+	bReuse := httptest.NewRecorder()
+	s.ServeHTTP(bReuse, httptest.NewRequest(http.MethodGet, "/join/attach-binary/"+tok+"?arch="+runtime.GOARCH, nil))
+	if bReuse.Code != http.StatusNotFound {
+		t.Fatalf("second GET attach binary expected 404, got %d", bReuse.Code)
+	}
+
+	// Verify agent_token from script works on heartbeat and never leaks into nodes.json.
+	var issuedTok string
+	for _, ln := range strings.Split(script, "\n") {
+		if strings.HasPrefix(ln, "AGENT_TOKEN='") && strings.HasSuffix(ln, "'") {
+			issuedTok = strings.TrimSuffix(strings.TrimPrefix(ln, "AGENT_TOKEN='"), "'")
+			break
+		}
+	}
+	if len(issuedTok) != 64 {
+		t.Fatalf("expected 64-hex AGENT_TOKEN in attach script, got len=%d", len(issuedTok))
+	}
+	nodesRaw, _ := os.ReadFile(filepath.Join(dir, "nodes.json"))
+	if strings.Contains(string(nodesRaw), issuedTok) {
+		t.Fatal("SECURITY VIOLATION: plaintext agent_token persisted in nodes.json")
+	}
+	hbBody, _ := json.Marshal(nodeagent.HeartbeatRequest{Host: "198.51.100.55", Seq: 1, RxDeltaBytes: 512, SingBoxActive: true})
+	hbReq := httptest.NewRequest(http.MethodPost, "https://panel.example.invalid/join/agent/heartbeat", bytes.NewReader(hbBody))
+	hbReq.Header.Set("Content-Type", "application/json")
+	hbReq.Header.Set("Authorization", "Bearer "+issuedTok)
+	hbReq.Header.Set("X-OwnLine-Host", "198.51.100.55")
+	hbRec := httptest.NewRecorder()
+	s.ServeHTTP(hbRec, hbReq)
+	if hbRec.Code != http.StatusOK {
+		t.Fatalf("heartbeat with attached agent_token expected 200, got %d: %s", hbRec.Code, hbRec.Body.String())
+	}
+
+	// Backward compat: issue_token=true still returns agent_token and marks agent_registered=true.
+	compatRec := postJSONRequest(s, "/api/node/attach-agent", map[string]any{"name": "legacy-remote", "issue_token": true})
+	if compatRec.Code != http.StatusOK {
+		t.Fatalf("attach-agent issue_token expected 200, got %d: %s", compatRec.Code, compatRec.Body.String())
+	}
+	var compatResp map[string]any
+	_ = json.Unmarshal(compatRec.Body.Bytes(), &compatResp)
+	if tokCompat, _ := compatResp["agent_token"].(string); len(tokCompat) != 64 || compatResp["agent_registered"] != true {
+		t.Fatalf("expected backward-compat agent_token and agent_registered=true, got %+v", compatResp)
+	}
+
+	// Expired attach token returns 404.
+	expRec := globalAttachTokens.Create(dir, "legacy-remote", "198.51.100.55", 60)
+	globalAttachTokens.mu.Lock()
+	r := globalAttachTokens.tokens[expRec.Token]
+	r.ExpiresAt = time.Now().Unix() - 1
+	globalAttachTokens.tokens[expRec.Token] = r
+	globalAttachTokens.mu.Unlock()
+	expGet := httptest.NewRecorder()
+	expReq := httptest.NewRequest(http.MethodGet, "/join/attach/"+expRec.Token, nil)
+	expReq.Host = "panel.example.invalid:8443"
+	s.ServeHTTP(expGet, expReq)
+	if expGet.Code != http.StatusNotFound {
+		t.Fatalf("expired attach token expected 404, got %d", expGet.Code)
 	}
 }

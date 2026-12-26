@@ -318,12 +318,35 @@ func (s *Server) handlePostRemoveNode(w http.ResponseWriter, r *http.Request, bo
 		}
 	}
 	s.invalidateSubCache()
+	remainingHosts := map[string]bool{}
+	remaining, listErr := tx.List()
+	if listErr == nil {
+		for _, n := range remaining {
+			if h := strings.ToLower(strings.TrimSpace(n.Host)); h != "" {
+				remainingHosts[h] = true
+			}
+		}
+	}
+	cleanedHosts := map[string]bool{}
 	for _, removedName := range removed {
 		for _, old := range prevNodes {
-			if old.Name == removedName {
-				s.forgetRemoteSSHCred(old.Host)
+			if old.Name != removedName {
+				continue
+			}
+			host := strings.TrimSpace(old.Host)
+			hk := strings.ToLower(host)
+			if hk == "" || cleanedHosts[hk] {
 				break
 			}
+			cleanedHosts[hk] = true
+			if listErr == nil && !remainingHosts[hk] {
+				s.forgetRemoteSSHCred(host)
+				_ = s.agentTokens.Revoke(host)
+				_ = s.telemetry.DeleteHost(host)
+				_ = s.billing.DeleteHost(host)
+				_, _ = s.syncHostQuotaState(host, false, "")
+			}
+			break
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

@@ -1,0 +1,419 @@
+package httpapi
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
+)
+
+const attachTokenTTLSec = 900
+
+type attachTokenRecord struct {
+	Token         string
+	DataDir       string
+	NodeName      string
+	Host          string
+	CreatedAt     int64
+	ExpiresAt     int64
+	ScriptFetched bool
+	BinaryFetched bool
+}
+
+type attachTokenStore struct {
+	mu     sync.Mutex
+	tokens map[string]attachTokenRecord
+}
+
+var globalAttachTokens = &attachTokenStore{tokens: make(map[string]attachTokenRecord)}
+
+func (a *attachTokenStore) cleanLocked(now int64) {
+	for k, v := range a.tokens {
+		if v.ExpiresAt <= now {
+			delete(a.tokens, k)
+		}
+	}
+}
+
+func (a *attachTokenStore) Create(dataDir, nodeName, host string, ttlSec int64) attachTokenRecord {
+	if ttlSec < 60 {
+		ttlSec = attachTokenTTLSec
+	}
+	now := time.Now().Unix()
+	tok := randomHexID(32)
+	rec := attachTokenRecord{
+		Token:     tok,
+		DataDir:   dataDir,
+		NodeName:  strings.TrimSpace(nodeName),
+		Host:      strings.TrimSpace(host),
+		CreatedAt: now,
+		ExpiresAt: now + ttlSec,
+	}
+	a.mu.Lock()
+	a.cleanLocked(now)
+	a.tokens[tok] = rec
+	a.mu.Unlock()
+	return rec
+}
+
+func (a *attachTokenStore) ConsumeScript(dataDir, tok string) (attachTokenRecord, bool) {
+	if !joinTokenHexRe.MatchString(tok) {
+		return attachTokenRecord{}, false
+	}
+	now := time.Now().Unix()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.cleanLocked(now)
+	rec, ok := a.tokens[tok]
+	if !ok || rec.DataDir != dataDir || rec.ExpiresAt <= now || rec.ScriptFetched {
+		return attachTokenRecord{}, false
+	}
+	rec.ScriptFetched = true
+	if rec.BinaryFetched {
+		delete(a.tokens, tok)
+	} else {
+		a.tokens[tok] = rec
+	}
+	return rec, true
+}
+
+func (a *attachTokenStore) RestoreScript(rec attachTokenRecord) {
+	if rec.Token == "" || rec.ExpiresAt <= time.Now().Unix() {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if cur, ok := a.tokens[rec.Token]; ok {
+		cur.ScriptFetched = false
+		a.tokens[rec.Token] = cur
+		return
+	}
+	rec.ScriptFetched = false
+	a.tokens[rec.Token] = rec
+}
+
+func (a *attachTokenStore) LookupBinary(dataDir, tok string) (attachTokenRecord, bool) {
+	if !joinTokenHexRe.MatchString(tok) {
+		return attachTokenRecord{}, false
+	}
+	now := time.Now().Unix()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.cleanLocked(now)
+	rec, ok := a.tokens[tok]
+	if !ok || rec.DataDir != dataDir || rec.ExpiresAt <= now || rec.BinaryFetched {
+		return attachTokenRecord{}, false
+	}
+	return rec, true
+}
+
+func (a *attachTokenStore) ConsumeBinary(dataDir, tok string) (attachTokenRecord, bool) {
+	if !joinTokenHexRe.MatchString(tok) {
+		return attachTokenRecord{}, false
+	}
+	now := time.Now().Unix()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.cleanLocked(now)
+	rec, ok := a.tokens[tok]
+	if !ok || rec.DataDir != dataDir || rec.ExpiresAt <= now || rec.BinaryFetched {
+		return attachTokenRecord{}, false
+	}
+	rec.BinaryFetched = true
+	if rec.ScriptFetched {
+		delete(a.tokens, tok)
+	} else {
+		a.tokens[tok] = rec
+	}
+	return rec, true
+}
+
+// renderOwnlinedDownloadSnippet renders POSIX-awk compatible bash steps that fetch
+// ownlined from master first (via curl -K - stdin so tokens stay out of argv) and
+// fall back to the matching GitHub Release verified against SHA256SUMS.txt.
+func renderOwnlinedDownloadSnippet(binaryURLFormat, tokenVarRef string) string {
+	return fmt.Sprintf(`BIN_HEADERS="$TMP/ownlined.headers"
+printf 'url = "%s"\n' "$SERVER_URL" %s "$ARCH" \
+  | curl -sSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 180 -K - -D "$BIN_HEADERS" -o "$TMP/ownlined" -w '%%{http_code}' > "$TMP/bin_code" || true
+BIN_HTTP_CODE="$(tr -d '[:space:]' < "$TMP/bin_code" 2>/dev/null || true)"
+if [ "$BIN_HTTP_CODE" = "200" ]; then
+  AGENT_EXPECTED_SHA="$(awk '{sub(/\r$/, ""); if (tolower($1) == "x-ownline-sha256:") val = tolower($2)} END{print val}' "$BIN_HEADERS")"
+  AGENT_ACTUAL_SHA="$(sha256sum "$TMP/ownlined" | awk '{print tolower($1)}')"
+  if ! printf '%%s' "$AGENT_EXPECTED_SHA" | grep -Eq '^[0-9a-f]{64}$' || [ "$AGENT_ACTUAL_SHA" != "$AGENT_EXPECTED_SHA" ]; then
+    echo "[ERROR] ownlined sha256 mismatch (master download)" >&2
+    exit 4
+  fi
+else
+  OWNLINE_ASSET="ownlined-linux-${ARCH}"
+  OWNLINE_REL_BASE="https://github.com/AdgaiWalker/VPN-OwnLine/releases/download/${OWNLINE_VERSION}"
+  curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 60 -o "$TMP/SHA256SUMS.txt" "${OWNLINE_REL_BASE}/SHA256SUMS.txt"
+  AGENT_EXPECTED_SHA="$(awk -v f="$OWNLINE_ASSET" '{gsub(/^\*/, "", $2); if ($2 == f) {print tolower($1); exit}}' "$TMP/SHA256SUMS.txt")"
+  if ! printf '%%s' "$AGENT_EXPECTED_SHA" | grep -Eq '^[0-9a-f]{64}$'; then
+    echo "[ERROR] missing checksum for ${OWNLINE_ASSET} in SHA256SUMS.txt" >&2
+    exit 4
+  fi
+  curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 180 -o "$TMP/ownlined" "${OWNLINE_REL_BASE}/${OWNLINE_ASSET}"
+  AGENT_ACTUAL_SHA="$(sha256sum "$TMP/ownlined" | awk '{print tolower($1)}')"
+  if [ "$AGENT_ACTUAL_SHA" != "$AGENT_EXPECTED_SHA" ]; then
+    echo "[ERROR] ownlined sha256 mismatch (release download)" >&2
+    exit 4
+  fi
+fi
+
+mkdir -p /opt/ownline /etc/ownline /var/lib/ownline
+chmod 755 /opt/ownline
+chmod 700 /etc/ownline /var/lib/ownline
+cp "$TMP/ownlined" /opt/ownline/ownlined.new
+chown root:root /opt/ownline/ownlined.new
+chmod 755 /opt/ownline/ownlined.new
+mv -f /opt/ownline/ownlined.new /opt/ownline/ownlined`, binaryURLFormat, tokenVarRef)
+}
+
+const ownlinedAgentConfigAndUnitSnippet = `case "$AGENT_TOKEN" in
+  ''|*[!0-9a-fA-F]*) echo "[ERROR] invalid agent_token format" >&2; unset AGENT_TOKEN; exit 8 ;;
+esac
+if [ "${#AGENT_TOKEN}" -lt 32 ]; then
+  echo "[ERROR] invalid agent_token length" >&2
+  unset AGENT_TOKEN
+  exit 8
+fi
+case "$AGENT_HOST" in
+  ''|*\"*|*\\*|*$'\n'*|*$'\r'*) echo "[ERROR] invalid agent host" >&2; unset AGENT_TOKEN; exit 8 ;;
+esac
+
+umask 077
+if command -v jq >/dev/null 2>&1; then
+  jq -n --arg url "$SERVER_URL" --arg host "$AGENT_HOST" --arg token "$AGENT_TOKEN" \
+    '{master_url: $url, host: $host, agent_token: $token, heartbeat_interval_sec: 60}' > /etc/ownline/agent.json
+else
+  cat > /etc/ownline/agent.json <<EOF_AGENT
+{
+  "master_url": "${SERVER_URL}",
+  "host": "${AGENT_HOST}",
+  "agent_token": "${AGENT_TOKEN}",
+  "heartbeat_interval_sec": 60
+}
+EOF_AGENT
+fi
+chown root:root /etc/ownline/agent.json
+chmod 600 /etc/ownline/agent.json
+unset AGENT_TOKEN
+
+cat > /etc/systemd/system/ownline-agent.service <<'EOF_AGENT_UNIT'
+[Unit]
+Description=OwnLine lightweight host telemetry agent
+After=network-online.target sing-box.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/opt/ownline/ownlined agent --config /etc/ownline/agent.json
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+LimitNOFILE=16384
+
+[Install]
+WantedBy=multi-user.target
+EOF_AGENT_UNIT
+chmod 644 /etc/systemd/system/ownline-agent.service`
+
+const attachAgentScriptTemplate = `#!/usr/bin/env bash
+# Evergreen OwnLine Agent Attach Script
+set -euo pipefail
+umask 077
+[ "$(id -u)" = "0" ] || { echo "[ERROR] root required" >&2; exit 1; }
+command -v systemctl >/dev/null 2>&1 || { echo "[ERROR] systemctl required" >&2; exit 1; }
+
+OWNLINE_VERSION=__OWNLINE_VERSION__
+SERVER_URL=__SERVER_URL__
+ATTACH_TOKEN=__ATTACH_TOKEN__
+AGENT_HOST=__AGENT_HOST__
+AGENT_TOKEN=__AGENT_TOKEN__
+
+case "$(uname -m)" in
+  x86_64) ARCH=amd64 ;;
+  aarch64|arm64) ARCH=arm64 ;;
+  *) echo "[ERROR] unsupported arch: $(uname -m)" >&2; unset AGENT_TOKEN ATTACH_TOKEN; exit 1 ;;
+esac
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+__OWNLINED_DOWNLOAD__
+unset ATTACH_TOKEN
+
+__OWNLINED_CONFIG_AND_UNIT__
+
+systemctl daemon-reload
+systemctl enable --now ownline-agent
+systemctl is-active --quiet ownline-agent
+echo "[INFO] ownline-agent attached for host=${AGENT_HOST}"
+`
+
+func renderAttachAgentScript(base string, rec attachTokenRecord, agentToken string) string {
+	dl := renderOwnlinedDownloadSnippet(`%s/join/attach-binary/%s?arch=%s`, `"$ATTACH_TOKEN"`)
+	return strings.NewReplacer(
+		"__OWNLINE_VERSION__", joinShellSingleQuote(CurrentVersion),
+		"__SERVER_URL__", joinShellSingleQuote(base),
+		"__ATTACH_TOKEN__", joinShellSingleQuote(rec.Token),
+		"__AGENT_HOST__", joinShellSingleQuote(rec.Host),
+		"__AGENT_TOKEN__", joinShellSingleQuote(agentToken),
+		"__OWNLINED_DOWNLOAD__", dl,
+		"__OWNLINED_CONFIG_AND_UNIT__", ownlinedAgentConfigAndUnitSnippet,
+	).Replace(attachAgentScriptTemplate)
+}
+
+func (s *Server) handlePostNodeAttachAgent(w http.ResponseWriter, r *http.Request, body map[string]any) {
+	name := strings.TrimSpace(stringField(body, "name"))
+	host := strings.TrimSpace(stringField(body, "host"))
+	nodes, err := s.nodes.List()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var target *core.Node
+	for i := range nodes {
+		n := nodes[i]
+		if (name != "" && strings.EqualFold(n.Name, name)) || (name == "" && host != "" && strings.EqualFold(n.Host, host)) {
+			cp := n
+			target = &cp
+			break
+		}
+	}
+	if target == nil {
+		writeCodeErr(w, http.StatusNotFound, "NODE_NOT_FOUND", "node not found")
+		return
+	}
+	if target.Local {
+		writeErr(w, http.StatusBadRequest, "local master host does not need a remote agent")
+		return
+	}
+	base := joinBaseURL(r.Host)
+	if base == "" {
+		base = "https://127.0.0.1:8443"
+	}
+	rec := globalAttachTokens.Create(s.dataDir, target.Name, target.Host, attachTokenTTLSec)
+	attachPath := "/join/attach/" + rec.Token
+	resp := map[string]any{
+		"ok":               true,
+		"node":             target.Name,
+		"host":             target.Host,
+		"master_url":       base,
+		"agent_registered": s.agentTokens.HasToken(target.Host),
+		"token":            rec.Token,
+		"attach_path":      attachPath,
+		"expires_at":       rec.ExpiresAt,
+		"expires_in":       rec.ExpiresAt - rec.CreatedAt,
+		"command":          fmt.Sprintf("curl -fsSL --proto '=https' --proto-redir '=https' %s%s | bash", base, attachPath),
+	}
+	if issue, _ := body["issue_token"].(bool); issue {
+		plain, ierr := s.agentTokens.Issue(target.Host, time.Now().UTC())
+		if ierr != nil {
+			writeErr(w, http.StatusInternalServerError, "failed issuing agent token")
+			return
+		}
+		resp["agent_token"] = plain
+		resp["agent_registered"] = true
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleGetAttachScript(w http.ResponseWriter, r *http.Request, tok string) {
+	if r.Method == http.MethodHead {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	base := joinBaseURL(r.Host)
+	if base == "" {
+		writeErr(w, http.StatusBadRequest, "invalid master host")
+		return
+	}
+	rec, ok := globalAttachTokens.ConsumeScript(s.dataDir, strings.TrimSpace(tok))
+	if !ok {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte("Error: Token is invalid or expired\n"))
+		return
+	}
+	agentToken, err := s.agentTokens.Issue(rec.Host, time.Now().UTC())
+	if err != nil {
+		globalAttachTokens.RestoreScript(rec)
+		writeErr(w, http.StatusInternalServerError, "failed issuing agent token")
+		return
+	}
+	script := renderAttachAgentScript(base, rec, agentToken)
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(script))
+}
+
+func (s *Server) handleGetAttachBinary(w http.ResponseWriter, r *http.Request, tok string) {
+	tok = strings.TrimSpace(tok)
+	if _, ok := globalAttachTokens.LookupBinary(s.dataDir, tok); !ok {
+		writeCodeErr(w, http.StatusNotFound, "ATTACH_TOKEN_EXPIRED", "invalid or expired attach token")
+		return
+	}
+	reqArch := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("arch")))
+	if reqArch != "" && reqArch != runtime.GOARCH {
+		writeCodeErr(w, http.StatusNotFound, "ARCH_MISMATCH", "master binary architecture differs from node")
+		return
+	}
+	if r.Method != http.MethodHead {
+		if _, ok := globalAttachTokens.ConsumeBinary(s.dataDir, tok); !ok {
+			writeCodeErr(w, http.StatusNotFound, "ATTACH_TOKEN_EXPIRED", "invalid or expired attach token")
+			return
+		}
+	}
+	serveOwnlinedBinary(w, r)
+}
+
+func serveOwnlinedBinary(w http.ResponseWriter, r *http.Request) {
+	exePath, err := os.Executable()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "master executable unavailable")
+		return
+	}
+	resolved, err := filepath.EvalSymlinks(exePath)
+	if err == nil && resolved != "" {
+		exePath = resolved
+	}
+	f, err := os.Open(exePath)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "master executable unreadable")
+		return
+	}
+	defer f.Close()
+
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed hashing master executable")
+		return
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed rewinding master executable")
+		return
+	}
+	sumHex := hex.EncodeToString(h.Sum(nil))
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-OwnLine-Version", CurrentVersion)
+	w.Header().Set("X-OwnLine-Arch", runtime.GOARCH)
+	w.Header().Set("X-OwnLine-SHA256", sumHex)
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodHead {
+		return
+	}
+	_, _ = io.Copy(w, f)
+}

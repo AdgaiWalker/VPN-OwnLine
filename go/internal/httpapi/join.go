@@ -286,6 +286,7 @@ if systemctl is-active --quiet sing-box 2>/dev/null; then
 fi
 
 SINGBOX_VERSION=__SINGBOX_VERSION__
+OWNLINE_VERSION=__OWNLINE_VERSION__
 SHA256_AMD64=__SHA256_AMD64__
 SHA256_ARM64=__SHA256_ARM64__
 SERVER_URL=__SERVER_URL__
@@ -407,6 +408,8 @@ if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -qi "Status: 
   ufw allow "${LISTEN_PORT}/tcp" >/dev/null 2>&1 || true
 fi
 
+__OWNLINED_DOWNLOAD__
+
 REG_PAYLOAD="$(printf '{"token":"%s","name":%s,"role":"%s","host":"%s","port":%d,"uuid":"%s","pbk":"%s","sid":"%s","sni":"%s","config_sha256":"%s"}' \
   "$JOIN_TOKEN" "$NODE_NAME_JSON" "$ROLE" "$NODE_HOST" "$LISTEN_PORT" "$NODE_UUID" "$PUB_KEY" "$NODE_SID" "$NODE_SNI" "$CONFIG_SHA256")"
 REG_HTTP_CODE="$(printf '%s' "$REG_PAYLOAD" | curl -sS --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 30 -H 'Content-Type: application/json' --data-binary @- -o "$TMP/reg_resp" -w '%{http_code}' "${SERVER_URL}/join/register" || printf '000')"
@@ -435,10 +438,29 @@ if [ ! -s /etc/sing-box/.evergreen-provenance.json ] || ! grep -q '"signature"' 
   exit 7
 fi
 
+if command -v jq >/dev/null 2>&1; then
+  AGENT_TOKEN="$(jq -r '.agent_token // empty' "$TMP/reg_resp")"
+  REGISTERED_HOST="$(jq -r '.node.host // empty' "$TMP/reg_resp")"
+else
+  AGENT_TOKEN="$(sed -n 's/.*"agent_token":"\([^"]*\)".*/\1/p' "$TMP/reg_resp" | tr -d '[:space:]')"
+  REGISTERED_HOST="$(sed -n 's/.*"node":{[^{}]*"host":"\([^"]*\)".*/\1/p' "$TMP/reg_resp" | tr -d '[:space:]')"
+fi
+rm -f "$TMP/reg_resp"
+AGENT_HOST="${REGISTERED_HOST:-$NODE_HOST}"
+if [ -z "$AGENT_TOKEN" ] || [ -z "$AGENT_HOST" ]; then
+  echo "[ERROR] missing agent_token or registered host in register response" >&2
+  unset AGENT_TOKEN
+  exit 8
+fi
+
+__OWNLINED_CONFIG_AND_UNIT__
+
 systemctl daemon-reload
 systemctl enable --now sing-box
 systemctl is-active --quiet sing-box
-echo "[INFO] Node joined and sing-box started role=${ROLE} port=${LISTEN_PORT}"
+systemctl enable --now ownline-agent
+systemctl is-active --quiet ownline-agent
+echo "[INFO] Node joined, sing-box and ownline-agent started role=${ROLE} port=${LISTEN_PORT}"
 `
 
 func renderJoinScript(base string, rec joinTokenRecord, sb contracts.DependencyComponent) string {
@@ -447,8 +469,10 @@ func renderJoinScript(base string, rec joinTokenRecord, sb contracts.DependencyC
 		nameJSONBytes = []byte(`""`)
 	}
 	outboundsJSON, routeFinal := renderJoinOutboundsJSON(rec.Landing)
+	ownlinedDL := renderOwnlinedDownloadSnippet(`%s/join/agent/binary?token=%s&arch=%s`, `"$JOIN_TOKEN"`)
 	return strings.NewReplacer(
 		"__SINGBOX_VERSION__", joinShellSingleQuote(sb.Version),
+		"__OWNLINE_VERSION__", joinShellSingleQuote(CurrentVersion),
 		"__SHA256_AMD64__", joinShellSingleQuote(sb.Checksums["amd64"]),
 		"__SHA256_ARM64__", joinShellSingleQuote(sb.Checksums["arm64"]),
 		"__SERVER_URL__", joinShellSingleQuote(base),
@@ -458,6 +482,8 @@ func renderJoinScript(base string, rec joinTokenRecord, sb contracts.DependencyC
 		"__ROLE__", joinShellSingleQuote(rec.Role),
 		"__OUTBOUNDS_JSON__", outboundsJSON,
 		"__ROUTE_FINAL__", routeFinal,
+		"__OWNLINED_DOWNLOAD__", ownlinedDL,
+		"__OWNLINED_CONFIG_AND_UNIT__", ownlinedAgentConfigAndUnitSnippet,
 	).Replace(reverseJoinScriptTemplate)
 }
 
@@ -466,7 +492,16 @@ func (s *Server) handleGetJoinScript(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusTooManyRequests, "rate limit exceeded")
 		return
 	}
-	tok := strings.TrimSpace(strings.TrimPrefix(strings.TrimRight(r.URL.Path, "/"), "/join/"))
+	trimmed := strings.TrimPrefix(strings.TrimRight(r.URL.Path, "/"), "/join/")
+	if strings.HasPrefix(trimmed, "attach-binary/") {
+		s.handleGetAttachBinary(w, r, strings.TrimPrefix(trimmed, "attach-binary/"))
+		return
+	}
+	if strings.HasPrefix(trimmed, "attach/") {
+		s.handleGetAttachScript(w, r, strings.TrimPrefix(trimmed, "attach/"))
+		return
+	}
+	tok := strings.TrimSpace(trimmed)
 	rec, ok := s.joinTokens.Lookup(tok, false)
 	if !ok {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -680,6 +715,11 @@ func (s *Server) handlePostNodeJoin(w http.ResponseWriter, r *http.Request, body
 		mapNodeMgrErr(w, addErr)
 		return
 	}
+	agentToken, ierr := s.agentTokens.Issue(entry.Host, time.Now().UTC())
+	if ierr != nil {
+		writeErr(w, http.StatusInternalServerError, "failed issuing agent token")
+		return
+	}
 	manifest := provenance.SignProvenance(entry.Host, cfgSHA, secret, time.Now().Unix(), "ownlined")
 	provJSON, _ := json.Marshal(manifest)
 	provB64 := base64.StdEncoding.EncodeToString(provJSON)
@@ -687,6 +727,7 @@ func (s *Server) handlePostNodeJoin(w http.ResponseWriter, r *http.Request, body
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":             true,
 		"node":           entry,
+		"agent_token":    agentToken,
 		"provenance":     manifest,
 		"provenance_b64": provB64,
 		"message":        "node joined",
