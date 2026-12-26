@@ -1,6 +1,7 @@
 import { Icon } from "@ownline/ui-kit";
 import { getQuotaThreshold } from "@ownline/core-sdk";
-import { loading, quota, settings, traffic } from "./state";
+import type { BillingHostEntry } from "./api";
+import { activeModal, billing, loading, quota, settings, traffic } from "./state";
 import { TrafficHeatmap } from "./TrafficHeatmap";
 
 interface UsageRow {
@@ -92,7 +93,245 @@ function formatTotal(v: number): string {
   return Number.isInteger(v) ? v.toFixed(0) : v.toFixed(1);
 }
 
+function formatMoney(currency: string | undefined, amount: number): string {
+  const cur = (currency || "USD").toUpperCase();
+  const sign = amount < 0 ? "-" : "";
+  const abs = Math.abs(amount).toFixed(2);
+  if (cur === "USD") return `${sign}$${abs}`;
+  if (cur === "CNY" || cur === "RMB") return `${sign}¥${abs}`;
+  if (cur === "EUR") return `${sign}€${abs}`;
+  return `${sign}${cur} ${abs}`;
+}
+
+function billingRoleLabel(role: string): string {
+  if (role === "relay") return "中转";
+  if (role === "standalone") return "直连";
+  return "出口";
+}
+
+function billingModeLabel(mode: string): string {
+  if (mode === "package") return "月包";
+  if (mode === "prepaid") return "余额按量";
+  return "不限";
+}
+
+function billingHostTone(h: BillingHostEntry): "" | "warn" | "bad" {
+  if (h.manual_paused || h.quota_paused || h.status.state === "tripped") return "bad";
+  if (h.status.state === "warning") return "warn";
+  return "";
+}
+
+function FleetBillingBanner({
+  hosts,
+  stale,
+}: {
+  hosts: BillingHostEntry[];
+  stale: boolean;
+}) {
+  const fleet = billing.value!.fleet_total;
+  const rxTotal = Number(fleet?.this_cycle_rx_gb ?? 0);
+  const txTotal = Number(fleet?.this_cycle_tx_gb ?? 0);
+  const billedTotal = Number(fleet?.this_cycle_billed_gb ?? 0);
+  const hostCount = hosts.length;
+  const onlineCount = hosts.filter((h) => h.agent_online).length;
+  const costEntries = Object.entries(fleet?.estimated_cost_by_currency || {})
+    .filter(([, amt]) => Number.isFinite(Number(amt)) && Number(amt) > 0)
+    .sort(([a], [b]) => a.localeCompare(b));
+  const mixed = Boolean(fleet?.mixed_relay_and_exit);
+  const exitBilled = fleet?.by_role_billed_gb?.exit;
+  const relayBilled = fleet?.by_role_billed_gb?.relay;
+  const sortedHosts = [...hosts].sort((a, b) => {
+    if (a.local !== b.local) return a.local ? -1 : 1;
+    return (a.name || a.host).localeCompare(b.name || b.host);
+  });
+
+  return (
+    <section class="usage-section billing-fleet-section" id="quota-summary-banner" aria-labelledby="usage-title">
+      <div class="usage-head">
+        <h2 class="section-title" id="usage-title">
+          <Icon name="gauge" size={16} />
+          <span>流量使用状况</span>
+        </h2>
+        <div class="billing-head-meta small">
+          <span class="muted num">{onlineCount}/{hostCount} 台在线</span>
+          {stale && <span class="usage-stale">用量待刷新</span>}
+        </div>
+      </div>
+
+      <div class="usage-hero">
+        <div class="usage-statement">
+          <span class="usage-eyebrow">全网本期计费</span>
+          <div class="usage-figure">
+            <span class="usage-used mono num">{billedTotal.toFixed(1)}</span>
+            <span class="usage-unit">GB</span>
+            <span class="usage-total mono num">入 {rxTotal.toFixed(1)} / 出 {txTotal.toFixed(1)} GB</span>
+          </div>
+        </div>
+        {costEntries.length > 0 && (
+          <div class="usage-cost-pills" aria-label="本月预估总花销">
+            <span class="usage-eyebrow">本月预估</span>
+            <span class="usage-cost-row mono num">
+              {costEntries.map(([cur, amt], i) => (
+                <span key={cur} class="usage-cost-pill">
+                  {i > 0 && <span class="usage-cost-sep" aria-hidden="true">·</span>}
+                  {cur} {Number(amt).toFixed(2)}
+                </span>
+              ))}
+            </span>
+          </div>
+        )}
+      </div>
+
+      <div class="usage-bottom">
+        <dl class="usage-kpis">
+          <div class="usage-kpi">
+            <dt>本期出站</dt>
+            <dd class="mono num">{txTotal.toFixed(1)} GB</dd>
+          </div>
+          <div class="usage-kpi">
+            <dt>本期入站</dt>
+            <dd class="mono num">{rxTotal.toFixed(1)} GB</dd>
+          </div>
+          {mixed && relayBilled != null && (
+            <div class="usage-kpi">
+              <dt>中转计费</dt>
+              <dd class="mono num">{Number(relayBilled).toFixed(1)} GB</dd>
+            </div>
+          )}
+          {mixed && exitBilled != null && (
+            <div class="usage-kpi">
+              <dt>出口计费</dt>
+              <dd class="mono num">{Number(exitBilled).toFixed(1)} GB</dd>
+            </div>
+          )}
+          <div class="usage-kpi">
+            <dt>在线节点</dt>
+            <dd class="mono num">{onlineCount} / {hostCount}</dd>
+          </div>
+        </dl>
+      </div>
+
+      {mixed && (
+        <p class="small muted usage-mixed-note">
+          集群同时包含中转与出口节点，经中转流量会在中转机与落地机两端各自计费。
+        </p>
+      )}
+
+      <TrafficHeatmap daily={traffic.value.daily} asOf={traffic.value.as_of} />
+
+      <div class="usage-breakdown">
+        <div class="usage-subhead">
+          <span>按服务器分布</span>
+          <span class="muted num">{sortedHosts.length} 台</span>
+        </div>
+        <div class="usage-rows billing-host-list">
+          {sortedHosts.map((h) => {
+            const st = h.status;
+            const tone = billingHostTone(h);
+            const rx = Number(st.effective_rx_gb ?? 0);
+            const tx = Number(st.effective_tx_gb ?? 0);
+            const billedGB = Number(st.billed_gb ?? 0);
+            const limitGB = Number(st.limit_gb ?? 0);
+            const pct = Number(st.percent ?? 0);
+            const label = h.name || h.host;
+            return (
+              <div class="usage-row billing-host-row" key={h.host} data-billing-host={h.host}>
+                <div class="usage-row-head billing-host-head">
+                  <div class="billing-host-id">
+                    <span class={`status-dot ${h.agent_online ? "ok" : "warn"}`} aria-hidden="true" />
+                    <span class="usage-row-name">{label}</span>
+                    <span class="tag">{billingRoleLabel(h.role)}</span>
+                    <span class={`tag ${h.agent_online ? "ok" : "warn"}`}>{h.agent_online ? "在线" : "离线"}</span>
+                    <span class="tag billing-mode-tag">{billingModeLabel(st.mode)}</span>
+                    {h.manual_paused ? (
+                      <span class="tag bad">已暂停</span>
+                    ) : h.quota_paused || st.state === "tripped" ? (
+                      <span class="tag bad">已熔断</span>
+                    ) : st.state === "warning" ? (
+                      <span class="tag warn">预警</span>
+                    ) : null}
+                  </div>
+                  <div class="billing-host-right">
+                    <span class="usage-row-val mono num">
+                      入 {rx.toFixed(1)} / 出 {tx.toFixed(1)} GB
+                    </span>
+                    <button
+                      class="btn tiny billing-edit-btn"
+                      type="button"
+                      onClick={() => {
+                        activeModal.value = { kind: "billing", host: h.host, nodeName: label };
+                      }}
+                    >
+                      计费设置
+                    </button>
+                  </div>
+                </div>
+
+                {st.mode === "package" && limitGB > 0 ? (
+                  <div class="usage-row-bar">
+                    <span class="billing-host-detail mono num">
+                      {billedGB.toFixed(1)} / {formatTotal(limitGB)} GB
+                    </span>
+                    <div class="usage-row-track" aria-hidden="true">
+                      <div
+                        class={`usage-row-fill ${tone}`}
+                        style={`transform:scaleX(${Math.min(1, Math.max(0, pct / 100)).toFixed(4)})`}
+                      />
+                    </div>
+                    <span class={`usage-row-pct mono num ${tone}`}>{pct.toFixed(1)}%</span>
+                  </div>
+                ) : st.mode === "prepaid" ? (
+                  <div class="billing-host-prepaid">
+                    <span class={`billing-host-detail mono num ${tone}`}>
+                      剩余 {formatMoney(st.currency, Number(st.remaining_balance ?? 0))} · 本期 {formatMoney(st.currency, Number(st.cycle_cost ?? 0))}
+                    </span>
+                    {Number(st.monthly_budget_cap ?? 0) > 0 && (
+                      <div class="usage-row-bar billing-inline-bar">
+                        <div class="usage-row-track" aria-hidden="true">
+                          <div
+                            class={`usage-row-fill ${tone}`}
+                            style={`transform:scaleX(${Math.min(1, Math.max(0, pct / 100)).toFixed(4)})`}
+                          />
+                        </div>
+                        <span class={`usage-row-pct mono num ${tone}`}>{pct.toFixed(1)}%</span>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div class="billing-host-detail mono num muted">
+                    计费 {billedGB.toFixed(1)} GB
+                    {Number(st.monthly_fee ?? 0) > 0 ? ` · 月费 ${formatMoney(st.currency, Number(st.monthly_fee))}` : ""}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </section>
+  );
+}
+
 export function QuotaBanner() {
+  const billingData = billing.value;
+  const billingHosts = billingData?.ok && billingData.hosts ? Object.values(billingData.hosts) : [];
+  const hasBillingData = billingHosts.some(
+    (h) =>
+      h.rule_configured ||
+      h.data_source !== "none" ||
+      h.agent_registered ||
+      h.status.billed_bytes > 0 ||
+      h.status.effective_rx_bytes > 0 ||
+      h.status.effective_tx_bytes > 0,
+  );
+  if (hasBillingData) {
+    const stale =
+      (quota.value as { usage_fresh?: boolean }).usage_fresh === false ||
+      traffic.value.partial === true ||
+      billingHosts.some((h) => h.agent_registered && !h.agent_online);
+    return <FleetBillingBanner hosts={billingHosts} stale={stale} />;
+  }
+
   const guards = quota.value.guards || [];
   const threshold = getQuotaThreshold(quota.value, settings.value.quota_threshold);
   const trafficNodes = (traffic.value.nodes as Record<string, TrafficNode> | undefined) || {};

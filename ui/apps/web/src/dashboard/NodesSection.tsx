@@ -5,6 +5,7 @@ import { dashboardApi } from "./api";
 import {
   activeModal,
   expandedNode,
+  findBillingHost,
   isNetworkFailure,
   notify,
   nodes,
@@ -236,6 +237,7 @@ export function NodesSection() {
               q && q.total_gb && q.used_gb != null
                 ? Math.round((Number(q.used_gb) / Number(q.total_gb)) * 100)
                 : null;
+            const bh = findBillingHost(s.host || n.host);
 
             return (
               <article class="node-row" key={s.key} data-node-name={n.name}>
@@ -268,6 +270,11 @@ export function NodesSection() {
                         {!s.healthy && s.unhealthyReason && (
                           <span class="tag warn">{s.unhealthyReason}</span>
                         )}
+                        {bh?.manual_paused ? (
+                          <span class="tag bad">已暂停</span>
+                        ) : bh?.quota_paused || bh?.status.state === "tripped" ? (
+                          <span class="tag bad">已熔断</span>
+                        ) : null}
                       </div>
                       <div class="node-telemetry mono">
                         {s.host && <span>{s.host}</span>}
@@ -345,6 +352,22 @@ export function NodesSection() {
                         <Icon name="home" size={14} />
                         <span>{s.isp?.server ? "切换住宅 IP" : "挂载家宽"}</span>
                       </button>
+                      {(s.host || n.host) && (
+                        <button
+                          class="btn tiny"
+                          type="button"
+                          onClick={() => {
+                            activeModal.value = {
+                              kind: "billing",
+                              host: s.host || n.host,
+                              nodeName: n.name,
+                            };
+                          }}
+                        >
+                          <Icon name="gauge" size={14} />
+                          <span>计费与额度</span>
+                        </button>
+                      )}
                       <button
                         class="btn tiny"
                         type="button"

@@ -1,0 +1,437 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, waitFor } from "@testing-library/preact";
+import { DashboardApp } from "../pages/DashboardApp";
+import { resetDashboardState } from "../dashboard/state";
+import type { BillingPayload, BootstrapWithBilling } from "../dashboard/api";
+
+function jsonRes(body: unknown, statusCode = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status: statusCode,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function makeMixedBilling(): BillingPayload {
+  return {
+    ok: true,
+    fleet_total: {
+      host_count: 3,
+      online_agents: 1,
+      this_cycle_rx_gb: 95.2,
+      this_cycle_tx_gb: 136.4,
+      this_cycle_billed_gb: 146.4,
+      by_role_billed_gb: { relay: 120.0, exit: 26.4 },
+      mixed_relay_and_exit: true,
+      estimated_cost_by_currency: { CNY: 30, USD: 1.85 },
+    },
+    hosts: {
+      "203.0.113.10": {
+        host: "203.0.113.10",
+        name: "CN-Relay-01",
+        role: "relay",
+        local: true,
+        rule_configured: true,
+        agent_registered: false,
+        agent_online: true,
+        singbox_active: true,
+        quota_paused: false,
+        manual_paused: false,
+        data_source: "local_nic",
+        rule: {
+          mode: "package",
+          direction: "tx_only",
+          currency: "CNY",
+          cycle: { mode: "monthly", reset_day: 15 },
+          package_limit_gb: 500,
+          monthly_fee: 30,
+          balance_anchor: { amount: 0 },
+          warn_pct: 75,
+          trip_pct: 85,
+          auto_pause: true,
+          updated_at: "2026-12-20T00:00:00Z",
+        },
+        status: {
+          mode: "package",
+          direction: "tx_only",
+          currency: "CNY",
+          effective_rx_bytes: 80 * 1024 ** 3,
+          effective_tx_bytes: 120 * 1024 ** 3,
+          billed_bytes: 120 * 1024 ** 3,
+          effective_rx_gb: 80,
+          effective_tx_gb: 120,
+          billed_gb: 120,
+          billable_gb: 0,
+          limit_gb: 500,
+          cycle_cost: 0,
+          monthly_fee: 30,
+          percent: 24,
+          warn_pct: 75,
+          trip_pct: 85,
+          state: "ok",
+          should_pause: false,
+          auto_pause: true,
+          remaining_allowance_bytes: 305 * 1024 ** 3,
+        },
+      },
+      "198.51.100.20": {
+        host: "198.51.100.20",
+        name: "US-GCP-Exit",
+        role: "exit",
+        local: false,
+        rule_configured: true,
+        agent_registered: true,
+        agent_online: false,
+        singbox_active: true,
+        quota_paused: false,
+        manual_paused: false,
+        data_source: "agent",
+        rule: {
+          mode: "prepaid",
+          direction: "tx_only",
+          currency: "USD",
+          cycle: { mode: "monthly", reset_day: 1 },
+          balance_anchor: { amount: 10, cost_at_anchor: 0 },
+          free_tier_gb: 1,
+          unit_price_per_gb: 0.12,
+          min_balance_stop: 1,
+          monthly_budget_cap: 20,
+          auto_pause: true,
+          topups: [{ at: "2026-12-01T00:00:00Z", amount: 10, note: "初始充值" }],
+          updated_at: "2026-12-20T00:00:00Z",
+        },
+        status: {
+          mode: "prepaid",
+          direction: "tx_only",
+          currency: "USD",
+          effective_rx_bytes: 10.2 * 1024 ** 3,
+          effective_tx_bytes: 16.4 * 1024 ** 3,
+          billed_bytes: 16.4 * 1024 ** 3,
+          effective_rx_gb: 10.2,
+          effective_tx_gb: 16.4,
+          billed_gb: 16.4,
+          billable_gb: 15.4,
+          cycle_cost: 1.85,
+          remaining_balance: 8.15,
+          min_balance_stop: 1,
+          monthly_budget_cap: 20,
+          percent: 9.3,
+          warn_pct: 85,
+          trip_pct: 95,
+          state: "ok",
+          should_pause: false,
+          auto_pause: true,
+          remaining_allowance_bytes: 59 * 1024 ** 3,
+        },
+      },
+      "192.0.2.30": {
+        host: "192.0.2.30",
+        name: "JP-Unlimited",
+        role: "exit",
+        local: false,
+        rule_configured: true,
+        agent_registered: true,
+        agent_online: true,
+        singbox_active: false,
+        quota_paused: false,
+        manual_paused: true,
+        data_source: "agent",
+        rule: {
+          mode: "unlimited",
+          direction: "rx_plus_tx",
+          currency: "USD",
+          cycle: { mode: "manual", reset_day: 1 },
+          monthly_fee: 0,
+          balance_anchor: { amount: 0 },
+          auto_pause: false,
+          updated_at: "2026-12-20T00:00:00Z",
+        },
+        status: {
+          mode: "unlimited",
+          direction: "rx_plus_tx",
+          currency: "USD",
+          effective_rx_bytes: 5 * 1024 ** 3,
+          effective_tx_bytes: 5 * 1024 ** 3,
+          billed_bytes: 10 * 1024 ** 3,
+          effective_rx_gb: 5,
+          effective_tx_gb: 5,
+          billed_gb: 10,
+          billable_gb: 0,
+          cycle_cost: 0,
+          percent: 0,
+          warn_pct: 75,
+          trip_pct: 85,
+          state: "tripped",
+          should_pause: true,
+          auto_pause: false,
+          reason: "manual_pause",
+          remaining_allowance_bytes: 0,
+        },
+      },
+    },
+  };
+}
+
+function makeBillingBootstrap(billingPayload?: BillingPayload | null): BootstrapWithBilling {
+  return {
+    ok: true,
+    user: { ok: true, username: "admin" },
+    settings: {
+      domain: "vpn.example.com",
+      sub_token: "tok-billing-test",
+      sub_url: "https://vpn.example.com/s/tok-billing-test",
+      version: "v2.0.0",
+      quota_threshold: 85,
+    },
+    nodes: [
+      { name: "CN-Relay-01", host: "203.0.113.10", port: 443, role: "relay", type: "vless", enabled: true, local: true, health: "ok" },
+      { name: "US-GCP-Exit", host: "198.51.100.20", port: 443, role: "exit", type: "vless", enabled: true, health: "ok" },
+      { name: "JP-Unlimited", host: "192.0.2.30", port: 443, role: "exit", type: "vless", enabled: true, health: "ok" },
+    ],
+    quota: { ok: true, guards: [] },
+    status: { ok: true, service_active: true },
+    traffic: { ok: true, daily: [{ date: "2026-12-20", gb: 12.5 }], as_of: "2026-12-20" },
+    ...(billingPayload !== undefined ? { billing: billingPayload } : {}),
+  };
+}
+
+describe("Multi-node billing banner and modal (M5-P1-01 / M5-P1-02)", () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+    localStorage.clear();
+    resetDashboardState();
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetDashboardState();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("keeps legacy empty state when neither tc.json guards nor billing telemetry exist", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).includes("/api/bootstrap")) return jsonRes(makeBillingBootstrap(undefined));
+        return jsonRes({ ok: true });
+      }),
+    );
+
+    const { container } = render(<DashboardApp />);
+    await waitFor(() => expect(container.querySelector("#quota-summary-banner")).toBeTruthy());
+    expect(container.textContent).toContain("等待云账单同步");
+  });
+
+  it("renders fleet billing summary, multi-currency cost pills, heatmap, mixed-role note, and per-host modes without tc.json", async () => {
+    const billingData = makeMixedBilling();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).includes("/api/bootstrap")) return jsonRes(makeBillingBootstrap(billingData));
+        return jsonRes({ ok: true });
+      }),
+    );
+
+    const { container } = render(<DashboardApp />);
+    await waitFor(() => expect(container.querySelector(".billing-fleet-section")).toBeTruthy());
+
+    const banner = container.querySelector("#quota-summary-banner")!;
+    expect(banner.textContent).not.toContain("等待云账单同步");
+    expect(banner.textContent).toContain("146.4");
+    expect(banner.textContent).toContain("CNY 30.00");
+    expect(banner.textContent).toContain("USD 1.85");
+    expect(banner.textContent).toContain("2/3 台在线");
+    expect(banner.textContent).toContain("中转机与落地机两端各自计费");
+    expect(banner.querySelector(".heat-svg")).toBeTruthy();
+
+    const rows = banner.querySelectorAll(".billing-host-row");
+    expect(rows).toHaveLength(3);
+
+    const relayRow = banner.querySelector('[data-billing-host="203.0.113.10"]')!;
+    expect(relayRow.textContent).toContain("CN-Relay-01");
+    expect(relayRow.textContent).toContain("中转");
+    expect(relayRow.textContent).toContain("在线");
+    expect(relayRow.textContent).toContain("月包");
+    expect(relayRow.textContent).toContain("120.0 / 500 GB");
+    expect(relayRow.textContent).toContain("24.0%");
+
+    const prepaidRow = banner.querySelector('[data-billing-host="198.51.100.20"]')!;
+    expect(prepaidRow.textContent).toContain("US-GCP-Exit");
+    expect(prepaidRow.textContent).toContain("出口");
+    expect(prepaidRow.textContent).toContain("离线");
+    expect(prepaidRow.textContent).toContain("余额按量");
+    expect(prepaidRow.textContent).toContain("剩余 $8.15 · 本期 $1.85");
+
+    const unlimRow = banner.querySelector('[data-billing-host="192.0.2.30"]')!;
+    expect(unlimRow.textContent).toContain("JP-Unlimited");
+    expect(unlimRow.textContent).toContain("不限");
+    expect(unlimRow.textContent).toContain("已暂停");
+  });
+
+  it("hides cost pills when estimated_cost_by_currency has no positive values", async () => {
+    const billingData = makeMixedBilling();
+    billingData.fleet_total.estimated_cost_by_currency = { USD: 0 };
+    billingData.fleet_total.mixed_relay_and_exit = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).includes("/api/bootstrap")) return jsonRes(makeBillingBootstrap(billingData));
+        return jsonRes({ ok: true });
+      }),
+    );
+
+    const { container } = render(<DashboardApp />);
+    await waitFor(() => expect(container.querySelector(".billing-fleet-section")).toBeTruthy());
+    expect(container.querySelector(".usage-cost-pills")).toBeNull();
+    expect(container.querySelector(".usage-mixed-note")).toBeNull();
+  });
+
+  it("validates and submits billing rules with progressive mode and cycle disclosure", async () => {
+    const postCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    let billingGets = 0;
+    const billingData = makeMixedBilling();
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (init?.method === "POST") {
+          postCalls.push({ url, body: JSON.parse(String(init.body || "{}")) });
+        }
+        if (url.includes("/api/bootstrap")) return jsonRes(makeBillingBootstrap(billingData));
+        if (url === "/api/billing") {
+          billingGets += 1;
+          return jsonRes(billingData);
+        }
+        return jsonRes({ ok: true });
+      }),
+    );
+
+    const { container, getByText } = render(<DashboardApp />);
+    await waitFor(() => expect(container.querySelector('[data-billing-host="203.0.113.10"]')).toBeTruthy());
+
+    fireEvent.click(container.querySelector('[data-billing-host="203.0.113.10"] .billing-edit-btn')!);
+    await waitFor(() => expect(container.querySelector("#billing-dialog")).toBeTruthy());
+
+    // Package mode shows limit input, hides prepaid inputs.
+    expect(container.querySelector("#billing-limit-gb")).toBeTruthy();
+    expect(container.querySelector("#billing-unit-price")).toBeNull();
+
+    // Switch to prepaid and test invalid empty unit price validation.
+    fireEvent.change(container.querySelector("#billing-mode")!, { target: { value: "prepaid" } });
+    expect(container.querySelector("#billing-limit-gb")).toBeNull();
+    expect(container.querySelector("#billing-unit-price")).toBeTruthy();
+
+    fireEvent.submit(container.querySelector("#billing-rule-form")!);
+    await waitFor(() => expect(container.querySelector("#billing-err")?.textContent).toContain("流量单价"));
+    expect(container.querySelector("#billing-unit-price")?.getAttribute("aria-invalid")).toBe("true");
+    expect(postCalls).toHaveLength(0);
+
+    // Fill prepaid fields and switch cycle to fixed_days.
+    fireEvent.change(container.querySelector("#billing-direction")!, { target: { value: "rx_plus_tx" } });
+    fireEvent.change(container.querySelector("#billing-cycle-mode")!, { target: { value: "fixed_days" } });
+    expect(container.querySelector("#billing-interval-days")).toBeTruthy();
+    expect(container.querySelector("#billing-anchor-date")).toBeTruthy();
+
+    fireEvent.input(container.querySelector("#billing-interval-days")!, { target: { value: "30" } });
+    fireEvent.input(container.querySelector("#billing-anchor-date")!, { target: { value: "2026-12-01" } });
+    fireEvent.input(container.querySelector("#billing-balance")!, { target: { value: "15" } });
+    fireEvent.input(container.querySelector("#billing-unit-price")!, { target: { value: "0.12" } });
+    fireEvent.input(container.querySelector("#billing-free-tier")!, { target: { value: "1" } });
+    fireEvent.input(container.querySelector("#billing-min-balance")!, { target: { value: "1.5" } });
+
+    fireEvent.submit(container.querySelector("#billing-rule-form")!);
+    await waitFor(() => {
+      const ruleCall = postCalls.find((c) => c.url === "/api/billing/rule");
+      expect(ruleCall).toBeTruthy();
+      expect(ruleCall?.body.host).toBe("203.0.113.10");
+      const rule = ruleCall?.body.rule as Record<string, unknown>;
+      expect(rule.mode).toBe("prepaid");
+      expect(rule.direction).toBe("rx_plus_tx");
+      expect(rule.unit_price_per_gb).toBe(0.12);
+      expect(rule.free_tier_gb).toBe(1);
+      expect(rule.min_balance_stop).toBe(1.5);
+      expect((rule.cycle as Record<string, unknown>).mode).toBe("fixed_days");
+      expect((rule.cycle as Record<string, unknown>).interval_days).toBe(30);
+      expect((rule.cycle as Record<string, unknown>).anchor_at).toBe("2026-12-01T00:00:00Z");
+    });
+    await waitFor(() => expect(billingGets).toBeGreaterThanOrEqual(1));
+    await waitFor(() => expect(container.querySelector("#billing-dialog")).toBeNull());
+    expect(container.textContent).toContain("已保存 CN-Relay-01 计费规则");
+
+    // Verify NodesSection drawer also exposes the billing modal trigger.
+    const manageBtns = container.querySelectorAll("button[aria-expanded]");
+    fireEvent.click(manageBtns[1]);
+    fireEvent.click(getByText("计费与额度"));
+    await waitFor(() => expect(container.querySelector("#billing-dialog")?.textContent).toContain("US-GCP-Exit"));
+  });
+
+  it("handles topup (prepaid only), calibrate (sparse numeric fields), and pause/resume actions", async () => {
+    const postCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const billingData = makeMixedBilling();
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (init?.method === "POST") {
+          postCalls.push({ url, body: JSON.parse(String(init.body || "{}")) });
+        }
+        if (url.includes("/api/bootstrap")) return jsonRes(makeBillingBootstrap(billingData));
+        if (url === "/api/billing") return jsonRes(billingData);
+        return jsonRes({ ok: true });
+      }),
+    );
+
+    const { container, getByText } = render(<DashboardApp />);
+    await waitFor(() => expect(container.querySelector('[data-billing-host="198.51.100.20"]')).toBeTruthy());
+
+    // Open prepaid host modal -> Actions tab
+    fireEvent.click(container.querySelector('[data-billing-host="198.51.100.20"] .billing-edit-btn')!);
+    await waitFor(() => expect(container.querySelector("#billing-dialog")).toBeTruthy());
+    fireEvent.click(getByText("账务操作"));
+
+    // Prepaid shows topup form
+    await waitFor(() => expect(container.querySelector("#billing-topup-form")).toBeTruthy());
+    fireEvent.input(container.querySelector("#billing-topup-amount")!, { target: { value: "25" } });
+    fireEvent.input(container.querySelector("#billing-topup-note")!, { target: { value: "年终充值" } });
+    fireEvent.submit(container.querySelector("#billing-topup-form")!);
+    await waitFor(() => {
+      const topup = postCalls.find((c) => c.url === "/api/billing/topup");
+      expect(topup?.body).toEqual({ host: "198.51.100.20", amount: 25, note: "年终充值" });
+      expect(container.querySelector("#billing-calibrate-form button[type='submit']")?.hasAttribute("disabled")).toBe(false);
+    });
+
+    // Calibrate only sends provided numeric keys
+    fireEvent.input(container.querySelector("#billing-cal-total")!, { target: { value: "18.5" } });
+    fireEvent.input(container.querySelector("#billing-cal-balance")!, { target: { value: "8.4" } });
+    fireEvent.submit(container.querySelector("#billing-calibrate-form")!);
+    await waitFor(() => {
+      const cal = postCalls.find((c) => c.url === "/api/billing/calibrate");
+      expect(cal?.body).toEqual({ host: "198.51.100.20", target_total_gb: 18.5, actual_balance: 8.4 });
+      expect(container.querySelector("#billing-calibrate-form button[type='submit']")?.hasAttribute("disabled")).toBe(false);
+    });
+
+    // Pause active host
+    fireEvent.click(getByText("暂停服务"));
+    await waitFor(() => {
+      const res = postCalls.find((c) => c.url === "/api/billing/resume" && c.body.paused === true);
+      expect(res?.body).toEqual({ host: "198.51.100.20", paused: true });
+      expect(container.textContent).toContain("已暂停 US-GCP-Exit");
+    });
+
+    // Close and open manual-paused unlimited host -> topup hidden, resume shown
+    fireEvent.click(getByText("完成"));
+    await waitFor(() => expect(container.querySelector("#billing-dialog")).toBeNull());
+
+    fireEvent.click(container.querySelector('[data-billing-host="192.0.2.30"] .billing-edit-btn')!);
+    await waitFor(() => expect(container.querySelector("#billing-dialog")).toBeTruthy());
+    fireEvent.click(getByText("账务操作"));
+    expect(container.querySelector("#billing-topup-form")).toBeNull();
+    fireEvent.click(getByText("恢复服务"));
+    await waitFor(() => {
+      const res = postCalls.find((c) => c.url === "/api/billing/resume" && c.body.paused === false);
+      expect(res?.body).toEqual({ host: "192.0.2.30", paused: false });
+    });
+  });
+});

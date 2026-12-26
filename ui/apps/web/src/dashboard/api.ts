@@ -3,6 +3,121 @@ import type { BootstrapPayload, LogEntry, NodeRecord, QuotaGuardSummary, Setting
 
 export { copyText };
 
+export type BillingMode = "package" | "prepaid" | "unlimited";
+export type BillingDirection = "tx_only" | "rx_only" | "rx_plus_tx" | "max_rx_tx" | "min_rx_tx";
+export type BillingCycleMode = "monthly" | "fixed_days" | "manual";
+
+export interface BillingCycleConfig {
+  mode: BillingCycleMode;
+  reset_day: number;
+  reset_time?: string;
+  interval_days?: number;
+  anchor_at?: string | null;
+  timezone?: string;
+}
+
+export interface BillingTopupRecord {
+  at: string;
+  amount: number;
+  note?: string;
+}
+
+export interface HostBillingRule {
+  mode: BillingMode;
+  direction: BillingDirection;
+  currency?: string;
+  cycle: BillingCycleConfig;
+  package_limit_gb?: number;
+  monthly_fee?: number;
+  balance_anchor: {
+    amount: number;
+    cost_at_anchor?: number;
+    updated_at?: string;
+  };
+  free_tier_gb?: number;
+  unit_price_per_gb?: number;
+  monthly_budget_cap?: number;
+  min_balance_stop?: number;
+  warn_pct?: number;
+  trip_pct?: number;
+  auto_pause: boolean;
+  calibration?: {
+    offset_rx_bytes?: number;
+    offset_tx_bytes?: number;
+    updated_at?: string;
+    note?: string;
+  };
+  topups?: BillingTopupRecord[];
+  updated_at?: string;
+}
+
+export interface BillingStatus {
+  mode: BillingMode;
+  direction: BillingDirection;
+  currency: string;
+  effective_rx_bytes: number;
+  effective_tx_bytes: number;
+  billed_bytes: number;
+  effective_rx_gb: number;
+  effective_tx_gb: number;
+  billed_gb: number;
+  billable_gb: number;
+  limit_gb?: number;
+  cycle_cost: number;
+  monthly_fee?: number;
+  remaining_balance?: number;
+  min_balance_stop?: number;
+  monthly_budget_cap?: number;
+  percent: number;
+  warn_pct: number;
+  trip_pct: number;
+  state: "ok" | "warning" | "tripped" | string;
+  should_pause: boolean;
+  auto_pause: boolean;
+  reason?: string;
+  remaining_allowance_bytes: number;
+}
+
+export interface BillingHostEntry {
+  host: string;
+  name: string;
+  role: string;
+  local: boolean;
+  rule_configured: boolean;
+  agent_registered: boolean;
+  agent_online: boolean;
+  last_seen_at?: string;
+  singbox_active: boolean;
+  quota_paused: boolean;
+  manual_paused: boolean;
+  data_source: string;
+  cycle_start_at?: string;
+  cycle_end_at?: string;
+  rule: HostBillingRule;
+  status: BillingStatus;
+}
+
+export interface BillingFleetTotal {
+  host_count: number;
+  online_agents: number;
+  this_cycle_rx_gb: number;
+  this_cycle_tx_gb: number;
+  this_cycle_billed_gb: number;
+  by_role_billed_gb: Record<string, number>;
+  mixed_relay_and_exit: boolean;
+  estimated_cost_by_currency: Record<string, number>;
+}
+
+export interface BillingPayload {
+  ok: boolean;
+  fleet_total: BillingFleetTotal;
+  hosts: Record<string, BillingHostEntry>;
+}
+
+export type BootstrapWithBilling = BootstrapPayload & {
+  billing?: BillingPayload | null;
+};
+
 interface ApiOk {
   ok: boolean;
   error?: string;
@@ -14,7 +129,7 @@ interface ApiOk {
 const post = <T>(url: string, body: Record<string, unknown>) => requestJson<T>(url, { method: "POST", body });
 
 export const dashboardApi = {
-  async getBootstrap(): Promise<BootstrapPayload> {
+  async getBootstrap(): Promise<BootstrapWithBilling> {
     const res = await fetch("/api/bootstrap", { credentials: "same-origin", cache: "no-store" });
     if (res.status === 404) {
       const [nodes, status, quota, settings] = await Promise.all([
@@ -25,10 +140,25 @@ export const dashboardApi = {
       ]);
       return { ok: true, nodes, status, quota, settings };
     }
-    const data = await parseJsonResponse<BootstrapPayload & { error?: string }>(res);
+    const data = await parseJsonResponse<BootstrapWithBilling & { error?: string }>(res);
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
     return data;
   },
+  getBilling: () => requestJson<BillingPayload>("/api/billing"),
+  postBillingRule: (body: { host: string; rule: Partial<HostBillingRule> }) =>
+    post<{ ok: boolean; host: string; rule: HostBillingRule; status: BillingStatus }>("/api/billing/rule", body),
+  postBillingTopup: (body: { host: string; amount: number; note?: string }) =>
+    post<{ ok: boolean; host: string; rule: HostBillingRule; status: BillingStatus }>("/api/billing/topup", body),
+  postBillingCalibrate: (body: {
+    host: string;
+    target_rx_gb?: number;
+    target_tx_gb?: number;
+    target_total_gb?: number;
+    actual_balance?: number;
+    note?: string;
+  }) => post<{ ok: boolean; host: string; rule: HostBillingRule; status: BillingStatus }>("/api/billing/calibrate", body),
+  postBillingResume: (body: { host: string; paused: boolean }) =>
+    post<{ ok: boolean; host: string; manual_paused: boolean; status: BillingStatus }>("/api/billing/resume", body),
   getLogs: () => requestJson<{ ok?: boolean; logs?: LogEntry[] | string; lines?: string[] }>("/api/logs"),
   getBackup: () => requestJson<Record<string, unknown>>("/api/backup"),
   postRestore: (body: Record<string, unknown>) => post<ApiOk>("/api/restore", body),

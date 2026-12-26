@@ -8,13 +8,13 @@ import {
   saveSwrSnapshot,
 } from "@ownline/core-sdk";
 import type {
-  BootstrapPayload,
   NodeRecord,
   NodeStatusEntry,
   QuotaGuardSummary,
   SettingsSummary,
 } from "@ownline/core-sdk";
 import { dashboardApi } from "./api";
+import type { BillingHostEntry, BillingPayload, BootstrapWithBilling } from "./api";
 
 type DashboardScene = "dashboard" | "setup";
 type ActiveModal =
@@ -23,6 +23,7 @@ type ActiveModal =
   | { kind: "qr"; deviceId?: string }
   | { kind: "relay"; nodeName: string }
   | { kind: "isp"; nodeName: string }
+  | { kind: "billing"; host: string; nodeName?: string }
   | { kind: "settings" }
   | { kind: "account" }
   | { kind: "backup"; mode: "export" | "import"; fileText?: string }
@@ -107,7 +108,31 @@ export const settings = signal<SettingsSummary>({});
 export const nodes = signal<NodeRecord[]>([]);
 export const statusMap = signal<Record<string, NodeStatusEntry>>({});
 export const quota = signal<QuotaGuardSummary>({ ok: false, guards: [] });
+export const billing = signal<BillingPayload | null>(null);
 export const traffic = signal<Record<string, unknown>>({});
+
+export function findBillingHost(host: string): BillingHostEntry | undefined {
+  const hosts = billing.value?.hosts;
+  if (!hosts || !host) return undefined;
+  if (hosts[host]) return hosts[host];
+  const lower = host.trim().toLowerCase();
+  return Object.values(hosts).find((h) => h.host.trim().toLowerCase() === lower);
+}
+
+export async function refreshBilling(): Promise<BillingPayload | null> {
+  const epoch = refreshEpoch;
+  try {
+    const res = await dashboardApi.getBilling();
+    if (epoch !== refreshEpoch) return null;
+    if (res && res.ok) {
+      billing.value = res;
+      return res;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 export const localRtt = signal<Record<string, number | null>>({});
 export const logsText = signal<string>("");
 export const logsLoading = signal<boolean>(false);
@@ -135,9 +160,14 @@ export const healthSummary = computed(() => {
   if (servers.length === 0) return { level: "warn" as const, text: "未接入节点" };
   const pending = quota.value.guards?.find((g) => g.pending)?.pending;
   if (pending) return { level: "bad" as const, text: pending === "stop" ? "熔断停服待确认" : "服务恢复待确认" };
-  const tripped = (quota.value.guards || []).some((g) => g.status === "tripped" || g.paused);
+  const billingHosts = billing.value?.ok && billing.value.hosts ? Object.values(billing.value.hosts) : [];
+  const tripped =
+    (quota.value.guards || []).some((g) => g.status === "tripped" || g.paused) ||
+    billingHosts.some((h) => h.quota_paused || h.manual_paused || h.status?.state === "tripped");
   if (tripped) return { level: "bad" as const, text: "流量已熔断" };
-  const warn = (quota.value.guards || []).some((g) => g.status === "warning");
+  const warn =
+    (quota.value.guards || []).some((g) => g.status === "warning") ||
+    billingHosts.some((h) => h.status?.state === "warning");
   if (warn) return { level: "warn" as const, text: "流量预警" };
   const unhealthy = servers.some((s) => !s.healthy);
   if (unhealthy) return { level: "warn" as const, text: "部分节点待检查" };
@@ -153,7 +183,7 @@ export function notify(msg: string) {
   }, 4000);
 }
 
-function applyBootstrap(data: BootstrapPayload) {
+function applyBootstrap(data: BootstrapWithBilling) {
   const uname = extractUsername(data.user);
   if (uname) user.value = uname;
   if (data.settings) settings.value = data.settings;
@@ -163,6 +193,9 @@ function applyBootstrap(data: BootstrapPayload) {
     if (Object.keys(parsedStatus).length > 0) statusMap.value = parsedStatus;
   }
   if (data.quota) quota.value = data.quota;
+  if (data.billing !== undefined) {
+    billing.value = data.billing && data.billing.ok ? data.billing : null;
+  }
   if (data.traffic) traffic.value = data.traffic;
   loadError.value = "";
   loading.value = false;
@@ -262,6 +295,7 @@ export function resetDashboardState() {
   nodes.value = [];
   statusMap.value = {};
   quota.value = { ok: false, guards: [] };
+  billing.value = null;
   traffic.value = {};
   localRtt.value = {};
   logsText.value = "";
