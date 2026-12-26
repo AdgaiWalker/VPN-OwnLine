@@ -278,11 +278,19 @@ func TestE2ECrossComponentMultiNodeBillingAndDualBreaker(t *testing.T) {
 		t.Fatalf("tripped JP exit must exclude both JP and dependent relay while keeping master:\n%s", subTripped)
 	}
 
-	// Topup +$1.00 on JP -> balance becomes $1.90 (allowance = 9 GiB) -> sub immediately recovers, Tick 4 resumes sing-box!
+	// Simulate periodic health probe recording JP-Exit port failure while sing-box is paused.
+	if err := store.DumpJSON(filepath.Join(dir, "status.json"), map[string]any{
+		"_ts":     now.Format(time.RFC3339),
+		"JP-Exit": map[string]any{"ok": false, "reason": "port"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Topup +$1.00 on JP -> balance becomes $1.90 (allowance = 9 GiB) -> stale port failure clears & sub immediately recovers, Tick 4 resumes sing-box!
 	postJSON("/api/billing/topup", map[string]any{"host": jpHost, "amount": 1.0, "note": "e2e recharge"})
 	subRecovered, _ := fetchSub()
 	if !strings.Contains(subRecovered, jpHost) || !strings.Contains(subRecovered, relayHost) {
-		t.Fatalf("topup recovery must re-include JP and relay:\n%s", subRecovered)
+		t.Fatalf("topup recovery must clear stale probe failure and re-include JP and relay:\n%s", subRecovered)
 	}
 	r4 := jpAgent.TickOnce(context.Background())
 	if !r4.OK || r4.DesiredService != nodeagent.ServiceStateRunning || jpSvc.IsPaused() {

@@ -86,9 +86,61 @@ func (s *Server) syncHostQuotaState(host string, shouldPause bool, reason string
 		return store.DumpJSON(statePath, st)
 	})
 	if err == nil && changed {
+		if !shouldPause {
+			s.clearHostStaleProbeFailure(host)
+		}
 		s.invalidateSubCache()
 	}
 	return changed, err
+}
+
+// clearHostStaleProbeFailure removes stale probe failure entries (e.g. reason="port"
+// recorded while sing-box was deliberately paused for billing) once the host recovers,
+// so subscriptions and dashboard status recover immediately instead of waiting for the
+// next periodic probe cycle.
+func (s *Server) clearHostStaleProbeFailure(host string) {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return
+	}
+	nodes, err := s.nodes.List()
+	if err != nil || len(nodes) == 0 {
+		return
+	}
+	names := make([]string, 0, 2)
+	for _, n := range nodes {
+		if strings.EqualFold(strings.TrimSpace(n.Host), host) && strings.TrimSpace(n.Name) != "" {
+			names = append(names, n.Name)
+		}
+	}
+	if len(names) == 0 {
+		return
+	}
+	statusPath := filepath.Join(s.dataDir, "status.json")
+	var removed bool
+	_ = store.WithFileLock(statusPath+".lock", func(string) error {
+		st, err := store.LoadJSON(statusPath, map[string]any{})
+		if err != nil || len(st) == 0 {
+			return err
+		}
+		for _, name := range names {
+			entry, ok := st[name].(map[string]any)
+			if !ok {
+				continue
+			}
+			if v, known := entry["ok"].(bool); known && !v {
+				delete(st, name)
+				removed = true
+			}
+		}
+		if !removed {
+			return nil
+		}
+		return store.DumpJSON(statusPath, st)
+	})
+	if removed {
+		s.invalidateSubCache()
+	}
 }
 
 func cycleKeyFromTelemetry(t core.HostTelemetry) string {
@@ -196,6 +248,9 @@ func (s *Server) handlePostAgentHeartbeat(w http.ResponseWriter, r *http.Request
 	}
 	_ = s.telemetry.SetBreakerState(host, eval.State, eval.Reason, nil)
 	_, _ = s.syncHostQuotaState(host, eval.ShouldPause, eval.Reason)
+	if !eval.ShouldPause && req.SingBoxActive && !req.QuotaPaused {
+		s.clearHostStaleProbeFailure(host)
+	}
 
 	desired := nodeagent.ServiceStateRunning
 	if eval.ShouldPause {
