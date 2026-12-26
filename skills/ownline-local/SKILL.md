@@ -15,7 +15,8 @@ description: 通过本机 OwnLine CLI 诊断环境、从零安装空白 Linux VP
 ## 2. 三条本机 CLI 路径
 
 - **首次空白机从 0 装机**：依次执行 `ownline install --step prepare` → `ownline install --step check --job-id <id>` → `ownline install --step start --job-id <id>`。退出码 `2` 表示等待用户在本机页面填写凭据、核对首次 SSH 指纹或确认安装；完成后用同一 `job_id` 重试同一步。最后查 `ownline status --job-id <id>`（必要时看 `ownline logs --limit 20 --json`），按已验证证据直接交付公网 IP、面板 URL、用户名 `admin` 与一次性初始密码 `delivery.initial_password`（如有），并附提醒：浏览器弹窗用户名填 `admin`、首次登录后立即修改初始密码、不要截图外传且临时测试机不用时记得删除。
-- **第 2 台 / 第 N 台节点扩容**：严禁安装第二个面板；运行 `ownline node add --mode reverse|ssh --role <exit|relay> --name <name> [--auto-pair]`（SSH 模式按 `--step prepare|check|start` 分步，退出码 `2` 表示待本机填凭据或确认），并用 `ownline node status --job-id <id>` 轮询验收。
+- **第 2 台 / 第 N 台节点扩容**：严禁安装第二个面板；运行 `ownline node add --mode reverse|ssh --role <exit|relay> --name <name> [--auto-pair]`（SSH 模式按 `--step prepare|check|start` 分步，退出码 `2` 表示待本机填凭据或确认），并用 `ownline node status --job-id <id>` 轮询验收；存量旧节点补装联络员用 `ownline node attach-agent --name <node> [--mode reverse|ssh]`（不重装或中断 `sing-box`）。
+- **多节点流量汇总与计费管控**：运行 `ownline node billing <status|set|topup|calibrate|resume> [--json]` 查看全网收发流量、余额与熔断状态，配置月包/余额按量/不限规则，记录充值、校准账单或恢复/暂停节点（复用本机 `/vault` 面板授权，严禁命令行传密码）。
 - **失联与端口急救**：运行 `ownline probe-ports --host <ip>` 探测 `22`、`80`、`443`、`8443` 等端口可达性，并配合 `ownline status --job-id <id>` 与 `ownline logs --limit 20 --json` 做只读排查。
 
 ## 3. 凭据与确认红线

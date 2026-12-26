@@ -34,6 +34,9 @@ type Server struct {
 	panelTransport   http.RoundTripper
 	nodeSubMu        sync.Mutex
 	nodeSubBaselines map[string]string
+	billingMu        sync.Mutex
+	billingAuthReqID string
+	billingAttach    map[string]*attachAgentSession
 	skillOpts        skillreg.Options
 	skillReady      chan struct{}
 	Guard           *Guard
@@ -211,6 +214,10 @@ func (s *Server) Close() error {
 	s.nodeSubMu.Lock()
 	clear(s.nodeSubBaselines)
 	s.nodeSubMu.Unlock()
+	s.billingMu.Lock()
+	s.billingAuthReqID = ""
+	clear(s.billingAttach)
+	s.billingMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	return s.httpSrv.Shutdown(ctx)
@@ -377,6 +384,8 @@ func (s *Server) handlePost(w http.ResponseWriter, r *http.Request) {
 		}
 		status, result := s.nodeWorkflow(r.Context(), body)
 		s.writeJSON(w, status, result)
+	case "/api/agent/node-billing":
+		s.handleAgentNodeBilling(w, r.Context(), body)
 	case "/api/agent/check":
 		s.handleAgentCheck(w, r, body)
 	case "/api/agent/install":
