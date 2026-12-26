@@ -97,7 +97,10 @@ for st in (1, 2, 3):
             total += n; print(f"  [PASS] {lbl:<42} {f'{n} passed' if n else 'OK'}")
         else:
             failed += 1; print(f"  [FAIL] {lbl:<42} rc={rc}")
-            for line in out.strip().splitlines()[-8:]: print(f"         {line}")
+            lines = out.strip().splitlines()
+            fail_lines = [ln for ln in lines if re.search(r"(?:^--- FAIL:|^FAIL\b|WARNING: DATA RACE|panic:|^\s+.*_test\.go:\d+:)", ln)]
+            snippet = fail_lines[:24] if fail_lines else lines[-12:]
+            for line in snippet: print(f"         {line}")
 
 dt = time.perf_counter() - t0
 print("\n=========================================")

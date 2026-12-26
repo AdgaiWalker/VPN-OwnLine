@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/contracts"
@@ -92,30 +93,63 @@ func VerifyProvenance(m Manifest, masterSecret []byte) (bool, string) {
 	return true, "ok"
 }
 
+var masterSecretMu sync.Mutex
+
 func LoadMasterSecret(dataDir string, create bool) ([]byte, error) {
 	if dataDir == "" {
 		dataDir = "/opt/web-data"
 	}
 	path := filepath.Join(dataDir, "master_secret")
 	if create {
+		masterSecretMu.Lock()
 		if err := os.MkdirAll(dataDir, 0o700); err != nil {
+			masterSecretMu.Unlock()
 			return nil, err
 		}
 		if _, err := os.Stat(path); os.IsNotExist(err) {
 			buf := make([]byte, 32)
 			if _, err := rand.Read(buf); err != nil {
+				masterSecretMu.Unlock()
 				return nil, err
 			}
-			f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-			if err == nil {
-				_, werr := f.WriteString(hex.EncodeToString(buf) + "\n")
-				_ = f.Sync()
-				_ = f.Close()
+			tmp, err := os.CreateTemp(dataDir, ".master_secret.*")
+			if err != nil {
+				masterSecretMu.Unlock()
+				return nil, err
+			}
+			tmpPath := tmp.Name()
+			if runtime.GOOS != "windows" {
+				_ = tmp.Chmod(0o600)
+			}
+			_, werr := tmp.WriteString(hex.EncodeToString(buf) + "\n")
+			serr := tmp.Sync()
+			cerr := tmp.Close()
+			if werr != nil || serr != nil || cerr != nil {
+				_ = os.Remove(tmpPath)
+				masterSecretMu.Unlock()
 				if werr != nil {
 					return nil, werr
 				}
+				if serr != nil {
+					return nil, serr
+				}
+				return nil, cerr
+			}
+			if lerr := os.Link(tmpPath, path); lerr != nil && !os.IsExist(lerr) {
+				if _, stErr := os.Stat(path); os.IsNotExist(stErr) {
+					if rerr := os.Rename(tmpPath, path); rerr != nil {
+						_ = os.Remove(tmpPath)
+						masterSecretMu.Unlock()
+						return nil, rerr
+					}
+				} else {
+					_ = os.Remove(tmpPath)
+				}
+			} else {
+				_ = os.Remove(tmpPath)
 			}
 		}
+		masterSecretMu.Unlock()
 	}
 	st, err := os.Lstat(path)
 	if err != nil {

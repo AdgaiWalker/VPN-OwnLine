@@ -333,6 +333,7 @@ func TestSchedulerLocalTelemetryTickerRunsAndCancels(t *testing.T) {
 
 	var mu sync.Mutex
 	calls := 0
+	reached := make(chan struct{}, 1)
 	sched := New(Options{
 		DataDir:           dir,
 		ProbeEvery:        time.Hour,
@@ -344,19 +345,31 @@ func TestSchedulerLocalTelemetryTickerRunsAndCancels(t *testing.T) {
 		LocalNicSamplerFn: func() LocalNicSample {
 			mu.Lock()
 			calls++
-			c := uint64(calls) * 1024
+			n := calls
 			mu.Unlock()
+			if n == 2 {
+				select {
+				case reached <- struct{}{}:
+				default:
+				}
+			}
+			c := uint64(n) * 1024
 			return LocalNicSample{
 				Counters:  map[string]core.NetCounter{"eth0": {RxBytes: c, TxBytes: c * 2}},
 				BootID:    "tick-boot",
-				UptimeSec: int64(calls * 10),
+				UptimeSec: int64(n * 10),
 				Now:       time.Now().UTC(),
 			}
 		},
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	sched.Start(ctx)
-	time.Sleep(90 * time.Millisecond)
+	select {
+	case <-reached:
+		// Wait briefly for the second sample to finish persisting before cancelling.
+		time.Sleep(30 * time.Millisecond)
+	case <-time.After(2 * time.Second):
+	}
 	cancel()
 	sched.Wait()
 
