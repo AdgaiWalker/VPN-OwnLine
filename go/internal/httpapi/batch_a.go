@@ -111,6 +111,7 @@ func (s *Server) buildNodesEnriched() ([]map[string]any, error) {
 		if err := json.Unmarshal(raw, &m); err != nil {
 			continue
 		}
+		delete(m, "control_secret")
 		if ipInfo, ok := ipHealthMap[n.ExitIP].(map[string]any); ok && n.ExitIP != "" {
 			m["iphealth"] = ipInfo
 		} else if ipInfo, ok := ipHealthMap[n.Host].(map[string]any); ok {

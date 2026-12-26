@@ -164,7 +164,12 @@ func skipInterface(name string) bool {
 	if name == "lo" {
 		return true
 	}
-	for _, prefix := range []string{"docker", "veth", "br-", "virbr", "vmnet", "vboxnet", "tun", "tap", "wg", "kube", "cni", "flannel", "cali", "nomad", "utun", "zt"} {
+	// Virtual/tunnel interface exclusions (including Proxmox/Tailscale/Clash prefixes).
+	for _, prefix := range []string{
+		"docker", "veth", "br-", "virbr", "vmbr", "vnet", "vmnet", "vboxnet",
+		"tun", "tap", "wg", "tailscale", "kube", "cni", "flannel", "cali",
+		"nomad", "utun", "zt", "fw", "Meta",
+	} {
 		if strings.HasPrefix(name, prefix) {
 			return true
 		}

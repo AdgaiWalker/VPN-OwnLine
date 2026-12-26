@@ -165,10 +165,11 @@ func runNodeCommand(rest []string, cfg RunConfig) int {
 	stdout := cfg.Stdout
 	prog := cfg.ProgramName
 	if len(rest) == 0 || isHelpArg(rest[0]) {
-		fmt.Fprintf(stdout, "usage: %s node <add|status> [flags]\n\n", prog)
+		fmt.Fprintf(stdout, "usage: %s node <add|status|billing> [flags]\n\n", prog)
 		fmt.Fprintf(stdout, "subcommands:\n")
-		fmt.Fprintf(stdout, "  add     Add a secondary exit or relay node (reverse join or local SSH)\n")
-		fmt.Fprintf(stdout, "  status  Poll registration and health verification for an add-node job\n")
+		fmt.Fprintf(stdout, "  add      Add a secondary exit or relay node (reverse join or local SSH)\n")
+		fmt.Fprintf(stdout, "  status   Poll registration and health verification for an add-node job\n")
+		fmt.Fprintf(stdout, "  billing  Inspect or configure multi-node traffic billing and balance rules\n")
 		return 0
 	}
 	subCmd := rest[0]
@@ -178,6 +179,8 @@ func runNodeCommand(rest []string, cfg RunConfig) int {
 		return runNodeAdd(subRest, cfg)
 	case "status":
 		return runNodeStatus(subRest, cfg)
+	case "billing":
+		return runNodeBilling(subRest, cfg)
 	default:
 		return emitError(stdout, "CLI_INVALID_ARGS", fmt.Sprintf("unknown node subcommand: %s", subCmd))
 	}
@@ -306,4 +309,20 @@ func writeNodeText(w io.Writer, resp map[string]any) {
 	if next := stringField(resp, "next_step"); next != "" {
 		fmt.Fprintf(w, "next_step: %s\n", next)
 	}
+}
+
+func runNodeBilling(args []string, cfg RunConfig) int {
+	stdout := cfg.Stdout
+	prog := cfg.ProgramName
+	if len(args) == 0 || isHelpArg(args[0]) {
+		fmt.Fprintf(stdout, "usage: %s node billing <status|set|topup|calibrate|resume> [flags]\n\n", prog)
+		fmt.Fprintf(stdout, "subcommands:\n")
+		fmt.Fprintf(stdout, "  status     Show fleet and per-host RX/TX traffic, balance, and breaker status\n")
+		fmt.Fprintf(stdout, "  set        Configure package, prepaid balance, or unlimited billing rule\n")
+		fmt.Fprintf(stdout, "  topup      Record a prepaid balance topup for a host\n")
+		fmt.Fprintf(stdout, "  calibrate  Align measured cycle traffic or balance with cloud provider bill\n")
+		fmt.Fprintf(stdout, "  resume     Resume or manually pause a host circuit breaker\n")
+		return 0
+	}
+	return emitError(stdout, "NOT_IMPLEMENTED", fmt.Sprintf("node billing %s will be wired in M5", args[0]))
 }

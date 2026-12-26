@@ -1,0 +1,196 @@
+// Counter rebound protection and reboot-aware delta logic adapted from
+// komari-monitor/komari-agent (monitoring/netstatic/static.go) and
+// komari-monitor/komari (internal/trafficledger/delta.go), MIT License.
+package core
+
+import (
+	"math"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+const (
+	// CounterReboundActiveSamples bounds how many non-zero ticks a transient
+	// counter dip remembers its pre-drop high-water mark before concluding a
+	// permanent reset occurred.
+	CounterReboundActiveSamples = 30
+
+	maxCounterResetValue int64 = 64 << 30 // 64 GiB sanity bound without uptime
+)
+
+// NetCounter holds cumulative RX and TX byte counters for one network interface.
+type NetCounter struct {
+	RxBytes uint64 `json:"rx_bytes"`
+	TxBytes uint64 `json:"tx_bytes"`
+}
+
+// CounterTrackState tracks one monotonic kernel byte counter while guarding
+// against transient zero/dip rebounds (NIC reload, VM live migration, suspend)
+// so a rebound back to a 500 GiB cumulative counter never creates phantom usage.
+type CounterTrackState struct {
+	Value          uint64 `json:"value"`
+	Rebound        uint64 `json:"rebound,omitempty"`
+	ReboundSamples int    `json:"rebound_samples,omitempty"`
+	Initialized    bool   `json:"initialized,omitempty"`
+}
+
+// Advance feeds the latest raw counter value and returns the verified positive delta.
+// The first sample establishes the baseline and returns 0.
+func (s *CounterTrackState) Advance(current uint64) uint64 {
+	if !s.Initialized {
+		s.Value = current
+		s.Initialized = true
+		return 0
+	}
+	if current < s.Value {
+		if s.Value > s.Rebound {
+			s.Rebound = s.Value
+		}
+		s.ReboundSamples = 0
+		s.Value = current
+		return 0
+	}
+	if s.Rebound > 0 {
+		if current >= s.Rebound {
+			rebound := s.Rebound
+			s.Rebound = 0
+			s.ReboundSamples = 0
+			s.Value = current
+			return current - rebound
+		}
+		delta := current - s.Value
+		s.Value = current
+		if delta > 0 {
+			s.ReboundSamples++
+			if s.ReboundSamples >= CounterReboundActiveSamples {
+				s.Rebound = 0
+				s.ReboundSamples = 0
+			}
+		}
+		return delta
+	}
+	delta := current - s.Value
+	s.Value = current
+	return delta
+}
+
+// ResetForReboot clears rebound history on a confirmed OS boot_id change and
+// counts the full post-boot counter from zero.
+func (s *CounterTrackState) ResetForReboot(current uint64) uint64 {
+	s.Value = current
+	s.Rebound = 0
+	s.ReboundSamples = 0
+	s.Initialized = true
+	return current
+}
+
+// CounterDelta computes the increase between cumulative int64 counters when
+// uptime metadata is unavailable.
+func CounterDelta(current, previous int64) int64 {
+	if current < 0 || previous < 0 {
+		return 0
+	}
+	if current >= previous {
+		return current - previous
+	}
+	if current > maxCounterResetValue {
+		return 0
+	}
+	return current
+}
+
+// ComputeCounterDelta uses uptime drops (>5s) to distinguish real OS reboots
+// from NIC filter or driver jitter when a cumulative counter decreases.
+func ComputeCounterDelta(current, previous, currentUptime, previousUptime int64) int64 {
+	if current < 0 || previous < 0 || currentUptime < 0 || previousUptime < 0 {
+		return 0
+	}
+	if currentUptime > 0 && previousUptime > 0 {
+		if current >= previous {
+			return current - previous
+		}
+		if previousUptime > 5 && currentUptime < previousUptime-5 {
+			return current
+		}
+		return 0
+	}
+	return CounterDelta(current, previous)
+}
+
+func SaturatingAdd(a, b int64) int64 {
+	if b > 0 && a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	if b < 0 && a < math.MinInt64-b {
+		return math.MinInt64
+	}
+	return a + b
+}
+
+func EffectiveBytes(base, offset int64) int64 {
+	return max(SaturatingAdd(base, offset), 0)
+}
+
+// ReadInterfaceCounters reads both rx_bytes and tx_bytes for all real host
+// network interfaces, skipping loopback and virtual devices.
+func ReadInterfaceCounters() map[string]NetCounter {
+	return readInterfaceCounters("/sys/class/net")
+}
+
+func readInterfaceCounters(root string) map[string]NetCounter {
+	out := map[string]NetCounter{}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return out
+	}
+	for _, ent := range entries {
+		name := ent.Name()
+		if skipInterface(name) {
+			continue
+		}
+		if target, err := os.Readlink(filepath.Join(root, name)); err == nil && strings.Contains(target, "/devices/virtual/") {
+			continue
+		}
+		rxRaw, rxErr := os.ReadFile(filepath.Join(root, name, "statistics", "rx_bytes"))
+		txRaw, txErr := os.ReadFile(filepath.Join(root, name, "statistics", "tx_bytes"))
+		if rxErr != nil || txErr != nil {
+			continue
+		}
+		rx, e1 := strconv.ParseUint(strings.TrimSpace(string(rxRaw)), 10, 64)
+		tx, e2 := strconv.ParseUint(strings.TrimSpace(string(txRaw)), 10, 64)
+		if e1 != nil || e2 != nil {
+			continue
+		}
+		out[name] = NetCounter{RxBytes: rx, TxBytes: tx}
+	}
+	return out
+}
+
+// ReadBootID returns the Linux kernel random boot_id when available.
+func ReadBootID() string {
+	raw, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(raw))
+}
+
+// ReadUptimeSeconds reads Linux /proc/uptime integer seconds when available.
+func ReadUptimeSeconds() int64 {
+	raw, err := os.ReadFile("/proc/uptime")
+	if err != nil {
+		return 0
+	}
+	fields := strings.Fields(string(raw))
+	if len(fields) == 0 {
+		return 0
+	}
+	secStr, _, _ := strings.Cut(fields[0], ".")
+	sec, err := strconv.ParseInt(secStr, 10, 64)
+	if err != nil || sec < 0 {
+		return 0
+	}
+	return sec
+}

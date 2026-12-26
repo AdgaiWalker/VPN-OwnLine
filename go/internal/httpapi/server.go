@@ -109,7 +109,11 @@ type Server struct {
 	quotaStatePath   string
 	nodes            *core.NodeManager
 	settings         *core.SettingsStore
+	billing          *core.BillingStore
+	telemetry        *core.TelemetryStore
+	agentTokens      *core.AgentTokenStore
 	publicRL         *rateLimiter
+	agentRL          *rateLimiter
 	passwordRL       *rateLimiter
 	passwordMu       sync.Mutex
 	subCacheMu       sync.RWMutex
@@ -143,7 +147,11 @@ func NewServer(dataDir string) *Server {
 		quotaStatePath: filepath.Join(dataDir, "quota_state.json"),
 		nodes:          core.NewNodeManager(dataDir),
 		settings:       core.NewSettingsStore(dataDir),
+		billing:        core.NewBillingStore(dataDir),
+		telemetry:      core.NewTelemetryStore(dataDir),
+		agentTokens:    core.NewAgentTokenStore(dataDir),
 		publicRL:       newRateLimiter(60, 60*time.Second),
+		agentRL:        newRateLimiter(30, 60*time.Second),
 		passwordRL:     newRateLimiter(5, 300*time.Second),
 		subCache:       make(map[string][]byte),
 		subFastCache:   make(map[subFastCacheKey]subFastCacheEntry),
@@ -1240,6 +1248,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.handleGetUser(w, r)
 			return
 		}
+		if rawPath == "/join/agent/binary" {
+			s.handleGetAgentBinary(w, r)
+			return
+		}
 		if strings.HasPrefix(rawPath, "/join/") {
 			s.handleGetJoinScript(w, r)
 			return
@@ -1309,6 +1321,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "/traffic/stats":
 			s.handleGetTrafficStats(w)
 			return
+		case "/billing":
+			s.handleGetBilling(w)
+			return
 		case "/logs":
 			s.handleGetLogs(w, r)
 			return
@@ -1368,6 +1383,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Method == http.MethodPost {
+		// Machine-to-machine agent heartbeat authenticates with per-host Bearer token
+		// under Caddy's public /join/* route and must stay reachable even before UI login.
+		if rawPath == "/join/agent/heartbeat" {
+			s.handlePostAgentHeartbeat(w, r)
+			return
+		}
 		if !validateOrigin(r) {
 			writeErr(w, http.StatusForbidden, "cross-site request rejected")
 			return
@@ -1404,6 +1425,21 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		case "/quota/reconcile":
 			s.handlePostQuotaReconcile(w, body)
+			return
+		case "/billing/rule":
+			s.handlePostBillingRule(w, body)
+			return
+		case "/billing/calibrate":
+			s.handlePostBillingCalibrate(w, body)
+			return
+		case "/billing/topup":
+			s.handlePostBillingTopup(w, body)
+			return
+		case "/billing/resume":
+			s.handlePostBillingResume(w, body)
+			return
+		case "/node/attach-agent":
+			s.handlePostNodeAttachAgent(w, r, body)
 			return
 		case "/reconcile/apply":
 			s.withNodeWrite(w, func(*core.NodeManager) { s.handlePostReconcileApply(w, r, body) })

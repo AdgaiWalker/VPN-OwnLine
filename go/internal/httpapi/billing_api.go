@@ -1,0 +1,417 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"errors"
+	"math"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/guard"
+)
+
+func round2f(v float64) float64 { return math.Round(v*100) / 100 }
+func round4f(v float64) float64 { return math.Round(v*10000) / 10000 }
+
+func (s *Server) buildBillingPayload(now time.Time) (map[string]any, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	nodes, err := s.nodes.List()
+	if err != nil {
+		return nil, err
+	}
+	billingDoc, err := s.billing.LoadAll()
+	if err != nil {
+		return nil, err
+	}
+	telDoc, err := s.telemetry.LoadAll()
+	if err != nil {
+		return nil, err
+	}
+
+	type hostMeta struct {
+		host  string
+		name  string
+		role  string
+		local bool
+	}
+	metas := map[string]hostMeta{}
+	for _, n := range nodes {
+		k := strings.ToLower(strings.TrimSpace(n.Host))
+		if k == "" {
+			continue
+		}
+		if _, exists := metas[k]; !exists || !strings.EqualFold(n.Type, "hysteria2") {
+			role := strings.ToLower(strings.TrimSpace(n.Role))
+			if role == "" {
+				role = "exit"
+			}
+			metas[k] = hostMeta{host: strings.TrimSpace(n.Host), name: n.Name, role: role, local: n.Local}
+		}
+	}
+	for k := range billingDoc.Hosts {
+		if _, exists := metas[k]; !exists {
+			metas[k] = hostMeta{host: k, name: k, role: "exit"}
+		}
+	}
+	for k, t := range telDoc.Hosts {
+		if _, exists := metas[k]; !exists {
+			h := strings.TrimSpace(t.Host)
+			if h == "" {
+				h = k
+			}
+			metas[k] = hostMeta{host: h, name: h, role: "exit"}
+		}
+	}
+
+	keys := make([]string, 0, len(metas))
+	for k := range metas {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	hostsOut := make(map[string]any, len(keys))
+	var (
+		totalRxBytes     int64
+		totalTxBytes     int64
+		totalBilledBytes int64
+		onlineAgents     int
+		hasRelay         bool
+		hasExit          bool
+	)
+	byRoleBilled := map[string]int64{}
+	costByCurrency := map[string]float64{}
+
+	for _, k := range keys {
+		meta := metas[k]
+		rule, hasRule := billingDoc.Hosts[k]
+		if !hasRule {
+			rule = core.DefaultBillingRule()
+		}
+		tel, hasTel := telDoc.Hosts[k]
+		prevTripped := tel.BreakerState == "tripped" || tel.QuotaPaused
+		eval := guard.EvaluateBilling(rule, tel.CycleRxBytes, tel.CycleTxBytes, prevTripped, tel.ManualPaused)
+		online := meta.local || (hasTel && tel.Online(now, core.DefaultAgentOfflineTTL))
+		if !meta.local && hasTel && tel.Online(now, core.DefaultAgentOfflineTTL) {
+			onlineAgents++
+		}
+
+		totalRxBytes = core.SaturatingAdd(totalRxBytes, eval.EffectiveRxBytes)
+		totalTxBytes = core.SaturatingAdd(totalTxBytes, eval.EffectiveTxBytes)
+		totalBilledBytes = core.SaturatingAdd(totalBilledBytes, eval.BilledBytes)
+		byRoleBilled[meta.role] = core.SaturatingAdd(byRoleBilled[meta.role], eval.BilledBytes)
+		if meta.role == "relay" {
+			hasRelay = true
+		} else {
+			hasExit = true
+		}
+
+		hostCost := eval.CycleCost + eval.MonthlyFee
+		if hostCost > 0 {
+			costByCurrency[eval.Currency] = round4f(costByCurrency[eval.Currency] + hostCost)
+		}
+
+		dataSource := "none"
+		if hasTel && tel.Source != "" {
+			dataSource = tel.Source
+		} else if meta.local {
+			dataSource = "local_nic"
+		}
+
+		hostsOut[meta.host] = map[string]any{
+			"host":             meta.host,
+			"name":             meta.name,
+			"role":             meta.role,
+			"local":            meta.local,
+			"rule_configured":  hasRule,
+			"agent_registered": s.agentTokens.HasToken(meta.host),
+			"agent_online":     online,
+			"last_seen_at":     tel.LastSeenAt,
+			"singbox_active":   tel.SingBoxActive,
+			"quota_paused":     tel.QuotaPaused,
+			"manual_paused":    tel.ManualPaused,
+			"data_source":      dataSource,
+			"cycle_start_at":   tel.CycleStartAt,
+			"cycle_end_at":     tel.CycleEndAt,
+			"rule":             rule,
+			"status":           eval,
+		}
+	}
+
+	byRoleGB := map[string]float64{}
+	for r, b := range byRoleBilled {
+		byRoleGB[r] = round2f(float64(b) / float64(core.BytesPerGiB))
+	}
+
+	return map[string]any{
+		"ok": true,
+		"fleet_total": map[string]any{
+			"host_count":                 len(keys),
+			"online_agents":              onlineAgents,
+			"this_cycle_rx_gb":           round2f(float64(totalRxBytes) / float64(core.BytesPerGiB)),
+			"this_cycle_tx_gb":           round2f(float64(totalTxBytes) / float64(core.BytesPerGiB)),
+			"this_cycle_billed_gb":       round2f(float64(totalBilledBytes) / float64(core.BytesPerGiB)),
+			"by_role_billed_gb":          byRoleGB,
+			"mixed_relay_and_exit":       hasRelay && hasExit,
+			"estimated_cost_by_currency": costByCurrency,
+		},
+		"hosts": hostsOut,
+	}, nil
+}
+
+func (s *Server) handleGetBilling(w http.ResponseWriter) {
+	payload, err := s.buildBillingPayload(time.Now().UTC())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, payload)
+}
+
+func (s *Server) evaluateAndSyncBillingHost(host string) (core.HostBillingRule, guard.BillingStatus, error) {
+	rule, _, err := s.billing.GetHost(host)
+	if err != nil {
+		return core.HostBillingRule{}, guard.BillingStatus{}, err
+	}
+	tel, _, _ := s.telemetry.GetHost(host)
+	prevTripped := tel.BreakerState == "tripped" || tel.QuotaPaused
+	eval := guard.EvaluateBilling(rule, tel.CycleRxBytes, tel.CycleTxBytes, prevTripped, tel.ManualPaused)
+	_ = s.telemetry.SetBreakerState(host, eval.State, eval.Reason, nil)
+	_, _ = s.syncHostQuotaState(host, eval.ShouldPause, eval.Reason)
+	return rule, eval, nil
+}
+
+func (s *Server) handlePostBillingRule(w http.ResponseWriter, body map[string]any) {
+	host := strings.TrimSpace(stringField(body, "host"))
+	if host == "" {
+		writeErr(w, http.StatusBadRequest, "missing host")
+		return
+	}
+	rulePayload := body["rule"]
+	if rulePayload == nil {
+		rulePayload = body
+	}
+	raw, err := json.Marshal(rulePayload)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid rule payload")
+		return
+	}
+	var rule core.HostBillingRule
+	if err := json.Unmarshal(raw, &rule); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid rule json")
+		return
+	}
+	saved, err := s.billing.UpsertRule(host, rule, time.Now().UTC())
+	if err != nil {
+		if errors.Is(err, core.ErrInvalidBillingRule) || errors.Is(err, core.ErrBillingHostMissing) {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	_, eval, err := s.evaluateAndSyncBillingHost(host)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"host":   host,
+		"rule":   saved,
+		"status": eval,
+	})
+}
+
+func floatPtrFromBody(body map[string]any, key string) (*float64, bool) {
+	raw, exists := body[key]
+	if !exists || raw == nil {
+		return nil, false
+	}
+	v, ok := raw.(float64)
+	if !ok || math.IsNaN(v) || math.IsInf(v, 0) {
+		return nil, true
+	}
+	return &v, true
+}
+
+func (s *Server) handlePostBillingCalibrate(w http.ResponseWriter, body map[string]any) {
+	host := strings.TrimSpace(stringField(body, "host"))
+	if host == "" {
+		writeErr(w, http.StatusBadRequest, "missing host")
+		return
+	}
+	note := stringField(body, "note")
+	now := time.Now().UTC()
+	tel, _, _ := s.telemetry.GetHost(host)
+
+	rxGB, hasRx := floatPtrFromBody(body, "target_rx_gb")
+	txGB, hasTx := floatPtrFromBody(body, "target_tx_gb")
+	totGB, hasTot := floatPtrFromBody(body, "target_total_gb")
+	bal, hasBal := floatPtrFromBody(body, "actual_balance")
+	if (hasRx && rxGB == nil) || (hasTx && txGB == nil) || (hasTot && totGB == nil) || (hasBal && bal == nil) {
+		writeErr(w, http.StatusBadRequest, "invalid numeric calibration value")
+		return
+	}
+	if !hasRx && !hasTx && !hasTot && !hasBal {
+		writeErr(w, http.StatusBadRequest, "specify target_rx_gb, target_tx_gb, target_total_gb, or actual_balance")
+		return
+	}
+
+	var saved core.HostBillingRule
+	var err error
+	if hasRx || hasTx || hasTot {
+		var pRx, pTx, pTot *int64
+		if rxGB != nil {
+			v := int64(math.Round(*rxGB * float64(core.BytesPerGiB)))
+			pRx = &v
+		}
+		if txGB != nil {
+			v := int64(math.Round(*txGB * float64(core.BytesPerGiB)))
+			pTx = &v
+		}
+		if totGB != nil {
+			v := int64(math.Round(*totGB * float64(core.BytesPerGiB)))
+			pTot = &v
+		}
+		saved, err = s.billing.CalibrateTraffic(host, pRx, pTx, pTot, tel.CycleRxBytes, tel.CycleTxBytes, note, now)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	if hasBal && bal != nil {
+		curRule, _, _ := s.billing.GetHost(host)
+		curEval := guard.EvaluateBilling(curRule, tel.CycleRxBytes, tel.CycleTxBytes, false, false)
+		saved, err = s.billing.CalibrateBalance(host, *bal, curEval.CycleCost, note, now)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+
+	_, eval, err := s.evaluateAndSyncBillingHost(host)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"host":   host,
+		"rule":   saved,
+		"status": eval,
+	})
+}
+
+func (s *Server) handlePostBillingTopup(w http.ResponseWriter, body map[string]any) {
+	host := strings.TrimSpace(stringField(body, "host"))
+	if host == "" {
+		writeErr(w, http.StatusBadRequest, "missing host")
+		return
+	}
+	amt, hasAmt := floatPtrFromBody(body, "amount")
+	if !hasAmt || amt == nil || *amt <= 0 {
+		writeErr(w, http.StatusBadRequest, "amount must be a positive number")
+		return
+	}
+	saved, err := s.billing.RecordTopup(host, *amt, stringField(body, "note"), time.Now().UTC())
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	_, eval, err := s.evaluateAndSyncBillingHost(host)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"host":   host,
+		"rule":   saved,
+		"status": eval,
+	})
+}
+
+func (s *Server) handlePostBillingResume(w http.ResponseWriter, body map[string]any) {
+	host := strings.TrimSpace(stringField(body, "host"))
+	if host == "" {
+		writeErr(w, http.StatusBadRequest, "missing host")
+		return
+	}
+	manualPaused := false
+	if v, ok := body["paused"].(bool); ok {
+		manualPaused = v
+	}
+	if err := s.telemetry.SetBreakerState(host, "", "", &manualPaused); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	rule, _, err := s.billing.GetHost(host)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	tel, _, _ := s.telemetry.GetHost(host)
+	// Explicit resume clears hysteresis by passing currentlyPaused=false.
+	eval := guard.EvaluateBilling(rule, tel.CycleRxBytes, tel.CycleTxBytes, false, manualPaused)
+	_ = s.telemetry.SetBreakerState(host, eval.State, eval.Reason, &manualPaused)
+	_, _ = s.syncHostQuotaState(host, eval.ShouldPause, eval.Reason)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":            true,
+		"host":          host,
+		"manual_paused": manualPaused,
+		"status":        eval,
+	})
+}
+
+func (s *Server) handlePostNodeAttachAgent(w http.ResponseWriter, r *http.Request, body map[string]any) {
+	name := strings.TrimSpace(stringField(body, "name"))
+	host := strings.TrimSpace(stringField(body, "host"))
+	nodes, err := s.nodes.List()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var target *core.Node
+	for i := range nodes {
+		n := nodes[i]
+		if (name != "" && strings.EqualFold(n.Name, name)) || (name == "" && host != "" && strings.EqualFold(n.Host, host)) {
+			cp := n
+			target = &cp
+			break
+		}
+	}
+	if target == nil {
+		writeCodeErr(w, http.StatusNotFound, "NODE_NOT_FOUND", "node not found")
+		return
+	}
+	if target.Local {
+		writeErr(w, http.StatusBadRequest, "local master host does not need a remote agent")
+		return
+	}
+	base := joinBaseURL(r.Host)
+	if base == "" {
+		base = "https://127.0.0.1:8443"
+	}
+	resp := map[string]any{
+		"ok":               true,
+		"node":             target.Name,
+		"host":             target.Host,
+		"master_url":       base,
+		"agent_registered": s.agentTokens.HasToken(target.Host),
+	}
+	if issue, _ := body["issue_token"].(bool); issue {
+		plain, ierr := s.agentTokens.Issue(target.Host, time.Now().UTC())
+		if ierr != nil {
+			writeErr(w, http.StatusInternalServerError, "failed issuing agent token")
+			return
+		}
+		resp["agent_token"] = plain
+		resp["agent_registered"] = true
+	}
+	writeJSON(w, http.StatusOK, resp)
+}

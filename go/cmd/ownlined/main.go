@@ -22,6 +22,7 @@ import (
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/httpapi"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/installer"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/nodeagent"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/provenance"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/render"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/scheduler"
@@ -516,9 +517,45 @@ func runInstall(args []string) int {
 	return 0
 }
 
+func runAgent(args []string) int {
+	fs := flag.NewFlagSet("agent", flag.ContinueOnError)
+	cfgPath := fs.String("config", nodeagent.DefaultConfigPath, "agent config JSON path (0600)")
+	once := fs.Bool("once", false, "run a single heartbeat tick and exit")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	cfg, err := nodeagent.LoadConfig(*cfgPath)
+	if err != nil {
+		_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": err.Error()})
+		return 1
+	}
+	ag, err := nodeagent.New(cfg, Version)
+	if err != nil {
+		_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": err.Error()})
+		return 1
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if *once {
+		res := ag.TickOnce(ctx)
+		_ = json.NewEncoder(os.Stdout).Encode(res)
+		if !res.OK {
+			return 1
+		}
+		return 0
+	}
+	if err := ag.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": err.Error()})
+		return 1
+	}
+	return 0
+}
+
 func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
+		case "agent":
+			os.Exit(runAgent(os.Args[2:]))
 		case "install":
 			os.Exit(runInstall(os.Args[2:]))
 		case "seed":

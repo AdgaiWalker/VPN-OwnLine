@@ -1,0 +1,163 @@
+package nodeagent
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"sync"
+	"testing"
+
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
+)
+
+type fakeSampler struct {
+	mu       sync.Mutex
+	bootID   string
+	uptime   int64
+	counters map[string]core.NetCounter
+}
+
+func (f *fakeSampler) Sample() (string, int64, map[string]core.NetCounter) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cp := make(map[string]core.NetCounter, len(f.counters))
+	for k, v := range f.counters {
+		cp[k] = v
+	}
+	return f.bootID, f.uptime, cp
+}
+
+type fakeService struct {
+	mu     sync.Mutex
+	active bool
+	paused bool
+	reason string
+}
+
+func (f *fakeService) IsActive(context.Context) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.active
+}
+
+func (f *fakeService) IsPaused() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.paused
+}
+
+func (f *fakeService) SetPaused(_ context.Context, paused bool, reason string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.paused = paused
+	f.active = !paused
+	f.reason = reason
+	return nil
+}
+
+func (f *fakeService) ConfigSHA256() string { return "abc123" }
+
+func TestAgentTickHeartbeatPauseAndOfflineFallback(t *testing.T) {
+	var (
+		mu             sync.Mutex
+		masterOnline   = true
+		desiredService = ServiceStateRunning
+		allowBytes     int64 = 1000
+		received       []HeartbeatRequest
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		online := masterOnline
+		desired := desiredService
+		allow := allowBytes
+		mu.Unlock()
+		if !online {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer 0123456789abcdef0123456789abcdef" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		var req HeartbeatRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		received = append(received, req)
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(HeartbeatResponse{
+			OK:             true,
+			AckedSeq:       req.Seq,
+			HeartbeatSec:   60,
+			DesiredService: desired,
+			PauseReason:    "low_balance",
+			LocalGuard: &LocalGuardPolicy{
+				Enabled:                 true,
+				Direction:               core.DirectionTxOnly,
+				RemainingAllowanceBytes: allow,
+			},
+		})
+	}))
+	defer srv.Close()
+
+	statePath := filepath.Join(t.TempDir(), "agent-state.json")
+	sampler := &fakeSampler{
+		bootID:   "boot-1",
+		uptime:   120,
+		counters: map[string]core.NetCounter{"eth0": {RxBytes: 5000, TxBytes: 10000}},
+	}
+	svc := &fakeService{active: true}
+	ag := &Agent{
+		Config: Config{
+			MasterURL:            srv.URL,
+			Host:                 "198.51.100.20",
+			AgentToken:           "0123456789abcdef0123456789abcdef",
+			StatePath:            statePath,
+			HeartbeatIntervalSec: 60,
+		},
+		Version:    "v1.3.15",
+		Sampler:    sampler,
+		Service:    svc,
+		HTTPClient: srv.Client(),
+	}
+
+	// Tick 1: baseline establishes counters (0 delta), receives local guard allowance = 1000 bytes.
+	r1 := ag.TickOnce(context.Background())
+	if !r1.OK || r1.AckedSeq != 1 || svc.IsPaused() {
+		t.Fatalf("unexpected tick 1: %+v paused=%v", r1, svc.IsPaused())
+	}
+
+	// Master goes offline and node transfers +1200 TX bytes (> 1000 allowance): offline guard must trip!
+	mu.Lock()
+	masterOnline = false
+	mu.Unlock()
+	sampler.mu.Lock()
+	sampler.counters["eth0"] = core.NetCounter{RxBytes: 5100, TxBytes: 11200}
+	sampler.mu.Unlock()
+
+	r2 := ag.TickOnce(context.Background())
+	if r2.OK || !r2.OfflineGuardTrip || !svc.IsPaused() || r2.PendingTxBytes != 1200 {
+		t.Fatalf("offline local guard must trip and keep pending spool: %+v paused=%v", r2, svc.IsPaused())
+	}
+
+	// Master comes back online after topup (desired=running): pending 1200 bytes flush cleanly and service resumes.
+	mu.Lock()
+	masterOnline = true
+	desiredService = ServiceStateRunning
+	allowBytes = 50000
+	mu.Unlock()
+	r3 := ag.TickOnce(context.Background())
+	if !r3.OK || r3.PendingTxBytes != 0 || svc.IsPaused() {
+		t.Fatalf("expected recovery flush and service resume: %+v paused=%v", r3, svc.IsPaused())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(received) != 2 || received[1].TxDeltaBytes != 1200 || received[1].Seq != 2 {
+		t.Fatalf("expected spooled 1200 bytes delivered on seq 2, got %+v", received)
+	}
+}
