@@ -61,7 +61,7 @@ def _run(j):
     st, lbl, cmd, mode = j
     env = dict(os.environ, GOPROXY="off") if mode == "go" else (dict(os.environ, NODE_NO_WARNINGS="1") if mode == "js" else None)
     cwd = os.path.join(root, "go") if mode == "go" else None
-    if lbl in {"ui/ -> web/ entries sync", "lint-invariants -> code/security/seams"}:
+    if lbl in {"ui/ -> web/ entries sync", "lint-invariants -> code/security/seams", "lint-go-invariants -> go/ui/contracts"}:
         with BUILD_SCAN_LOCK:
             p = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True)
     else:

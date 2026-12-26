@@ -91,6 +91,8 @@ test('ui core-sdk exports password validator and Transport methods with valid /a
     '/api/feedback', '/api/ux/episode', '/api/settings', '/api/delivery/open', '/api/delivery/verify',
     '/api/skill/status', '/api/skill/setup', '/api/skill/remove',
     '/api/devices', '/api/devices/status', '/api/devices/pair', '/api/devices/code', '/api/devices/revoke',
+    '/api/billing', '/api/billing/rule', '/api/billing/topup', '/api/billing/calibrate', '/api/billing/resume',
+    '/api/node/attach-agent',
   ]);
   const apiRouteRe = /\/api\/[a-zA-Z0-9_./-]+/g;
   const uiFiles = walk(UI).filter((p) => /\.(ts|tsx|js|jsx)$/.test(p));
