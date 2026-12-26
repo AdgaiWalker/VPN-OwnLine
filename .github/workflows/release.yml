@@ -5,12 +5,6 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
-    inputs:
-      include_desktop_preview:
-        description: "Build experimental Wails desktop preview archives (macOS/Windows/Linux)"
-        required: false
-        default: false
-        type: boolean
 
 permissions:
   contents: write
@@ -149,79 +143,10 @@ jobs:
           name: ownlined-binaries
           path: dist-ownlined/ownlined-linux-*
 
-  desktop-apps:
-    name: Build Cross-Platform Desktop Preview (${{ matrix.label }})
-    needs: quality-gate
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.include_desktop_preview == true }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: macos-universal-and-cli
-            os: macos-15-intel
-            targets: "--target darwin/universal --cli-matrix"
-          - label: windows-amd64-arm64
-            os: windows-latest
-            targets: "--target windows/amd64 --target windows/arm64"
-          - label: linux-amd64
-            os: ubuntu-24.04
-            targets: "--target linux/amd64"
-          - label: linux-arm64
-            os: ubuntu-24.04-arm
-            targets: "--target linux/arm64"
-
-    steps:
-      - name: Checkout Code
-        uses: actions/checkout@v7
-
-      - name: Set up Go 1.27
-        uses: actions/setup-go@v6
-        with:
-          go-version: "1.27"
-
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.11"
-
-      - name: Set up Node.js 22
-        uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-
-      - name: Install UI Workspace Dependencies (pnpm)
-        run: |
-          npm install -g pnpm@12.15.0
-          pnpm --dir ui install --frozen-lockfile
-
-      - name: Install Linux GTK3 & WebKitGTK 4.1 dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev pkg-config
-
-      - name: Install Wails v2 CLI
-        run: |
-          go install github.com/wailsapp/wails/v2/cmd/wails@v2.9.2
-
-      - name: Build Desktop App Artifacts
-        shell: bash
-        run: |
-          python scripts/build_desktop.py ${{ matrix.targets }} --out-dir dist-desktop
-
-      - name: Upload Desktop App Archives
-        uses: actions/upload-artifact@v7
-        with:
-          name: desktop-${{ matrix.label }}
-          path: |
-            dist-desktop/*.zip
-            dist-desktop/*.tar.gz
-
   publish-release:
     name: Publish GitHub Release
-    needs: [quality-gate, standalone-installers, control-plane-binaries, desktop-apps]
-    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.quality-gate.result == 'success' && needs.standalone-installers.result == 'success' && needs.control-plane-binaries.result == 'success' && (needs.desktop-apps.result == 'success' || needs.desktop-apps.result == 'skipped') }}
+    needs: [quality-gate, standalone-installers, control-plane-binaries]
+    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.quality-gate.result == 'success' && needs.standalone-installers.result == 'success' && needs.control-plane-binaries.result == 'success' }}
     runs-on: ubuntu-latest
 
     steps:

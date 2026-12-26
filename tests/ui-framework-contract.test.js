@@ -27,7 +27,6 @@ test('ui monorepo workspace manifests and Preact apps are valid', () => {
     'ui/tsconfig.base.json',
     'ui/packages/core-sdk/package.json',
     'ui/packages/ui-kit/package.json',
-    'ui/apps/desktop/package.json',
     'ui/apps/web/package.json',
   ];
   for (const rel of manifests) {
@@ -35,11 +34,8 @@ test('ui monorepo workspace manifests and Preact apps are valid', () => {
     const parsed = JSON.parse(raw);
     assert.equal(typeof parsed, 'object', `${rel} must be valid JSON object`);
   }
-  const desktopPkg = JSON.parse(readUi('apps/desktop/package.json'));
   const webPkg = JSON.parse(readUi('apps/web/package.json'));
-  assert.ok(desktopPkg.dependencies.preact, 'desktop app must use Preact');
   assert.ok(webPkg.dependencies.preact, 'web app must use Preact');
-  assert.equal(Boolean(desktopPkg.dependencies.react), false, 'desktop app must not carry React 19 alongside Preact');
   assert.equal(Boolean(webPkg.dependencies.react), false, 'web app must not carry React 19 alongside Preact');
 });
 
@@ -118,21 +114,7 @@ test('ui-kit exports required accessible primitives and dark/reduced-motion toke
   assert.match(tokensCss, /prefers-reduced-motion:\s*reduce/, 'tokens-base.css must support prefers-reduced-motion');
 });
 
-test('desktop and web Preact apps integrate core-sdk and ui-kit flows', () => {
-  const desktopApp = readUi('apps/desktop/src/App.tsx');
-  for (const sym of [
-    'BrandMark',
-    'SecretInput',
-    'validatePasswordStrength',
-    'probePorts',
-    'ERR_HOST_KEY_UNTRUSTED',
-    'ERR_WEAK_PASSWORD',
-  ]) {
-    assert.ok(desktopApp.includes(sym), `desktop App.tsx missing ${sym}`);
-  }
-  assert.equal(desktopApp.includes('computeHostFingerprintPreview'), false, 'desktop App.tsx must not fabricate host fingerprints');
-  assert.equal(desktopApp.includes('/sub/clash'), false, 'desktop App.tsx must not hardcode invalid /sub/clash route');
-
+test('web Preact app integrates core-sdk and ui-kit flows', () => {
   const webApp = readUi('apps/web/src/App.tsx');
   assert.ok(webApp.includes('DashboardApp'), 'web App.tsx must re-export DashboardApp');
   const webDashSrc = [

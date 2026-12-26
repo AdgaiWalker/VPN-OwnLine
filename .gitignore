@@ -10,14 +10,6 @@ dist/
 go/bin/
 ui/apps/*/dist/
 ui/packages/*/dist/
-.wails/
-dist-desktop/
-desktop/build/bin/
-desktop/frontend/
-desktop/frontend_dist/*
-!desktop/frontend_dist/.gitkeep
-desktop/build/windows/icon.ico
-desktop/build/darwin/iconfile.icns
 __pycache__/
 *.pyc
 

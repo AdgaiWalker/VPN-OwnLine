@@ -6,7 +6,6 @@
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
     "test": "vitest run",
-    "dev:desktop": "pnpm --filter @ownline/desktop dev",
     "dev:web": "pnpm --filter @ownline/web dev"
   },
   "devDependencies": {
