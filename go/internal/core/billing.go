@@ -396,6 +396,9 @@ func (s *BillingStore) UpsertRuleAnchored(host string, rule HostBillingRule, cyc
 						UpdatedAt:      ts,
 						SettledCycleID: prev.BalanceAnchor.SettledCycleID,
 					}
+				} else if !rateOrDirChanged && (norm.BalanceAnchor == (BalanceAnchor{}) ||
+					(norm.BalanceAnchor.Amount == prev.BalanceAnchor.Amount && norm.BalanceAnchor.CostAtAnchor == 0 && prev.BalanceAnchor.CostAtAnchor != 0)) {
+					norm.BalanceAnchor = prev.BalanceAnchor
 				} else {
 					norm.BalanceAnchor.SettledCycleID = prev.BalanceAnchor.SettledCycleID
 				}

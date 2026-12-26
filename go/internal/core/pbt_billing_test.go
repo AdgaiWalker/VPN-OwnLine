@@ -439,6 +439,61 @@ func TestPBT_P8_I14B_MidCycleRateChangeNonRetroactive(t *testing.T) {
 			t.Fatalf("iter %d: explicit balance override mishandled: %+v", i, saved2.BalanceAnchor)
 		}
 	}
+
+	// Non-rate rule updates (AutoPause/WarnPct/MinBalanceStop) after an anchored topup
+	// must preserve BalanceAnchor when omitted or when CostAtAnchor is sent as zero.
+	dir := t.TempDir()
+	bs := NewBillingStore(dir)
+	host := "203.0.113.77"
+	cycleID := "2026-11-01T00:00:00Z"
+	base := HostBillingRule{
+		Mode:           BillingModePrepaid,
+		Direction:      DirectionTxOnly,
+		Currency:       "USD",
+		Cycle:          CycleConfig{Mode: CycleModeMonthly, ResetDay: 1, Timezone: "UTC"},
+		BalanceAnchor:  BalanceAnchor{Amount: 5.0, CostAtAnchor: 0, SettledCycleID: cycleID},
+		UnitPricePerGB: 0.10,
+		MinBalanceStop: 1.0,
+		WarnPct:        75,
+		TripPct:        95,
+		AutoPause:      true,
+	}
+	if _, err := bs.UpsertRule(host, base, now); err != nil {
+		t.Fatal(err)
+	}
+	topped, err := bs.RecordTopupAnchored(host, 10.0, 4.0, "anchored topup", now.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAnchor := topped.BalanceAnchor
+	if wantAnchor.CostAtAnchor != 4.0 || wantAnchor.Amount != 11.0 {
+		t.Fatalf("unexpected anchored topup baseline: %+v", wantAnchor)
+	}
+
+	// Case 1: omit BalanceAnchor while toggling AutoPause and MinBalanceStop.
+	omitted := topped
+	omitted.AutoPause = false
+	omitted.MinBalanceStop = 2.0
+	omitted.BalanceAnchor = BalanceAnchor{}
+	gotOmitted, err := bs.UpsertRuleAnchored(host, omitted, 0, 40*BytesPerGiB, now.Add(2*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotOmitted.BalanceAnchor != wantAnchor || gotOmitted.AutoPause || gotOmitted.MinBalanceStop != 2.0 {
+		t.Fatalf("omitted balance_anchor was wiped on non-rate update: got %+v want %+v", gotOmitted.BalanceAnchor, wantAnchor)
+	}
+
+	// Case 2: pass same Amount with zero CostAtAnchor while updating WarnPct.
+	zeroCost := gotOmitted
+	zeroCost.WarnPct = 80
+	zeroCost.BalanceAnchor = BalanceAnchor{Amount: wantAnchor.Amount, CostAtAnchor: 0}
+	gotZeroCost, err := bs.UpsertRuleAnchored(host, zeroCost, 0, 40*BytesPerGiB, now.Add(3*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotZeroCost.BalanceAnchor != wantAnchor || gotZeroCost.WarnPct != 80 {
+		t.Fatalf("zero CostAtAnchor wiped anchored CostAtAnchor on non-rate update: got %+v want %+v", gotZeroCost.BalanceAnchor, wantAnchor)
+	}
 }
 
 // Property P8 / I15: billing, telemetry, and traffic state files must persist with 0600 permissions.
