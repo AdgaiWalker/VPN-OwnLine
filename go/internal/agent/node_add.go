@@ -525,6 +525,9 @@ func (s *Service) nodeAddSSHCheck(ctx context.Context, p NodeAddParams, ex NodeA
 		if j.Goal != "add_node" || j.NodeAddMode != "ssh" {
 			return attachJobMeta(NodeAddResult{OK: false, Code: "JOB_SCOPE_MISMATCH", Message: "该任务不是 ssh 节点扩容任务。"}, *j)
 		}
+		if j.Phase == "node_verified" && j.NodeVerified {
+			return attachJobMeta(NodeAddResult{OK: true, Code: "NODE_VERIFIED", Message: "新节点已完成入网与验收。"}, *j)
+		}
 		m := s.memory(j.ID)
 		panelHandle, pendingRes := s.ensureSlotReady(ctx, j, m, "panel_auth")
 		if pendingRes != nil {
@@ -920,7 +923,9 @@ func (s *Service) NodeStatus(ctx context.Context, jobID string) NodeStatusResult
 	}
 	if !v.Joined {
 		s.Jobs.updateAddNode(j.ID, NodeAddParams{}, func(cur *Job) NodeAddResult {
-			cur.move("awaiting_node_join")
+			if !cur.NodeVerified {
+				cur.move("awaiting_node_join")
+			}
 			j = *cur
 			return NodeAddResult{OK: true}
 		})

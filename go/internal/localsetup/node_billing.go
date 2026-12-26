@@ -151,10 +151,8 @@ func (s *Server) resolveBillingPanelClient() (string, *sshkit.PanelClient, *map[
 		}
 	}
 	if bestHandle != "" {
-		if auth, err := s.Vault.Borrow(bestHandle, vault.SlotPanelAuth); err == nil {
-			if pc, cerr := sshkit.NewPanelClient(auth, s.panelTransport); cerr == nil {
-				return bestHandle, pc, nil
-			}
+		if pc, err := s.borrowPanelClient(bestHandle); err == nil {
+			return bestHandle, pc, nil
 		}
 	}
 
@@ -163,20 +161,13 @@ func (s *Server) resolveBillingPanelClient() (string, *sshkit.PanelClient, *map[
 	s.billingMu.Unlock()
 
 	if reqID != "" {
-		st, err := s.Vault.RequestStatus(reqID)
-		if err == nil {
+		if st, err := s.Vault.RequestStatus(reqID); err == nil {
 			switch textField(st, "state") {
 			case "submitted":
 				if h := textField(st, "handle"); h != "" {
-					if auth, berr := s.Vault.Borrow(h, vault.SlotPanelAuth); berr == nil {
-						if pc, cerr := sshkit.NewPanelClient(auth, s.panelTransport); cerr == nil {
-							s.billingMu.Lock()
-							if s.billingAuthReqID == reqID {
-								s.billingAuthReqID = ""
-							}
-							s.billingMu.Unlock()
-							return h, pc, nil
-						}
+					if pc, berr := s.borrowPanelClient(h); berr == nil {
+						s.clearBillingAuthReqID(reqID)
+						return h, pc, nil
 					}
 				}
 			case "pending":
@@ -184,11 +175,7 @@ func (s *Server) resolveBillingPanelClient() (string, *sshkit.PanelClient, *map[
 				return "", nil, &out
 			}
 		}
-		s.billingMu.Lock()
-		if s.billingAuthReqID == reqID {
-			s.billingAuthReqID = ""
-		}
-		s.billingMu.Unlock()
+		s.clearBillingAuthReqID(reqID)
 	}
 
 	if s.openLocal == nil {
@@ -218,26 +205,110 @@ func (s *Server) resolveBillingPanelClient() (string, *sshkit.PanelClient, *map[
 	return "", nil, &out
 }
 
-func (s *Server) pendingVaultLoginResp(reqID string, open bool) map[string]any {
+func (s *Server) clearBillingAuthReqID(reqID string) {
+	s.billingMu.Lock()
+	if s.billingAuthReqID == reqID {
+		s.billingAuthReqID = ""
+	}
+	s.billingMu.Unlock()
+}
+
+func (s *Server) pendingVaultResp(slot, reqID string, open bool, unavailCode, unavailMsg, pendingMsg string, extra map[string]any) map[string]any {
 	vaultURL := s.Guard.Origin + "/vault?req=" + url.QueryEscape(reqID)
 	if open && s.openLocal != nil {
 		s.openLocal(vaultURL)
 	}
 	if s.openLocal == nil {
-		return map[string]any{
-			"ok":      false,
-			"code":    "PANEL_AUTH_REQUIRED",
-			"message": "缺少本机总控面板授权，请在桌面会话中完成 /vault 登录。",
+		out := map[string]any{"ok": false, "code": unavailCode, "message": unavailMsg}
+		if jid, ok := extra["job_id"]; ok {
+			out["job_id"] = jid
 		}
+		return out
 	}
-	return map[string]any{
+	out := map[string]any{
 		"ok":              true,
 		"action_required": true,
 		"code":            "CREDENTIAL_PENDING",
-		"slot":            vault.SlotPanelAuth,
+		"slot":            slot,
 		"request_id":      reqID,
-		"message":         "请在本机 OwnLine 安全输入页登录总控面板，切勿在命令行或对话中提供密码。",
+		"message":         pendingMsg,
 	}
+	for k, v := range extra {
+		out[k] = v
+	}
+	return out
+}
+
+func (s *Server) pendingVaultLoginResp(reqID string, open bool) map[string]any {
+	return s.pendingVaultResp(
+		vault.SlotPanelAuth, reqID, open,
+		"PANEL_AUTH_REQUIRED",
+		"缺少本机总控面板授权，请在桌面会话中完成 /vault 登录。",
+		"请在本机 OwnLine 安全输入页登录总控面板，切勿在命令行或对话中提供密码。",
+		nil,
+	)
+}
+
+func (s *Server) writeBillingErr(w http.ResponseWriter, status int, code, msg string) {
+	s.writeJSON(w, status, map[string]any{"ok": false, "code": code, "message": msg})
+}
+
+func (s *Server) writeAttachErr(w http.ResponseWriter, jobID, code, msg string, cleared bool) {
+	out := map[string]any{"ok": false, "code": code, "job_id": jobID, "message": msg}
+	if cleared {
+		out["ssh_handle_cleared"] = true
+	}
+	s.writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) writeAttachActionRequired(w http.ResponseWriter, sess *attachAgentSession, code, approvalID, fp, hkType, nextStep, msg string) {
+	out := map[string]any{
+		"ok":              true,
+		"action_required": true,
+		"code":            code,
+		"mode":            "ssh",
+		"job_id":          sess.jobID,
+		"approval_id":     approvalID,
+		"next_step":       nextStep,
+		"message":         msg,
+	}
+	if fp != "" {
+		out["fingerprint"] = fp
+	}
+	if hkType != "" {
+		out["host_key_type"] = hkType
+	}
+	s.writeJSON(w, http.StatusOK, out)
+}
+
+func billingErrorMsg(resp map[string]any, fallback string) string {
+	if msg := textField(resp, "error"); msg != "" {
+		return msg
+	}
+	if msg := textField(resp, "message"); msg != "" {
+		return msg
+	}
+	return fallback
+}
+
+func attachPanelErrCode(status int, fallback string) string {
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return "PANEL_AUTH_FAILED"
+	}
+	if status == http.StatusNotFound {
+		return "NODE_NOT_FOUND"
+	}
+	return fallback
+}
+
+func (s *Server) proxyBillingMaster(w http.ResponseWriter, ctx context.Context, action, method, path string, payload map[string]any) {
+	_, pc, pending := s.resolveBillingPanelClient()
+	if pending != nil {
+		s.writeJSON(w, http.StatusOK, *pending)
+		return
+	}
+	resp, status, err := pc.JSON(ctx, method, path, payload)
+	s.writeBillingMasterResult(w, pc.Origin, action, resp, status, err)
 }
 
 func hasBillingForbiddenKey(body map[string]any) bool {
@@ -270,59 +341,37 @@ func finiteFloatField(body map[string]any, key string) (float64, bool, bool) {
 
 func (s *Server) handleAgentNodeBilling(w http.ResponseWriter, ctx context.Context, body map[string]any) {
 	if hasBillingForbiddenKey(body) {
-		s.writeJSON(w, http.StatusBadRequest, map[string]any{
-			"ok":      false,
-			"code":    "INVALID_ARGS",
-			"message": "禁止在请求中直接传入密码、私钥或令牌；请通过本机 /vault 授权。",
-		})
+		s.writeBillingErr(w, http.StatusBadRequest, "INVALID_ARGS", "禁止在请求中直接传入密码、私钥或令牌；请通过本机 /vault 授权。")
 		return
 	}
 	action := strings.TrimSpace(textField(body, "action"))
 	switch action {
 	case "status":
-		_, pc, pending := s.resolveBillingPanelClient()
-		if pending != nil {
-			s.writeJSON(w, http.StatusOK, *pending)
-			return
-		}
-		resp, status, err := pc.JSON(ctx, http.MethodGet, "/api/billing", nil)
-		s.writeBillingMasterResult(w, pc.Origin, "status", resp, status, err)
+		s.proxyBillingMaster(w, ctx, "status", http.MethodGet, "/api/billing", nil)
 	case "set":
 		host := strings.TrimSpace(textField(body, "host"))
 		rule, ok := body["rule"].(map[string]any)
 		if host == "" || !ok || len(rule) == 0 {
-			s.writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "CLI_INVALID_ARGS", "message": "缺少 host 或 rule。"})
+			s.writeBillingErr(w, http.StatusBadRequest, "CLI_INVALID_ARGS", "缺少 host 或 rule。")
 			return
 		}
-		_, pc, pending := s.resolveBillingPanelClient()
-		if pending != nil {
-			s.writeJSON(w, http.StatusOK, *pending)
-			return
-		}
-		resp, status, err := pc.JSON(ctx, http.MethodPost, "/api/billing/rule", map[string]any{"host": host, "rule": rule})
-		s.writeBillingMasterResult(w, pc.Origin, "set", resp, status, err)
+		s.proxyBillingMaster(w, ctx, "set", http.MethodPost, "/api/billing/rule", map[string]any{"host": host, "rule": rule})
 	case "topup":
 		host := strings.TrimSpace(textField(body, "host"))
 		amt, hasAmt, okAmt := finiteFloatField(body, "amount")
 		if host == "" || !hasAmt || !okAmt || amt <= 0 {
-			s.writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "CLI_INVALID_ARGS", "message": "请提供有效的 host 和正数 amount。"})
+			s.writeBillingErr(w, http.StatusBadRequest, "CLI_INVALID_ARGS", "请提供有效的 host 和正数 amount。")
 			return
 		}
 		payload := map[string]any{"host": host, "amount": amt}
 		if note := strings.TrimSpace(textField(body, "note")); note != "" {
 			payload["note"] = note
 		}
-		_, pc, pending := s.resolveBillingPanelClient()
-		if pending != nil {
-			s.writeJSON(w, http.StatusOK, *pending)
-			return
-		}
-		resp, status, err := pc.JSON(ctx, http.MethodPost, "/api/billing/topup", payload)
-		s.writeBillingMasterResult(w, pc.Origin, "topup", resp, status, err)
+		s.proxyBillingMaster(w, ctx, "topup", http.MethodPost, "/api/billing/topup", payload)
 	case "calibrate":
 		host := strings.TrimSpace(textField(body, "host"))
 		if host == "" {
-			s.writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "CLI_INVALID_ARGS", "message": "缺少 host。"})
+			s.writeBillingErr(w, http.StatusBadRequest, "CLI_INVALID_ARGS", "缺少 host。")
 			return
 		}
 		payload := map[string]any{"host": host}
@@ -330,7 +379,7 @@ func (s *Server) handleAgentNodeBilling(w http.ResponseWriter, ctx context.Conte
 		for _, k := range []string{"target_rx_gb", "target_tx_gb", "target_total_gb", "actual_balance"} {
 			v, exists, okNum := finiteFloatField(body, k)
 			if !okNum {
-				s.writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "CLI_INVALID_ARGS", "message": "校准数值无效。"})
+				s.writeBillingErr(w, http.StatusBadRequest, "CLI_INVALID_ARGS", "校准数值无效。")
 				return
 			}
 			if exists {
@@ -339,70 +388,43 @@ func (s *Server) handleAgentNodeBilling(w http.ResponseWriter, ctx context.Conte
 			}
 		}
 		if !found {
-			s.writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "CLI_INVALID_ARGS", "message": "请至少指定一项校准目标。"})
+			s.writeBillingErr(w, http.StatusBadRequest, "CLI_INVALID_ARGS", "请至少指定一项校准目标。")
 			return
 		}
 		if note := strings.TrimSpace(textField(body, "note")); note != "" {
 			payload["note"] = note
 		}
-		_, pc, pending := s.resolveBillingPanelClient()
-		if pending != nil {
-			s.writeJSON(w, http.StatusOK, *pending)
-			return
-		}
-		resp, status, err := pc.JSON(ctx, http.MethodPost, "/api/billing/calibrate", payload)
-		s.writeBillingMasterResult(w, pc.Origin, "calibrate", resp, status, err)
+		s.proxyBillingMaster(w, ctx, "calibrate", http.MethodPost, "/api/billing/calibrate", payload)
 	case "resume":
 		host := strings.TrimSpace(textField(body, "host"))
 		if host == "" {
-			s.writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "CLI_INVALID_ARGS", "message": "缺少 host。"})
+			s.writeBillingErr(w, http.StatusBadRequest, "CLI_INVALID_ARGS", "缺少 host。")
 			return
 		}
 		paused, _ := body["paused"].(bool)
-		_, pc, pending := s.resolveBillingPanelClient()
-		if pending != nil {
-			s.writeJSON(w, http.StatusOK, *pending)
-			return
-		}
-		resp, status, err := pc.JSON(ctx, http.MethodPost, "/api/billing/resume", map[string]any{"host": host, "paused": paused})
-		s.writeBillingMasterResult(w, pc.Origin, "resume", resp, status, err)
+		s.proxyBillingMaster(w, ctx, "resume", http.MethodPost, "/api/billing/resume", map[string]any{"host": host, "paused": paused})
 	case "attach_agent":
 		s.handleAttachAgent(w, ctx, body)
 	default:
-		s.writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "CLI_INVALID_ARGS", "message": "不支持的计费操作。"})
+		s.writeBillingErr(w, http.StatusBadRequest, "CLI_INVALID_ARGS", "不支持的计费操作。")
 	}
 }
 
 func (s *Server) writeBillingMasterResult(w http.ResponseWriter, origin, action string, resp map[string]any, status int, err error) {
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {
-		s.writeJSON(w, http.StatusOK, map[string]any{
-			"ok":      false,
-			"code":    "PANEL_AUTH_FAILED",
-			"message": "总控面板认证失败，请在本机 /vault 重新登录后重试。",
-		})
+		s.writeBillingErr(w, http.StatusOK, "PANEL_AUTH_FAILED", "总控面板认证失败，请在本机 /vault 重新登录后重试。")
 		return
 	}
 	if err != nil {
-		s.writeJSON(w, http.StatusOK, map[string]any{
-			"ok":      false,
-			"code":    "PANEL_REQUEST_FAILED",
-			"message": fmt.Sprintf("请求总控面板 %s 失败。", action),
-		})
+		s.writeBillingErr(w, http.StatusOK, "PANEL_REQUEST_FAILED", fmt.Sprintf("请求总控面板 %s 失败。", action))
 		return
 	}
 	if status != http.StatusOK || resp["ok"] == false {
-		msg := textField(resp, "error")
-		if msg == "" {
-			msg = textField(resp, "message")
-		}
-		if msg == "" {
-			msg = fmt.Sprintf("总控面板返回 HTTP %d。", status)
-		}
 		code := textField(resp, "code")
 		if code == "" {
 			code = "BILLING_REQUEST_FAILED"
 		}
-		s.writeJSON(w, http.StatusOK, map[string]any{"ok": false, "code": code, "message": msg})
+		s.writeBillingErr(w, http.StatusOK, code, billingErrorMsg(resp, fmt.Sprintf("总控面板返回 HTTP %d。", status)))
 		return
 	}
 	out := make(map[string]any, len(resp)+2)
@@ -425,7 +447,7 @@ func (s *Server) handleAttachAgent(w http.ResponseWriter, ctx context.Context, b
 		mode = "reverse"
 	}
 	if mode != "reverse" && mode != "ssh" {
-		s.writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "CLI_INVALID_ARGS", "message": "mode 必须是 reverse 或 ssh。"})
+		s.writeBillingErr(w, http.StatusBadRequest, "CLI_INVALID_ARGS", "mode 必须是 reverse 或 ssh。")
 		return
 	}
 	if mode == "reverse" {
@@ -439,7 +461,7 @@ func (s *Server) handleAttachAgentReverse(w http.ResponseWriter, ctx context.Con
 	name := strings.TrimSpace(textField(body, "name"))
 	host := strings.TrimSpace(textField(body, "host"))
 	if name == "" && host == "" {
-		s.writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "CLI_INVALID_ARGS", "message": "请指定 --name。"})
+		s.writeBillingErr(w, http.StatusBadRequest, "CLI_INVALID_ARGS", "请指定 --name。")
 		return
 	}
 	_, pc, pending := s.resolveBillingPanelClient()
@@ -456,31 +478,20 @@ func (s *Server) handleAttachAgentReverse(w http.ResponseWriter, ctx context.Con
 	}
 	resp, status, err := pc.JSON(ctx, http.MethodPost, "/api/node/attach-agent", req)
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {
-		s.writeJSON(w, http.StatusOK, map[string]any{"ok": false, "code": "PANEL_AUTH_FAILED", "message": "总控面板认证失败，请在本机 /vault 重新登录。"})
+		s.writeBillingErr(w, http.StatusOK, "PANEL_AUTH_FAILED", "总控面板认证失败，请在本机 /vault 重新登录。")
 		return
 	}
 	if status == http.StatusNotFound {
-		s.writeJSON(w, http.StatusOK, map[string]any{"ok": false, "code": "NODE_NOT_FOUND", "message": "总控面板上未找到指定节点。"})
+		s.writeBillingErr(w, http.StatusOK, "NODE_NOT_FOUND", "总控面板上未找到指定节点。")
 		return
 	}
 	if err != nil || status != http.StatusOK {
-		msg := textField(resp, "error")
-		if msg == "" {
-			msg = textField(resp, "message")
-		}
-		if msg == "" {
-			msg = "签发补装联络员命令失败。"
-		}
-		s.writeJSON(w, http.StatusOK, map[string]any{"ok": false, "code": "ATTACH_AGENT_REJECTED", "message": msg})
+		s.writeBillingErr(w, http.StatusOK, attachPanelErrCode(status, "ATTACH_AGENT_REJECTED"), billingErrorMsg(resp, "签发补装联络员命令失败。"))
 		return
 	}
 	cmd := textField(resp, "command")
 	if cmd == "" {
-		s.writeJSON(w, http.StatusOK, map[string]any{
-			"ok":      false,
-			"code":    "ATTACH_SCRIPT_UNAVAILABLE",
-			"message": "总控面板未返回一次性补装命令，请确认总控已升级到支持 attach-agent 脚本的版本。",
-		})
+		s.writeBillingErr(w, http.StatusOK, "ATTACH_SCRIPT_UNAVAILABLE", "总控面板未返回一次性补装命令，请确认总控已升级到支持 attach-agent 脚本的版本。")
 		return
 	}
 	out := map[string]any{
@@ -572,25 +583,18 @@ func (s *Server) ensureAttachSSHSessionHandle(sess *attachAgentSession) (string,
 }
 
 func (s *Server) pendingAttachSSHResp(sess *attachAgentSession, open bool) map[string]any {
-	vaultURL := s.Guard.Origin + "/vault?req=" + url.QueryEscape(sess.sshReqID)
-	if open && s.openLocal != nil {
-		s.openLocal(vaultURL)
-	}
-	if s.openLocal == nil {
-		return map[string]any{"ok": false, "code": "APPROVAL_UI_UNAVAILABLE", "job_id": sess.jobID, "message": "请在桌面会话中完成 SSH 凭据填写。"}
-	}
-	return map[string]any{
-		"ok":              true,
-		"action_required": true,
-		"code":            "CREDENTIAL_PENDING",
-		"mode":            "ssh",
-		"job_id":          sess.jobID,
-		"node":            sess.nodeName,
-		"slot":            vault.SlotSSH,
-		"request_id":      sess.sshReqID,
-		"next_step":       "prepare",
-		"message":         "请在本机 OwnLine 安全输入页填写目标节点 SSH 凭据，完成后用同一 --job-id 重试。",
-	}
+	return s.pendingVaultResp(
+		vault.SlotSSH, sess.sshReqID, open,
+		"APPROVAL_UI_UNAVAILABLE",
+		"请在桌面会话中完成 SSH 凭据填写。",
+		"请在本机 OwnLine 安全输入页填写目标节点 SSH 凭据，完成后用同一 --job-id 重试。",
+		map[string]any{
+			"mode":      "ssh",
+			"job_id":    sess.jobID,
+			"node":      sess.nodeName,
+			"next_step": "prepare",
+		},
+	)
 }
 
 func (s *Server) handleAttachAgentSSH(w http.ResponseWriter, ctx context.Context, body map[string]any) {
@@ -599,16 +603,16 @@ func (s *Server) handleAttachAgentSSH(w http.ResponseWriter, ctx context.Context
 		step = "prepare"
 	}
 	if step != "prepare" && step != "check" && step != "start" {
-		s.writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "CLI_INVALID_ARGS", "message": "ssh 模式仅支持 prepare、check 或 start。"})
+		s.writeBillingErr(w, http.StatusBadRequest, "CLI_INVALID_ARGS", "ssh 模式仅支持 prepare、check 或 start。")
 		return
 	}
 	jobID := strings.TrimSpace(textField(body, "job_id"))
 	if jobID != "" && !jobPattern.MatchString(jobID) {
-		s.writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "CLI_INVALID_ARGS", "message": "job_id 格式无效。"})
+		s.writeBillingErr(w, http.StatusBadRequest, "CLI_INVALID_ARGS", "job_id 格式无效。")
 		return
 	}
 	if step != "prepare" && jobID == "" {
-		s.writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "CLI_INVALID_ARGS", "message": "check 和 start 需要 --job-id。"})
+		s.writeBillingErr(w, http.StatusBadRequest, "CLI_INVALID_ARGS", "check 和 start 需要 --job-id。")
 		return
 	}
 	name := strings.TrimSpace(textField(body, "name"))
@@ -618,7 +622,7 @@ func (s *Server) handleAttachAgentSSH(w http.ResponseWriter, ctx context.Context
 	var sess *attachAgentSession
 	if jobID == "" {
 		if name == "" && host == "" {
-			s.writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "CLI_INVALID_ARGS", "message": "请指定 --name。"})
+			s.writeBillingErr(w, http.StatusBadRequest, "CLI_INVALID_ARGS", "请指定 --name。")
 			return
 		}
 		jobID = newAttachJobID()
@@ -629,7 +633,7 @@ func (s *Server) handleAttachAgentSSH(w http.ResponseWriter, ctx context.Context
 			if step == "prepare" && (name != "" || host != "") {
 				sess, _ = s.getOrCreateAttachSession(jobID)
 			} else {
-				s.writeJSON(w, http.StatusOK, map[string]any{"ok": false, "code": "JOB_NOT_FOUND", "job_id": jobID, "message": "未找到对应的补装任务，请重新执行 prepare。"})
+				s.writeAttachErr(w, jobID, "JOB_NOT_FOUND", "未找到对应的补装任务，请重新执行 prepare。", false)
 				return
 			}
 		}
@@ -660,7 +664,7 @@ func (s *Server) handleAttachAgentSSH(w http.ResponseWriter, ctx context.Context
 	}
 	node, errCode, errMsg := resolveMasterAttachTarget(ctx, pc, lookupName, lookupHost)
 	if errCode != "" {
-		s.writeJSON(w, http.StatusOK, map[string]any{"ok": false, "code": errCode, "job_id": sess.jobID, "message": errMsg})
+		s.writeAttachErr(w, sess.jobID, errCode, errMsg, false)
 		return
 	}
 	// Reject local master node before prompting for SSH credentials.
@@ -669,7 +673,7 @@ func (s *Server) handleAttachAgentSSH(w http.ResponseWriter, ctx context.Context
 			for hk, hv := range hostsMap {
 				if strings.EqualFold(hk, node.Host) {
 					if entry, ok := hv.(map[string]any); ok && entry["local"] == true {
-						s.writeJSON(w, http.StatusOK, map[string]any{"ok": false, "code": "LOCAL_NODE_NOT_SUPPORTED", "job_id": sess.jobID, "message": "主控本机无需补装远端联络员。"})
+						s.writeAttachErr(w, sess.jobID, "LOCAL_NODE_NOT_SUPPORTED", "主控本机无需补装远端联络员。", false)
 						return
 					}
 					break
@@ -735,6 +739,14 @@ func (s *Server) attachConfirmBody(sess *attachAgentSession) map[string]any {
 	}
 }
 
+func (sess *attachAgentSession) fingerprintSubject() string {
+	return fmt.Sprintf("补装联络员 SSH 指纹核对\n目标节点：%s\n节点名称：%s（总控登记地址：%s）\n总控面板：%s", sess.sshTarget, sess.nodeName, sess.nodeHost, sess.masterOrigin)
+}
+
+func (sess *attachAgentSession) confirmSubject() string {
+	return fmt.Sprintf("补装联络员（仅安装 ownline-agent，不重装 sing-box、不改 UUID、不断线）\n总控面板：%s\n节点名称：%s（节点地址：%s）\nSSH 目标：%s@%s:%d", sess.masterOrigin, sess.nodeName, sess.nodeHost, sess.sshUser, sess.sshTarget, sess.sshPort)
+}
+
 func (s *Server) runAttachAgentSSHCheck(w http.ResponseWriter, ctx context.Context, sess *attachAgentSession, approvalID string) {
 	sshHandle, pendingSSH := s.ensureAttachSSHSessionHandle(sess)
 	if pendingSSH != nil {
@@ -744,7 +756,7 @@ func (s *Server) runAttachAgentSSHCheck(w http.ResponseWriter, ctx context.Conte
 	target, creds, err := s.borrowNodeSSHTarget(sshHandle, sess.pinnedFP)
 	if err != nil {
 		s.clearAttachSessionSSH(sess)
-		s.writeJSON(w, http.StatusOK, map[string]any{"ok": false, "code": "VAULT_HANDLE_NOT_FOUND", "job_id": sess.jobID, "message": "SSH 凭据句柄已失效，请重新 prepare。"})
+		s.writeAttachErr(w, sess.jobID, "VAULT_HANDLE_NOT_FOUND", "SSH 凭据句柄已失效，请重新 prepare。", false)
 		return
 	}
 	sess.sshTarget = target.Host
@@ -753,27 +765,15 @@ func (s *Server) runAttachAgentSSHCheck(w http.ResponseWriter, ctx context.Conte
 
 	if !sess.fpApproved && sess.fpApprovalID != "" {
 		if approvalID != "" && approvalID != sess.fpApprovalID {
-			s.writeJSON(w, http.StatusOK, map[string]any{"ok": false, "code": "APPROVAL_MISMATCH", "job_id": sess.jobID, "message": "审批编号不匹配。"})
+			s.writeAttachErr(w, sess.jobID, "APPROVAL_MISMATCH", "审批编号不匹配。", false)
 			return
 		}
 		fpBody := s.attachFingerprintBody(sess, sess.discoveredFP, sess.hostKeyType)
 		fpBody["approval_id"] = sess.fpApprovalID
-		fpSubject := fmt.Sprintf("补装联络员 SSH 指纹核对\n目标节点：%s\n节点名称：%s（总控登记地址：%s）\n总控面板：%s", target.Host, sess.nodeName, sess.nodeHost, sess.masterOrigin)
-		st, out, approvedFP, ok := s.approveOutcome(fpBody, "trust_fingerprint", fpSubject, sess.discoveredFP, sess.hostKeyType)
+		st, out, approvedFP, ok := s.approveOutcome(fpBody, "trust_fingerprint", sess.fingerprintSubject(), sess.discoveredFP, sess.hostKeyType)
 		if !ok {
 			if st == http.StatusAccepted {
-				s.writeJSON(w, http.StatusOK, map[string]any{
-					"ok":              true,
-					"action_required": true,
-					"code":            "TRUST_FINGERPRINT_CONFIRMATION_REQUIRED",
-					"mode":            "ssh",
-					"job_id":          sess.jobID,
-					"approval_id":     sess.fpApprovalID,
-					"fingerprint":     sess.discoveredFP,
-					"host_key_type":   sess.hostKeyType,
-					"next_step":       "check",
-					"message":         "请在本机 OwnLine 确认页核对并信任 SSH 主机指纹，批准后重试 check。",
-				})
+				s.writeAttachActionRequired(w, sess, "TRUST_FINGERPRINT_CONFIRMATION_REQUIRED", sess.fpApprovalID, sess.discoveredFP, sess.hostKeyType, "check", "请在本机 OwnLine 确认页核对并信任 SSH 主机指纹，批准后重试 check。")
 				return
 			}
 			sess.fpApprovalID = ""
@@ -782,7 +782,7 @@ func (s *Server) runAttachAgentSSHCheck(w http.ResponseWriter, ctx context.Conte
 			if code == "" {
 				code = "APPROVAL_DENIED"
 			}
-			s.writeJSON(w, http.StatusOK, map[string]any{"ok": false, "code": code, "job_id": sess.jobID, "message": "SSH 指纹未获批准，已清除本机 SSH 凭据句柄。"})
+			s.writeAttachErr(w, sess.jobID, code, "SSH 指纹未获批准，已清除本机 SSH 凭据句柄。", false)
 			return
 		}
 		sess.fpApproved = true
@@ -799,49 +799,37 @@ func (s *Server) runAttachAgentSSHCheck(w http.ResponseWriter, ctx context.Conte
 			sess.discoveredFP = p.Fingerprint
 			sess.hostKeyType = sshkit.FormatHostKeyType(p.HostKeyType)
 			fpBody := s.attachFingerprintBody(sess, sess.discoveredFP, sess.hostKeyType)
-			fpSubject := fmt.Sprintf("补装联络员 SSH 指纹核对\n目标节点：%s\n节点名称：%s（总控登记地址：%s）\n总控面板：%s", target.Host, sess.nodeName, sess.nodeHost, sess.masterOrigin)
-			st, out, _, _ := s.approveOutcome(fpBody, "trust_fingerprint", fpSubject, sess.discoveredFP, sess.hostKeyType)
+			st, out, _, _ := s.approveOutcome(fpBody, "trust_fingerprint", sess.fingerprintSubject(), sess.discoveredFP, sess.hostKeyType)
 			if st == http.StatusAccepted {
 				sess.fpApprovalID = textField(out, "approval_id")
-				s.writeJSON(w, http.StatusOK, map[string]any{
-					"ok":              true,
-					"action_required": true,
-					"code":            "TRUST_FINGERPRINT_CONFIRMATION_REQUIRED",
-					"mode":            "ssh",
-					"job_id":          sess.jobID,
-					"approval_id":     sess.fpApprovalID,
-					"fingerprint":     sess.discoveredFP,
-					"host_key_type":   sess.hostKeyType,
-					"next_step":       "check",
-					"message":         "请在本机 OwnLine 确认页核对并信任 SSH 主机指纹，批准后重试 check。",
-				})
+				s.writeAttachActionRequired(w, sess, "TRUST_FINGERPRINT_CONFIRMATION_REQUIRED", sess.fpApprovalID, sess.discoveredFP, sess.hostKeyType, "check", "请在本机 OwnLine 确认页核对并信任 SSH 主机指纹，批准后重试 check。")
 				return
 			}
 			s.clearAttachSessionSSH(sess)
-			s.writeJSON(w, http.StatusOK, map[string]any{"ok": false, "code": textField(out, "code"), "job_id": sess.jobID, "message": "无法打开本机指纹确认页，已清除 SSH 凭据句柄。"})
+			s.writeAttachErr(w, sess.jobID, textField(out, "code"), "无法打开本机指纹确认页，已清除 SSH 凭据句柄。", false)
 			return
 		}
 		op := mapNodeSSHProblem(err)
 		if op.Code == "TARGET_CHANGED" {
 			s.clearAttachSessionSSH(sess)
 		}
-		s.writeJSON(w, http.StatusOK, map[string]any{"ok": false, "code": op.Code, "job_id": sess.jobID, "message": "目标节点 SSH 预检失败。"})
+		s.writeAttachErr(w, sess.jobID, op.Code, "目标节点 SSH 预检失败。", false)
 		return
 	}
 
 	if res["existing_controller"] == true {
 		s.clearAttachSessionSSH(sess)
-		s.writeJSON(w, http.StatusOK, map[string]any{"ok": false, "code": "NODE_CONFLICT", "job_id": sess.jobID, "message": "检测到主控面板服务，拒绝在总控机上补装远端联络员，已清除 SSH 句柄。"})
+		s.writeAttachErr(w, sess.jobID, "NODE_CONFLICT", "检测到主控面板服务，拒绝在总控机上补装远端联络员，已清除 SSH 句柄。", false)
 		return
 	}
 	if priv, ok := res["privileged"].(bool); ok && !priv {
 		s.clearAttachSessionSSH(sess)
-		s.writeJSON(w, http.StatusOK, map[string]any{"ok": false, "code": "SSH_PRIVILEGE_REQUIRED", "job_id": sess.jobID, "message": "SSH 账号缺少 root 或免密 sudo 权限，已清除 SSH 句柄。"})
+		s.writeAttachErr(w, sess.jobID, "SSH_PRIVILEGE_REQUIRED", "SSH 账号缺少 root 或免密 sudo 权限，已清除 SSH 句柄。", false)
 		return
 	}
 	if sysd, ok := res["systemd"].(bool); ok && !sysd {
 		s.clearAttachSessionSSH(sess)
-		s.writeJSON(w, http.StatusOK, map[string]any{"ok": false, "code": "SYSTEMD_REQUIRED", "job_id": sess.jobID, "message": "目标节点未检测到 systemd，已清除 SSH 句柄。"})
+		s.writeAttachErr(w, sess.jobID, "SYSTEMD_REQUIRED", "目标节点未检测到 systemd，已清除 SSH 句柄。", false)
 		return
 	}
 
@@ -851,77 +839,43 @@ func (s *Server) runAttachAgentSSHCheck(w http.ResponseWriter, ctx context.Conte
 	}
 	if sess.attachApprovalID != "" {
 		if approvalID != "" && approvalID != sess.attachApprovalID {
-			s.writeJSON(w, http.StatusOK, map[string]any{"ok": false, "code": "APPROVAL_MISMATCH", "job_id": sess.jobID, "message": "审批编号不匹配。"})
+			s.writeAttachErr(w, sess.jobID, "APPROVAL_MISMATCH", "审批编号不匹配。", false)
 			return
 		}
-		s.writeJSON(w, http.StatusOK, map[string]any{
-			"ok":              true,
-			"action_required": true,
-			"code":            "NODE_ADD_CONFIRMATION_REQUIRED",
-			"mode":            "ssh",
-			"job_id":          sess.jobID,
-			"approval_id":     sess.attachApprovalID,
-			"fingerprint":     sess.pinnedFP,
-			"host_key_type":   sess.hostKeyType,
-			"next_step":       "start",
-			"message":         "请在本机 OwnLine 确认页批准补装 ownline-agent，然后执行 start。",
-		})
+		s.writeAttachActionRequired(w, sess, "NODE_ADD_CONFIRMATION_REQUIRED", sess.attachApprovalID, sess.pinnedFP, sess.hostKeyType, "start", "请在本机 OwnLine 确认页批准补装 ownline-agent，然后执行 start。")
 		return
 	}
 
-	confirmSubject := fmt.Sprintf("补装联络员（仅安装 ownline-agent，不重装 sing-box、不改 UUID、不断线）\n总控面板：%s\n节点名称：%s（节点地址：%s）\nSSH 目标：%s@%s:%d", sess.masterOrigin, sess.nodeName, sess.nodeHost, sess.sshUser, sess.sshTarget, sess.sshPort)
-	confirmBody := s.attachConfirmBody(sess)
-	st, out, _, _ := s.approveOutcome(confirmBody, "node_add", confirmSubject, sess.pinnedFP, sess.hostKeyType)
+	st, out, _, _ := s.approveOutcome(s.attachConfirmBody(sess), "node_add", sess.confirmSubject(), sess.pinnedFP, sess.hostKeyType)
 	if st == http.StatusAccepted {
 		sess.attachApprovalID = textField(out, "approval_id")
-		s.writeJSON(w, http.StatusOK, map[string]any{
-			"ok":              true,
-			"action_required": true,
-			"code":            "NODE_ADD_CONFIRMATION_REQUIRED",
-			"mode":            "ssh",
-			"job_id":          sess.jobID,
-			"approval_id":     sess.attachApprovalID,
-			"fingerprint":     sess.pinnedFP,
-			"host_key_type":   sess.hostKeyType,
-			"next_step":       "start",
-			"message":         "请在本机 OwnLine 确认页批准补装 ownline-agent，然后执行 start。",
-		})
+		s.writeAttachActionRequired(w, sess, "NODE_ADD_CONFIRMATION_REQUIRED", sess.attachApprovalID, sess.pinnedFP, sess.hostKeyType, "start", "请在本机 OwnLine 确认页批准补装 ownline-agent，然后执行 start。")
 		return
 	}
 	s.clearAttachSessionSSH(sess)
-	s.writeJSON(w, http.StatusOK, map[string]any{"ok": false, "code": textField(out, "code"), "job_id": sess.jobID, "message": "无法发起本机补装审批，已清除 SSH 凭据句柄。"})
+	s.writeAttachErr(w, sess.jobID, textField(out, "code"), "无法发起本机补装审批，已清除 SSH 凭据句柄。", false)
 }
 
 func (s *Server) runAttachAgentSSHStart(w http.ResponseWriter, ctx context.Context, pc *sshkit.PanelClient, sess *attachAgentSession, approvalID string) {
 	if !sess.fpApproved || sess.pinnedFP == "" {
-		s.writeJSON(w, http.StatusOK, map[string]any{"ok": false, "code": "HOST_KEY_CONFIRMATION", "job_id": sess.jobID, "message": "请先完成 check 并确认 SSH 主机指纹。"})
+		s.writeAttachErr(w, sess.jobID, "HOST_KEY_CONFIRMATION", "请先完成 check 并确认 SSH 主机指纹。", false)
 		return
 	}
 	if !sess.attachApproved {
 		if sess.attachApprovalID == "" {
-			s.writeJSON(w, http.StatusOK, map[string]any{"ok": false, "code": "APPROVAL_REQUIRED", "job_id": sess.jobID, "message": "请先执行 check 并完成本机授权确认。"})
+			s.writeAttachErr(w, sess.jobID, "APPROVAL_REQUIRED", "请先执行 check 并完成本机授权确认。", false)
 			return
 		}
 		if approvalID != "" && approvalID != sess.attachApprovalID {
-			s.writeJSON(w, http.StatusOK, map[string]any{"ok": false, "code": "APPROVAL_MISMATCH", "job_id": sess.jobID, "message": "审批编号与当前待确认请求不匹配。"})
+			s.writeAttachErr(w, sess.jobID, "APPROVAL_MISMATCH", "审批编号与当前待确认请求不匹配。", false)
 			return
 		}
-		confirmSubject := fmt.Sprintf("补装联络员（仅安装 ownline-agent，不重装 sing-box、不改 UUID、不断线）\n总控面板：%s\n节点名称：%s（节点地址：%s）\nSSH 目标：%s@%s:%d", sess.masterOrigin, sess.nodeName, sess.nodeHost, sess.sshUser, sess.sshTarget, sess.sshPort)
 		confirmBody := s.attachConfirmBody(sess)
 		confirmBody["approval_id"] = sess.attachApprovalID
-		st, out, _, ok := s.approveOutcome(confirmBody, "node_add", confirmSubject, sess.pinnedFP, sess.hostKeyType)
+		st, out, _, ok := s.approveOutcome(confirmBody, "node_add", sess.confirmSubject(), sess.pinnedFP, sess.hostKeyType)
 		if !ok {
 			if st == http.StatusAccepted {
-				s.writeJSON(w, http.StatusOK, map[string]any{
-					"ok":              true,
-					"action_required": true,
-					"code":            "NODE_ADD_CONFIRMATION_REQUIRED",
-					"mode":            "ssh",
-					"job_id":          sess.jobID,
-					"approval_id":     sess.attachApprovalID,
-					"next_step":       "start",
-					"message":         "请先在本机 OwnLine 确认页批准本次补装操作。",
-				})
+				s.writeAttachActionRequired(w, sess, "NODE_ADD_CONFIRMATION_REQUIRED", sess.attachApprovalID, "", "", "start", "请先在本机 OwnLine 确认页批准本次补装操作。")
 				return
 			}
 			sess.attachApprovalID = ""
@@ -930,7 +884,7 @@ func (s *Server) runAttachAgentSSHStart(w http.ResponseWriter, ctx context.Conte
 			if code == "" {
 				code = "APPROVAL_DENIED"
 			}
-			s.writeJSON(w, http.StatusOK, map[string]any{"ok": false, "code": code, "job_id": sess.jobID, "message": "补装操作未获授权，已清除本机 SSH 凭据句柄。"})
+			s.writeAttachErr(w, sess.jobID, code, "补装操作未获授权，已清除本机 SSH 凭据句柄。", false)
 			return
 		}
 		sess.attachApproved = true
@@ -943,39 +897,33 @@ func (s *Server) runAttachAgentSSHStart(w http.ResponseWriter, ctx context.Conte
 
 	target, creds, err := s.borrowNodeSSHTarget(sshHandle, sess.pinnedFP)
 	if err != nil {
-		s.writeJSON(w, http.StatusOK, map[string]any{"ok": false, "code": "VAULT_HANDLE_NOT_FOUND", "job_id": sess.jobID, "ssh_handle_cleared": true, "message": "SSH 凭据句柄已失效，请重新 prepare。"})
+		s.writeAttachErr(w, sess.jobID, "VAULT_HANDLE_NOT_FOUND", "SSH 凭据句柄已失效，请重新 prepare。", true)
 		return
 	}
 
 	// Never send SSH credentials to the master panel.
 	resp, status, err := pc.JSON(ctx, http.MethodPost, "/api/node/attach-agent", map[string]any{"name": sess.nodeName})
 	if err != nil || status != http.StatusOK {
-		code := "ATTACH_AGENT_FAILED"
-		if status == http.StatusUnauthorized || status == http.StatusForbidden {
-			code = "PANEL_AUTH_FAILED"
-		} else if status == http.StatusNotFound {
-			code = "NODE_NOT_FOUND"
-		}
-		s.writeJSON(w, http.StatusOK, map[string]any{"ok": false, "code": code, "job_id": sess.jobID, "ssh_handle_cleared": true, "message": "向总控面板申请补装凭证失败，已清除 SSH 凭据句柄。"})
+		s.writeAttachErr(w, sess.jobID, attachPanelErrCode(status, "ATTACH_AGENT_FAILED"), "向总控面板申请补装凭证失败，已清除 SSH 凭据句柄。", true)
 		return
 	}
 
 	attachPath, ok := extractAttachPath(pc.Origin, resp)
 	if !ok {
-		s.writeJSON(w, http.StatusOK, map[string]any{"ok": false, "code": "ATTACH_SCRIPT_UNAVAILABLE", "job_id": sess.jobID, "ssh_handle_cleared": true, "message": "总控面板未返回有效的 /join/attach/ 一次性脚本路径，已清除 SSH 凭据句柄。"})
+		s.writeAttachErr(w, sess.jobID, "ATTACH_SCRIPT_UNAVAILABLE", "总控面板未返回有效的 /join/attach/ 一次性脚本路径，已清除 SSH 凭据句柄。", true)
 		return
 	}
 
 	script, err := s.fetchAttachScript(ctx, pc.Origin, attachPath)
 	if err != nil {
-		s.writeJSON(w, http.StatusOK, map[string]any{"ok": false, "code": "ATTACH_SCRIPT_FETCH_FAILED", "job_id": sess.jobID, "ssh_handle_cleared": true, "message": "拉取一次性补装脚本失败，已清除 SSH 凭据句柄。"})
+		s.writeAttachErr(w, sess.jobID, "ATTACH_SCRIPT_FETCH_FAILED", "拉取一次性补装脚本失败，已清除 SSH 凭据句柄。", true)
 		return
 	}
 
 	if err := s.executeAttachScriptViaSSH(ctx, target, creds, script); err != nil {
 		op := mapNodeSSHProblem(err)
 		s.Diag.Emit("node_attach_agent_failed", map[string]any{"node_name": sess.nodeName, "code": op.Code})
-		s.writeJSON(w, http.StatusOK, map[string]any{"ok": false, "code": op.Code, "job_id": sess.jobID, "ssh_handle_cleared": true, "message": "远端执行补装脚本失败，已清除 SSH 凭据句柄。"})
+		s.writeAttachErr(w, sess.jobID, op.Code, "远端执行补装脚本失败，已清除 SSH 凭据句柄。", true)
 		return
 	}
 
