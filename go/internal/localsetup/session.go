@@ -318,9 +318,7 @@ func (s *Session) runInstall(ctx context.Context, ct *checkedTarget, cancel cont
 		finalState = "done"
 		s.state = map[string]any{"state": "done"}
 	}
-	diag := s.diag
-	s.mu.Unlock()
-	if diag != nil {
+	if s.diag != nil {
 		detail := map[string]any{
 			"state":           finalState,
 			"stage":           lastCode,
@@ -329,8 +327,9 @@ func (s *Session) runInstall(ctx context.Context, ct *checkedTarget, cancel cont
 		if finalCode != "" {
 			detail["code"] = finalCode
 		}
-		diag.Emit("install_done", detail)
+		s.diag.Emit("install_done", detail)
 	}
+	s.mu.Unlock()
 }
 
 func (s *Session) privateReceipt() (jobBinding, map[string]any) {
@@ -392,12 +391,11 @@ func (s *Session) ReverifyDelivery(ctx context.Context, transport http.RoundTrip
 			"message":                 "面板或订阅仍待验证，请稍等片刻再点「重新验证」，不要重复安装。",
 		}
 	}
-	diag := s.diag
+	if s.diag != nil && reverifiedDone {
+		s.diag.Emit("install_done", map[string]any{"state": "done", "reverified": true})
+	}
 	status := s.statusLocked()
 	s.mu.Unlock()
-	if diag != nil && reverifiedDone {
-		diag.Emit("install_done", map[string]any{"state": "done", "reverified": true})
-	}
 	return status, nil
 }
 

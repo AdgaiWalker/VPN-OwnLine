@@ -61,7 +61,7 @@ jobs:
       matrix:
         include:
           - label: macOS
-            os: macos-latest
+            os: macos-15-intel
             target: "darwin/universal"
             artifact: "dist-installer/OwnLine-Setup-macOS.zip"
           - label: Windows
@@ -159,7 +159,7 @@ jobs:
       matrix:
         include:
           - label: macos-universal-and-cli
-            os: macos-latest
+            os: macos-15-intel
             targets: "--target darwin/universal --cli-matrix"
           - label: windows-amd64-arm64
             os: windows-latest
