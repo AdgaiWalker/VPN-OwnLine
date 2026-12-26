@@ -70,6 +70,9 @@ type bootstrapCacheKey struct {
 	nodesMeta       store.FileMeta
 	quotaStateMeta  store.FileMeta
 	quotaPausedMeta store.FileMeta
+	billingMeta     store.FileMeta
+	telemetryMeta   store.FileMeta
+	agentTokensMeta store.FileMeta
 }
 
 type subFastCacheKey struct {
@@ -393,11 +396,22 @@ func (s *Server) handleGetRelayStatus(w http.ResponseWriter) {
 func (s *Server) buildQuotaGuardPayload() map[string]any {
 	usage, _ := store.LoadJSON(filepath.Join(s.dataDir, "usage.json"), map[string]any{})
 	qState, _ := store.LoadJSON(filepath.Join(s.dataDir, "quota_state.json"), map[string]any{})
+	billingDoc, _ := s.billing.LoadAll()
+	telDoc, _ := s.telemetry.LoadAll()
 	stopped := map[string]bool{}
 	if rawList, ok := qState["stopped_ips"].([]any); ok {
 		for _, item := range rawList {
 			if ip, ok := item.(string); ok && ip != "" {
 				stopped[ip] = true
+				stopped[strings.ToLower(strings.TrimSpace(ip))] = true
+			}
+		}
+	}
+	reasons := map[string]string{}
+	if rawReasons, ok := qState["reasons"].(map[string]any); ok {
+		for k, v := range rawReasons {
+			if rs, ok := v.(string); ok && rs != "" {
+				reasons[strings.ToLower(strings.TrimSpace(k))] = rs
 			}
 		}
 	}
@@ -408,6 +422,7 @@ func (s *Server) buildQuotaGuardPayload() map[string]any {
 		warnPct = 1
 	}
 	now := time.Now()
+	nowUTC := now.UTC()
 	fresh := core.UsageFresh(usage, "", now)
 	hostPaused := guard.IsQuotaPaused()
 
@@ -423,9 +438,13 @@ func (s *Server) buildQuotaGuardPayload() map[string]any {
 		}
 		byHost[n.Host] = append(byHost[n.Host], n)
 	}
+	if len(hostOrder) > 0 {
+		fresh = true
+	}
 
 	guards := make([]map[string]any, 0, len(hostOrder))
 	for _, ip := range hostOrder {
+		hostKey := strings.ToLower(strings.TrimSpace(ip))
 		hnodes := byHost[ip]
 		first := hnodes[0]
 		local := false
@@ -436,38 +455,92 @@ func (s *Server) buildQuotaGuardPayload() map[string]any {
 		if !local {
 			pending = ""
 		}
-		paused := stopped[ip] || (local && hostPaused && pending != "stop")
-		hostFresh := core.UsageFresh(usage, ip, now)
-		if !hostFresh {
-			fresh = false
+		rule, hasRule := billingDoc.Hosts[hostKey]
+		if !hasRule {
+			rule = core.DefaultBillingRule()
 		}
+		tel, hasTel := telDoc.Hosts[hostKey]
+		agentReg := s.agentTokens.HasToken(ip)
+		telFresh := hasTel && tel.Online(nowUTC, core.DefaultAgentOfflineTTL)
+		online := local || telFresh
+
+		paused := stopped[ip] || stopped[hostKey] || (local && hostPaused && pending != "stop")
+		hostFresh := core.UsageFresh(usage, ip, now)
 		rawU, _ := usage[ip].(map[string]any)
+		rawSrc := ""
+		var uVal, tVal float64
+		var uOK, tOK bool
+		if rawU != nil {
+			if sVal, ok := rawU["source"].(string); ok {
+				rawSrc = strings.TrimSpace(sVal)
+			}
+			uVal, uOK = rawU["used"].(float64)
+			tVal, tOK = rawU["total"].(float64)
+		}
+		hasCloudUsage := hostFresh && rawU != nil && uOK && tOK && uVal >= 0 && tVal > 0 && !math.IsNaN(uVal) && !math.IsNaN(tVal)
+		isCloudAPI := hasCloudUsage && (rawSrc == "" || rawSrc == "cloud_api" || rawSrc == "tencent_api" || rawSrc == "tencent" || rawSrc == "tc")
+		useBillingMetrics := (hasTel || hasRule) && (!isCloudAPI || strings.EqualFold(strings.TrimSpace(rule.Mode), core.BillingModePrepaid))
+
+		var eval guard.BillingStatus
+		breakerReason := reasons[hostKey]
+		if hasTel || hasRule {
+			prevTripped := tel.BreakerState == "tripped" || tel.QuotaPaused
+			eval = guard.EvaluateBilling(rule, tel.CycleRxBytes, tel.CycleTxBytes, prevTripped, tel.ManualPaused)
+			if eval.ShouldPause {
+				paused = true
+			}
+			if tel.BreakerReason != "" {
+				breakerReason = tel.BreakerReason
+			} else if eval.Reason != "" {
+				breakerReason = eval.Reason
+			}
+		}
 
 		var usedGB, totalGB, pct any
 		status := "unknown"
-		if hostFresh && rawU != nil {
-			uVal, uOK := rawU["used"].(float64)
-			tVal, tOK := rawU["total"].(float64)
-			if uOK && tOK && uVal >= 0 && tVal > 0 && !math.IsNaN(uVal) && !math.IsNaN(tVal) {
-				usedGB = uVal
-				totalGB = tVal
-				ev := guard.EvaluateQuota(int64(uVal*1073741824), int64(tVal*1073741824), float64(warnPct), float64(tripPct))
-				pct = math.Round(ev.Percent*10) / 10
-				if ev.State == "ok" {
-					status = "normal"
-				} else {
-					status = ev.State
-				}
+		src := "cloud_api"
+		if rawSrc != "" {
+			src = rawSrc
+		}
+		entryStale := !hostFresh
+
+		if useBillingMetrics {
+			usedGB = eval.BilledGB
+			if eval.LimitGB > 0 {
+				totalGB = eval.LimitGB
+			}
+			if eval.Mode != core.BillingModeUnlimited {
+				pct = eval.Percent
+			}
+			if eval.State == "ok" {
+				status = "normal"
+			} else {
+				status = eval.State
+			}
+			if hasTel && tel.Source != "" {
+				src = tel.Source
+			} else if local {
+				src = "local_nic"
+			} else {
+				src = "agent"
+			}
+			entryStale = !telFresh
+		} else if hasCloudUsage {
+			usedGB = uVal
+			totalGB = tVal
+			ev := guard.EvaluateQuota(int64(uVal*1073741824), int64(tVal*1073741824), float64(warnPct), float64(tripPct))
+			pct = math.Round(ev.Percent*10) / 10
+			if ev.State == "ok" {
+				status = "normal"
+			} else {
+				status = ev.State
 			}
 		}
 		if paused {
 			status = "tripped"
 		}
-		src := "cloud_api"
-		if rawU != nil {
-			if sVal, ok := rawU["source"].(string); ok && sVal != "" {
-				src = sVal
-			}
+		if entryStale {
+			fresh = false
 		}
 		ctrlSupported := true
 		for _, n := range hnodes {
@@ -476,20 +549,46 @@ func (s *Server) buildQuotaGuardPayload() map[string]any {
 				break
 			}
 		}
-		guards = append(guards, map[string]any{
+		if local || agentReg {
+			ctrlSupported = true
+		}
+		resetDay := first.ResetDay
+		if resetDay == nil && hasRule && rule.Cycle.Mode == core.CycleModeMonthly && rule.Cycle.ResetDay > 0 {
+			resetDay = rule.Cycle.ResetDay
+		}
+		entry := map[string]any{
 			"ip":                ip,
 			"name":              first.Name,
 			"used_gb":           usedGB,
 			"total_gb":          totalGB,
 			"percent":           pct,
 			"status":            status,
-			"stale":             !hostFresh,
+			"stale":             entryStale,
 			"source":            src,
 			"control_supported": ctrlSupported,
 			"paused":            paused,
 			"pending":           pending,
-			"reset_day":         first.ResetDay,
-		})
+			"reset_day":         resetDay,
+		}
+		if hasTel || hasRule {
+			entry["billing_mode"] = eval.Mode
+			entry["direction"] = eval.Direction
+			entry["rx_gb"] = eval.EffectiveRxGB
+			entry["tx_gb"] = eval.EffectiveTxGB
+			entry["billed_gb"] = eval.BilledGB
+			if eval.Mode == core.BillingModePrepaid {
+				entry["remaining_balance"] = eval.RemainingBalance
+			} else {
+				entry["remaining_balance"] = nil
+			}
+			entry["cycle_cost"] = eval.CycleCost
+			entry["currency"] = eval.Currency
+			entry["agent_online"] = online
+			entry["last_seen_at"] = tel.LastSeenAt
+			entry["breaker_reason"] = breakerReason
+			entry["auto_pause"] = eval.AutoPause
+		}
+		guards = append(guards, entry)
 	}
 
 	return map[string]any{

@@ -183,6 +183,9 @@ func (s *Server) bootstrapKey(r *http.Request, user string) bootstrapCacheKey {
 		nodesMeta:       store.StatMeta(s.nodesPath),
 		quotaStateMeta:  store.StatMeta(s.quotaStatePath),
 		quotaPausedMeta: store.StatMeta(guard.QuotaPausedPath),
+		billingMeta:     store.StatMeta(s.billing.Path()),
+		telemetryMeta:   store.StatMeta(s.telemetry.Path()),
+		agentTokensMeta: store.StatMeta(filepath.Join(s.dataDir, "agent_tokens.json")),
 	}
 }
 
@@ -208,6 +211,24 @@ func (s *Server) handleGetBootstrap(w http.ResponseWriter, r *http.Request) {
 	if statusErr != nil || statusMap == nil {
 		statusMap = map[string]any{"_unavailable": true}
 	}
+	billingPayload, billingErr := s.buildBillingPayload(time.Now().UTC())
+	if billingErr != nil || billingPayload == nil {
+		billingPayload = map[string]any{
+			"ok":      false,
+			"partial": true,
+			"fleet_total": map[string]any{
+				"host_count":                 0,
+				"online_agents":              0,
+				"this_cycle_rx_gb":           0,
+				"this_cycle_tx_gb":           0,
+				"this_cycle_billed_gb":       0,
+				"by_role_billed_gb":          map[string]float64{},
+				"mixed_relay_and_exit":       false,
+				"estimated_cost_by_currency": map[string]float64{},
+			},
+			"hosts": map[string]any{},
+		}
+	}
 	payload := map[string]any{
 		"ok":                true,
 		"user":              map[string]any{"ok": true, "username": user},
@@ -215,6 +236,7 @@ func (s *Server) handleGetBootstrap(w http.ResponseWriter, r *http.Request) {
 		"settings":          s.buildSettingsPayload(r),
 		"nodes":             nodes,
 		"quota":             s.buildQuotaGuardPayload(),
+		"billing":           billingPayload,
 		"status":            statusMap,
 		"traffic":           s.computeTrafficStats(),
 		"remote_apply":      s.loadRemoteApplyState(),
