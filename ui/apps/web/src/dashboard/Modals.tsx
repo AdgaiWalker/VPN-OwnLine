@@ -654,7 +654,7 @@ function BillingBody({ host, nodeName, onClose }: { host: string; nodeName?: str
           ? { interval_days: parsedIntervalDays, anchor_at: `${anchorDate}T00:00:00Z` }
           : {}),
       },
-      auto_pause: mode === "unlimited" ? false : autoPause,
+      auto_pause: autoPause,
     };
 
     if (mode === "package") {
@@ -830,7 +830,14 @@ function BillingBody({ host, nodeName, onClose }: { host: string; nodeName?: str
           <div class="field-row">
             <div class="field">
               <label for="billing-mode">计费模式</label>
-              <select id="billing-mode" value={mode} onChange={(e) => { markDirty(); setMode((e.target as HTMLSelectElement).value as BillingMode); }}>
+              <select id="billing-mode" value={mode} onChange={(e) => {
+                markDirty();
+                const nextMode = (e.target as HTMLSelectElement).value as BillingMode;
+                if (mode === "unlimited" && nextMode !== "unlimited") {
+                  setAutoPause(true);
+                }
+                setMode(nextMode);
+              }}>
                 <option value="package">固定月包</option>
                 <option value="prepaid">充值余额按量</option>
                 <option value="unlimited">不限流量</option>

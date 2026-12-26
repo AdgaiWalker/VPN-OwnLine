@@ -541,4 +541,51 @@ describe("Multi-node billing banner and modal (M5-P1-01 / M5-P1-02)", () => {
     expect(container.textContent).toContain("/ 1000 GB");
     expect(container.textContent).not.toContain("全网本期计费");
   });
+
+  it("re-enables auto_pause by default when switching an unlimited host to prepaid or package", async () => {
+    const billing = makeMixedBilling();
+    // Simulate a host previously saved in unlimited mode with auto_pause=false (v1.4.0 E2E bug).
+    billing.hosts["192.0.2.30"].rule.mode = "unlimited";
+    billing.hosts["192.0.2.30"].rule.auto_pause = false;
+    const boot = makeBillingBootstrap(billing);
+    const postCalls: { url: string; body: Record<string, unknown> }[] = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (init?.method === "POST") {
+          postCalls.push({ url, body: JSON.parse(String(init.body || "{}")) });
+          return jsonRes({ ok: true });
+        }
+        if (url.includes("/api/billing")) return jsonRes(billing);
+        if (url.includes("/api/bootstrap")) return jsonRes(boot);
+        return jsonRes({ ok: true });
+      }),
+    );
+
+    const { container } = render(<DashboardApp />);
+    await waitFor(() => expect(container.querySelector('[data-billing-host="192.0.2.30"]')).toBeTruthy());
+
+    fireEvent.click(container.querySelector('[data-billing-host="192.0.2.30"] .billing-edit-btn')!);
+    await waitFor(() => expect(container.querySelector("#billing-dialog")).toBeTruthy());
+
+    // Switch mode from unlimited -> prepaid; auto-pause checkbox must default back to checked.
+    fireEvent.change(container.querySelector("#billing-mode")!, { target: { value: "prepaid" } });
+    await waitFor(() => {
+      const cb = container.querySelector("#billing-auto-pause") as HTMLInputElement | null;
+      expect(cb).toBeTruthy();
+      expect(cb!.checked).toBe(true);
+    });
+
+    fireEvent.input(container.querySelector("#billing-balance")!, { target: { value: "10" } });
+    fireEvent.input(container.querySelector("#billing-unit-price")!, { target: { value: "0.12" } });
+    fireEvent.submit(container.querySelector("#billing-rule-form")!);
+
+    await waitFor(() => {
+      const call = postCalls.find((c) => c.url === "/api/billing/rule");
+      expect(call).toBeTruthy();
+      expect((call!.body.rule as Record<string, unknown>).auto_pause).toBe(true);
+    });
+  });
 });
