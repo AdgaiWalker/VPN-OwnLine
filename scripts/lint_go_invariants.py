@@ -52,7 +52,7 @@ def run_checks(root: Path = ROOT) -> list[str]:
                     errs.append(f"[go_mod_allowlist] go/go.mod requires disallowed external module: {mod}")
 
     # Go-specific zero_cgo and raw secret logging checks.
-    for rel in ctx.files("go", (".go",)) + ctx.files("desktop", (".go",)):
+    for rel in ctx.files("go", (".go",)):
         if rel.endswith("_test.go"):
             continue
         txt = ctx.text(rel)

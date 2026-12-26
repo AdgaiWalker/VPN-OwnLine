@@ -12,7 +12,5 @@ ui/**/__tests__/** linguist-vendored=true
 ui/packages/core-sdk/src/generated/** linguist-generated=true
 web/* linguist-generated=true
 web/** linguist-generated=true
-desktop/frontend_dist/* linguist-generated=true
-desktop/frontend_dist/** linguist-generated=true
 go/internal/assets/embedded/* linguist-generated=true
 go/internal/assets/embedded/** linguist-generated=true
