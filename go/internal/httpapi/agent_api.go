@@ -178,6 +178,22 @@ func (s *Server) handlePostAgentHeartbeat(w http.ResponseWriter, r *http.Request
 
 	tel := applyRes.Telemetry
 	eval := guard.EvaluateBilling(rule, tel.CycleRxBytes, tel.CycleTxBytes, prevTripped, tel.ManualPaused)
+	if !applyRes.Deduped && (req.RxDeltaBytes > 0 || req.TxDeltaBytes > 0) {
+		rebaselined := applyRes.ClosedCycle != nil && tel.CycleRxBytes == 0 && tel.CycleTxBytes == 0
+		if !rebaselined {
+			var billedDelta int64
+			var costDelta float64
+			if applyRes.ClosedCycle != nil {
+				billedDelta = core.ComputeDirectionalBytes(eval.Direction, tel.CycleRxBytes, tel.CycleTxBytes)
+				costDelta = eval.CycleCost
+			} else {
+				prevEval := guard.EvaluateBilling(rule, prevTel.CycleRxBytes, prevTel.CycleTxBytes, false, false)
+				billedDelta = max(0, eval.BilledBytes-prevEval.BilledBytes)
+				costDelta = max(0, eval.CycleCost-prevEval.CycleCost)
+			}
+			_ = core.RecordTelemetryDaily(s.dataDir, host, req.RxDeltaBytes, req.TxDeltaBytes, billedDelta, costDelta, eval.Currency, "agent", now)
+		}
+	}
 	_ = s.telemetry.SetBreakerState(host, eval.State, eval.Reason, nil)
 	_, _ = s.syncHostQuotaState(host, eval.ShouldPause, eval.Reason)
 

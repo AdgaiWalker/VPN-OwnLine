@@ -174,3 +174,79 @@ func TestTelemetryStoreIdempotencyRolloverAndAgentTokenIsolation(t *testing.T) {
 		t.Fatalf("cross-cycle gap > 5m must re-baseline instead of polluting new cycle, got %d", rRoll.Telemetry.CycleTxBytes)
 	}
 }
+
+func TestTimezoneShiftPreservesCycle(t *testing.T) {
+	dir := t.TempDir()
+	ts := NewTelemetryStore(dir)
+	host := "203.0.113.20"
+
+	// Initial cycle in UTC: [2026-12-01T00:00Z, 2027-01-01T00:00Z).
+	utcRule := DefaultBillingRule()
+	utcRule.Cycle = CycleConfig{Mode: CycleModeMonthly, ResetDay: 1, ResetTime: "00:00:00", Timezone: "UTC"}
+	t1 := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	r1, err := ts.ApplyHeartbeat(HeartbeatApplyInput{
+		Host: host, Source: "agent", Seq: 1, RxDeltaBytes: 1000, TxDeltaBytes: 2500, SingBoxActive: true,
+	}, utcRule, t1)
+	if err != nil {
+		t.Fatalf("heartbeat 1 failed: %v", err)
+	}
+	if r1.Telemetry.CycleRxBytes != 1000 || r1.Telemetry.CycleTxBytes != 2500 {
+		t.Fatalf("unexpected initial counters: %+v", r1.Telemetry)
+	}
+
+	// Shift UTC -> Asia/Shanghai (boundary moves backward to 2026-11-30T16:00Z..2026-12-31T16:00Z).
+	shRule := utcRule
+	shRule.Cycle.Timezone = "Asia/Shanghai"
+	t2 := t1.Add(5 * time.Minute)
+	r2, err := ts.ApplyHeartbeat(HeartbeatApplyInput{
+		Host: host, Source: "agent", Seq: 2, RxDeltaBytes: 300, TxDeltaBytes: 500, SingBoxActive: true,
+	}, shRule, t2)
+	if err != nil {
+		t.Fatalf("heartbeat 2 (UTC->Asia/Shanghai) failed: %v", err)
+	}
+	if r2.ClosedCycle != nil {
+		t.Fatalf("UTC->Asia/Shanghai shift must not close active cycle: %+v", r2.ClosedCycle)
+	}
+	if r2.Telemetry.CycleRxBytes != 1300 || r2.Telemetry.CycleTxBytes != 3000 {
+		t.Fatalf("UTC->Asia/Shanghai shift reset counters: %+v", r2.Telemetry)
+	}
+	wantSHStart := time.Date(2026, 11, 30, 16, 0, 0, 0, time.UTC)
+	wantSHEnd := time.Date(2026, 12, 31, 16, 0, 0, 0, time.UTC)
+	if !r2.Telemetry.CycleStartAt.Equal(wantSHStart) || !r2.Telemetry.CycleEndAt.Equal(wantSHEnd) {
+		t.Fatalf("expected updated Shanghai bounds [%v, %v), got [%v, %v)", wantSHStart, wantSHEnd, r2.Telemetry.CycleStartAt, r2.Telemetry.CycleEndAt)
+	}
+
+	// Shift Asia/Shanghai -> America/New_York (start moves FORWARD while still before CycleEndAt).
+	nyRule := utcRule
+	nyRule.Cycle.Timezone = "America/New_York"
+	t3 := t2.Add(5 * time.Minute)
+	r3, err := ts.ApplyHeartbeat(HeartbeatApplyInput{
+		Host: host, Source: "agent", Seq: 3, RxDeltaBytes: 200, TxDeltaBytes: 400, SingBoxActive: true,
+	}, nyRule, t3)
+	if err != nil {
+		t.Fatalf("heartbeat 3 (Asia/Shanghai->America/New_York) failed: %v", err)
+	}
+	if r3.ClosedCycle != nil {
+		t.Fatalf("Asia/Shanghai->America/New_York shift must not close active cycle: %+v", r3.ClosedCycle)
+	}
+	if r3.Telemetry.CycleRxBytes != 1500 || r3.Telemetry.CycleTxBytes != 3400 {
+		t.Fatalf("Asia/Shanghai->America/New_York shift reset counters: %+v", r3.Telemetry)
+	}
+	wantNYStart := time.Date(2026, 12, 1, 5, 0, 0, 0, time.UTC)
+	wantNYEnd := time.Date(2027, 1, 1, 5, 0, 0, 0, time.UTC)
+	if !r3.Telemetry.CycleStartAt.Equal(wantNYStart) || !r3.Telemetry.CycleEndAt.Equal(wantNYEnd) {
+		t.Fatalf("expected updated New York bounds [%v, %v), got [%v, %v)", wantNYStart, wantNYEnd, r3.Telemetry.CycleStartAt, r3.Telemetry.CycleEndAt)
+	}
+
+	// Advancing past CycleEndAt still rolls over and snapshots the preserved totals.
+	t4 := time.Date(2027, 1, 1, 5, 1, 0, 0, time.UTC)
+	r4, err := ts.ApplyHeartbeat(HeartbeatApplyInput{
+		Host: host, Source: "agent", Seq: 4, RxDeltaBytes: 100, TxDeltaBytes: 200, SingBoxActive: true,
+	}, nyRule, t4)
+	if err != nil || r4.ClosedCycle == nil {
+		t.Fatalf("expected rollover after CycleEndAt: %+v err=%v", r4, err)
+	}
+	if r4.ClosedCycle.AccumulatedRx != 1500 || r4.ClosedCycle.AccumulatedTx != 3400 {
+		t.Fatalf("closed cycle should preserve accumulated counters: %+v", r4.ClosedCycle)
+	}
+}
