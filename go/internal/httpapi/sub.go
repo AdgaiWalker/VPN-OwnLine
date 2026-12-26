@@ -156,34 +156,68 @@ func (s *Server) buildSubURL(hostHeader string) (domain, token, subURL string) {
 }
 
 func (s *Server) computeUserInfoHeader(nodes []core.Node, usage map[string]any) string {
-	if len(usage) == 0 {
-		return ""
-	}
-	var usedBytes, totalBytes int64
+	billingDoc, _ := s.billing.LoadAll()
+	telDoc, _ := s.telemetry.LoadAll()
+	now := time.Now().UTC()
+
+	var uploadBytes, downloadBytes, totalBytes int64
 	seen := map[string]bool{}
 	for _, n := range nodes {
 		if n.Role == "relay" || n.Role == "standalone" || strings.EqualFold(n.ExitCountry, "CN") {
 			continue
 		}
-		if n.Host == "" || seen[n.Host] {
+		hk := strings.ToLower(strings.TrimSpace(n.Host))
+		if hk == "" || seen[hk] {
 			continue
 		}
-		seen[n.Host] = true
-		rawU, ok := usage[n.Host].(map[string]any)
-		if !ok {
+		seen[hk] = true
+
+		rule, hasRule := billingDoc.Hosts[hk]
+		tel, hasTel := telDoc.Hosts[hk]
+		rawU, hasCloudRow := usage[n.Host].(map[string]any)
+		cloudFresh := hasCloudRow && core.UsageFresh(usage, n.Host, now)
+		preferBilling := hasRule && (rule.Mode == core.BillingModePrepaid || (rule.Mode == core.BillingModePackage && !cloudFresh))
+
+		if preferBilling || (!hasCloudRow && (hasRule || hasTel)) {
+			if !hasRule {
+				rule = core.DefaultBillingRule()
+			}
+			eval := guard.EvaluateBilling(rule, tel.CycleRxBytes, tel.CycleTxBytes, tel.BreakerState == "tripped", tel.ManualPaused)
+			switch eval.Mode {
+			case core.BillingModePackage:
+				if rule.PackageLimitGB > 0 {
+					limitBytes := int64(math.Round(rule.PackageLimitGB * float64(core.BytesPerGiB)))
+					uploadBytes = core.SaturatingAdd(uploadBytes, eval.EffectiveTxBytes)
+					downloadBytes = core.SaturatingAdd(downloadBytes, eval.EffectiveRxBytes)
+					totalBytes = core.SaturatingAdd(totalBytes, limitBytes)
+				}
+			case core.BillingModePrepaid:
+				if eval.RemainingAllowanceBytes >= 0 {
+					capBytes := core.SaturatingAdd(eval.BilledBytes, eval.RemainingAllowanceBytes)
+					if capBytes > 0 {
+						uploadBytes = core.SaturatingAdd(uploadBytes, eval.EffectiveTxBytes)
+						downloadBytes = core.SaturatingAdd(downloadBytes, eval.EffectiveRxBytes)
+						totalBytes = core.SaturatingAdd(totalBytes, capBytes)
+					}
+				}
+			}
+			continue
+		}
+
+		if !hasCloudRow {
 			continue
 		}
 		uVal, uOK := rawU["used"].(float64)
 		tVal, tOK := rawU["total"].(float64)
 		if uOK && tOK && !math.IsNaN(uVal) && !math.IsNaN(tVal) && tVal > 0 && uVal >= 0 {
-			usedBytes += int64(uVal * 1073741824)
-			totalBytes += int64(tVal * 1073741824)
+			downloadBytes = core.SaturatingAdd(downloadBytes, int64(uVal*1073741824))
+			totalBytes = core.SaturatingAdd(totalBytes, int64(tVal*1073741824))
 		}
 	}
 	if totalBytes <= 0 {
 		return ""
 	}
-	return fmt.Sprintf("upload=0; download=%d; total=%d", usedBytes, totalBytes)
+	return fmt.Sprintf("upload=%d; download=%d; total=%d", uploadBytes, downloadBytes, totalBytes)
 }
 
 func (s *Server) subscriptionNodes(nodes []core.Node, usage, status map[string]any) ([]core.Node, error) {
@@ -196,12 +230,17 @@ func (s *Server) subscriptionNodes(nodes []core.Node, usage, status map[string]a
 	blocked, failed := map[string]bool{}, map[string]bool{}
 	for _, host := range state.Stopped {
 		blocked[host] = true
+		blocked[strings.ToLower(strings.TrimSpace(host))] = true
 	}
 	paused := guard.IsQuotaPaused()
 	threshold := float64(s.quotaThreshold())
 	now := time.Now()
 	checkStatus := core.UsageFresh(status, "", now)
 	for _, n := range nodes {
+		hk := strings.ToLower(strings.TrimSpace(n.Host))
+		if blocked[hk] {
+			blocked[n.Host] = true
+		}
 		if n.Local && paused {
 			blocked[n.Host] = true
 		}

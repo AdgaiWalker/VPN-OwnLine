@@ -168,7 +168,7 @@ func runNodeCommand(rest []string, cfg RunConfig) int {
 		fmt.Fprintf(stdout, "usage: %s node <add|status|attach-agent|billing> [flags]\n\n", prog)
 		fmt.Fprintf(stdout, "subcommands:\n")
 		fmt.Fprintf(stdout, "  add           Add a secondary exit or relay node (reverse join or local SSH)\n")
-		fmt.Fprintf(stdout, "  status        Poll registration and health verification for an add-node job\n")
+		fmt.Fprintf(stdout, "  status        Show multi-node traffic/balance summary, or poll an add-node --job-id\n")
 		fmt.Fprintf(stdout, "  attach-agent  Attach ownline-agent to an existing legacy remote node\n")
 		fmt.Fprintf(stdout, "  billing       Inspect or configure multi-node traffic billing and balance rules\n")
 		return 0
@@ -261,12 +261,23 @@ func runNodeStatus(args []string, cfg RunConfig) int {
 	stdout := cfg.Stdout
 	prog := cfg.ProgramName
 	fs := flag.NewFlagSet("node status", flag.ContinueOnError)
-	jobID := fs.String("job-id", "", "add-node job ID")
+	jobID := fs.String("job-id", "", "optional add-node job ID (omit to show multi-node fleet traffic and balance)")
 	asJSON := fs.Bool("json", true, "json output")
-	usage := fmt.Sprintf("usage: %s node status --job-id <id> [--json]", prog)
+	usage := fmt.Sprintf("usage: %s node status [--job-id <id>] [--json]", prog)
 	if help, err := parseFlags(fs, args, stdout, usage); help {
 		return 0
-	} else if err != nil || fs.NArg() != 0 || !agent.ValidJobID(strings.TrimSpace(*jobID)) {
+	} else if err != nil || fs.NArg() != 0 {
+		return emitError(stdout, "CLI_INVALID_ARGS", "node status 参数无效。")
+	}
+	jid := strings.TrimSpace(*jobID)
+	if jid == "" {
+		resp, rc, code, msg := postNodeBilling(agent.Fields{"action": "status"}, true)
+		if rc != 0 {
+			return emitError(stdout, code, msg)
+		}
+		return finishNodeBillingOutput(stdout, resp, *asJSON, writeBillingStatusText)
+	}
+	if !agent.ValidJobID(jid) {
 		return emitError(stdout, "CLI_INVALID_ARGS", "请指定有效的 --job-id。")
 	}
 	st := localsetup.ProbeRunningDaemon(localsetup.DefaultStatePath())
@@ -275,7 +286,7 @@ func runNodeStatus(args []string, cfg RunConfig) int {
 	}
 	code, resp := daemonPost(st, "/api/agent/node-workflow", agent.Fields{
 		"action": "status",
-		"job_id": strings.TrimSpace(*jobID),
+		"job_id": jid,
 	})
 	if code != http.StatusOK {
 		return emitError(stdout, "NODE_WORKFLOW_UNAVAILABLE", "本机节点状态查询入口不可用。")

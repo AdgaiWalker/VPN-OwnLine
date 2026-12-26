@@ -5,12 +5,14 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/guard"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
 )
 
 func round2f(v float64) float64 { return math.Round(v*100) / 100 }
@@ -32,6 +34,9 @@ func (s *Server) buildBillingPayload(now time.Time) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	usageMap, _ := store.LoadJSON(filepath.Join(s.dataDir, "usage.json"), map[string]any{})
+	tripPct := float64(s.quotaThreshold())
+	warnPct := max(1.0, tripPct-10.0)
 
 	type hostMeta struct {
 		host  string
@@ -100,6 +105,43 @@ func (s *Server) buildBillingPayload(now time.Time) (map[string]any, error) {
 			onlineAgents++
 		}
 
+		dataSource := "none"
+		if hasTel && tel.Source != "" {
+			dataSource = tel.Source
+		}
+
+		// Preserve official cloud API package usage (e.g. Tencent Lighthouse tc.json)
+		// when no explicit billing.json rule overrides this host, so mixed clusters and
+		// legacy users never see their real package quota hidden behind "0.0 GB unlimited".
+		if !hasRule && core.UsageFresh(usageMap, meta.host, now) {
+			if row, ok := usageMap[meta.host].(map[string]any); ok {
+				uVal, uOK := row["used"].(float64)
+				tVal, tOK := row["total"].(float64)
+				if uOK && tOK && !math.IsNaN(uVal) && !math.IsNaN(tVal) && uVal >= 0 && tVal > 0 {
+					usedBytes := int64(math.Round(uVal * float64(core.BytesPerGiB)))
+					limitBytes := int64(math.Round(tVal * float64(core.BytesPerGiB)))
+					q := guard.EvaluateQuota(usedBytes, limitBytes, warnPct, tripPct)
+					eval.Mode = core.BillingModePackage
+					eval.BilledBytes = usedBytes
+					eval.BilledGB = round2f(uVal)
+					eval.LimitGB = round2f(tVal)
+					eval.Percent = math.Round(q.Percent*10) / 10
+					eval.WarnPct = warnPct
+					eval.TripPct = tripPct
+					eval.State = q.State
+					if q.ShouldPause {
+						eval.ShouldPause = true
+						eval.Reason = "package_limit"
+					}
+					if eval.EffectiveTxBytes == 0 && eval.EffectiveRxBytes == 0 {
+						eval.EffectiveTxBytes = usedBytes
+						eval.EffectiveTxGB = round2f(uVal)
+					}
+					dataSource = "cloud_api"
+				}
+			}
+		}
+
 		totalRxBytes = core.SaturatingAdd(totalRxBytes, eval.EffectiveRxBytes)
 		totalTxBytes = core.SaturatingAdd(totalTxBytes, eval.EffectiveTxBytes)
 		totalBilledBytes = core.SaturatingAdd(totalBilledBytes, eval.BilledBytes)
@@ -113,13 +155,6 @@ func (s *Server) buildBillingPayload(now time.Time) (map[string]any, error) {
 		hostCost := eval.CycleCost + eval.MonthlyFee
 		if hostCost > 0 {
 			costByCurrency[eval.Currency] = round4f(costByCurrency[eval.Currency] + hostCost)
-		}
-
-		dataSource := "none"
-		if hasTel && tel.Source != "" {
-			dataSource = tel.Source
-		} else if meta.local {
-			dataSource = "local_nic"
 		}
 
 		hostsOut[meta.host] = map[string]any{

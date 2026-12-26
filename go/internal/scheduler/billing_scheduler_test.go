@@ -371,3 +371,67 @@ func TestSchedulerLocalTelemetryTickerRunsAndCancels(t *testing.T) {
 		t.Fatalf("expected local_nic telemetry accumulated by ticker: ok=%v err=%v tel=%+v", ok, err, tel)
 	}
 }
+
+// Regression test for Bug 1: legacy Tencent Cloud enforceLocalQuotaBreaker must
+// preserve remote stopped hosts and reasons in quota_state.json when local trips or recovers.
+func TestLegacyTencentBreakerPreservesRemoteStoppedHosts(t *testing.T) {
+	dir := t.TempDir()
+	localHost := "198.51.100.1"
+	remoteHost := "203.0.113.99"
+	sentinel := filepath.Join(dir, "quota-paused")
+	nodes := []core.Node{
+		{Name: "tc-master", Host: localHost, Port: 443, Local: true, Enabled: true, QuotaControlManaged: true},
+		{Name: "gcp-prepaid", Host: remoteHost, Port: 443, Local: false, Enabled: true, Source: "reverse_join"},
+	}
+	_ = core.NewNodeManager(dir).AddBatch(nodes)
+	statePath := filepath.Join(dir, "quota_state.json")
+	if err := store.DumpJSON(statePath, quotaState{
+		Stopped: []string{remoteHost},
+		Reasons: map[string]string{remoteHost: "low_balance"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var actions []string
+	sched := New(Options{
+		DataDir:           dir,
+		QuotaSentinelPath: sentinel,
+		DisableInitialRun: true,
+		ControlServiceFn: func(_ context.Context, action string) error {
+			actions = append(actions, action)
+			return nil
+		},
+	})
+
+	// 1. Local Tencent host trips 90% >= 85%: both remoteHost and localHost must be in stopped_ips.
+	usageTrip := map[string]any{localHost: map[string]any{"used": 900.0, "total": 1000.0}}
+	if err := sched.enforceLocalQuotaBreaker(context.Background(), nodes, usageTrip, 85); err != nil {
+		t.Fatalf("trip failed: %v", err)
+	}
+	stTrip, _ := store.LoadJSON(statePath, quotaState{})
+	hasLocal, hasRemote := false, false
+	for _, ip := range stTrip.Stopped {
+		if ip == localHost {
+			hasLocal = true
+		}
+		if ip == remoteHost {
+			hasRemote = true
+		}
+	}
+	if !hasLocal || !hasRemote || stTrip.Reasons[remoteHost] != "low_balance" {
+		t.Fatalf("local Tencent trip wiped remote host state: %+v", stTrip)
+	}
+
+	// 2. Local Tencent host recovers (5% < 75%): localHost removed, remoteHost MUST remain stopped!
+	usageRecover := map[string]any{localHost: map[string]any{"used": 50.0, "total": 1000.0}}
+	if err := sched.enforceLocalQuotaBreaker(context.Background(), nodes, usageRecover, 85); err != nil {
+		t.Fatalf("recover failed: %v", err)
+	}
+	stRec, _ := store.LoadJSON(statePath, quotaState{})
+	if len(stRec.Stopped) != 1 || stRec.Stopped[0] != remoteHost || stRec.Reasons[remoteHost] != "low_balance" {
+		t.Fatalf("local Tencent recovery wiped remote stopped host: %+v", stRec)
+	}
+	if strings.Join(actions, ",") != "stop,start" {
+		t.Fatalf("unexpected service actions: %v", actions)
+	}
+}

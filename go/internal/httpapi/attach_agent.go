@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -178,6 +179,34 @@ chmod 755 /opt/ownline/ownlined.new
 mv -f /opt/ownline/ownlined.new /opt/ownline/ownlined`, binaryURLFormat, tokenVarRef)
 }
 
+// loadMasterInternalCACertB64 returns the base64-encoded PEM of Caddy's local
+// internal root CA when the master Caddyfile uses `tls internal`, so remote
+// ownline-agent instances can pin the exact CA without InsecureSkipVerify.
+func (s *Server) loadMasterInternalCACertB64() string {
+	caddyRaw, err := os.ReadFile(s.caddyfilePath())
+	if err != nil || !caddyTLSIntRe.MatchString(string(caddyRaw)) {
+		return ""
+	}
+	candidates := []string{
+		strings.TrimSpace(os.Getenv("OWNLINE_INTERNAL_CA_CERT")),
+		"/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt",
+		"/root/.local/share/caddy/pki/authorities/local/root.crt",
+	}
+	for _, p := range candidates {
+		if p == "" {
+			continue
+		}
+		raw, rerr := os.ReadFile(p)
+		if rerr != nil || len(raw) == 0 || len(raw) > 32768 {
+			continue
+		}
+		if strings.Contains(string(raw), "BEGIN CERTIFICATE") {
+			return base64.StdEncoding.EncodeToString(raw)
+		}
+	}
+	return ""
+}
+
 const ownlinedAgentConfigAndUnitSnippet = `case "$AGENT_TOKEN" in
   ''|*[!0-9a-fA-F]*) echo "[ERROR] invalid agent_token format" >&2; unset AGENT_TOKEN; exit 8 ;;
 esac
@@ -190,23 +219,33 @@ case "$AGENT_HOST" in
   ''|*\"*|*\\*|*$'\n'*|*$'\r'*) echo "[ERROR] invalid agent host" >&2; unset AGENT_TOKEN; exit 8 ;;
 esac
 
+MASTER_CA_PEM=""
+if [ -n "${MASTER_CA_CERT_B64:-}" ]; then
+  MASTER_CA_PEM="$(printf '%s' "$MASTER_CA_CERT_B64" | base64 -d 2>/dev/null || true)"
+fi
+
 umask 077
 if command -v jq >/dev/null 2>&1; then
-  jq -n --arg url "$SERVER_URL" --arg host "$AGENT_HOST" --arg token "$AGENT_TOKEN" \
-    '{master_url: $url, host: $host, agent_token: $token, heartbeat_interval_sec: 60}' > /etc/ownline/agent.json
+  jq -n --arg url "$SERVER_URL" --arg host "$AGENT_HOST" --arg token "$AGENT_TOKEN" --arg ca "$MASTER_CA_PEM" \
+    '({master_url: $url, host: $host, agent_token: $token, heartbeat_interval_sec: 60} + (if $ca != "" then {master_ca_cert_pem: $ca} else {} end))' > /etc/ownline/agent.json
 else
+  CA_JSON_LINE=""
+  if [ -n "$MASTER_CA_PEM" ]; then
+    CA_ESC="$(printf '%s' "$MASTER_CA_PEM" | awk '{gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); printf "%s\\n", $0}')"
+    CA_JSON_LINE="$(printf '  "master_ca_cert_pem": "%s",\n' "$CA_ESC")"
+  fi
   cat > /etc/ownline/agent.json <<EOF_AGENT
 {
   "master_url": "${SERVER_URL}",
   "host": "${AGENT_HOST}",
   "agent_token": "${AGENT_TOKEN}",
-  "heartbeat_interval_sec": 60
+${CA_JSON_LINE}  "heartbeat_interval_sec": 60
 }
 EOF_AGENT
 fi
 chown root:root /etc/ownline/agent.json
 chmod 600 /etc/ownline/agent.json
-unset AGENT_TOKEN
+unset AGENT_TOKEN MASTER_CA_PEM MASTER_CA_CERT_B64
 
 cat > /etc/systemd/system/ownline-agent.service <<'EOF_AGENT_UNIT'
 [Unit]
@@ -239,6 +278,7 @@ SERVER_URL=__SERVER_URL__
 ATTACH_TOKEN=__ATTACH_TOKEN__
 AGENT_HOST=__AGENT_HOST__
 AGENT_TOKEN=__AGENT_TOKEN__
+MASTER_CA_CERT_B64=__MASTER_CA_CERT_B64__
 
 case "$(uname -m)" in
   x86_64) ARCH=amd64 ;;
@@ -260,7 +300,7 @@ systemctl is-active --quiet ownline-agent
 echo "[INFO] ownline-agent attached for host=${AGENT_HOST}"
 `
 
-func renderAttachAgentScript(base string, rec attachTokenRecord, agentToken string) string {
+func renderAttachAgentScript(base string, rec attachTokenRecord, agentToken, caCertB64 string) string {
 	dl := renderOwnlinedDownloadSnippet(`%s/join/attach-binary/%s?arch=%s`, `"$ATTACH_TOKEN"`)
 	return strings.NewReplacer(
 		"__OWNLINE_VERSION__", joinShellSingleQuote(CurrentVersion),
@@ -268,6 +308,7 @@ func renderAttachAgentScript(base string, rec attachTokenRecord, agentToken stri
 		"__ATTACH_TOKEN__", joinShellSingleQuote(rec.Token),
 		"__AGENT_HOST__", joinShellSingleQuote(rec.Host),
 		"__AGENT_TOKEN__", joinShellSingleQuote(agentToken),
+		"__MASTER_CA_CERT_B64__", joinShellSingleQuote(caCertB64),
 		"__OWNLINED_DOWNLOAD__", dl,
 		"__OWNLINED_CONFIG_AND_UNIT__", ownlinedAgentConfigAndUnitSnippet,
 	).Replace(attachAgentScriptTemplate)
@@ -351,7 +392,7 @@ func (s *Server) handleGetAttachScript(w http.ResponseWriter, r *http.Request, t
 		writeErr(w, http.StatusInternalServerError, "failed issuing agent token")
 		return
 	}
-	script := renderAttachAgentScript(base, rec, agentToken)
+	script := renderAttachAgentScript(base, rec, agentToken, s.loadMasterInternalCACertB64())
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)

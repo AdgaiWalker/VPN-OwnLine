@@ -561,13 +561,14 @@ func TestJoinAgentBinaryInstallUnitAndTokenIssuance(t *testing.T) {
 	var regResp struct {
 		OK         bool      `json:"ok"`
 		Node       core.Node `json:"node"`
+		AgentHost  string    `json:"agent_host"`
 		AgentToken string    `json:"agent_token"`
 	}
 	if err := json.Unmarshal(regRec.Body.Bytes(), &regResp); err != nil {
 		t.Fatal(err)
 	}
-	if !regResp.OK || len(regResp.AgentToken) != 64 {
-		t.Fatalf("expected 64-hex agent_token, got ok=%v len=%d", regResp.OK, len(regResp.AgentToken))
+	if !regResp.OK || len(regResp.AgentToken) != 64 || regResp.AgentHost != "198.51.100.88" {
+		t.Fatalf("expected 64-hex agent_token and agent_host, got ok=%v len=%d host=%q", regResp.OK, len(regResp.AgentToken), regResp.AgentHost)
 	}
 	nodesRaw, err := os.ReadFile(filepath.Join(dir, "nodes.json"))
 	if err != nil {

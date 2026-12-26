@@ -298,6 +298,19 @@ func TestNodeBillingStatusSetTopupCalibrateResume(t *testing.T) {
 		t.Fatalf("unexpected billing status text: rc=%d out=%q", rc, textOut)
 	}
 
+	// 1b. `ownline node status` without --job-id returns the same fleet RX/TX and billing summary.
+	rcNS, outNS, mNS := fx.run("node", "status")
+	if rcNS != 0 || mNS["ok"] != true {
+		t.Fatalf("node status without --job-id failed: rc=%d out=%s", rcNS, outNS)
+	}
+	if _, ok := mNS["fleet_total"].(map[string]any); !ok {
+		t.Fatalf("node status without --job-id missing fleet_total: %s", outNS)
+	}
+	rcNST, textNS, _ := fx.run("node", "status", "--json=false")
+	if rcNST != 0 || !strings.Contains(textNS, "jp-legacy-1") {
+		t.Fatalf("node status --json=false unexpected text: rc=%d out=%q", rcNST, textNS)
+	}
+
 	// 2. set (prepaid + fixed_days + rx_plus_tx)
 	rc, out, m = fx.run(
 		"node", "billing", "set",

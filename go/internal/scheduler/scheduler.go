@@ -728,13 +728,18 @@ func (s *Scheduler) enforceLocalQuotaBreaker(ctx context.Context, nodes []core.N
 		if err != nil {
 			return err
 		}
+		if state.Reasons == nil {
+			state.Reasons = map[string]string{}
+		}
 		paused := guard.IsQuotaPaused(flag)
-		stopped := false
-		for _, ip := range state.Stopped {
-			if ip == host {
-				stopped = true
+		idx := -1
+		for i, ip := range state.Stopped {
+			if strings.EqualFold(strings.TrimSpace(ip), strings.TrimSpace(host)) {
+				idx = i
+				break
 			}
 		}
+		stopped := idx >= 0
 		setFlag := func() error {
 			return store.AtomicWriteFile(flag, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o644)
 		}
@@ -752,7 +757,12 @@ func (s *Scheduler) enforceLocalQuotaBreaker(ctx context.Context, nodes []core.N
 			if err := s.controlSingBox(ctx, "stop"); err != nil {
 				return err
 			}
-			return store.DumpJSON(statePath, quotaState{Stopped: []string{host}})
+			if !stopped {
+				state.Stopped = append(state.Stopped, host)
+			}
+			state.Reasons[host] = "package_limit"
+			state.Pending = ""
+			return store.DumpJSON(statePath, state)
 		}
 		if ev.Percent >= float64(warnPct) || (!paused && !stopped && state.Pending == "") {
 			return nil
@@ -767,7 +777,15 @@ func (s *Scheduler) enforceLocalQuotaBreaker(ctx context.Context, nodes []core.N
 		if err := s.controlSingBox(ctx, "start"); err != nil {
 			return errors.Join(err, setFlag())
 		}
-		return store.DumpJSON(statePath, quotaState{Stopped: []string{}})
+		if idx >= 0 {
+			state.Stopped = append(state.Stopped[:idx], state.Stopped[idx+1:]...)
+		}
+		if state.Stopped == nil {
+			state.Stopped = []string{}
+		}
+		delete(state.Reasons, host)
+		state.Pending = ""
+		return store.DumpJSON(statePath, state)
 	})
 }
 

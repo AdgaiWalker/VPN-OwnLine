@@ -294,6 +294,7 @@ JOIN_TOKEN=__JOIN_TOKEN__
 NODE_NAME_JSON=__NODE_NAME_JSON__
 LISTEN_PORT=__LISTEN_PORT__
 ROLE=__ROLE__
+MASTER_CA_CERT_B64=__MASTER_CA_CERT_B64__
 NODE_SNI='www.apple.com'
 
 case "$(uname -m)" in
@@ -440,10 +441,13 @@ fi
 
 if command -v jq >/dev/null 2>&1; then
   AGENT_TOKEN="$(jq -r '.agent_token // empty' "$TMP/reg_resp")"
-  REGISTERED_HOST="$(jq -r '.node.host // empty' "$TMP/reg_resp")"
+  REGISTERED_HOST="$(jq -r '.agent_host // .node.host // empty' "$TMP/reg_resp")"
 else
   AGENT_TOKEN="$(sed -n 's/.*"agent_token":"\([^"]*\)".*/\1/p' "$TMP/reg_resp" | tr -d '[:space:]')"
-  REGISTERED_HOST="$(sed -n 's/.*"node":{[^{}]*"host":"\([^"]*\)".*/\1/p' "$TMP/reg_resp" | tr -d '[:space:]')"
+  REGISTERED_HOST="$(sed -n 's/.*"agent_host":"\([^"]*\)".*/\1/p' "$TMP/reg_resp" | tr -d '[:space:]')"
+  if [ -z "$REGISTERED_HOST" ]; then
+    REGISTERED_HOST="$(sed -n 's/.*"node":{[^{}]*"host":"\([^"]*\)".*/\1/p' "$TMP/reg_resp" | tr -d '[:space:]')"
+  fi
 fi
 rm -f "$TMP/reg_resp"
 AGENT_HOST="${REGISTERED_HOST:-$NODE_HOST}"
@@ -463,10 +467,14 @@ systemctl is-active --quiet ownline-agent
 echo "[INFO] Node joined, sing-box and ownline-agent started role=${ROLE} port=${LISTEN_PORT}"
 `
 
-func renderJoinScript(base string, rec joinTokenRecord, sb contracts.DependencyComponent) string {
+func renderJoinScript(base string, rec joinTokenRecord, sb contracts.DependencyComponent, caCertB64 ...string) string {
 	nameJSONBytes, err := json.Marshal(rec.Name)
 	if err != nil {
 		nameJSONBytes = []byte(`""`)
+	}
+	caB64 := ""
+	if len(caCertB64) > 0 {
+		caB64 = caCertB64[0]
 	}
 	outboundsJSON, routeFinal := renderJoinOutboundsJSON(rec.Landing)
 	ownlinedDL := renderOwnlinedDownloadSnippet(`%s/join/agent/binary?token=%s&arch=%s`, `"$JOIN_TOKEN"`)
@@ -480,6 +488,7 @@ func renderJoinScript(base string, rec joinTokenRecord, sb contracts.DependencyC
 		"__NODE_NAME_JSON__", joinShellSingleQuote(string(nameJSONBytes)),
 		"__LISTEN_PORT__", strconv.Itoa(rec.Port),
 		"__ROLE__", joinShellSingleQuote(rec.Role),
+		"__MASTER_CA_CERT_B64__", joinShellSingleQuote(caB64),
 		"__OUTBOUNDS_JSON__", outboundsJSON,
 		"__ROUTE_FINAL__", routeFinal,
 		"__OWNLINED_DOWNLOAD__", ownlinedDL,
@@ -520,7 +529,7 @@ func (s *Server) handleGetJoinScript(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sb := deps.Components["sing-box"]
-	script := renderJoinScript(base, rec, sb)
+	script := renderJoinScript(base, rec, sb, s.loadMasterInternalCACertB64())
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
@@ -727,6 +736,7 @@ func (s *Server) handlePostNodeJoin(w http.ResponseWriter, r *http.Request, body
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":             true,
 		"node":           entry,
+		"agent_host":     entry.Host,
 		"agent_token":    agentToken,
 		"provenance":     manifest,
 		"provenance_b64": provB64,

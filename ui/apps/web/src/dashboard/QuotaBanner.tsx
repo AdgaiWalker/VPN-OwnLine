@@ -33,6 +33,7 @@ interface GuardLike {
   used_gb?: unknown;
   total_gb?: unknown;
   status?: string;
+  source?: string;
   paused?: boolean;
   stale?: boolean;
   reset_day?: number | null;
@@ -313,28 +314,44 @@ function FleetBillingBanner({
 }
 
 export function QuotaBanner() {
+  const guards = quota.value.guards || [];
+  const threshold = getQuotaThreshold(quota.value, settings.value.quota_threshold);
+  const trafficNodes = (traffic.value.nodes as Record<string, TrafficNode> | undefined) || {};
+
   const billingData = billing.value;
   const billingHosts = billingData?.ok && billingData.hosts ? Object.values(billingData.hosts) : [];
-  const hasBillingData = billingHosts.some(
-    (h) =>
-      h.rule_configured ||
-      h.data_source !== "none" ||
-      h.agent_registered ||
-      h.status.billed_bytes > 0 ||
-      h.status.effective_rx_bytes > 0 ||
-      h.status.effective_tx_bytes > 0,
+  const hasExplicitMultiOrBilling = billingHosts.some(
+    (h) => h.rule_configured || h.agent_registered || h.data_source === "agent",
   );
-  if (hasBillingData) {
+  const hasRealLocalTelemetry = billingHosts.some(
+    (h) =>
+      h.data_source === "local_nic" &&
+      (h.status.billed_bytes > 0 || h.status.effective_rx_bytes > 0 || h.status.effective_tx_bytes > 0),
+  );
+  const hasLegacyCloudQuota =
+    (guards as GuardLike[]).some((g) => {
+      const total = Number(g.total_gb);
+      return Number.isFinite(total) && total > 0 && (g.source === undefined || g.source === "" || g.source === "cloud_api");
+    }) ||
+    Object.values(trafficNodes).some((n) => {
+      const total = Number(n.total_gb);
+      return Number.isFinite(total) && total > 0;
+    });
+
+  // Pure legacy cloud-API single-server installs without explicit billing.json rules
+  // or registered remote agents keep the classic cloud package gauge intact; any
+  // configured billing rule, multi-node cluster, or real local NIC telemetry renders
+  // the unified FleetBillingBanner (which also overlays cloud_api package metrics).
+  const useFleetBanner =
+    billingHosts.length > 0 &&
+    (hasExplicitMultiOrBilling || billingHosts.length > 1 || (hasRealLocalTelemetry && !hasLegacyCloudQuota));
+  if (useFleetBanner) {
     const stale =
       (quota.value as { usage_fresh?: boolean }).usage_fresh === false ||
       traffic.value.partial === true ||
       billingHosts.some((h) => h.agent_registered && !h.agent_online);
     return <FleetBillingBanner hosts={billingHosts} stale={stale} />;
   }
-
-  const guards = quota.value.guards || [];
-  const threshold = getQuotaThreshold(quota.value, settings.value.quota_threshold);
-  const trafficNodes = (traffic.value.nodes as Record<string, TrafficNode> | undefined) || {};
 
   const rows: UsageRow[] = [];
   for (const g of guards as GuardLike[]) {

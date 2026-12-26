@@ -434,4 +434,111 @@ describe("Multi-node billing banner and modal (M5-P1-01 / M5-P1-02)", () => {
       expect(res?.body).toEqual({ host: "192.0.2.30", paused: false });
     });
   });
+
+  it("keeps legacy single-master Tencent Cloud quota bar intact when no billing rule or remote agent exists", async () => {
+    const legacyCloudBootstrap: BootstrapWithBilling = {
+      ok: true,
+      user: { username: "admin" },
+      settings: { domain: "panel.example.invalid", sub_token: "abcd1234", quota_threshold: 85 },
+      nodes: [
+        { name: "tc-master", host: "203.0.113.10", port: 443, role: "exit", type: "vless", enabled: true, local: true },
+      ],
+      quota: {
+        ok: true,
+        usage_fresh: true,
+        guards: [
+          {
+            name: "tc-master",
+            ip: "203.0.113.10",
+            used_gb: 120,
+            total_gb: 1000,
+            percent: 12,
+            status: "normal",
+            source: "cloud_api",
+            stale: false,
+            paused: false,
+            reset_day: 15,
+          },
+        ],
+      },
+      traffic: {
+        ok: true,
+        as_of: "2026-12-26",
+        daily_source: "cloud_api",
+        daily: [{ date: "2026-12-26", gb: 10 }],
+        nodes: { "203.0.113.10": { name: "tc-master", host: "203.0.113.10", used_gb: 120, total_gb: 1000, stale: false } },
+      },
+      billing: {
+        ok: true,
+        fleet_total: {
+          host_count: 1,
+          online_agents: 0,
+          this_cycle_rx_gb: 0,
+          this_cycle_tx_gb: 120,
+          this_cycle_billed_gb: 120,
+          by_role_billed_gb: { exit: 120 },
+          mixed_relay_and_exit: false,
+          estimated_cost_by_currency: {},
+        },
+        hosts: {
+          "203.0.113.10": {
+            host: "203.0.113.10",
+            name: "tc-master",
+            role: "exit",
+            local: true,
+            rule_configured: false,
+            agent_registered: false,
+            agent_online: true,
+            singbox_active: true,
+            quota_paused: false,
+            manual_paused: false,
+            data_source: "cloud_api",
+            rule: {
+              mode: "unlimited",
+              direction: "tx_only",
+              currency: "USD",
+              cycle: { mode: "monthly", reset_day: 1 },
+              balance_anchor: { amount: 0 },
+              auto_pause: true,
+            },
+            status: {
+              mode: "package",
+              direction: "tx_only",
+              currency: "USD",
+              effective_rx_bytes: 0,
+              effective_tx_bytes: 120 * 1024 ** 3,
+              billed_bytes: 120 * 1024 ** 3,
+              effective_rx_gb: 0,
+              effective_tx_gb: 120,
+              billed_gb: 120,
+              billable_gb: 0,
+              limit_gb: 1000,
+              cycle_cost: 0,
+              percent: 12,
+              warn_pct: 75,
+              trip_pct: 85,
+              state: "ok",
+              should_pause: false,
+              auto_pause: true,
+              remaining_allowance_bytes: -1,
+            },
+          },
+        },
+      },
+      status: { "tc-master": { ok: true, ms: 20 } },
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).includes("/api/bootstrap")) return jsonRes(legacyCloudBootstrap);
+        return jsonRes({ ok: true });
+      }),
+    );
+
+    const { container } = render(<DashboardApp />);
+    await waitFor(() => expect(container.textContent).toContain("120.0"));
+    expect(container.textContent).toContain("/ 1000 GB");
+    expect(container.textContent).not.toContain("全网本期计费");
+  });
 });
