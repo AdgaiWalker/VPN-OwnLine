@@ -63,6 +63,27 @@ func (s *Server) handleGetUser(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetSnapshotJSON(w http.ResponseWriter, filename string) {
+	if filename == "usage.json" && s.fleetState.HasFleetStateFile() {
+		doc, err := s.fleetState.LoadAll()
+		if err != nil {
+			writeErr(w, http.StatusServiceUnavailable, "snapshot unavailable")
+			return
+		}
+		if len(doc.CloudUsage) == 0 {
+			writeErr(w, http.StatusNotFound, "status snapshot not generated yet")
+			return
+		}
+		raw, err := json.Marshal(doc.CloudUsage)
+		if err != nil {
+			writeErr(w, http.StatusServiceUnavailable, "snapshot invalid")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		setSecurityHeaders(w)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(raw)
+		return
+	}
 	snapPath := filepath.Join(s.dataDir, filename)
 	if _, err := os.Stat(snapPath); os.IsNotExist(err) {
 		writeErr(w, http.StatusNotFound, "status snapshot not generated yet")
@@ -132,33 +153,70 @@ func (snap *requestSnapshot) fleetMeter() core.FleetMeterSnapshot {
 	return snap.fleet
 }
 
+func quotaStateToMap(qs core.FleetQuotaState) map[string]any {
+	stopped := make([]any, 0, len(qs.Stopped))
+	for _, ip := range qs.Stopped {
+		stopped = append(stopped, ip)
+	}
+	out := map[string]any{
+		"stopped_ips": stopped,
+	}
+	if qs.Pending != "" {
+		out["pending"] = qs.Pending
+	}
+	if len(qs.Reasons) > 0 {
+		reasons := make(map[string]any, len(qs.Reasons))
+		for k, v := range qs.Reasons {
+			reasons[k] = v
+		}
+		out["reasons"] = reasons
+	}
+	return out
+}
+
+func splitFleetStateDoc(doc core.FleetStateDoc) (core.BillingDoc, core.TelemetryDoc, map[string]any, map[string]any) {
+	billingDoc := core.BillingDoc{Version: 1, Hosts: make(map[string]core.HostBillingRule, len(doc.Hosts))}
+	telDoc := core.TelemetryDoc{Version: 1, Hosts: make(map[string]core.HostTelemetry, len(doc.Hosts))}
+	for k, entry := range doc.Hosts {
+		if entry.Billing != nil {
+			billingDoc.Hosts[k] = *entry.Billing
+		}
+		if entry.Telemetry != nil {
+			telDoc.Hosts[k] = *entry.Telemetry
+		}
+	}
+	usage := doc.CloudUsage
+	if usage == nil {
+		usage = map[string]any{}
+	}
+	return billingDoc, telDoc, quotaStateToMap(doc.QuotaState), usage
+}
+
 func (s *Server) loadRequestSnapshot(now time.Time) requestSnapshot {
 	nodes, nodesErr := s.nodes.List()
-	usage, usageErr := store.LoadJSON(s.usagePath, map[string]any{})
+	fleetDoc, fleetErr := s.fleetState.LoadAll()
+	billingDoc, telDoc, qState, usage := splitFleetStateDoc(fleetDoc)
 	status, statusErr := store.LoadJSON(s.statusPath, map[string]any{})
 	ipHealth, _ := store.LoadJSON(s.ipHealthPath, map[string]any{})
-	qState, qStateErr := store.LoadJSON(s.quotaStatePath, map[string]any{})
 	settings, _ := s.settings.LoadSettings()
-	billingDoc, billingErr := s.billing.LoadAll()
-	telDoc, telErr := s.telemetry.LoadAll()
 	agentTokensDoc, _ := s.agentTokens.LoadAll()
 	return requestSnapshot{
 		now:            now,
 		nodes:          nodes,
 		nodesErr:       nodesErr,
 		usage:          usage,
-		usageErr:       usageErr,
+		usageErr:       fleetErr,
 		status:         status,
 		statusErr:      statusErr,
 		ipHealth:       ipHealth,
 		qState:         qState,
-		qStateErr:      qStateErr,
+		qStateErr:      fleetErr,
 		settings:       settings,
 		threshold:      s.quotaThreshold(),
 		billingDoc:     billingDoc,
-		billingErr:     billingErr,
+		billingErr:     fleetErr,
 		telDoc:         telDoc,
-		telErr:         telErr,
+		telErr:         fleetErr,
 		agentTokensDoc: agentTokensDoc,
 		hostPaused:     guard.IsQuotaPaused(),
 	}
@@ -259,27 +317,23 @@ func (s *Server) handleGetNodesEnriched(w http.ResponseWriter) {
 
 func (s *Server) bootstrapKey(r *http.Request, user string) bootstrapCacheKey {
 	return bootstrapCacheKey{
-		host:             strings.TrimSpace(r.Host),
-		user:             user,
-		minuteBucket:     time.Now().Unix() / 60,
-		nodesEpoch:       store.PathEpoch(s.nodesPath),
-		settingsEpoch:    store.PathEpoch(s.settingsPath),
-		quotaStateEpoch:  store.PathEpoch(s.quotaStatePath),
-		billingEpoch:     store.PathEpoch(s.billing.Path()),
-		telemetryEpoch:   store.PathEpoch(s.telemetry.Path()),
-		agentTokensEpoch: store.PathEpoch(s.agentTokens.Path()),
-		usageEpoch:       store.PathEpoch(s.usagePath),
-		statusEpoch:      store.PathEpoch(s.statusPath),
-		dataDirMeta:      store.StatMeta(s.dataDir),
-		nodesMeta:        store.StatMeta(s.nodesPath),
-		settingsMeta:     store.StatMeta(s.settingsPath),
-		quotaStateMeta:   store.StatMeta(s.quotaStatePath),
-		quotaPausedMeta:  store.StatMeta(guard.QuotaPausedPath),
-		billingMeta:      store.StatMeta(s.billing.Path()),
-		telemetryMeta:    store.StatMeta(s.telemetry.Path()),
-		agentTokensMeta:  store.StatMeta(s.agentTokens.Path()),
-		usageMeta:        store.StatMeta(s.usagePath),
-		statusMeta:       store.StatMeta(s.statusPath),
+		host:               strings.TrimSpace(r.Host),
+		user:               user,
+		minuteBucket:       time.Now().Unix() / 60,
+		nodesEpoch:         store.PathEpoch(s.nodesPath),
+		settingsEpoch:      store.PathEpoch(s.settingsPath),
+		quotaSettingsEpoch: store.PathEpoch(s.quotaSettingsPath),
+		fleetStateEpoch:    store.PathEpoch(s.fleetState.Path()),
+		agentTokensEpoch:   store.PathEpoch(s.agentTokens.Path()),
+		statusEpoch:        store.PathEpoch(s.statusPath),
+		dataDirMeta:        store.StatMeta(s.dataDir),
+		nodesMeta:          store.StatMeta(s.nodesPath),
+		settingsMeta:       store.StatMeta(s.settingsPath),
+		quotaSettingsMeta:  store.StatMeta(s.quotaSettingsPath),
+		quotaPausedMeta:    store.StatMeta(guard.QuotaPausedPath),
+		fleetStateMeta:     store.StatMeta(s.fleetState.Path()),
+		agentTokensMeta:    store.StatMeta(s.agentTokens.Path()),
+		statusMeta:         store.StatMeta(s.statusPath),
 	}
 }
 
@@ -298,9 +352,10 @@ func (s *Server) handleGetBootstrap(w http.ResponseWriter, r *http.Request) {
 	}
 	snap := s.loadRequestSnapshot(time.Now().UTC())
 	if snap.telErr == nil && s.replayPendingBillingSettlements(&snap) {
-		snap.billingDoc, snap.billingErr = s.billing.LoadAll()
-		snap.telDoc, snap.telErr = s.telemetry.LoadAll()
-		snap.qState, snap.qStateErr = store.LoadJSON(s.quotaStatePath, map[string]any{})
+		if fleetDoc, ferr := s.fleetState.LoadAll(); ferr == nil {
+			snap.billingDoc, snap.telDoc, snap.qState, snap.usage = splitFleetStateDoc(fleetDoc)
+			snap.billingErr, snap.telErr, snap.qStateErr, snap.usageErr = nil, nil, nil, nil
+		}
 		snap.fleetReady = false
 	}
 	// Build the canonical fleet metering snapshot once per request so bootstrap,
@@ -372,31 +427,7 @@ func (s *Server) computeTrafficStatsFrom(snap requestSnapshot) map[string]any {
 }
 
 func (s *Server) computeTrafficStats() map[string]any {
-	usage, err := store.LoadJSON(s.usagePath, map[string]any{})
-	nodes, nodeErr := s.nodes.List()
-	status, statusErr := store.LoadJSON(s.statusPath, map[string]any{})
-	qState, qStateErr := store.LoadJSON(s.quotaStatePath, map[string]any{})
-	billingDoc, billingErr := s.billing.LoadAll()
-	telDoc, telErr := s.telemetry.LoadAll()
-	agentTokensDoc, _ := s.agentTokens.LoadAll()
-	return s.computeTrafficStatsFrom(requestSnapshot{
-		now:            time.Now().UTC(),
-		nodes:          nodes,
-		nodesErr:       nodeErr,
-		usage:          usage,
-		usageErr:       err,
-		status:         status,
-		statusErr:      statusErr,
-		qState:         qState,
-		qStateErr:      qStateErr,
-		billingDoc:     billingDoc,
-		billingErr:     billingErr,
-		telDoc:         telDoc,
-		telErr:         telErr,
-		agentTokensDoc: agentTokensDoc,
-		threshold:      s.quotaThreshold(),
-		hostPaused:     guard.IsQuotaPaused(),
-	})
+	return s.computeTrafficStatsFrom(s.loadRequestSnapshot(time.Now().UTC()))
 }
 
 func (s *Server) handleGetTrafficStats(w http.ResponseWriter) {
@@ -691,9 +722,31 @@ func (s *Server) handleGetBackupWithLinks(w http.ResponseWriter) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	usage, _ := store.LoadJSON(filepath.Join(s.dataDir, "usage.json"), map[string]any{})
-	status, _ := store.LoadJSON(filepath.Join(s.dataDir, "status.json"), map[string]any{})
-	eligible, _ := s.subscriptionNodes(nodes, usage, status)
+	fleetDoc, fleetErr := s.fleetState.LoadAll()
+	if fleetErr != nil {
+		writeErr(w, http.StatusInternalServerError, fleetErr.Error())
+		return
+	}
+	status, _ := store.LoadJSON(s.statusPath, map[string]any{})
+	agentTokensDoc, _ := s.agentTokens.LoadAll()
+	billingDoc, telDoc, qState, usage := splitFleetStateDoc(fleetDoc)
+	snap := requestSnapshot{
+		now:            time.Now().UTC(),
+		nodes:          nodes,
+		usage:          usage,
+		usageErr:       fleetErr,
+		status:         status,
+		qState:         qState,
+		qStateErr:      fleetErr,
+		billingDoc:     billingDoc,
+		billingErr:     fleetErr,
+		telDoc:         telDoc,
+		telErr:         fleetErr,
+		agentTokensDoc: agentTokensDoc,
+		threshold:      s.quotaThreshold(),
+		hostPaused:     guard.IsQuotaPaused(),
+	}
+	eligible, _ := s.subscriptionNodesFrom(&snap)
 	links := make([]string, 0, len(eligible))
 	for _, n := range eligible {
 		if u := render.NodeURI(n); u != "" {
@@ -707,6 +760,13 @@ func (s *Server) handleGetBackupWithLinks(w http.ResponseWriter) {
 		"nodes":       nodes,
 		"sub_token":   s.getSubToken(),
 		"links":       links,
+		"fleet_state": core.FleetStateDoc{
+			Version:        fleetDoc.Version,
+			Hosts:          fleetDoc.Hosts,
+			QuotaState:     fleetDoc.QuotaState,
+			CloudUsage:     fleetDoc.CloudUsage,
+			TrafficHistory: fleetDoc.TrafficHistory,
+		},
 	}
 	w.Header().Set("Content-Disposition", `attachment; filename="ladder-nodes-backup.json"`)
 	writeJSON(w, http.StatusOK, payload)

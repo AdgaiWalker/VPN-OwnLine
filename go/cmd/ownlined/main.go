@@ -517,6 +517,27 @@ func runInstall(args []string) int {
 	return 0
 }
 
+func runExportLegacy(args []string) int {
+	fs := flag.NewFlagSet("export-legacy", flag.ContinueOnError)
+	dataDir := fs.String("data-dir", "", "data directory")
+	keepFleetState := fs.Bool("keep-fleet-state", false, "keep fleet_state.json instead of archiving it for rollback")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	dir := defaultDataDir(*dataDir)
+	fsStore := core.NewFleetStateStore(dir)
+	if err := fsStore.ExportLegacyFiles(!*keepFleetState); err != nil {
+		_ = json.NewEncoder(os.Stderr).Encode(map[string]any{"ok": false, "error": err.Error()})
+		return 1
+	}
+	_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
+		"ok":               true,
+		"data_dir":         dir,
+		"keep_fleet_state": *keepFleetState,
+	})
+	return 0
+}
+
 func runAgent(args []string) int {
 	fs := flag.NewFlagSet("agent", flag.ContinueOnError)
 	cfgPath := fs.String("config", nodeagent.DefaultConfigPath, "agent config JSON path (0600)")
@@ -570,6 +591,8 @@ func main() {
 			os.Exit(runUninstall(os.Args[2:]))
 		case "verify-start-singbox":
 			os.Exit(runVerifyStartSingBox(os.Args[2:]))
+		case "export-legacy":
+			os.Exit(runExportLegacy(os.Args[2:]))
 		}
 	}
 

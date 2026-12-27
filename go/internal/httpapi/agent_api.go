@@ -3,7 +3,6 @@ package httpapi
 import (
 	"encoding/json"
 	"io"
-	"log"
 	"net/http"
 	"path/filepath"
 	"runtime"
@@ -11,18 +10,13 @@ import (
 	"time"
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
-	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/guard"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/nodeagent"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
 )
 
 const maxAgentHeartbeatBytes = 64 * 1024
 
-type multiHostQuotaState struct {
-	Stopped []string          `json:"stopped_ips"`
-	Pending string            `json:"pending,omitempty"`
-	Reasons map[string]string `json:"reasons,omitempty"`
-}
+type multiHostQuotaState = core.FleetQuotaState
 
 func extractBearerToken(r *http.Request) string {
 	auth := strings.TrimSpace(r.Header.Get("Authorization"))
@@ -32,20 +26,16 @@ func extractBearerToken(r *http.Request) string {
 	return strings.TrimSpace(auth[7:])
 }
 
-// syncHostQuotaState atomically adds or removes host in quota_state.json so
-// subscription filtering (/s/<token>) reflects multi-host breaker transitions immediately.
+// syncHostQuotaState atomically adds or removes host in fleet_state.json quota_state
+// so subscription filtering (/s/<token>) reflects multi-host breaker transitions immediately.
 func (s *Server) syncHostQuotaState(host string, shouldPause bool, reason string) (bool, error) {
 	host = strings.TrimSpace(host)
 	if host == "" {
 		return false, nil
 	}
-	statePath := s.quotaStatePath
 	var changed bool
-	err := store.WithFileLock(statePath+".transition", func(string) error {
-		st, err := store.LoadJSON(statePath, multiHostQuotaState{})
-		if err != nil {
-			return err
-		}
+	_, err := s.fleetState.UpdateQuotaState(func(st *core.FleetQuotaState) error {
+		changed = false
 		if st.Reasons == nil {
 			st.Reasons = map[string]string{}
 		}
@@ -61,27 +51,45 @@ func (s *Server) syncHostQuotaState(host string, shouldPause bool, reason string
 				st.Stopped = append(st.Stopped, host)
 				changed = true
 			}
-			if reason != "" && st.Reasons[host] != reason {
-				st.Reasons[host] = reason
-				changed = true
+			if reason != "" {
+				var existing string
+				var foundExact bool
+				for k, v := range st.Reasons {
+					if strings.EqualFold(strings.TrimSpace(k), host) {
+						if k == host {
+							existing = v
+							foundExact = true
+						} else {
+							delete(st.Reasons, k)
+							changed = true
+						}
+					}
+				}
+				if !foundExact || existing != reason {
+					st.Reasons[host] = reason
+					changed = true
+				}
 			}
 		} else {
 			if idx >= 0 {
-				st.Stopped = append(st.Stopped[:idx], st.Stopped[idx+1:]...)
-				changed = true
+				filtered := make([]string, 0, len(st.Stopped))
+				for _, ip := range st.Stopped {
+					if strings.EqualFold(strings.TrimSpace(ip), host) {
+						changed = true
+						continue
+					}
+					filtered = append(filtered, ip)
+				}
+				st.Stopped = filtered
 			}
-			if _, ok := st.Reasons[host]; ok {
-				delete(st.Reasons, host)
-				changed = true
+			for k := range st.Reasons {
+				if strings.EqualFold(strings.TrimSpace(k), host) {
+					delete(st.Reasons, k)
+					changed = true
+				}
 			}
 		}
-		if !changed {
-			return nil
-		}
-		if st.Stopped == nil {
-			st.Stopped = []string{}
-		}
-		return store.DumpJSON(statePath, st)
+		return nil
 	})
 	if err == nil && changed {
 		if !shouldPause {
@@ -190,18 +198,7 @@ func (s *Server) handlePostAgentHeartbeat(w http.ResponseWriter, r *http.Request
 	}
 
 	now := time.Now().UTC()
-	rule, _, err := s.billing.GetHost(host)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "billing store unavailable")
-		return
-	}
-	prevTel, _, _ := s.telemetry.GetHost(host)
-
-	var (
-		eval         guard.BillingStatus
-		evalCaptured bool
-	)
-	applyRes, err := s.telemetry.ApplyHeartbeatWithBreaker(core.HeartbeatApplyInput{
+	txRes, err := s.fleetState.ApplyHeartbeatTransaction(core.HeartbeatApplyInput{
 		Host:          host,
 		Source:        "agent",
 		Seq:           req.Seq,
@@ -213,69 +210,23 @@ func (s *Server) handlePostAgentHeartbeat(w http.ResponseWriter, r *http.Request
 		QuotaPaused:   req.QuotaPaused,
 		ConfigSHA256:  strings.TrimSpace(req.ConfigSHA256),
 		AgentVersion:  strings.TrimSpace(req.AgentVersion),
-	}, rule, now, func(prevTripped bool, h core.HostTelemetry, closed *core.ClosedCycleSnapshot) (string, string, bool) {
-		if closed != nil || h.PendingSettlement != nil {
-			return "", "", false
-		}
-		eval = guard.EvaluateBilling(rule, h.CycleRxBytes, h.CycleTxBytes, prevTripped, h.ManualPaused)
-		evalCaptured = true
-		return eval.State, eval.Reason, true
+	}, core.HeartbeatTransactionOptions{
+		Now:            now,
+		EvalBreaker:    true,
+		SyncQuotaState: true,
+		RecordDaily:    true,
 	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "failed recording heartbeat")
 		return
 	}
 
-	tel := applyRes.Telemetry
-	// Settle prepaid spend idempotently when a cycle closes or a prior settlement is pending.
-	ps := tel.PendingSettlement
-	if ps == nil && applyRes.ClosedCycle != nil {
-		ps = &core.PendingCycleSettlement{
-			CycleID:         applyRes.ClosedCycle.CycleStartAt.UTC().Format(time.RFC3339),
-			ClosedCycleCost: applyRes.ClosedCycle.CycleCost,
-		}
+	tel := txRes.Telemetry
+	eval := txRes.Eval
+	if txRes.QuotaChanged {
+		s.invalidateSubCache()
 	}
-	if ps != nil {
-		if serr := s.billing.SettleClosedCycleIdempotent(host, ps.CycleID, ps.ClosedCycleCost, now); serr != nil {
-			log.Printf("billing settlement deferred for host %s cycle %s: %v", host, ps.CycleID, serr)
-		} else if refreshed, _, rerr := s.billing.GetHost(host); rerr != nil {
-			log.Printf("billing rule reload deferred after settlement for host %s: %v", host, rerr)
-		} else {
-			rule = refreshed
-			eval = guard.EvaluateBilling(rule, tel.CycleRxBytes, tel.CycleTxBytes, false, tel.ManualPaused)
-			evalCaptured = true
-			if cerr := s.telemetry.CommitBreakerAndSettlement(host, eval.State, eval.Reason, nil, ps.CycleID); cerr != nil {
-				log.Printf("telemetry settlement commit deferred for host %s cycle %s: %v", host, ps.CycleID, cerr)
-			} else {
-				tel.BreakerState = eval.State
-				tel.BreakerReason = eval.Reason
-				tel.PendingSettlement = nil
-			}
-		}
-	}
-	if !evalCaptured {
-		prevTripped := prevTel.BreakerState == "tripped" || prevTel.QuotaPaused
-		eval = guard.EvaluateBilling(rule, tel.CycleRxBytes, tel.CycleTxBytes, prevTripped, tel.ManualPaused)
-	}
-
-	if !applyRes.Deduped && (req.RxDeltaBytes > 0 || req.TxDeltaBytes > 0) {
-		rebaselined := applyRes.ClosedCycle != nil && tel.CycleRxBytes == 0 && tel.CycleTxBytes == 0
-		if !rebaselined {
-			var billedDelta int64
-			var costDelta float64
-			if applyRes.ClosedCycle != nil {
-				billedDelta = core.ComputeDirectionalBytes(eval.Direction, tel.CycleRxBytes, tel.CycleTxBytes)
-				costDelta = eval.CycleCost
-			} else {
-				prevEval := guard.EvaluateBilling(rule, prevTel.CycleRxBytes, prevTel.CycleTxBytes, false, false)
-				billedDelta = max(0, eval.BilledBytes-prevEval.BilledBytes)
-				costDelta = max(0, eval.CycleCost-prevEval.CycleCost)
-			}
-			_ = core.RecordTelemetryDaily(s.dataDir, host, req.RxDeltaBytes, req.TxDeltaBytes, billedDelta, costDelta, eval.Currency, "agent", now)
-		}
-	}
-	_, _ = s.syncHostQuotaState(host, eval.ShouldPause, eval.Reason)
-	if !eval.ShouldPause && req.SingBoxActive && !req.QuotaPaused {
+	if !eval.ShouldPause && (txRes.Recovered || (req.SingBoxActive && !req.QuotaPaused)) {
 		s.clearHostStaleProbeFailure(host)
 	}
 
@@ -284,7 +235,7 @@ func (s *Server) handlePostAgentHeartbeat(w http.ResponseWriter, r *http.Request
 		desired = nodeagent.ServiceStatePaused
 	}
 	localGuard := &nodeagent.LocalGuardPolicy{
-		Enabled:                 rule.AutoPause && eval.RemainingAllowanceBytes >= 0,
+		Enabled:                 eval.AutoPause && eval.RemainingAllowanceBytes >= 0,
 		Direction:               eval.Direction,
 		RemainingAllowanceBytes: eval.RemainingAllowanceBytes,
 		CycleKey:                cycleKeyFromTelemetry(tel),
@@ -294,7 +245,7 @@ func (s *Server) handlePostAgentHeartbeat(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, nodeagent.HeartbeatResponse{
 		OK:             true,
 		AckedSeq:       tel.LastSeq,
-		Deduped:        applyRes.Deduped,
+		Deduped:        txRes.Deduped,
 		HeartbeatSec:   nodeagent.DefaultHeartbeatIntervalSec,
 		DesiredService: desired,
 		PauseReason:    eval.Reason,

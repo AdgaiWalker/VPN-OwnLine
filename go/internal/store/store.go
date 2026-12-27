@@ -132,7 +132,8 @@ func isSensitive(path string) bool {
 	switch low {
 	case "settings.json", "tc.json", "nodes.json",
 		"billing.json", "telemetry.json", "local_nic_state.json",
-		"traffic_history.json", "quota_state.json", "usage.json":
+		"traffic_history.json", "quota_state.json", "usage.json",
+		"fleet_state.json":
 		return true
 	}
 	for _, tok := range []string{"secret", "token", "cred"} {
@@ -271,6 +272,58 @@ func decodeJSON[T any](raw []byte, fallback T) (T, error) {
 	return parsed, nil
 }
 
+// DecodeJSON parses raw JSON bytes strictly, rejecting "null" and malformed payloads.
+func DecodeJSON[T any](raw []byte, fallback T) (T, error) {
+	return decodeJSON(raw, fallback)
+}
+
+// ReadJSONExistingLocked reads and strictly decodes abs while the caller holds WithFileLock on abs.
+// Returns (fallback, false, nil) only when the file does not exist on disk.
+func ReadJSONExistingLocked[T any](abs string, fallback T) (T, bool, error) {
+	raw, err := os.ReadFile(abs)
+	if os.IsNotExist(err) {
+		invalidateRawCache(abs)
+		return fallback, false, nil
+	}
+	if err != nil {
+		return fallback, true, err
+	}
+	parsed, derr := decodeJSON(raw, fallback)
+	if derr != nil {
+		return fallback, true, derr
+	}
+	if fi, serr := os.Stat(abs); serr == nil {
+		storeRawCache(abs, fi, raw)
+	}
+	return parsed, true, nil
+}
+
+// WriteJSONLocked atomically writes value to abs while the caller holds WithFileLock on abs.
+func WriteJSONLocked(abs string, value any) error {
+	return writeAtomic(abs, value)
+}
+
+// RenameFileLocked renames absOld to newPath while the caller holds WithFileLock on absOld,
+// invalidating cached raw payloads and advancing path epochs.
+func RenameFileLocked(absOld, newPath string) error {
+	absNew, err := filepath.Abs(newPath)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(absNew), 0o755); err != nil {
+		return err
+	}
+	if err := os.Rename(absOld, absNew); err != nil {
+		return err
+	}
+	invalidateRawCache(absOld)
+	invalidateRawCache(absNew)
+	pathEpochs[pathShard(absOld)].Add(1)
+	pathEpochs[pathShard(absNew)].Add(1)
+	writeEpoch.Add(1)
+	return nil
+}
+
 // readJSON runs under the caller's file lock. Only absence permits initialization.
 func readJSON[T any](path string, fallback T) (T, error) {
 	raw, err := os.ReadFile(path)
@@ -283,12 +336,12 @@ func readJSON[T any](path string, fallback T) (T, error) {
 	return decodeJSON(raw, fallback)
 }
 
-// LoadJSON reads path using a stat-validated (dev, ino, mtime, size) in-memory cache on hits
-// to avoid per-read exclusive flock and disk I/O, falling back to full locked disk read on miss.
-func LoadJSON[T any](path string, fallback T) (T, error) {
+// LoadJSONExisting reads path using a stat-validated (dev, ino, mtime, size) in-memory cache
+// on hits and reports whether the file exists on disk.
+func LoadJSONExisting[T any](path string, fallback T) (T, bool, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
-		return fallback, err
+		return fallback, false, err
 	}
 	if rawCacheSupported {
 		if fi, serr := os.Stat(abs); serr == nil {
@@ -297,35 +350,33 @@ func LoadJSON[T any](path string, fallback T) (T, error) {
 			e, ok := rawCache[abs]
 			rawCacheMu.RUnlock()
 			if ok && e.dev == dev && e.ino == ino && e.mtimeNS == mtimeNS && e.size == size {
-				return decodeJSON(e.raw, fallback)
+				parsed, derr := decodeJSON(e.raw, fallback)
+				return parsed, true, derr
 			}
 		} else if os.IsNotExist(serr) {
 			invalidateRawCache(abs)
-			return fallback, nil
+			return fallback, false, nil
 		}
 	}
 
 	out := fallback
+	exists := false
 	err = withLock(abs, func(lockedAbs string) error {
-		raw, rerr := os.ReadFile(lockedAbs)
-		if os.IsNotExist(rerr) {
-			invalidateRawCache(lockedAbs)
-			out = fallback
-			return nil
-		}
+		parsed, ok, rerr := ReadJSONExistingLocked(lockedAbs, fallback)
+		exists = ok
 		if rerr != nil {
 			return rerr
-		}
-		parsed, derr := decodeJSON(raw, fallback)
-		if derr != nil {
-			return derr
-		}
-		if fi, serr := os.Stat(lockedAbs); serr == nil {
-			storeRawCache(lockedAbs, fi, raw)
 		}
 		out = parsed
 		return nil
 	})
+	return out, exists, err
+}
+
+// LoadJSON reads path using a stat-validated (dev, ino, mtime, size) in-memory cache on hits
+// to avoid per-read exclusive flock and disk I/O, falling back to full locked disk read on miss.
+func LoadJSON[T any](path string, fallback T) (T, error) {
+	out, _, err := LoadJSONExisting(path, fallback)
 	return out, err
 }
 

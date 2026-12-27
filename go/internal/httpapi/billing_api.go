@@ -3,7 +3,6 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
-	"log"
 	"math"
 	"net/http"
 	"strings"
@@ -11,48 +10,28 @@ import (
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/guard"
-	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
 )
 
 func round2f(v float64) float64 { return math.Round(v*100) / 100 }
 func round4f(v float64) float64 { return math.Round(v*10000) / 10000 }
 
 func (s *Server) replayPendingBillingSettlements(snap *requestSnapshot) bool {
-	replayed := false
-	for hostKey, tel := range snap.telDoc.Hosts {
-		if tel.PendingSettlement == nil {
-			continue
+	hasPending := false
+	for _, tel := range snap.telDoc.Hosts {
+		if tel.PendingSettlement != nil {
+			hasPending = true
+			break
 		}
-		host := strings.TrimSpace(tel.Host)
-		if host == "" {
-			host = hostKey
-		}
-		ps := *tel.PendingSettlement
-		if serr := s.billing.SettleClosedCycleIdempotent(host, ps.CycleID, ps.ClosedCycleCost, snap.now); serr != nil {
-			log.Printf("billing settlement replay deferred for host %s cycle %s: %v", host, ps.CycleID, serr)
-			continue
-		}
-		refreshed, hasRule, rerr := s.billing.GetHost(host)
-		if rerr != nil {
-			log.Printf("billing rule reload deferred during settlement replay for host %s: %v", host, rerr)
-			continue
-		}
-		eval := guard.EvaluateBilling(refreshed, tel.CycleRxBytes, tel.CycleTxBytes, false, tel.ManualPaused)
-		if cerr := s.telemetry.CommitBreakerAndSettlement(host, eval.State, eval.Reason, nil, ps.CycleID); cerr != nil {
-			log.Printf("telemetry settlement commit deferred during replay for host %s cycle %s: %v", host, ps.CycleID, cerr)
-			continue
-		}
-		if hasRule {
-			snap.billingDoc.Hosts[hostKey] = refreshed
-		}
-		tel.PendingSettlement = nil
-		tel.BreakerState = eval.State
-		tel.BreakerReason = eval.Reason
-		snap.telDoc.Hosts[hostKey] = tel
-		_, _ = s.syncHostQuotaState(host, eval.ShouldPause, eval.Reason)
-		replayed = true
 	}
-	return replayed
+	if !hasPending {
+		return false
+	}
+	replayed, err := s.fleetState.ReplayPendingSettlements(snap.now)
+	if err != nil || !replayed {
+		return false
+	}
+	s.invalidateSubCache()
+	return true
 }
 
 func (s *Server) buildBillingPayloadFrom(snap requestSnapshot) (map[string]any, error) {
@@ -128,35 +107,12 @@ func (s *Server) buildBillingPayload(now time.Time) (map[string]any, error) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	nodes, nodesErr := s.nodes.List()
-	billingDoc, billingErr := s.billing.LoadAll()
-	telDoc, telErr := s.telemetry.LoadAll()
-	usageMap, usageErr := store.LoadJSON(s.usagePath, map[string]any{})
-	statusMap, statusErr := store.LoadJSON(s.statusPath, map[string]any{})
-	qState, qStateErr := store.LoadJSON(s.quotaStatePath, map[string]any{})
-	agentTokensDoc, _ := s.agentTokens.LoadAll()
-	snap := requestSnapshot{
-		now:            now,
-		nodes:          nodes,
-		nodesErr:       nodesErr,
-		billingDoc:     billingDoc,
-		billingErr:     billingErr,
-		telDoc:         telDoc,
-		telErr:         telErr,
-		usage:          usageMap,
-		usageErr:       usageErr,
-		status:         statusMap,
-		statusErr:      statusErr,
-		qState:         qState,
-		qStateErr:      qStateErr,
-		agentTokensDoc: agentTokensDoc,
-		threshold:      s.quotaThreshold(),
-		hostPaused:     guard.IsQuotaPaused(),
-	}
+	snap := s.loadRequestSnapshot(now)
 	if snap.telErr == nil && s.replayPendingBillingSettlements(&snap) {
-		snap.billingDoc, snap.billingErr = s.billing.LoadAll()
-		snap.telDoc, snap.telErr = s.telemetry.LoadAll()
-		snap.qState, snap.qStateErr = store.LoadJSON(s.quotaStatePath, map[string]any{})
+		if fleetDoc, ferr := s.fleetState.LoadAll(); ferr == nil {
+			snap.billingDoc, snap.telDoc, snap.qState, snap.usage = splitFleetStateDoc(fleetDoc)
+			snap.billingErr, snap.telErr, snap.qStateErr, snap.usageErr = nil, nil, nil, nil
+		}
 		snap.fleetReady = false
 	}
 	return s.buildBillingPayloadFrom(snap)
@@ -171,16 +127,106 @@ func (s *Server) handleGetBilling(w http.ResponseWriter) {
 	writeJSON(w, http.StatusOK, payload)
 }
 
+func syncQuotaStateInSlice(st *core.FleetQuotaState, host string, shouldPause bool, reason string) bool {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return false
+	}
+	if st.Reasons == nil {
+		st.Reasons = map[string]string{}
+	}
+	var changed bool
+	idx := -1
+	for i, ip := range st.Stopped {
+		if strings.EqualFold(strings.TrimSpace(ip), host) {
+			idx = i
+			break
+		}
+	}
+	if shouldPause {
+		if idx < 0 {
+			st.Stopped = append(st.Stopped, host)
+			changed = true
+		}
+		if reason != "" {
+			var existing string
+			var foundExact bool
+			for k, v := range st.Reasons {
+				if strings.EqualFold(strings.TrimSpace(k), host) {
+					if k == host {
+						existing = v
+						foundExact = true
+					} else {
+						delete(st.Reasons, k)
+						changed = true
+					}
+				}
+			}
+			if !foundExact || existing != reason {
+				st.Reasons[host] = reason
+				changed = true
+			}
+		}
+	} else {
+		if idx >= 0 {
+			filtered := make([]string, 0, len(st.Stopped))
+			for _, ip := range st.Stopped {
+				if strings.EqualFold(strings.TrimSpace(ip), host) {
+					changed = true
+					continue
+				}
+				filtered = append(filtered, ip)
+			}
+			st.Stopped = filtered
+		}
+		for k := range st.Reasons {
+			if strings.EqualFold(strings.TrimSpace(k), host) {
+				delete(st.Reasons, k)
+				changed = true
+			}
+		}
+	}
+	return changed
+}
+
 func (s *Server) evaluateAndSyncBillingHost(host string) (core.HostBillingRule, guard.BillingStatus, error) {
-	rule, _, err := s.billing.GetHost(host)
+	key := strings.ToLower(strings.TrimSpace(host))
+	var (
+		rule         core.HostBillingRule
+		eval         guard.BillingStatus
+		quotaChanged bool
+	)
+	_, err := s.fleetState.Update(func(doc *core.FleetStateDoc) error {
+		entry := doc.Hosts[key]
+		if entry.Billing != nil {
+			rule = *entry.Billing
+		} else {
+			rule = core.DefaultBillingRule()
+		}
+		var tel core.HostTelemetry
+		if entry.Telemetry != nil {
+			tel = *entry.Telemetry
+		} else {
+			tel.Host = strings.TrimSpace(host)
+		}
+		prevTripped := tel.BreakerState == "tripped" || tel.QuotaPaused
+		eval = guard.EvaluateBilling(rule, tel.CycleRxBytes, tel.CycleTxBytes, prevTripped, tel.ManualPaused)
+		tel.BreakerState = eval.State
+		tel.BreakerReason = eval.Reason
+		entry.Telemetry = &tel
+		doc.Hosts[key] = entry
+		quotaChanged = syncQuotaStateInSlice(&doc.QuotaState, host, eval.ShouldPause, eval.Reason)
+		return nil
+	})
 	if err != nil {
 		return core.HostBillingRule{}, guard.BillingStatus{}, err
 	}
-	tel, _, _ := s.telemetry.GetHost(host)
-	prevTripped := tel.BreakerState == "tripped" || tel.QuotaPaused
-	eval := guard.EvaluateBilling(rule, tel.CycleRxBytes, tel.CycleTxBytes, prevTripped, tel.ManualPaused)
-	_ = s.telemetry.SetBreakerState(host, eval.State, eval.Reason, nil)
-	_, _ = s.syncHostQuotaState(host, eval.ShouldPause, eval.Reason)
+	if quotaChanged {
+		if !eval.ShouldPause {
+			s.clearHostStaleProbeFailure(host)
+		}
+		s.invalidateSubCache()
+	}
 	return rule, eval, nil
 }
 
@@ -212,7 +258,7 @@ func (s *Server) handlePostBillingRule(w http.ResponseWriter, body map[string]an
 	// positive usage.json row regardless of 30m staleness so consumed cycle
 	// traffic matches BuildFleetMeterSnapshot and the UI prompt.
 	if _, existed, _ := s.billing.GetHost(host); !existed && rule.Calibration == (core.TrafficCalibration{}) && !s.agentTokens.HasToken(host) {
-		usageMap, _ := store.LoadJSON(s.usagePath, map[string]any{})
+		usageMap, _ := s.fleetState.GetUsage()
 		row, ok := usageMap[host].(map[string]any)
 		if !ok {
 			normKey := strings.ToLower(strings.TrimSpace(host))
@@ -374,20 +420,42 @@ func (s *Server) handlePostBillingResume(w http.ResponseWriter, body map[string]
 	if v, ok := body["paused"].(bool); ok {
 		manualPaused = v
 	}
-	if err := s.telemetry.SetBreakerState(host, "", "", &manualPaused); err != nil {
+	key := strings.ToLower(strings.TrimSpace(host))
+	var (
+		eval         guard.BillingStatus
+		quotaChanged bool
+	)
+	if _, err := s.fleetState.Update(func(doc *core.FleetStateDoc) error {
+		entry := doc.Hosts[key]
+		rule := core.DefaultBillingRule()
+		if entry.Billing != nil {
+			rule = *entry.Billing
+		}
+		var tel core.HostTelemetry
+		if entry.Telemetry != nil {
+			tel = *entry.Telemetry
+		} else {
+			tel.Host = host
+		}
+		tel.ManualPaused = manualPaused
+		// Explicit resume clears hysteresis by passing currentlyPaused=false.
+		eval = guard.EvaluateBilling(rule, tel.CycleRxBytes, tel.CycleTxBytes, false, manualPaused)
+		tel.BreakerState = eval.State
+		tel.BreakerReason = eval.Reason
+		entry.Telemetry = &tel
+		doc.Hosts[key] = entry
+		quotaChanged = syncQuotaStateInSlice(&doc.QuotaState, host, eval.ShouldPause, eval.Reason)
+		return nil
+	}); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	rule, _, err := s.billing.GetHost(host)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
+	if quotaChanged {
+		if !eval.ShouldPause {
+			s.clearHostStaleProbeFailure(host)
+		}
+		s.invalidateSubCache()
 	}
-	tel, _, _ := s.telemetry.GetHost(host)
-	// Explicit resume clears hysteresis by passing currentlyPaused=false.
-	eval := guard.EvaluateBilling(rule, tel.CycleRxBytes, tel.CycleTxBytes, false, manualPaused)
-	_ = s.telemetry.SetBreakerState(host, eval.State, eval.Reason, &manualPaused)
-	_, _ = s.syncHostQuotaState(host, eval.ShouldPause, eval.Reason)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":            true,
 		"host":          host,

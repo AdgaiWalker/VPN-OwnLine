@@ -56,6 +56,7 @@ type Scheduler struct {
 	opts       Options
 	nodes      *core.NodeManager
 	settings   *core.SettingsStore
+	fleetState *core.FleetStateStore
 	billing    *core.BillingStore
 	telemetry  *core.TelemetryStore
 	wg         sync.WaitGroup
@@ -89,11 +90,12 @@ func New(opts Options) *Scheduler {
 		opts.HTTPClient = &http.Client{Timeout: 8 * time.Second}
 	}
 	return &Scheduler{
-		opts:      opts,
-		nodes:     core.NewNodeManager(opts.DataDir),
-		settings:  core.NewSettingsStore(opts.DataDir),
-		billing:   core.NewBillingStore(opts.DataDir),
-		telemetry: core.NewTelemetryStore(opts.DataDir),
+		opts:       opts,
+		nodes:      core.NewNodeManager(opts.DataDir),
+		settings:   core.NewSettingsStore(opts.DataDir),
+		fleetState: core.NewFleetStateStore(opts.DataDir),
+		billing:    core.NewBillingStore(opts.DataDir),
+		telemetry:  core.NewTelemetryStore(opts.DataDir),
 	}
 }
 
@@ -297,7 +299,7 @@ func (s *Scheduler) hasTencentConfig() bool {
 }
 
 func (s *Scheduler) hasFreshLocalCloudUsage(host string, now time.Time) bool {
-	usage, err := store.LoadJSON(filepath.Join(s.opts.DataDir, "usage.json"), map[string]any{})
+	usage, err := s.fleetState.GetUsage()
 	if err != nil {
 		return false
 	}
@@ -328,7 +330,7 @@ func (s *Scheduler) readLocalNicSample(ctx context.Context) LocalNicSample {
 }
 
 func (s *Scheduler) hostInQuotaState(host string) bool {
-	st, err := store.LoadJSON(filepath.Join(s.opts.DataDir, "quota_state.json"), quotaState{})
+	st, err := s.fleetState.GetQuotaState()
 	if err != nil {
 		return false
 	}
@@ -435,29 +437,13 @@ func (s *Scheduler) sampleLocalTelemetry(ctx context.Context, nodes []core.Node,
 		next.UptimeSec = sample.UptimeSec
 	}
 
-	prevTel, _, _ := s.telemetry.GetHost(host)
-	hostInQuota := s.hostInQuotaState(host)
 	hasFreshCloud := freshCloudThisRun || (hasTC && s.hasFreshLocalCloudUsage(host, now))
 	enforce := hasRule && !strings.EqualFold(localNode.OS, "windows") &&
 		(!hasTC || rule.Mode == core.BillingModePrepaid || (rule.Mode == core.BillingModePackage && !hasFreshCloud))
+	// Avoid mixing uncalibrated NIC deltas into a pure Tencent Cloud day when tc.json is active and fresh.
+	recordDaily := !hasTC || prepaidOverride || !hasFreshCloud
 
-	var (
-		eval         guard.BillingStatus
-		evalCaptured bool
-		evalBreaker  func(prevTripped bool, h core.HostTelemetry, closed *core.ClosedCycleSnapshot) (string, string, bool)
-	)
-	if enforce {
-		evalBreaker = func(prevTripped bool, h core.HostTelemetry, closed *core.ClosedCycleSnapshot) (string, string, bool) {
-			if closed != nil || h.PendingSettlement != nil {
-				return "", "", false
-			}
-			eval = guard.EvaluateBilling(rule, h.CycleRxBytes, h.CycleTxBytes, prevTripped || hostInQuota, h.ManualPaused)
-			evalCaptured = true
-			return eval.State, eval.Reason, true
-		}
-	}
-
-	applyRes, err := s.telemetry.ApplyHeartbeatWithBreaker(core.HeartbeatApplyInput{
+	txRes, err := s.fleetState.ApplyHeartbeatTransaction(core.HeartbeatApplyInput{
 		Host:          host,
 		Source:        "local_nic",
 		Seq:           next.Seq,
@@ -467,7 +453,12 @@ func (s *Scheduler) sampleLocalTelemetry(ctx context.Context, nodes []core.Node,
 		UptimeSec:     sample.UptimeSec,
 		SingBoxActive: sample.SingBoxActive,
 		QuotaPaused:   guard.IsQuotaPaused(s.opts.QuotaSentinelPath),
-	}, rule, now, evalBreaker)
+	}, core.HeartbeatTransactionOptions{
+		Now:            now,
+		EvalBreaker:    enforce,
+		SyncQuotaState: false,
+		RecordDaily:    recordDaily,
+	})
 	if err != nil {
 		log.Print("local telemetry write failed")
 		return prepaidOverride
@@ -476,72 +467,14 @@ func (s *Scheduler) sampleLocalTelemetry(ctx context.Context, nodes []core.Node,
 		log.Print("local nic state write failed")
 	}
 
-	tel := applyRes.Telemetry
-	ps := tel.PendingSettlement
-	if ps == nil && applyRes.ClosedCycle != nil {
-		ps = &core.PendingCycleSettlement{
-			CycleID:         applyRes.ClosedCycle.CycleStartAt.UTC().Format(time.RFC3339),
-			ClosedCycleCost: applyRes.ClosedCycle.CycleCost,
-		}
-	}
-	if ps != nil {
-		if serr := s.billing.SettleClosedCycleIdempotent(host, ps.CycleID, ps.ClosedCycleCost, now); serr != nil {
-			log.Printf("local billing settlement deferred for host %s cycle %s: %v", host, ps.CycleID, serr)
-		} else if refreshed, _, rerr := s.billing.GetHost(host); rerr != nil {
-			log.Printf("local billing rule reload deferred after settlement for host %s: %v", host, rerr)
-		} else {
-			rule = refreshed
-			commitState, commitReason := "", ""
-			if enforce {
-				eval = guard.EvaluateBilling(rule, tel.CycleRxBytes, tel.CycleTxBytes, false, tel.ManualPaused)
-				evalCaptured = true
-				commitState, commitReason = eval.State, eval.Reason
-			}
-			if cerr := s.telemetry.CommitBreakerAndSettlement(host, commitState, commitReason, nil, ps.CycleID); cerr != nil {
-				log.Printf("local telemetry settlement commit deferred for host %s cycle %s: %v", host, ps.CycleID, cerr)
-			} else {
-				if enforce {
-					tel.BreakerState = eval.State
-					tel.BreakerReason = eval.Reason
-				}
-				tel.PendingSettlement = nil
-			}
-		}
-	}
-	if !evalCaptured {
-		prevTripped := prevTel.BreakerState == "tripped" || hostInQuota
-		eval = guard.EvaluateBilling(rule, tel.CycleRxBytes, tel.CycleTxBytes, prevTripped, tel.ManualPaused)
-	}
-
-	// Avoid mixing uncalibrated NIC deltas into a pure Tencent Cloud day when tc.json is active and fresh.
-	recordDaily := !hasTC || prepaidOverride || !hasFreshCloud
-	if recordDaily && !applyRes.Deduped && (rxDelta > 0 || txDelta > 0) {
-		rebaselined := applyRes.ClosedCycle != nil && tel.CycleRxBytes == 0 && tel.CycleTxBytes == 0
-		if !rebaselined {
-			var billedDelta int64
-			var costDelta float64
-			if applyRes.ClosedCycle != nil {
-				billedDelta = core.ComputeDirectionalBytes(eval.Direction, tel.CycleRxBytes, tel.CycleTxBytes)
-				costDelta = eval.CycleCost
-			} else {
-				prevEval := guard.EvaluateBilling(rule, prevTel.CycleRxBytes, prevTel.CycleTxBytes, false, false)
-				billedDelta = max(0, eval.BilledBytes-prevEval.BilledBytes)
-				costDelta = max(0, eval.CycleCost-prevEval.CycleCost)
-			}
-			if err := core.RecordTelemetryDaily(s.opts.DataDir, host, rxDelta, txDelta, billedDelta, costDelta, eval.Currency, "local_nic", now); err != nil {
-				log.Print("local telemetry daily write failed")
-			}
-		}
-	}
-
 	if enforce {
-		if err := s.enforceLocalBillingBreaker(ctx, host, eval); err != nil {
+		if err := s.enforceLocalBillingBreaker(ctx, host, txRes.Eval); err != nil {
 			log.Print("local billing breaker transition failed, will retry")
 		}
 	}
 
 	if !hasTC || (enforce && rule.Mode == core.BillingModePrepaid) {
-		usage, _ := store.LoadJSON(filepath.Join(s.opts.DataDir, "usage.json"), map[string]any{})
+		usage, _ := s.fleetState.GetUsage()
 		stats := core.TrafficStats(s.opts.DataDir, nodes, usage, s.quotaThreshold(), now)
 		if err := store.DumpJSON(filepath.Join(s.opts.DataDir, "traffic_stats.json"), stats); err != nil {
 			log.Print("traffic summary write failed")
@@ -609,28 +542,42 @@ func (s *Scheduler) RunUsageRefreshOnce(ctx context.Context) {
 
 	now := time.Now()
 	nowTS := now.UTC().Format(time.RFC3339)
-	existing, err := store.UpdateJSON(filepath.Join(s.opts.DataDir, "usage.json"), map[string]any{}, func(cur map[string]any) (map[string]any, error) {
+	existing, err := s.fleetState.UpdateCloudUsage(func(cur map[string]any) (map[string]any, error) {
+		next := make(map[string]any, len(cur)+len(usageEntries)+1)
 		// Preserve the original observation time when another region succeeds.
-		for _, v := range cur {
-			if row, ok := v.(map[string]any); ok && row["_ts"] == nil {
-				row["_ts"] = cur["_ts"]
+		for k, v := range cur {
+			if row, ok := v.(map[string]any); ok {
+				rowCp := make(map[string]any, len(row)+1)
+				for rk, rv := range row {
+					rowCp[rk] = rv
+				}
+				if rowCp["_ts"] == nil {
+					rowCp["_ts"] = cur["_ts"]
+				}
+				next[k] = rowCp
+			} else {
+				next[k] = v
 			}
 		}
 		for ip, entry := range usageEntries {
-			if prev, ok := cur[ip].(map[string]any); ok {
+			if prev, ok := next[ip].(map[string]any); ok {
 				if exp, _ := prev["expire"].(string); exp != "" && entry["expire"] == nil {
 					entry["expire"] = exp
 				}
 			}
 			entry["_ts"] = nowTS
-			cur[ip] = entry
+			next[ip] = entry
 		}
-		cur["_ts"] = nowTS
-		return cur, nil
+		next["_ts"] = nowTS
+		return next, nil
 	})
 	if err != nil {
 		log.Print("cloud usage write failed")
 		return
+	}
+	// Mirror live cloud usage to usage.json (0600) only when tc.json succeeds.
+	if err := store.DumpJSON(filepath.Join(s.opts.DataDir, "usage.json"), existing); err != nil {
+		log.Print("cloud usage mirror write failed")
 	}
 
 	if len(servers) > 0 {
@@ -660,10 +607,15 @@ func (s *Scheduler) RunUsageRefreshOnce(ctx context.Context) {
 	}
 }
 
-type quotaState struct {
-	Stopped []string          `json:"stopped_ips"`
-	Pending string            `json:"pending,omitempty"`
-	Reasons map[string]string `json:"reasons,omitempty"`
+type quotaState = core.FleetQuotaState
+
+func quotaStateHasHost(st *core.FleetQuotaState, host string) (int, bool) {
+	for i, ip := range st.Stopped {
+		if strings.EqualFold(strings.TrimSpace(ip), host) {
+			return i, true
+		}
+	}
+	return -1, false
 }
 
 func (s *Scheduler) applyLocalQuotaTransition(ctx context.Context, host string, shouldPause, keepPausedInWarn bool, reason string) error {
@@ -672,73 +624,87 @@ func (s *Scheduler) applyLocalQuotaTransition(ctx context.Context, host string, 
 		return nil
 	}
 	flag := s.opts.QuotaSentinelPath
-	statePath := filepath.Join(s.opts.DataDir, "quota_state.json")
-	return store.WithFileLock(statePath+".transition", func(string) error {
-		state, err := store.LoadJSON(statePath, quotaState{})
-		if err != nil {
-			return err
-		}
-		if state.Reasons == nil {
-			state.Reasons = map[string]string{}
-		}
+	return store.WithFileLock(s.fleetState.TransitionLockPath(), func(string) error {
 		paused := guard.IsQuotaPaused(flag)
-		idx := -1
-		for i, ip := range state.Stopped {
-			if strings.EqualFold(strings.TrimSpace(ip), host) {
-				idx = i
-				break
-			}
-		}
-		stopped := idx >= 0
 		setFlag := func() error {
 			return store.AtomicWriteFile(flag, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o644)
 		}
-		if shouldPause || (keepPausedInWarn && (paused || stopped || state.Pending == "stop")) {
-			reasonMatched := reason == "" || state.Reasons[host] == reason
-			if stopped && paused && state.Pending == "" && (keepPausedInWarn || reasonMatched) {
+
+		// Narrow pre-systemctl UpdateQuotaState: inspect latest state and mark Pending.
+		var action string
+		_, err := s.fleetState.UpdateQuotaState(func(st *core.FleetQuotaState) error {
+			if st.Reasons == nil {
+				st.Reasons = map[string]string{}
+			}
+			_, stopped := quotaStateHasHost(st, host)
+			if shouldPause || (keepPausedInWarn && (paused || stopped || st.Pending == "stop")) {
+				reasonMatched := reason == "" || st.Reasons[host] == reason
+				if stopped && paused && st.Pending == "" && (keepPausedInWarn || reasonMatched) {
+					return nil
+				}
+				st.Pending = "stop"
+				action = "stop"
 				return nil
 			}
-			state.Pending = "stop"
-			if err := store.DumpJSON(statePath, state); err != nil {
-				return err
+			if keepPausedInWarn || (!paused && !stopped && st.Pending == "") {
+				return nil
 			}
+			st.Pending = "start"
+			action = "start"
+			return nil
+		})
+		if err != nil || action == "" {
+			return err
+		}
+
+		if action == "stop" {
 			if err := setFlag(); err != nil {
 				return err
 			}
 			if err := s.controlSingBox(ctx, "stop"); err != nil {
 				return err
 			}
-			if !stopped {
-				state.Stopped = append(state.Stopped, host)
-			}
-			if reason != "" {
-				state.Reasons[host] = reason
-			}
-			state.Pending = ""
-			return store.DumpJSON(statePath, state)
-		}
-		if keepPausedInWarn || (!paused && !stopped && state.Pending == "") {
-			return nil
-		}
-		state.Pending = "start"
-		if err := store.DumpJSON(statePath, state); err != nil {
+			// Narrow post-systemctl UpdateQuotaState against latest FleetStateDoc.
+			_, err = s.fleetState.UpdateQuotaState(func(st *core.FleetQuotaState) error {
+				if st.Reasons == nil {
+					st.Reasons = map[string]string{}
+				}
+				if _, stopped := quotaStateHasHost(st, host); !stopped {
+					st.Stopped = append(st.Stopped, host)
+				}
+				if reason != "" {
+					st.Reasons[host] = reason
+				}
+				st.Pending = ""
+				return nil
+			})
 			return err
 		}
+
 		if err := os.Remove(flag); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 		if err := s.controlSingBox(ctx, "start"); err != nil {
 			return errors.Join(err, setFlag())
 		}
-		if idx >= 0 {
-			state.Stopped = append(state.Stopped[:idx], state.Stopped[idx+1:]...)
-		}
-		if state.Stopped == nil {
-			state.Stopped = []string{}
-		}
-		delete(state.Reasons, host)
-		state.Pending = ""
-		return store.DumpJSON(statePath, state)
+		_, err = s.fleetState.UpdateQuotaState(func(st *core.FleetQuotaState) error {
+			filtered := make([]string, 0, len(st.Stopped))
+			for _, ip := range st.Stopped {
+				if strings.EqualFold(strings.TrimSpace(ip), host) {
+					continue
+				}
+				filtered = append(filtered, ip)
+			}
+			st.Stopped = filtered
+			for k := range st.Reasons {
+				if strings.EqualFold(strings.TrimSpace(k), host) {
+					delete(st.Reasons, k)
+				}
+			}
+			st.Pending = ""
+			return nil
+		})
+		return err
 	})
 }
 

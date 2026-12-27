@@ -2,12 +2,9 @@ package core
 
 import (
 	"math"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
-
-	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
 )
 
 // Days is the legacy aggregate. Never attribute a legacy total to an individual host.
@@ -39,22 +36,21 @@ func isTelemetrySample(s BillingSample) bool {
 	return s.BilledBytes > 0 || s.Source == "agent" || s.Source == "local_nic"
 }
 
-func trafficHistoryPath(dir string) string { return filepath.Join(dir, "traffic_history.json") }
-func roundGB(v float64) float64            { return math.Round(v*100) / 100 }
-func validUsage(v float64) bool            { return v >= 0 && !math.IsInf(v, 0) && !math.IsNaN(v) }
+func roundGB(v float64) float64 { return math.Round(v*100) / 100 }
+func validUsage(v float64) bool { return v >= 0 && !math.IsInf(v, 0) && !math.IsNaN(v) }
 
 // Keep the legacy writer for installations importing daily totals.
 func RecordTrafficSnapshot(dir string, used float64, now time.Time) error {
 	if dir == "" || !validUsage(used) {
 		return nil
 	}
-	_, err := store.UpdateJSON(trafficHistoryPath(dir), TrafficHistoryDoc{}, func(doc TrafficHistoryDoc) (TrafficHistoryDoc, error) {
-		if doc.Days == nil {
-			doc.Days = map[string]float64{}
+	_, err := NewFleetStateStore(dir).Update(func(state *FleetStateDoc) error {
+		if state.TrafficHistory.Days == nil {
+			state.TrafficHistory.Days = map[string]float64{}
 		}
-		doc.Days[now.Format(time.DateOnly)] = roundGB(used)
-		doc.prune(now)
-		return doc, nil
+		state.TrafficHistory.Days[now.Format(time.DateOnly)] = roundGB(used)
+		state.TrafficHistory.prune(now)
+		return nil
 	})
 	return err
 }
@@ -97,7 +93,8 @@ func RecordHostTraffic(dir string, nodes []Node, entries map[string]map[string]a
 	if dir == "" || len(samples) == 0 {
 		return nil
 	}
-	_, err := store.UpdateJSON(trafficHistoryPath(dir), TrafficHistoryDoc{}, func(doc TrafficHistoryDoc) (TrafficHistoryDoc, error) {
+	_, err := NewFleetStateStore(dir).Update(func(state *FleetStateDoc) error {
+		doc := &state.TrafficHistory
 		day := now.Format(time.DateOnly)
 		if doc.Hosts == nil {
 			doc.Hosts = map[string]map[string]BillingSample{}
@@ -123,13 +120,57 @@ func RecordHostTraffic(dir string, nodes []Node, entries map[string]map[string]a
 		doc.Hosts[day] = samples
 		doc.Partial[day] = partial
 		doc.prune(now)
-		return doc, nil
+		return nil
 	})
 	return err
 }
 
+func applyTelemetryDaily(doc *TrafficHistoryDoc, host string, rxDelta, txDelta, billedDelta int64, costDelta float64, currency, source string, now time.Time) {
+	host = strings.TrimSpace(host)
+	if doc == nil || host == "" {
+		return
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	rx := max(rxDelta, 0)
+	tx := max(txDelta, 0)
+	billed := max(billedDelta, 0)
+	costDelta = isFiniteCostDelta(costDelta)
+	src := strings.TrimSpace(source)
+	if src == "" {
+		src = "agent"
+	}
+	curCode := strings.ToUpper(strings.TrimSpace(currency))
+	day := now.Format(time.DateOnly)
+	if doc.Hosts == nil {
+		doc.Hosts = map[string]map[string]BillingSample{}
+	}
+	if doc.Hosts[day] == nil {
+		doc.Hosts[day] = map[string]BillingSample{}
+	}
+	targetKey := host
+	for existing := range doc.Hosts[day] {
+		if strings.EqualFold(existing, host) {
+			targetKey = existing
+			break
+		}
+	}
+	sample := doc.Hosts[day][targetKey]
+	sample.RxBytes = SaturatingAdd(sample.RxBytes, rx)
+	sample.TxBytes = SaturatingAdd(sample.TxBytes, tx)
+	sample.BilledBytes = SaturatingAdd(sample.BilledBytes, billed)
+	sample.Cost = math.Round((sample.Cost+costDelta)*10000) / 10000
+	if curCode != "" {
+		sample.Currency = curCode
+	}
+	sample.Source = src
+	doc.Hosts[day][targetKey] = sample
+	doc.prune(now)
+}
+
 // RecordTelemetryDaily atomically accumulates per-day per-host RX/TX/billed
-// byte deltas and incremental spend inside traffic_history.json while leaving
+// byte deltas and incremental spend inside fleet_state.json while leaving
 // legacy cumulative Used readings intact.
 func RecordTelemetryDaily(dir, host string, rxDelta, txDelta, billedDelta int64, costDelta float64, currency, source string, now time.Time) error {
 	host = strings.TrimSpace(host)
@@ -139,44 +180,9 @@ func RecordTelemetryDaily(dir, host string, rxDelta, txDelta, billedDelta int64,
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	rx := max(rxDelta, 0)
-	tx := max(txDelta, 0)
-	billed := max(billedDelta, 0)
-	if math.IsNaN(costDelta) || math.IsInf(costDelta, 0) || costDelta < 0 {
-		costDelta = 0
-	}
-	src := strings.TrimSpace(source)
-	if src == "" {
-		src = "agent"
-	}
-	curCode := strings.ToUpper(strings.TrimSpace(currency))
-	day := now.Format(time.DateOnly)
-	_, err := store.UpdateJSON(trafficHistoryPath(dir), TrafficHistoryDoc{}, func(doc TrafficHistoryDoc) (TrafficHistoryDoc, error) {
-		if doc.Hosts == nil {
-			doc.Hosts = map[string]map[string]BillingSample{}
-		}
-		if doc.Hosts[day] == nil {
-			doc.Hosts[day] = map[string]BillingSample{}
-		}
-		targetKey := host
-		for existing := range doc.Hosts[day] {
-			if strings.EqualFold(existing, host) {
-				targetKey = existing
-				break
-			}
-		}
-		sample := doc.Hosts[day][targetKey]
-		sample.RxBytes = SaturatingAdd(sample.RxBytes, rx)
-		sample.TxBytes = SaturatingAdd(sample.TxBytes, tx)
-		sample.BilledBytes = SaturatingAdd(sample.BilledBytes, billed)
-		sample.Cost = math.Round((sample.Cost+costDelta)*10000) / 10000
-		if curCode != "" {
-			sample.Currency = curCode
-		}
-		sample.Source = src
-		doc.Hosts[day][targetKey] = sample
-		doc.prune(now)
-		return doc, nil
+	_, err := NewFleetStateStore(dir).Update(func(state *FleetStateDoc) error {
+		applyTelemetryDaily(&state.TrafficHistory, host, rxDelta, txDelta, billedDelta, costDelta, currency, source, now)
+		return nil
 	})
 	return err
 }
@@ -185,10 +191,14 @@ func LoadTrafficDaily(dir string, now time.Time, maxDays int) []TrafficDaily {
 	if dir == "" {
 		return []TrafficDaily{}
 	}
-	doc, err := store.LoadJSON(trafficHistoryPath(dir), TrafficHistoryDoc{})
+	state, err := NewFleetStateStore(dir).LoadAll()
 	if err != nil {
 		return []TrafficDaily{}
 	}
+	return loadTrafficDailyFromDoc(state.TrafficHistory, now, maxDays)
+}
+
+func loadTrafficDailyFromDoc(doc TrafficHistoryDoc, now time.Time, maxDays int) []TrafficDaily {
 	dates := make([]string, 0, len(doc.Days)+len(doc.Hosts))
 	for d := range doc.Days {
 		if doc.Hosts[d] == nil {
@@ -312,9 +322,29 @@ func UsageFresh(usage map[string]any, host string, now time.Time) bool {
 
 // TrafficStats is a read-only view shared by HTTP and the scheduled snapshot.
 func TrafficStats(dir string, nodes []Node, usage map[string]any, threshold int, now time.Time) map[string]any {
-	telDoc, _ := NewTelemetryStore(dir).LoadAll()
-	billingDoc, _ := NewBillingStore(dir).LoadAll()
-	agentTokensDoc, _ := NewAgentTokenStore(dir).LoadAll()
+	var (
+		billingDoc     BillingDoc
+		telDoc         TelemetryDoc
+		agentTokensDoc AgentTokenDoc
+		daily          []TrafficDaily
+	)
+	if dir != "" {
+		state, _ := NewFleetStateStore(dir).LoadAll()
+		billingDoc = BillingDoc{Version: 1, Hosts: make(map[string]HostBillingRule, len(state.Hosts))}
+		telDoc = TelemetryDoc{Version: 1, Hosts: make(map[string]HostTelemetry, len(state.Hosts))}
+		for k, entry := range state.Hosts {
+			if entry.Billing != nil {
+				billingDoc.Hosts[k] = *entry.Billing
+			}
+			if entry.Telemetry != nil {
+				telDoc.Hosts[k] = *entry.Telemetry
+			}
+		}
+		agentTokensDoc, _ = NewAgentTokenStore(dir).LoadAll()
+		daily = loadTrafficDailyFromDoc(state.TrafficHistory, now, 371)
+	} else {
+		daily = []TrafficDaily{}
+	}
 	fleet := BuildFleetMeterSnapshot(FleetMeterInput{
 		Now:            now,
 		Nodes:          nodes,
@@ -324,12 +354,22 @@ func TrafficStats(dir string, nodes []Node, usage map[string]any, threshold int,
 		AgentTokensDoc: agentTokensDoc,
 		Threshold:      threshold,
 	})
-	return TrafficStatsWithSnapshot(dir, fleet, usage, threshold, now)
+	return trafficStatsWithSnapshot(dir, fleet, usage, threshold, now, daily)
 }
 
 // TrafficStatsWithSnapshot renders the /api/traffic/stats payload directly from a
 // precomputed FleetMeterSnapshot so callers like /api/bootstrap avoid duplicate disk reads.
 func TrafficStatsWithSnapshot(dir string, fleet FleetMeterSnapshot, usage map[string]any, threshold int, now time.Time) map[string]any {
+	if now.IsZero() {
+		now = fleet.Now
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	return trafficStatsWithSnapshot(dir, fleet, usage, threshold, now, LoadTrafficDaily(dir, now, 371))
+}
+
+func trafficStatsWithSnapshot(dir string, fleet FleetMeterSnapshot, usage map[string]any, threshold int, now time.Time, daily []TrafficDaily) map[string]any {
 	if now.IsZero() {
 		now = fleet.Now
 	}
@@ -411,7 +451,6 @@ func TrafficStatsWithSnapshot(dir string, fleet FleetMeterSnapshot, usage map[st
 		byHost[h.Host] = entry
 	}
 
-	daily := LoadTrafficDaily(dir, now, 371)
 	source := "cloud_api"
 	var (
 		hasTelDaily   bool

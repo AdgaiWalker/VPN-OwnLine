@@ -166,21 +166,7 @@ func (s *Server) buildSubURL(hostHeader string) (domain, token, subURL string) {
 	return domain, token, subURL
 }
 
-func (s *Server) computeUserInfoHeader(nodes []core.Node, usage map[string]any) string {
-	billingDoc, _ := s.billing.LoadAll()
-	telDoc, _ := s.telemetry.LoadAll()
-	agentTokensDoc, _ := s.agentTokens.LoadAll()
-	fleet := core.BuildFleetMeterSnapshot(core.FleetMeterInput{
-		Now:            time.Now().UTC(),
-		Nodes:          nodes,
-		BillingDoc:     billingDoc,
-		TelDoc:         telDoc,
-		Usage:          usage,
-		AgentTokensDoc: agentTokensDoc,
-		Threshold:      s.quotaThreshold(),
-		HostPaused:     guard.IsQuotaPaused(),
-	})
-
+func computeUserInfoHeaderFromFleet(nodes []core.Node, fleet core.FleetMeterSnapshot) string {
 	var uploadBytes, downloadBytes, totalBytes int64
 	seen := map[string]bool{}
 	for _, n := range nodes {
@@ -231,6 +217,27 @@ func (s *Server) computeUserInfoHeader(nodes []core.Node, usage map[string]any) 
 	return fmt.Sprintf("upload=%d; download=%d; total=%d", uploadBytes, downloadBytes, totalBytes)
 }
 
+func (s *Server) computeUserInfoHeader(nodes []core.Node, usage map[string]any) string {
+	fleetDoc, _ := s.fleetState.LoadAll()
+	billingDoc, telDoc, qState, fleetUsage := splitFleetStateDoc(fleetDoc)
+	if usage == nil {
+		usage = fleetUsage
+	}
+	agentTokensDoc, _ := s.agentTokens.LoadAll()
+	fleet := core.BuildFleetMeterSnapshot(core.FleetMeterInput{
+		Now:            time.Now().UTC(),
+		Nodes:          nodes,
+		BillingDoc:     billingDoc,
+		TelDoc:         telDoc,
+		Usage:          usage,
+		QuotaState:     qState,
+		AgentTokensDoc: agentTokensDoc,
+		Threshold:      s.quotaThreshold(),
+		HostPaused:     guard.IsQuotaPaused(),
+	})
+	return computeUserInfoHeaderFromFleet(nodes, fleet)
+}
+
 func (s *Server) subscriptionNodesFrom(snap *requestSnapshot) ([]core.Node, error) {
 	if snap.qStateErr != nil {
 		return nil, snap.qStateErr
@@ -256,21 +263,24 @@ func (s *Server) subscriptionNodesFrom(snap *requestSnapshot) ([]core.Node, erro
 }
 
 func (s *Server) subscriptionNodes(nodes []core.Node, usage, status map[string]any) ([]core.Node, error) {
-	qState, qStateErr := store.LoadJSON(s.quotaStatePath, map[string]any{})
-	billingDoc, billingErr := s.billing.LoadAll()
-	telDoc, telErr := s.telemetry.LoadAll()
+	fleetDoc, fleetErr := s.fleetState.LoadAll()
+	billingDoc, telDoc, qState, fleetUsage := splitFleetStateDoc(fleetDoc)
+	if usage == nil {
+		usage = fleetUsage
+	}
 	agentTokensDoc, _ := s.agentTokens.LoadAll()
 	snap := requestSnapshot{
 		now:            time.Now().UTC(),
 		nodes:          nodes,
 		usage:          usage,
+		usageErr:       fleetErr,
 		status:         status,
 		qState:         qState,
-		qStateErr:      qStateErr,
+		qStateErr:      fleetErr,
 		billingDoc:     billingDoc,
-		billingErr:     billingErr,
+		billingErr:     fleetErr,
 		telDoc:         telDoc,
-		telErr:         telErr,
+		telErr:         fleetErr,
 		agentTokensDoc: agentTokensDoc,
 		threshold:      s.quotaThreshold(),
 		hostPaused:     guard.IsQuotaPaused(),
@@ -284,21 +294,15 @@ func (s *Server) buildSubFastCacheKey(format, profile string) subFastCacheKey {
 		profile:            profile,
 		minuteBucket:       time.Now().Unix() / 60,
 		nodesEpoch:         store.PathEpoch(s.nodesPath),
-		quotaStateEpoch:    store.PathEpoch(s.quotaStatePath),
 		quotaSettingsEpoch: store.PathEpoch(s.quotaSettingsPath),
-		billingEpoch:       store.PathEpoch(s.billing.Path()),
-		telemetryEpoch:     store.PathEpoch(s.telemetry.Path()),
+		fleetStateEpoch:    store.PathEpoch(s.fleetState.Path()),
 		agentTokensEpoch:   store.PathEpoch(s.agentTokens.Path()),
-		usageEpoch:         store.PathEpoch(s.usagePath),
 		statusEpoch:        store.PathEpoch(s.statusPath),
 		nodesMeta:          store.StatMeta(s.nodesPath),
-		quotaStateMeta:     store.StatMeta(s.quotaStatePath),
 		quotaSettingsMeta:  store.StatMeta(s.quotaSettingsPath),
 		quotaPausedMeta:    store.StatMeta(guard.QuotaPausedPath),
-		billingMeta:        store.StatMeta(s.billing.Path()),
-		telemetryMeta:      store.StatMeta(s.telemetry.Path()),
+		fleetStateMeta:     store.StatMeta(s.fleetState.Path()),
 		agentTokensMeta:    store.StatMeta(s.agentTokens.Path()),
-		usageMeta:          store.StatMeta(s.usagePath),
 		statusMeta:         store.StatMeta(s.statusPath),
 	}
 }
@@ -375,10 +379,28 @@ func (s *Server) handleGetSubscription(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 503, "node state unavailable")
 		return
 	}
-	usage, usageErr := store.LoadJSON(s.usagePath, map[string]any{})
+	fleetDoc, fleetErr := s.fleetState.LoadAll()
 	status, _ := store.LoadJSON(s.statusPath, map[string]any{})
-	nodes, err := s.subscriptionNodes(all, usage, status)
-	if err != nil || usageErr != nil || len(nodes) == 0 {
+	agentTokensDoc, _ := s.agentTokens.LoadAll()
+	billingDoc, telDoc, qState, usage := splitFleetStateDoc(fleetDoc)
+	snap := requestSnapshot{
+		now:            time.Now().UTC(),
+		nodes:          all,
+		usage:          usage,
+		usageErr:       fleetErr,
+		status:         status,
+		qState:         qState,
+		qStateErr:      fleetErr,
+		billingDoc:     billingDoc,
+		billingErr:     fleetErr,
+		telDoc:         telDoc,
+		telErr:         fleetErr,
+		agentTokensDoc: agentTokensDoc,
+		threshold:      s.quotaThreshold(),
+		hostPaused:     guard.IsQuotaPaused(),
+	}
+	nodes, err := s.subscriptionNodesFrom(&snap)
+	if err != nil || fleetErr != nil || len(nodes) == 0 {
 		writeErr(w, 503, "no available subscription nodes")
 		return
 	}
@@ -421,7 +443,7 @@ func (s *Server) handleGetSubscription(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	ui := s.computeUserInfoHeader(nodes, usage)
+	ui := computeUserInfoHeaderFromFleet(nodes, snap.fleetMeter())
 	s.subCacheMu.Lock()
 	if !hit {
 		if len(s.subCache) >= 128 {

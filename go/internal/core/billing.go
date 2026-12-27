@@ -4,11 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"path/filepath"
 	"strings"
 	"time"
-
-	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
 )
 
 const (
@@ -273,29 +270,30 @@ func billingHostKey(host string) string {
 	return strings.ToLower(strings.TrimSpace(host))
 }
 
-// BillingStore manages per-host billing rules atomically in billing.json (0600).
+// BillingStore manages per-host billing rules atomically in fleet_state.json (0600).
 type BillingStore struct {
-	path string
+	fleet *FleetStateStore
 }
 
 func NewBillingStore(dataDir string) *BillingStore {
-	return &BillingStore{path: filepath.Join(dataDir, "billing.json")}
+	return &BillingStore{fleet: NewFleetStateStore(dataDir)}
 }
 
-func (s *BillingStore) Path() string { return s.path }
+func (s *BillingStore) Path() string { return s.fleet.Path() }
 
 func (s *BillingStore) LoadAll() (BillingDoc, error) {
-	doc, err := store.LoadJSON(s.path, BillingDoc{Version: 1, Hosts: map[string]HostBillingRule{}})
+	doc, err := s.fleet.LoadAll()
 	if err != nil {
 		return BillingDoc{Version: 1, Hosts: map[string]HostBillingRule{}}, err
 	}
-	if doc.Hosts == nil {
-		doc.Hosts = map[string]HostBillingRule{}
+	hosts := make(map[string]HostBillingRule, len(doc.Hosts))
+	for k, entry := range doc.Hosts {
+		if entry.Billing == nil {
+			continue
+		}
+		hosts[k] = copyBillingRule(*entry.Billing)
 	}
-	if doc.Version == 0 {
-		doc.Version = 1
-	}
-	return doc, nil
+	return BillingDoc{Version: 1, Hosts: hosts}, nil
 }
 
 func (s *BillingStore) GetHost(host string) (HostBillingRule, bool, error) {
@@ -303,15 +301,15 @@ func (s *BillingStore) GetHost(host string) (HostBillingRule, bool, error) {
 	if key == "" {
 		return DefaultBillingRule(), false, nil
 	}
-	doc, err := s.LoadAll()
+	doc, err := s.fleet.LoadAll()
 	if err != nil {
 		return DefaultBillingRule(), false, err
 	}
-	rule, ok := doc.Hosts[key]
-	if !ok {
+	entry, ok := doc.Hosts[key]
+	if !ok || entry.Billing == nil {
 		return DefaultBillingRule(), false, nil
 	}
-	return normalizeBillingRule(rule), true, nil
+	return normalizeBillingRule(copyBillingRule(*entry.Billing)), true, nil
 }
 
 // UpsertRule validates and saves a host's billing configuration while preserving
@@ -321,7 +319,7 @@ func (s *BillingStore) UpsertRule(host string, rule HostBillingRule, now time.Ti
 	if key == "" {
 		return HostBillingRule{}, ErrBillingHostMissing
 	}
-	norm := normalizeBillingRule(rule)
+	norm := normalizeBillingRule(copyBillingRule(rule))
 	if err := ValidateBillingRule(norm); err != nil {
 		return HostBillingRule{}, err
 	}
@@ -329,23 +327,23 @@ func (s *BillingStore) UpsertRule(host string, rule HostBillingRule, now time.Ti
 		now = time.Now().UTC()
 	}
 	var saved HostBillingRule
-	_, err := store.UpdateJSON(s.path, BillingDoc{Version: 1, Hosts: map[string]HostBillingRule{}}, func(cur BillingDoc) (BillingDoc, error) {
-		if cur.Hosts == nil {
-			cur.Hosts = map[string]HostBillingRule{}
-		}
-		if prev, exists := cur.Hosts[key]; exists {
+	_, err := s.fleet.Update(func(cur *FleetStateDoc) error {
+		entry := cur.Hosts[key]
+		if entry.Billing != nil {
+			prev := *entry.Billing
 			if norm.Calibration == (TrafficCalibration{}) {
 				norm.Calibration = prev.Calibration
 			}
 			if len(norm.Topups) == 0 && len(prev.Topups) > 0 {
-				norm.Topups = prev.Topups
+				norm.Topups = copyBillingRule(prev).Topups
 			}
 		}
 		norm.UpdatedAt = now.UTC().Format(time.RFC3339)
-		cur.Version = 1
-		cur.Hosts[key] = norm
-		saved = norm
-		return cur, nil
+		cp := copyBillingRule(norm)
+		entry.Billing = &cp
+		cur.Hosts[key] = entry
+		saved = copyBillingRule(cp)
+		return nil
 	})
 	return saved, err
 }
@@ -360,7 +358,7 @@ func (s *BillingStore) UpsertRuleAnchored(host string, rule HostBillingRule, cyc
 	if key == "" {
 		return HostBillingRule{}, ErrBillingHostMissing
 	}
-	norm := normalizeBillingRule(rule)
+	norm := normalizeBillingRule(copyBillingRule(rule))
 	if err := ValidateBillingRule(norm); err != nil {
 		return HostBillingRule{}, err
 	}
@@ -368,17 +366,16 @@ func (s *BillingStore) UpsertRuleAnchored(host string, rule HostBillingRule, cyc
 		now = time.Now().UTC()
 	}
 	var saved HostBillingRule
-	_, err := store.UpdateJSON(s.path, BillingDoc{Version: 1, Hosts: map[string]HostBillingRule{}}, func(cur BillingDoc) (BillingDoc, error) {
-		if cur.Hosts == nil {
-			cur.Hosts = map[string]HostBillingRule{}
-		}
+	_, err := s.fleet.Update(func(cur *FleetStateDoc) error {
+		entry := cur.Hosts[key]
 		ts := now.UTC().Format(time.RFC3339)
-		if prev, exists := cur.Hosts[key]; exists {
+		if entry.Billing != nil {
+			prev := *entry.Billing
 			if norm.Calibration == (TrafficCalibration{}) {
 				norm.Calibration = prev.Calibration
 			}
 			if len(norm.Topups) == 0 && len(prev.Topups) > 0 {
-				norm.Topups = prev.Topups
+				norm.Topups = copyBillingRule(prev).Topups
 			}
 			if prev.Mode == BillingModePrepaid && norm.Mode == BillingModePrepaid {
 				prevNorm := normalizeBillingRule(prev)
@@ -405,10 +402,11 @@ func (s *BillingStore) UpsertRuleAnchored(host string, rule HostBillingRule, cyc
 			}
 		}
 		norm.UpdatedAt = ts
-		cur.Version = 1
-		cur.Hosts[key] = norm
-		saved = norm
-		return cur, nil
+		cp := copyBillingRule(norm)
+		entry.Billing = &cp
+		cur.Hosts[key] = entry
+		saved = copyBillingRule(cp)
+		return nil
 	})
 	return saved, err
 }
@@ -426,12 +424,12 @@ func (s *BillingStore) RecordTopup(host string, amount float64, note string, now
 		now = time.Now().UTC()
 	}
 	var saved HostBillingRule
-	_, err := store.UpdateJSON(s.path, BillingDoc{Version: 1, Hosts: map[string]HostBillingRule{}}, func(cur BillingDoc) (BillingDoc, error) {
-		if cur.Hosts == nil {
-			cur.Hosts = map[string]HostBillingRule{}
-		}
-		rule, ok := cur.Hosts[key]
-		if !ok {
+	_, err := s.fleet.Update(func(cur *FleetStateDoc) error {
+		entry := cur.Hosts[key]
+		var rule HostBillingRule
+		if entry.Billing != nil {
+			rule = copyBillingRule(*entry.Billing)
+		} else {
 			rule = DefaultBillingRule()
 			rule.Mode = BillingModePrepaid
 		}
@@ -447,10 +445,11 @@ func (s *BillingStore) RecordTopup(host string, amount float64, note string, now
 			rule.Topups = rule.Topups[len(rule.Topups)-MaxTopupHistory:]
 		}
 		rule.UpdatedAt = ts
-		cur.Version = 1
-		cur.Hosts[key] = rule
-		saved = rule
-		return cur, nil
+		cp := copyBillingRule(rule)
+		entry.Billing = &cp
+		cur.Hosts[key] = entry
+		saved = copyBillingRule(cp)
+		return nil
 	})
 	return saved, err
 }
@@ -472,12 +471,12 @@ func (s *BillingStore) RecordTopupAnchored(host string, amount, currentCycleCost
 		now = time.Now().UTC()
 	}
 	var saved HostBillingRule
-	_, err := store.UpdateJSON(s.path, BillingDoc{Version: 1, Hosts: map[string]HostBillingRule{}}, func(cur BillingDoc) (BillingDoc, error) {
-		if cur.Hosts == nil {
-			cur.Hosts = map[string]HostBillingRule{}
-		}
-		rule, ok := cur.Hosts[key]
-		if !ok {
+	_, err := s.fleet.Update(func(cur *FleetStateDoc) error {
+		entry := cur.Hosts[key]
+		var rule HostBillingRule
+		if entry.Billing != nil {
+			rule = copyBillingRule(*entry.Billing)
+		} else {
 			rule = DefaultBillingRule()
 			rule.Mode = BillingModePrepaid
 		}
@@ -498,10 +497,11 @@ func (s *BillingStore) RecordTopupAnchored(host string, amount, currentCycleCost
 			rule.Topups = rule.Topups[len(rule.Topups)-MaxTopupHistory:]
 		}
 		rule.UpdatedAt = ts
-		cur.Version = 1
-		cur.Hosts[key] = rule
-		saved = rule
-		return cur, nil
+		cp := copyBillingRule(rule)
+		entry.Billing = &cp
+		cur.Hosts[key] = entry
+		saved = copyBillingRule(cp)
+		return nil
 	})
 	return saved, err
 }
@@ -523,12 +523,12 @@ func (s *BillingStore) CalibrateTraffic(host string, targetRx, targetTx, targetT
 		now = time.Now().UTC()
 	}
 	var saved HostBillingRule
-	_, err := store.UpdateJSON(s.path, BillingDoc{Version: 1, Hosts: map[string]HostBillingRule{}}, func(cur BillingDoc) (BillingDoc, error) {
-		if cur.Hosts == nil {
-			cur.Hosts = map[string]HostBillingRule{}
-		}
-		rule, ok := cur.Hosts[key]
-		if !ok {
+	_, err := s.fleet.Update(func(cur *FleetStateDoc) error {
+		entry := cur.Hosts[key]
+		var rule HostBillingRule
+		if entry.Billing != nil {
+			rule = copyBillingRule(*entry.Billing)
+		} else {
 			rule = DefaultBillingRule()
 		}
 		beforeRx := EffectiveBytes(rawCycleRx, rule.Calibration.OffsetRxBytes)
@@ -549,10 +549,11 @@ func (s *BillingStore) CalibrateTraffic(host string, targetRx, targetTx, targetT
 		rule.Calibration.UpdatedAt = ts
 		rule.Calibration.Note = strings.TrimSpace(note)
 		rule.UpdatedAt = ts
-		cur.Version = 1
-		cur.Hosts[key] = rule
-		saved = rule
-		return cur, nil
+		cp := copyBillingRule(rule)
+		entry.Billing = &cp
+		cur.Hosts[key] = entry
+		saved = copyBillingRule(cp)
+		return nil
 	})
 	return saved, err
 }
@@ -570,12 +571,12 @@ func (s *BillingStore) CalibrateBalance(host string, actualBalance, currentCycle
 		now = time.Now().UTC()
 	}
 	var saved HostBillingRule
-	_, err := store.UpdateJSON(s.path, BillingDoc{Version: 1, Hosts: map[string]HostBillingRule{}}, func(cur BillingDoc) (BillingDoc, error) {
-		if cur.Hosts == nil {
-			cur.Hosts = map[string]HostBillingRule{}
-		}
-		rule, ok := cur.Hosts[key]
-		if !ok {
+	_, err := s.fleet.Update(func(cur *FleetStateDoc) error {
+		entry := cur.Hosts[key]
+		var rule HostBillingRule
+		if entry.Billing != nil {
+			rule = copyBillingRule(*entry.Billing)
+		} else {
 			rule = DefaultBillingRule()
 			rule.Mode = BillingModePrepaid
 		}
@@ -589,10 +590,11 @@ func (s *BillingStore) CalibrateBalance(host string, actualBalance, currentCycle
 			rule.Calibration.Note = strings.TrimSpace(note)
 		}
 		rule.UpdatedAt = ts
-		cur.Version = 1
-		cur.Hosts[key] = rule
-		saved = rule
-		return cur, nil
+		cp := copyBillingRule(rule)
+		entry.Billing = &cp
+		cur.Hosts[key] = entry
+		saved = copyBillingRule(cp)
+		return nil
 	})
 	return saved, err
 }
@@ -610,32 +612,21 @@ func (s *BillingStore) SettleClosedCycleIdempotent(host, cycleID string, closedC
 	if key == "" {
 		return nil
 	}
-	cycleID = strings.TrimSpace(cycleID)
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	_, err := store.UpdateJSON(s.path, BillingDoc{Version: 1, Hosts: map[string]HostBillingRule{}}, func(cur BillingDoc) (BillingDoc, error) {
-		rule, ok := cur.Hosts[key]
-		if !ok {
-			return cur, nil
+	_, err := s.fleet.Update(func(cur *FleetStateDoc) error {
+		entry, ok := cur.Hosts[key]
+		if !ok || entry.Billing == nil {
+			return nil
 		}
-		if cycleID != "" && rule.BalanceAnchor.SettledCycleID == cycleID {
-			return cur, nil
+		rule := copyBillingRule(*entry.Billing)
+		if !settleRuleClosedCycle(&rule, cycleID, closedCycleCost, now) {
+			return nil
 		}
-		ts := now.UTC().Format(time.RFC3339)
-		if rule.Mode == BillingModePrepaid && isFiniteNonNeg(closedCycleCost) {
-			unsettled := closedCycleCost - rule.BalanceAnchor.CostAtAnchor
-			rule.BalanceAnchor.Amount = round4(rule.BalanceAnchor.Amount - unsettled)
-			rule.BalanceAnchor.CostAtAnchor = 0
-			rule.BalanceAnchor.UpdatedAt = ts
-		}
-		if cycleID != "" {
-			rule.BalanceAnchor.SettledCycleID = cycleID
-		}
-		rule.Calibration = TrafficCalibration{}
-		rule.UpdatedAt = ts
-		cur.Hosts[key] = rule
-		return cur, nil
+		entry.Billing = &rule
+		cur.Hosts[key] = entry
+		return nil
 	})
 	return err
 }
@@ -645,9 +636,18 @@ func (s *BillingStore) DeleteHost(host string) error {
 	if key == "" {
 		return nil
 	}
-	_, err := store.UpdateJSON(s.path, BillingDoc{Version: 1, Hosts: map[string]HostBillingRule{}}, func(cur BillingDoc) (BillingDoc, error) {
-		delete(cur.Hosts, key)
-		return cur, nil
+	_, err := s.fleet.Update(func(cur *FleetStateDoc) error {
+		entry, ok := cur.Hosts[key]
+		if !ok {
+			return nil
+		}
+		entry.Billing = nil
+		if entry.Telemetry == nil {
+			delete(cur.Hosts, key)
+		} else {
+			cur.Hosts[key] = entry
+		}
+		return nil
 	})
 	return err
 }

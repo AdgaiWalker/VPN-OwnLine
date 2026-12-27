@@ -341,9 +341,8 @@ func (s *Server) handlePostRemoveNode(w http.ResponseWriter, r *http.Request, bo
 			if listErr == nil && !remainingHosts[hk] {
 				s.forgetRemoteSSHCred(host)
 				_ = s.agentTokens.Revoke(host)
-				_ = s.telemetry.DeleteHost(host)
-				_ = s.billing.DeleteHost(host)
-				_, _ = s.syncHostQuotaState(host, false, "")
+				_ = s.fleetState.DeleteHost(host)
+				s.invalidateSubCache()
 			}
 			break
 		}
@@ -400,10 +399,61 @@ func (s *Server) handlePostRestore(w http.ResponseWriter, r *http.Request, body 
 		restoredToken = tok
 		hasToken = true
 	}
+	var (
+		hasFleetState bool
+		incomingFS    core.FleetStateDoc
+	)
+	if rawFS, exists := body["fleet_state"]; exists && rawFS != nil {
+		if _, ok := rawFS.(map[string]any); !ok {
+			writeErr(w, http.StatusBadRequest, "invalid fleet_state in backup")
+			return
+		}
+		fsBytes, merr := json.Marshal(rawFS)
+		if merr != nil {
+			writeErr(w, http.StatusBadRequest, "invalid fleet_state in backup")
+			return
+		}
+		if uerr := json.Unmarshal(fsBytes, &incomingFS); uerr != nil {
+			writeErr(w, http.StatusBadRequest, "invalid fleet_state in backup")
+			return
+		}
+		if verr := core.NormalizeAndValidateFleetState(&incomingFS, time.Now().UTC()); verr != nil {
+			writeErr(w, http.StatusBadRequest, "invalid fleet_state in backup: "+verr.Error())
+			return
+		}
+		hasFleetState = true
+	}
 	prevNodes, err := tx.List()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	var prevToken string
+	var hadPrevToken bool
+	if hasToken {
+		if prevSettings, serr := s.settings.LoadSettings(); serr == nil {
+			prevToken, hadPrevToken = prevSettings["sub_token"].(string)
+		}
+	}
+	var (
+		hadFleetFile    bool
+		hasPrevFleetRaw bool
+		prevFleetBytes  []byte
+		hadUsageFile    bool
+		prevUsageBytes  []byte
+	)
+	if hasFleetState {
+		hadFleetFile = s.fleetState.HasFleetStateFile()
+		if hadFleetFile {
+			if raw, rerr := os.ReadFile(s.fleetState.Path()); rerr == nil {
+				prevFleetBytes = raw
+				hasPrevFleetRaw = true
+			}
+		}
+		if raw, rerr := os.ReadFile(s.usagePath); rerr == nil {
+			prevUsageBytes = raw
+			hadUsageFile = true
+		}
 	}
 	nodesUnchanged := false
 	if prevJSON, e1 := json.Marshal(prevNodes); e1 == nil {
@@ -423,6 +473,15 @@ func (s *Server) handlePostRestore(w http.ResponseWriter, r *http.Request, body 
 			break
 		}
 	}
+	rollbackNodesAndConfig := func() {
+		_ = tx.SaveAll(prevNodes)
+		if hasLocalEnabled && !nodesUnchanged {
+			_ = s.applyLocalSingBoxConfig(r.Context())
+		}
+		if hasToken && hadPrevToken {
+			_, _ = s.settings.SetSubToken(prevToken)
+		}
+	}
 	if hasLocalEnabled && nodesUnchanged {
 		// Identical restore keeps the running data plane untouched instead of
 		// restarting sing-box and dropping active client connections.
@@ -437,20 +496,60 @@ func (s *Server) handlePostRestore(w http.ResponseWriter, r *http.Request, body 
 	}
 	if hasToken {
 		if _, err := s.settings.SetSubToken(restoredToken); err != nil {
-			_ = tx.SaveAll(prevNodes)
-			if hasLocalEnabled {
-				_ = s.applyLocalSingBoxConfig(r.Context())
-			}
+			rollbackNodesAndConfig()
 			writeErr(w, http.StatusInternalServerError, "failed to restore sub_token")
+			return
+		}
+	}
+	if hasFleetState {
+		rollbackFleet := func() {
+			if !hadFleetFile {
+				_ = store.WithFileLock(s.fleetState.Path(), func(abs string) error {
+					err := os.Remove(abs)
+					if os.IsNotExist(err) {
+						return nil
+					}
+					return err
+				})
+			} else if hasPrevFleetRaw {
+				_ = store.WithFileLock(s.fleetState.Path(), func(abs string) error {
+					return store.AtomicWriteFile(abs, prevFleetBytes, 0o600)
+				})
+			}
+			if !hadUsageFile {
+				_ = os.Remove(s.usagePath)
+			} else {
+				_ = store.AtomicWriteFile(s.usagePath, prevUsageBytes, 0o600)
+			}
+		}
+		savedFS, ferr := s.fleetState.ReplaceAll(incomingFS, time.Now().UTC())
+		if ferr != nil {
+			rollbackFleet()
+			rollbackNodesAndConfig()
+			writeErr(w, http.StatusInternalServerError, "failed to restore fleet_state (rolled back): "+ferr.Error())
+			return
+		}
+		if len(savedFS.CloudUsage) > 0 {
+			if uerr := store.DumpJSON(s.usagePath, savedFS.CloudUsage); uerr != nil {
+				rollbackFleet()
+				rollbackNodesAndConfig()
+				writeErr(w, http.StatusInternalServerError, "failed to sync usage.json mirror (rolled back): "+uerr.Error())
+				return
+			}
+		} else if remErr := os.Remove(s.usagePath); remErr != nil && !os.IsNotExist(remErr) {
+			rollbackFleet()
+			rollbackNodesAndConfig()
+			writeErr(w, http.StatusInternalServerError, "failed to remove stale usage.json mirror (rolled back): "+remErr.Error())
 			return
 		}
 	}
 	s.invalidateSubCache()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":             true,
-		"restored_count": len(restored),
-		"config_sync":    configSync,
-		"message":        fmt.Sprintf("restored %d nodes", len(restored)),
+		"ok":                   true,
+		"restored_count":       len(restored),
+		"config_sync":          configSync,
+		"fleet_state_restored": hasFleetState,
+		"message":              fmt.Sprintf("restored %d nodes", len(restored)),
 	})
 }
 

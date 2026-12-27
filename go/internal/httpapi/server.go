@@ -23,7 +23,6 @@ import (
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/contracts"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
-	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/guard"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/provenance"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/sshkit"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
@@ -62,27 +61,23 @@ var (
 )
 
 type bootstrapCacheKey struct {
-	host             string
-	user             string
-	minuteBucket     int64
-	nodesEpoch       uint64
-	settingsEpoch    uint64
-	quotaStateEpoch  uint64
-	billingEpoch     uint64
-	telemetryEpoch   uint64
-	agentTokensEpoch uint64
-	usageEpoch       uint64
-	statusEpoch      uint64
-	dataDirMeta      store.FileMeta
-	nodesMeta        store.FileMeta
-	settingsMeta     store.FileMeta
-	quotaStateMeta   store.FileMeta
-	quotaPausedMeta  store.FileMeta
-	billingMeta      store.FileMeta
-	telemetryMeta    store.FileMeta
-	agentTokensMeta  store.FileMeta
-	usageMeta        store.FileMeta
-	statusMeta       store.FileMeta
+	host               string
+	user               string
+	minuteBucket       int64
+	nodesEpoch         uint64
+	settingsEpoch      uint64
+	quotaSettingsEpoch uint64
+	fleetStateEpoch    uint64
+	agentTokensEpoch   uint64
+	statusEpoch        uint64
+	dataDirMeta        store.FileMeta
+	nodesMeta          store.FileMeta
+	settingsMeta       store.FileMeta
+	quotaSettingsMeta  store.FileMeta
+	quotaPausedMeta    store.FileMeta
+	fleetStateMeta     store.FileMeta
+	agentTokensMeta    store.FileMeta
+	statusMeta         store.FileMeta
 }
 
 type subFastCacheKey struct {
@@ -90,21 +85,15 @@ type subFastCacheKey struct {
 	profile            string
 	minuteBucket       int64
 	nodesEpoch         uint64
-	quotaStateEpoch    uint64
 	quotaSettingsEpoch uint64
-	billingEpoch       uint64
-	telemetryEpoch     uint64
+	fleetStateEpoch    uint64
 	agentTokensEpoch   uint64
-	usageEpoch         uint64
 	statusEpoch        uint64
 	nodesMeta          store.FileMeta
-	quotaStateMeta     store.FileMeta
 	quotaSettingsMeta  store.FileMeta
 	quotaPausedMeta    store.FileMeta
-	billingMeta        store.FileMeta
-	telemetryMeta      store.FileMeta
+	fleetStateMeta     store.FileMeta
 	agentTokensMeta    store.FileMeta
-	usageMeta          store.FileMeta
 	statusMeta         store.FileMeta
 }
 
@@ -132,16 +121,16 @@ type Server struct {
 	dataDir           string
 	nodesPath         string
 	settingsPath      string
-	quotaStatePath    string
 	quotaSettingsPath string
 	usagePath         string
 	statusPath        string
 	ipHealthPath      string
-	nodes            *core.NodeManager
-	settings         *core.SettingsStore
-	billing          *core.BillingStore
-	telemetry        *core.TelemetryStore
-	agentTokens      *core.AgentTokenStore
+	nodes             *core.NodeManager
+	settings          *core.SettingsStore
+	fleetState        *core.FleetStateStore
+	billing           *core.BillingStore
+	telemetry         *core.TelemetryStore
+	agentTokens       *core.AgentTokenStore
 	publicRL         *rateLimiter
 	agentRL          *rateLimiter
 	passwordRL       *rateLimiter
@@ -175,16 +164,16 @@ func NewServer(dataDir string) *Server {
 		dataDir:           dataDir,
 		nodesPath:         filepath.Join(dataDir, "nodes.json"),
 		settingsPath:      filepath.Join(dataDir, "settings.json"),
-		quotaStatePath:    filepath.Join(dataDir, "quota_state.json"),
 		quotaSettingsPath: filepath.Join(dataDir, "quota_settings.json"),
 		usagePath:         filepath.Join(dataDir, "usage.json"),
 		statusPath:        filepath.Join(dataDir, "status.json"),
 		ipHealthPath:      filepath.Join(dataDir, "iphealth.json"),
-		nodes:          core.NewNodeManager(dataDir),
-		settings:       core.NewSettingsStore(dataDir),
-		billing:        core.NewBillingStore(dataDir),
-		telemetry:      core.NewTelemetryStore(dataDir),
-		agentTokens:    core.NewAgentTokenStore(dataDir),
+		nodes:             core.NewNodeManager(dataDir),
+		settings:          core.NewSettingsStore(dataDir),
+		fleetState:        core.NewFleetStateStore(dataDir),
+		billing:           core.NewBillingStore(dataDir),
+		telemetry:         core.NewTelemetryStore(dataDir),
+		agentTokens:       core.NewAgentTokenStore(dataDir),
 		publicRL:       newRateLimiter(60, 60*time.Second),
 		agentRL:        newRateLimiter(30, 60*time.Second),
 		passwordRL:     newRateLimiter(5, 300*time.Second),
@@ -529,25 +518,7 @@ func (s *Server) buildQuotaGuardPayloadFrom(snap requestSnapshot) map[string]any
 }
 
 func (s *Server) buildQuotaGuardPayload() map[string]any {
-	nodes, _ := s.nodes.List()
-	usage, _ := store.LoadJSON(s.usagePath, map[string]any{})
-	status, _ := store.LoadJSON(s.statusPath, map[string]any{})
-	qState, _ := store.LoadJSON(s.quotaStatePath, map[string]any{})
-	billingDoc, _ := s.billing.LoadAll()
-	telDoc, _ := s.telemetry.LoadAll()
-	agentTokensDoc, _ := s.agentTokens.LoadAll()
-	return s.buildQuotaGuardPayloadFrom(requestSnapshot{
-		now:            time.Now().UTC(),
-		nodes:          nodes,
-		usage:          usage,
-		status:         status,
-		qState:         qState,
-		billingDoc:     billingDoc,
-		telDoc:         telDoc,
-		agentTokensDoc: agentTokensDoc,
-		threshold:      s.quotaThreshold(),
-		hostPaused:     guard.IsQuotaPaused(),
-	})
+	return s.buildQuotaGuardPayloadFrom(s.loadRequestSnapshot(time.Now().UTC()))
 }
 
 func (s *Server) handleGetQuotaGuard(w http.ResponseWriter) {

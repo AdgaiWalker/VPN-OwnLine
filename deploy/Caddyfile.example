@@ -36,7 +36,7 @@
 
 	# 数据都在 /opt/web-data，不在网站根目录，正常取不到。
 	# 这条是第二道防线：万一有人把 json 又放回 /opt/web，也不会被发出去。
-	@sensitive path /tc.json /nodes.json /retired-nodes-*.json
+	@sensitive path /tc.json /nodes.json /fleet_state.json /retired-nodes-*.json
 	handle @sensitive {
 		respond 404
 	}

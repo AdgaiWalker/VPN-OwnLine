@@ -233,29 +233,143 @@ type HeartbeatApplyResult struct {
 	ClosedCycle *ClosedCycleSnapshot
 }
 
-// TelemetryStore manages per-host traffic telemetry atomically in telemetry.json (0600).
+// applyHeartbeatState applies one heartbeat or local NIC delta with seq idempotency,
+// automatic cycle boundary rollover, timezone-change protection, and cross-cycle
+// offline gap re-baselining without performing any I/O.
+func applyHeartbeatState(h HostTelemetry, in HeartbeatApplyInput, normRule HostBillingRule, now time.Time) (HostTelemetry, bool, *ClosedCycleSnapshot) {
+	rxDelta := max(in.RxDeltaBytes, 0)
+	txDelta := max(in.TxDeltaBytes, 0)
+	h.Host = strings.TrimSpace(in.Host)
+	if in.Source != "" {
+		h.Source = in.Source
+	} else if h.Source == "" {
+		h.Source = "agent"
+	}
+
+	// Idempotency guard: retries of an already-applied seq never double-count.
+	if in.Seq > 0 && in.Seq <= h.LastSeq {
+		h.LastSeenAt = now.Format(time.RFC3339)
+		h.SingBoxActive = in.SingBoxActive
+		h.QuotaPaused = in.QuotaPaused
+		if in.AgentVersion != "" {
+			h.AgentVersion = in.AgentVersion
+		}
+		return h, true, nil
+	}
+
+	// Evaluate automatic cycle rollover before attributing new deltas.
+	var closedCycle *ClosedCycleSnapshot
+	rebaselined := false
+	if normRule.Cycle.Mode == CycleModeMonthly || normRule.Cycle.Mode == CycleModeFixedDays {
+		start, end, cerr := CycleBounds(normRule.Cycle, now)
+		if cerr == nil && start != nil && end != nil {
+			if h.CycleStartAt == nil {
+				h.CycleStartAt, h.CycleEndAt = start, end
+			} else if start.After(h.CycleStartAt.UTC()) {
+				if h.CycleEndAt != nil && now.Before(h.CycleEndAt.UTC()) {
+					// Pure timezone shift within the same active cycle: preserve counters.
+					h.CycleStartAt, h.CycleEndAt = start, end
+				} else {
+					// Real cycle rollover: snapshot previous cycle and reset counters.
+					closeAt := start.UTC()
+					if h.CycleEndAt != nil && h.CycleEndAt.Before(closeAt) {
+						closeAt = h.CycleEndAt.UTC()
+					}
+					effRx := EffectiveBytes(h.CycleRxBytes, normRule.Calibration.OffsetRxBytes)
+					effTx := EffectiveBytes(h.CycleTxBytes, normRule.Calibration.OffsetTxBytes)
+					billed := ComputeDirectionalBytes(normRule.Direction, effRx, effTx)
+					closedCost := ComputePrepaidCycleCost(normRule, h.CycleRxBytes, h.CycleTxBytes)
+					snap := ClosedCycleSnapshot{
+						Host:          h.Host,
+						CycleStartAt:  h.CycleStartAt.UTC(),
+						CycleEndAt:    closeAt,
+						AccumulatedRx: h.CycleRxBytes,
+						AccumulatedTx: h.CycleTxBytes,
+						OffsetRx:      normRule.Calibration.OffsetRxBytes,
+						OffsetTx:      normRule.Calibration.OffsetTxBytes,
+						EffectiveRx:   effRx,
+						EffectiveTx:   effTx,
+						BilledBytes:   billed,
+						CycleCost:     closedCost,
+						Currency:      normRule.Currency,
+						CloseReason:   "auto_rollover",
+					}
+					closedCycle = &snap
+					h.PendingSettlement = &PendingCycleSettlement{
+						CycleID:         snap.CycleStartAt.UTC().Format(time.RFC3339),
+						ClosedCycleCost: closedCost,
+					}
+					h.ClosedCycles = append(h.ClosedCycles, snap)
+					if len(h.ClosedCycles) > MaxClosedCycleSnapshots {
+						h.ClosedCycles = h.ClosedCycles[len(h.ClosedCycles)-MaxClosedCycleSnapshots:]
+					}
+					h.CycleRxBytes = 0
+					h.CycleTxBytes = 0
+					h.CycleStartAt, h.CycleEndAt = start, end
+
+					if lastSeen, perr := time.Parse(time.RFC3339, h.LastSeenAt); perr != nil || now.Sub(lastSeen) > CrossCycleGapLimit {
+						rebaselined = true
+					}
+				}
+			} else if !start.Equal(h.CycleStartAt.UTC()) || h.CycleEndAt == nil || !end.Equal(h.CycleEndAt.UTC()) {
+				h.CycleStartAt, h.CycleEndAt = start, end
+			}
+		}
+	} else if h.CycleStartAt == nil {
+		t := now
+		h.CycleStartAt = &t
+		h.CycleEndAt = nil
+	}
+
+	if !rebaselined {
+		h.CycleRxBytes = SaturatingAdd(h.CycleRxBytes, rxDelta)
+		h.CycleTxBytes = SaturatingAdd(h.CycleTxBytes, txDelta)
+	}
+	if in.Seq > h.LastSeq {
+		h.LastSeq = in.Seq
+	}
+	h.LastSeenAt = now.Format(time.RFC3339)
+	if in.BootID != "" {
+		h.BootID = in.BootID
+	}
+	if in.UptimeSec > 0 {
+		h.UptimeSec = in.UptimeSec
+	}
+	h.SingBoxActive = in.SingBoxActive
+	h.QuotaPaused = in.QuotaPaused
+	if in.ConfigSHA256 != "" {
+		h.ConfigSHA256 = in.ConfigSHA256
+	}
+	if in.AgentVersion != "" {
+		h.AgentVersion = in.AgentVersion
+	}
+	return h, false, closedCycle
+}
+
+// TelemetryStore manages per-host traffic telemetry atomically in fleet_state.json (0600).
 type TelemetryStore struct {
-	path string
+	fleet *FleetStateStore
 }
 
 func NewTelemetryStore(dataDir string) *TelemetryStore {
-	return &TelemetryStore{path: filepath.Join(dataDir, "telemetry.json")}
+	return &TelemetryStore{fleet: NewFleetStateStore(dataDir)}
 }
 
-func (s *TelemetryStore) Path() string { return s.path }
+func (s *TelemetryStore) Path() string { return s.fleet.Path() }
 
 func (s *TelemetryStore) LoadAll() (TelemetryDoc, error) {
-	doc, err := store.LoadJSON(s.path, TelemetryDoc{Version: 1, Hosts: map[string]HostTelemetry{}})
+	doc, err := s.fleet.LoadAll()
 	if err != nil {
 		return TelemetryDoc{Version: 1, Hosts: map[string]HostTelemetry{}}, err
 	}
-	if doc.Hosts == nil {
-		doc.Hosts = map[string]HostTelemetry{}
+	hosts := make(map[string]HostTelemetry, len(doc.Hosts))
+	for k, entry := range doc.Hosts {
+		if entry.Telemetry == nil {
+			continue
+		}
+		hosts[k] = copyHostTelemetry(*entry.Telemetry)
 	}
-	if doc.Version == 0 {
-		doc.Version = 1
-	}
-	return doc, nil
+	return TelemetryDoc{Version: 1, Hosts: hosts}, nil
 }
 
 func (s *TelemetryStore) GetHost(host string) (HostTelemetry, bool, error) {
@@ -263,12 +377,15 @@ func (s *TelemetryStore) GetHost(host string) (HostTelemetry, bool, error) {
 	if key == "" {
 		return HostTelemetry{}, false, nil
 	}
-	doc, err := s.LoadAll()
+	doc, err := s.fleet.LoadAll()
 	if err != nil {
 		return HostTelemetry{}, false, err
 	}
-	h, ok := doc.Hosts[key]
-	return h, ok, nil
+	entry, ok := doc.Hosts[key]
+	if !ok || entry.Telemetry == nil {
+		return HostTelemetry{}, false, nil
+	}
+	return copyHostTelemetry(*entry.Telemetry), true, nil
 }
 
 // ApplyHeartbeat ingests one heartbeat or local NIC delta with seq idempotency,
@@ -279,7 +396,7 @@ func (s *TelemetryStore) ApplyHeartbeat(in HeartbeatApplyInput, rule HostBilling
 }
 
 // ApplyHeartbeatWithBreaker ingests one heartbeat and optionally evaluates and
-// persists breaker state in the same atomic telemetry.json write.
+// persists breaker state in the same atomic fleet_state.json write.
 func (s *TelemetryStore) ApplyHeartbeatWithBreaker(
 	in HeartbeatApplyInput,
 	rule HostBillingRule,
@@ -294,138 +411,33 @@ func (s *TelemetryStore) ApplyHeartbeatWithBreaker(
 		now = time.Now().UTC()
 	}
 	now = now.UTC()
-	rxDelta := max(in.RxDeltaBytes, 0)
-	txDelta := max(in.TxDeltaBytes, 0)
 	normRule := normalizeBillingRule(rule)
 
 	var out HeartbeatApplyResult
-	_, err := store.UpdateJSON(s.path, TelemetryDoc{Version: 1, Hosts: map[string]HostTelemetry{}}, func(cur TelemetryDoc) (TelemetryDoc, error) {
-		if cur.Hosts == nil {
-			cur.Hosts = map[string]HostTelemetry{}
+	_, err := s.fleet.Update(func(cur *FleetStateDoc) error {
+		entry := cur.Hosts[key]
+		var prev HostTelemetry
+		if entry.Telemetry != nil {
+			prev = copyHostTelemetry(*entry.Telemetry)
 		}
-		h := cur.Hosts[key]
-		prevTripped := h.BreakerState == "tripped" || h.QuotaPaused
-		h.Host = strings.TrimSpace(in.Host)
-		if in.Source != "" {
-			h.Source = in.Source
-		} else if h.Source == "" {
-			h.Source = "agent"
-		}
+		prevTripped := prev.BreakerState == "tripped" || prev.QuotaPaused
 
-		// Idempotency guard: retries of an already-applied seq never double-count.
-		if in.Seq > 0 && in.Seq <= h.LastSeq {
-			h.LastSeenAt = now.Format(time.RFC3339)
-			h.SingBoxActive = in.SingBoxActive
-			h.QuotaPaused = in.QuotaPaused
-			if in.AgentVersion != "" {
-				h.AgentVersion = in.AgentVersion
-			}
-			if evalBreaker != nil {
-				if state, reason, apply := evalBreaker(prevTripped, h, nil); apply {
-					h.BreakerState = state
-					h.BreakerReason = reason
-				}
-			}
-			cur.Hosts[key] = h
-			out = HeartbeatApplyResult{Telemetry: h, Deduped: true}
-			return cur, nil
-		}
-
-		// Evaluate automatic cycle rollover before attributing new deltas.
-		rebaselined := false
-		if normRule.Cycle.Mode == CycleModeMonthly || normRule.Cycle.Mode == CycleModeFixedDays {
-			start, end, cerr := CycleBounds(normRule.Cycle, now)
-			if cerr == nil && start != nil && end != nil {
-				if h.CycleStartAt == nil {
-					h.CycleStartAt, h.CycleEndAt = start, end
-				} else if start.After(h.CycleStartAt.UTC()) {
-					if h.CycleEndAt != nil && now.Before(h.CycleEndAt.UTC()) {
-						// Pure timezone shift within the same active cycle: preserve counters.
-						h.CycleStartAt, h.CycleEndAt = start, end
-					} else {
-						// Real cycle rollover: snapshot previous cycle and reset counters.
-						closeAt := start.UTC()
-						if h.CycleEndAt != nil && h.CycleEndAt.Before(closeAt) {
-							closeAt = h.CycleEndAt.UTC()
-						}
-						effRx := EffectiveBytes(h.CycleRxBytes, normRule.Calibration.OffsetRxBytes)
-						effTx := EffectiveBytes(h.CycleTxBytes, normRule.Calibration.OffsetTxBytes)
-						billed := ComputeDirectionalBytes(normRule.Direction, effRx, effTx)
-						closedCost := ComputePrepaidCycleCost(normRule, h.CycleRxBytes, h.CycleTxBytes)
-						snap := ClosedCycleSnapshot{
-							Host:          h.Host,
-							CycleStartAt:  h.CycleStartAt.UTC(),
-							CycleEndAt:    closeAt,
-							AccumulatedRx: h.CycleRxBytes,
-							AccumulatedTx: h.CycleTxBytes,
-							OffsetRx:      normRule.Calibration.OffsetRxBytes,
-							OffsetTx:      normRule.Calibration.OffsetTxBytes,
-							EffectiveRx:   effRx,
-							EffectiveTx:   effTx,
-							BilledBytes:   billed,
-							CycleCost:     closedCost,
-							Currency:      normRule.Currency,
-							CloseReason:   "auto_rollover",
-						}
-						out.ClosedCycle = &snap
-						h.PendingSettlement = &PendingCycleSettlement{
-							CycleID:         snap.CycleStartAt.UTC().Format(time.RFC3339),
-							ClosedCycleCost: closedCost,
-						}
-						h.ClosedCycles = append(h.ClosedCycles, snap)
-						if len(h.ClosedCycles) > MaxClosedCycleSnapshots {
-							h.ClosedCycles = h.ClosedCycles[len(h.ClosedCycles)-MaxClosedCycleSnapshots:]
-						}
-						h.CycleRxBytes = 0
-						h.CycleTxBytes = 0
-						h.CycleStartAt, h.CycleEndAt = start, end
-
-						if lastSeen, perr := time.Parse(time.RFC3339, h.LastSeenAt); perr != nil || now.Sub(lastSeen) > CrossCycleGapLimit {
-							rebaselined = true
-						}
-					}
-				} else if !start.Equal(h.CycleStartAt.UTC()) || h.CycleEndAt == nil || !end.Equal(h.CycleEndAt.UTC()) {
-					h.CycleStartAt, h.CycleEndAt = start, end
-				}
-			}
-		} else if h.CycleStartAt == nil {
-			t := now
-			h.CycleStartAt = &t
-			h.CycleEndAt = nil
-		}
-
-		if !rebaselined {
-			h.CycleRxBytes = SaturatingAdd(h.CycleRxBytes, rxDelta)
-			h.CycleTxBytes = SaturatingAdd(h.CycleTxBytes, txDelta)
-		}
-		if in.Seq > h.LastSeq {
-			h.LastSeq = in.Seq
-		}
-		h.LastSeenAt = now.Format(time.RFC3339)
-		if in.BootID != "" {
-			h.BootID = in.BootID
-		}
-		if in.UptimeSec > 0 {
-			h.UptimeSec = in.UptimeSec
-		}
-		h.SingBoxActive = in.SingBoxActive
-		h.QuotaPaused = in.QuotaPaused
-		if in.ConfigSHA256 != "" {
-			h.ConfigSHA256 = in.ConfigSHA256
-		}
-		if in.AgentVersion != "" {
-			h.AgentVersion = in.AgentVersion
-		}
+		h, deduped, closed := applyHeartbeatState(prev, in, normRule, now)
 		if evalBreaker != nil {
-			if state, reason, apply := evalBreaker(prevTripped, h, out.ClosedCycle); apply {
+			if state, reason, apply := evalBreaker(prevTripped, h, closed); apply {
 				h.BreakerState = state
 				h.BreakerReason = reason
 			}
 		}
-		cur.Version = 1
-		cur.Hosts[key] = h
-		out.Telemetry = h
-		return cur, nil
+		cp := copyHostTelemetry(h)
+		entry.Telemetry = &cp
+		cur.Hosts[key] = entry
+		out = HeartbeatApplyResult{
+			Telemetry:   copyHostTelemetry(cp),
+			Deduped:     deduped,
+			ClosedCycle: closed,
+		}
+		return nil
 	})
 	return out, err
 }
@@ -438,11 +450,12 @@ func (s *TelemetryStore) CommitBreakerAndSettlement(host, state, reason string, 
 		return nil
 	}
 	clearID := strings.TrimSpace(clearPendingCycleID)
-	_, err := store.UpdateJSON(s.path, TelemetryDoc{Version: 1, Hosts: map[string]HostTelemetry{}}, func(cur TelemetryDoc) (TelemetryDoc, error) {
-		if cur.Hosts == nil {
-			cur.Hosts = map[string]HostTelemetry{}
+	_, err := s.fleet.Update(func(cur *FleetStateDoc) error {
+		entry := cur.Hosts[key]
+		var h HostTelemetry
+		if entry.Telemetry != nil {
+			h = copyHostTelemetry(*entry.Telemetry)
 		}
-		h := cur.Hosts[key]
 		if h.Host == "" {
 			h.Host = strings.TrimSpace(host)
 		}
@@ -458,9 +471,10 @@ func (s *TelemetryStore) CommitBreakerAndSettlement(host, state, reason string, 
 				h.PendingSettlement = nil
 			}
 		}
-		cur.Version = 1
-		cur.Hosts[key] = h
-		return cur, nil
+		cp := copyHostTelemetry(h)
+		entry.Telemetry = &cp
+		cur.Hosts[key] = entry
+		return nil
 	})
 	return err
 }
@@ -470,11 +484,12 @@ func (s *TelemetryStore) SetBreakerState(host, state, reason string, manualPause
 	if key == "" {
 		return nil
 	}
-	_, err := store.UpdateJSON(s.path, TelemetryDoc{Version: 1, Hosts: map[string]HostTelemetry{}}, func(cur TelemetryDoc) (TelemetryDoc, error) {
-		if cur.Hosts == nil {
-			cur.Hosts = map[string]HostTelemetry{}
+	_, err := s.fleet.Update(func(cur *FleetStateDoc) error {
+		entry := cur.Hosts[key]
+		var h HostTelemetry
+		if entry.Telemetry != nil {
+			h = copyHostTelemetry(*entry.Telemetry)
 		}
-		h := cur.Hosts[key]
 		if h.Host == "" {
 			h.Host = strings.TrimSpace(host)
 		}
@@ -483,9 +498,10 @@ func (s *TelemetryStore) SetBreakerState(host, state, reason string, manualPause
 		if manualPaused != nil {
 			h.ManualPaused = *manualPaused
 		}
-		cur.Version = 1
-		cur.Hosts[key] = h
-		return cur, nil
+		cp := copyHostTelemetry(h)
+		entry.Telemetry = &cp
+		cur.Hosts[key] = entry
+		return nil
 	})
 	return err
 }
@@ -495,9 +511,18 @@ func (s *TelemetryStore) DeleteHost(host string) error {
 	if key == "" {
 		return nil
 	}
-	_, err := store.UpdateJSON(s.path, TelemetryDoc{Version: 1, Hosts: map[string]HostTelemetry{}}, func(cur TelemetryDoc) (TelemetryDoc, error) {
-		delete(cur.Hosts, key)
-		return cur, nil
+	_, err := s.fleet.Update(func(cur *FleetStateDoc) error {
+		entry, ok := cur.Hosts[key]
+		if !ok {
+			return nil
+		}
+		entry.Telemetry = nil
+		if entry.Billing == nil {
+			delete(cur.Hosts, key)
+		} else {
+			cur.Hosts[key] = entry
+		}
+		return nil
 	})
 	return err
 }

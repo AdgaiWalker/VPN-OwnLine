@@ -84,8 +84,8 @@ func TestCacheIsolationAndExternalInvalidation(t *testing.T) {
 
 	// Pick unrelated filenames that do not share an FNV-1a shard with watched cache paths.
 	watched := []string{
-		s.settingsPath, s.caddyfilePath(), s.nodesPath, s.quotaStatePath,
-		s.quotaSettingsPath, s.billing.Path(), s.telemetry.Path(), s.usagePath, s.statusPath,
+		s.settingsPath, s.caddyfilePath(), s.nodesPath, s.fleetState.Path(),
+		s.quotaSettingsPath, s.agentTokens.Path(), s.statusPath,
 	}
 
 	checkUnrelated := func(name string, write func(p string) error) {
@@ -140,41 +140,40 @@ func TestCacheIsolationAndExternalInvalidation(t *testing.T) {
 		t.Fatal("agent heartbeat must not bump subTokenCache epochs")
 	}
 
-	// External edit to billing.json MUST invalidate subFastCache immediately (I16-A).
-	bDoc, err := s.billing.LoadAll()
+	// External edit to fleet_state.json (billing rule) MUST invalidate subFastCache immediately (I16-A).
+	fsDoc, err := s.fleetState.LoadAll()
 	if err != nil {
 		t.Fatal(err)
 	}
-	rb := bDoc.Hosts[hostB]
+	hbEntry := fsDoc.Hosts[hostB]
+	rb := *hbEntry.Billing
 	rb.BalanceAnchor.Amount = 25.0
-	bDoc.Hosts[hostB] = rb
-	rawB, _ := json.Marshal(bDoc)
-	if err := os.WriteFile(s.billing.Path(), rawB, 0o600); err != nil {
+	hbEntry.Billing = &rb
+	fsDoc.Hosts[hostB] = hbEntry
+	rawB, _ := json.Marshal(fsDoc)
+	if err := os.WriteFile(s.fleetState.Path(), rawB, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	code, _, uiBilling := fetchSub()
 	if code != http.StatusOK || uiBilling == ui0 {
-		t.Fatalf("external billing.json edit must invalidate subFastCache: before=%q after=%q", ui0, uiBilling)
+		t.Fatalf("external fleet_state.json billing edit must invalidate subFastCache: before=%q after=%q", ui0, uiBilling)
 	}
 
-	// External edit to telemetry.json MUST invalidate subFastCache immediately (I16-A).
-	tDoc, err := s.telemetry.LoadAll()
-	if err != nil {
-		t.Fatal(err)
-	}
-	tb := tDoc.Hosts[hostB]
+	// External edit to fleet_state.json (telemetry) MUST invalidate subFastCache immediately (I16-A).
+	tb := *hbEntry.Telemetry
 	tb.CycleTxBytes = 10 * core.BytesPerGiB
-	tDoc.Hosts[hostB] = tb
-	rawT, _ := json.Marshal(tDoc)
-	if err := os.WriteFile(s.telemetry.Path(), rawT, 0o600); err != nil {
+	hbEntry.Telemetry = &tb
+	fsDoc.Hosts[hostB] = hbEntry
+	rawT, _ := json.Marshal(fsDoc)
+	if err := os.WriteFile(s.fleetState.Path(), rawT, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	code, _, uiTel := fetchSub()
 	if code != http.StatusOK || uiTel == uiBilling || !strings.Contains(uiTel, fmt.Sprintf("download=%d", 0)) {
-		t.Fatalf("external telemetry.json edit must invalidate subFastCache: before=%q after=%q", uiBilling, uiTel)
+		t.Fatalf("external fleet_state.json telemetry edit must invalidate subFastCache: before=%q after=%q", uiBilling, uiTel)
 	}
 	if !strings.Contains(uiTel, fmt.Sprintf("upload=%d;", 10*core.BytesPerGiB)) {
-		t.Fatalf("expected updated upload bytes after external telemetry.json edit, got %q", uiTel)
+		t.Fatalf("expected updated upload bytes after external fleet_state.json telemetry edit, got %q", uiTel)
 	}
 }
 
@@ -216,10 +215,11 @@ func TestPBTBillingStateMachine(t *testing.T) {
 		}); code != http.StatusOK {
 			t.Fatalf("set rule failed: %d", code)
 		}
-		// Seed hostB as stopped in quota_state.json so we verify isolation.
-		if err := store.DumpJSON(s.quotaStatePath, multiHostQuotaState{
-			Stopped: []string{hostB},
-			Reasons: map[string]string{hostB: "manual_pause"},
+		// Seed hostB as stopped in fleet_state.json quota_state so we verify isolation.
+		if _, err := s.fleetState.UpdateQuotaState(func(qs *core.FleetQuotaState) error {
+			qs.Stopped = []string{hostB}
+			qs.Reasons = map[string]string{hostB: "manual_pause"}
+			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -249,9 +249,9 @@ func TestPBTBillingStateMachine(t *testing.T) {
 			t.Fatalf("I10 VIOLATION: $20 topup after $500 spend must unpause immediately, got %+v", st)
 		}
 		assertNear(t, "I10 remaining_balance", st["remaining_balance"].(float64), 20.50, 0.0001)
-		qs, _ := store.LoadJSON(s.quotaStatePath, multiHostQuotaState{})
+		qs, _ := s.fleetState.GetQuotaState()
 		if len(qs.Stopped) != 1 || qs.Stopped[0] != hostB || qs.Reasons[hostB] != "manual_pause" {
-			t.Fatalf("quota_state.json isolation violated: %+v", qs)
+			t.Fatalf("quota_state isolation violated: %+v", qs)
 		}
 		statusMap, _ := store.LoadJSON(s.statusPath, map[string]any{})
 		if _, staleStillThere := statusMap["node-a"]; staleStillThere {
@@ -439,8 +439,8 @@ func TestPBTBillingStateMachine(t *testing.T) {
 		}); code != http.StatusOK {
 			t.Fatalf("init rule hostA failed: %d", code)
 		}
-		// HostB has NO explicit billing.json rule, only fresh cloud usage.
-		if err := store.DumpJSON(s.usagePath, map[string]any{
+		// HostB has NO explicit billing rule, only fresh cloud usage.
+		if err := s.fleetState.SetCloudUsage(map[string]any{
 			"_ts": time.Now().UTC().Format(time.RFC3339),
 			hostA: map[string]any{"used": 88.0, "total": 100.0, "source": "tencent_api"},
 			hostB: map[string]any{"used": 12.0, "total": 100.0, "source": "tencent_api"},
@@ -520,11 +520,16 @@ func TestPBTBillingStateMachine(t *testing.T) {
 				if curTel.PendingSettlement == nil {
 					cycleID := fmt.Sprintf("2026-%02d-01T00:00:00Z", (step%12)+1)
 					ps := &core.PendingCycleSettlement{CycleID: cycleID, ClosedCycleCost: 1.25}
-					tDoc, _ := s.telemetry.LoadAll()
-					h := tDoc.Hosts[hostA]
-					h.PendingSettlement = ps
-					tDoc.Hosts[hostA] = h
-					_ = store.DumpJSON(s.telemetry.Path(), tDoc)
+					_, _ = s.fleetState.Update(func(doc *core.FleetStateDoc) error {
+						entry := doc.Hosts[hostA]
+						if entry.Telemetry != nil {
+							telCopy := *entry.Telemetry
+							telCopy.PendingSettlement = ps
+							entry.Telemetry = &telCopy
+							doc.Hosts[hostA] = entry
+						}
+						return nil
+					})
 					beforeAmt := curRule.BalanceAnchor.Amount
 					beforeCostAt := curRule.BalanceAnchor.CostAtAnchor
 					if code, _ := doTestJSON(t, s, http.MethodGet, "/api/billing", nil); code != http.StatusOK {
@@ -612,7 +617,7 @@ func BenchmarkBootstrap100Hosts(b *testing.B) {
 	if err := s.nodes.AddBatch(nodes); err != nil {
 		b.Fatal(err)
 	}
-	if err := store.DumpJSON(s.usagePath, usage); err != nil {
+	if err := s.fleetState.SetCloudUsage(usage); err != nil {
 		b.Fatal(err)
 	}
 

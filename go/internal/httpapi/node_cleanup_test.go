@@ -10,7 +10,6 @@ import (
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/nodeagent"
-	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
 )
 
 func TestRemoveNodeCleansAgentAndBilling(t *testing.T) {
@@ -127,7 +126,7 @@ func TestRemoveNodeCleansAgentAndBilling(t *testing.T) {
 	if _, exists := billingDoc.Hosts["198.51.100.22"]; exists {
 		t.Fatal("expected billing rule deleted for removed host")
 	}
-	qs, err := store.LoadJSON(s.quotaStatePath, multiHostQuotaState{})
+	qs, err := s.fleetState.GetQuotaState()
 	if err != nil {
 		t.Fatal(err)
 	}

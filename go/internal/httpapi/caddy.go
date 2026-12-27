@@ -244,7 +244,7 @@ func RenderCanonicalCaddyfile(domain, passHash, setupJob string, tlsInternal boo
 		reverse_proxy 127.0.0.1:8099
 	}
 
-	@sensitive path /tc.json /nodes.json /retired-nodes-*.json
+	@sensitive path /tc.json /nodes.json /fleet_state.json /retired-nodes-*.json
 	handle @sensitive {
 		respond 404
 	}

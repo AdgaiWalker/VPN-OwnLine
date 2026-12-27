@@ -95,11 +95,11 @@ func TestRegressionMissingUsage(t *testing.T) {
 	}
 	w := httptest.NewRecorder()
 	s.ServeHTTP(w, httptest.NewRequest("GET", "/api/traffic/stats", nil))
-	doc, err := store.LoadJSON(filepath.Join(dir, "traffic_history.json"), core.TrafficHistoryDoc{})
+	stateDoc, err := s.fleetState.LoadAll()
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := doc.Days[now.Format("2006-01-02")]
+	got := stateDoc.TrafficHistory.Days[now.Format("2006-01-02")]
 	if got != 103 {
 		t.Errorf("without usage.json, GET returned %d and overwrote 103 GB with %v GB", w.Code, got)
 	}

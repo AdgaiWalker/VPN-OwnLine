@@ -8,14 +8,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/nodeagent"
-	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
 )
 
 func TestAgentHeartbeatAuthPrepaidTripSubExclusionAndTopupRecovery(t *testing.T) {
@@ -314,20 +312,22 @@ func TestAgentOfflineDetection(t *testing.T) {
 	}
 
 	writeLastSeenExternal := func(age time.Duration) string {
-		telDoc, err := s.telemetry.LoadAll()
+		fsDoc, err := s.fleetState.LoadAll()
 		if err != nil {
 			t.Fatal(err)
 		}
-		h := telDoc.Hosts[remoteHost]
+		entry := fsDoc.Hosts[remoteHost]
+		h := *entry.Telemetry
 		ts := time.Now().UTC().Add(-age).Format(time.RFC3339)
 		h.LastSeenAt = ts
-		telDoc.Hosts[remoteHost] = h
-		raw, err := json.Marshal(telDoc)
+		entry.Telemetry = &h
+		fsDoc.Hosts[remoteHost] = entry
+		raw, err := json.Marshal(fsDoc)
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Write directly to verify external telemetry.json changes invalidate bootstrap cache.
-		if err := os.WriteFile(s.telemetry.Path(), raw, 0o600); err != nil {
+		// Write directly to verify external fleet_state.json changes invalidate bootstrap cache.
+		if err := os.WriteFile(s.fleetState.Path(), raw, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		return ts
@@ -746,21 +746,23 @@ func TestBootstrapIncludesBillingAndQuotaGuardMerge(t *testing.T) {
 	assertNear(t, "guard remaining_balance", gJP["remaining_balance"].(float64), 4.5, 0.0001)
 	assertNear(t, "guard cycle_cost", gJP["cycle_cost"].(float64), 0.5, 0.0001)
 
-	// External billing.json edit must invalidate bootstrap cache immediately.
-	bDoc, err := s.billing.LoadAll()
+	// External fleet_state.json edit must invalidate bootstrap cache immediately.
+	fsDoc, err := s.fleetState.LoadAll()
 	if err != nil {
 		t.Fatal(err)
 	}
-	jpRule := bDoc.Hosts[prepaidHost]
+	jpEntry := fsDoc.Hosts[prepaidHost]
+	jpRule := *jpEntry.Billing
 	jpRule.BalanceAnchor.Amount = 12.0
-	bDoc.Hosts[prepaidHost] = jpRule
-	rawB, _ := json.Marshal(bDoc)
-	if err := os.WriteFile(s.billing.Path(), rawB, 0o600); err != nil {
+	jpEntry.Billing = &jpRule
+	fsDoc.Hosts[prepaidHost] = jpEntry
+	rawB, _ := json.Marshal(fsDoc)
+	if err := os.WriteFile(s.fleetState.Path(), rawB, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	_, boot2 := doTestJSON(t, s, http.MethodGet, "/api/bootstrap", nil)
 	jpHost2 := boot2["billing"].(map[string]any)["hosts"].(map[string]any)[prepaidHost].(map[string]any)
-	assertNear(t, "refreshed remaining_balance after external billing.json edit", jpHost2["status"].(map[string]any)["remaining_balance"].(float64), 11.5, 0.0001)
+	assertNear(t, "refreshed remaining_balance after external fleet_state.json edit", jpHost2["status"].(map[string]any)["remaining_balance"].(float64), 11.5, 0.0001)
 
 	// I16-B precedence check: explicit billing.json rules always govern metrics;
 	// fresh cloud usage.json is used only as fallback when no explicit rule exists.
@@ -800,7 +802,7 @@ func TestBootstrapIncludesBillingAndQuotaGuardMerge(t *testing.T) {
 	}); code != http.StatusOK {
 		t.Fatalf("cloud heartbeat failed: %d", code)
 	}
-	if err := store.DumpJSON(filepath.Join(s.dataDir, "usage.json"), map[string]any{
+	if err := s.fleetState.SetCloudUsage(map[string]any{
 		"_ts": time.Now().UTC().Format(time.RFC3339),
 		cloudHost: map[string]any{
 			"used": 42.0, "total": 100.0, "source": "tencent_api",

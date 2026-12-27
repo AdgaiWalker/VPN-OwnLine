@@ -177,9 +177,9 @@ func TestLocalHostBillingBreaker(t *testing.T) {
 	if strings.Join(actions, ",") != "stop" || !guard.IsQuotaPaused(sentinel) {
 		t.Fatalf("expected stop + sentinel on prepaid trip, actions=%v paused=%v", actions, guard.IsQuotaPaused(sentinel))
 	}
-	qs, _ := store.LoadJSON(filepath.Join(dir, "quota_state.json"), quotaState{})
+	qs, _ := sched.fleetState.GetQuotaState()
 	if len(qs.Stopped) != 2 || qs.Reasons[host] != "low_balance" || qs.Reasons[remoteHost] != "low_balance" {
-		t.Fatalf("expected both remote and local host preserved in quota_state.json: %+v", qs)
+		t.Fatalf("expected both remote and local host preserved in fleet_state quota_state: %+v", qs)
 	}
 
 	// Small topup (+$0.60 -> anchor $2.60, remaining $1.35, spendable $1.60, spent $1.25 = 78.1% < 80%... use +$0.35 so spent $1.25 / $1.35 = 92.6% >= 80%).
@@ -203,9 +203,9 @@ func TestLocalHostBillingBreaker(t *testing.T) {
 	if strings.Join(actions, ",") != "stop,start" || guard.IsQuotaPaused(sentinel) {
 		t.Fatalf("expected stop,start recovery after topup, actions=%v paused=%v", actions, guard.IsQuotaPaused(sentinel))
 	}
-	qs, _ = store.LoadJSON(filepath.Join(dir, "quota_state.json"), quotaState{})
+	qs, _ = sched.fleetState.GetQuotaState()
 	if len(qs.Stopped) != 1 || qs.Stopped[0] != remoteHost || qs.Reasons[host] != "" {
-		t.Fatalf("expected local host removed and remote host preserved in quota_state.json: %+v", qs)
+		t.Fatalf("expected local host removed and remote host preserved in fleet_state quota_state: %+v", qs)
 	}
 }
 
@@ -421,7 +421,7 @@ func TestLegacyTencentBreakerPreservesRemoteStoppedHosts(t *testing.T) {
 	if err := sched.enforceLocalQuotaBreaker(context.Background(), nodes, usageTrip, 85); err != nil {
 		t.Fatalf("trip failed: %v", err)
 	}
-	stTrip, _ := store.LoadJSON(statePath, quotaState{})
+	stTrip, _ := sched.fleetState.GetQuotaState()
 	hasLocal, hasRemote := false, false
 	for _, ip := range stTrip.Stopped {
 		if ip == localHost {
@@ -440,7 +440,7 @@ func TestLegacyTencentBreakerPreservesRemoteStoppedHosts(t *testing.T) {
 	if err := sched.enforceLocalQuotaBreaker(context.Background(), nodes, usageRecover, 85); err != nil {
 		t.Fatalf("recover failed: %v", err)
 	}
-	stRec, _ := store.LoadJSON(statePath, quotaState{})
+	stRec, _ := sched.fleetState.GetQuotaState()
 	if len(stRec.Stopped) != 1 || stRec.Stopped[0] != remoteHost || stRec.Reasons[remoteHost] != "low_balance" {
 		t.Fatalf("local Tencent recovery wiped remote stopped host: %+v", stRec)
 	}

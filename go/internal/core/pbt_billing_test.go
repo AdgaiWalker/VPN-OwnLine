@@ -509,6 +509,7 @@ func TestPBT_P8_I15_SensitiveFileModes(t *testing.T) {
 		"traffic_history.json",
 		"quota_state.json",
 		"usage.json",
+		"fleet_state.json",
 	} {
 		p := filepath.Join(dir, name)
 		if err := store.DumpJSON(p, map[string]any{"ok": true}); err != nil {

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/guard"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/render"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
 )
@@ -96,15 +97,29 @@ func (s *Server) deviceRoutes() (deviceRouteSet, error) {
 	if err != nil {
 		return routes, err
 	}
-	usage, err := store.LoadJSON(filepath.Join(s.dataDir, "usage.json"), map[string]any{})
+	fleetDoc, err := s.fleetState.LoadAll()
 	if err != nil {
 		return routes, err
 	}
-	status, err := store.LoadJSON(filepath.Join(s.dataDir, "status.json"), map[string]any{})
+	status, err := store.LoadJSON(s.statusPath, map[string]any{})
 	if err != nil {
 		return routes, err
 	}
-	nodes, err = s.subscriptionNodes(nodes, usage, status)
+	agentTokensDoc, _ := s.agentTokens.LoadAll()
+	billingDoc, telDoc, qState, usage := splitFleetStateDoc(fleetDoc)
+	snap := requestSnapshot{
+		now:            time.Now().UTC(),
+		nodes:          nodes,
+		usage:          usage,
+		status:         status,
+		qState:         qState,
+		billingDoc:     billingDoc,
+		telDoc:         telDoc,
+		agentTokensDoc: agentTokensDoc,
+		threshold:      s.quotaThreshold(),
+		hostPaused:     guard.IsQuotaPaused(),
+	}
+	nodes, err = s.subscriptionNodesFrom(&snap)
 	if err != nil {
 		return routes, err
 	}
