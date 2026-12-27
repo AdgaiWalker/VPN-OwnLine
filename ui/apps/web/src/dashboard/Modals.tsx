@@ -789,11 +789,26 @@ function BillingBody({ host, nodeName, onClose }: { host: string; nodeName?: str
 
   const recentTopups = currentRule?.topups ? [...currentRule.topups].slice(-5).reverse() : [];
 
+  const meterKind =
+    entry?.meter_kind ||
+    (entry?.data_source === "cloud_api" && !entry.rule_configured
+      ? "provider_meter"
+      : entry?.rule_configured || entry?.agent_registered || entry?.data_source === "agent" || entry?.data_source === "local_nic"
+        ? "nic_meter"
+        : "unmetered");
+  const meterOnline = entry?.meter_online ?? entry?.agent_online ?? false;
+
   return (
     <>
       {entry && st && (
         <div class="card-subtle billing-status-strip small mono num">
-          <span>{entry.agent_online ? "在线" : "离线"} · 入 {Number(st.effective_rx_gb ?? 0).toFixed(1)} / 出 {Number(st.effective_tx_gb ?? 0).toFixed(1)} GB · 计费 {Number(st.billed_gb ?? 0).toFixed(1)} GB</span>
+          {meterKind === "provider_meter" ? (
+            <span>{meterOnline ? "云商计量" : "云商待刷新"} · 官方口径 {Number(st.billed_gb ?? 0).toFixed(1)} GB（无分向）</span>
+          ) : meterKind === "unmetered" ? (
+            <span>未开启流量统计（不影响代理连通）</span>
+          ) : (
+            <span>{meterOnline ? "计量在线" : "计量离线"} · 入 {Number(st.effective_rx_gb ?? 0).toFixed(1)} / 出 {Number(st.effective_tx_gb ?? 0).toFixed(1)} GB · 计费 {Number(st.billed_gb ?? 0).toFixed(1)} GB</span>
+          )}
           {st.mode === "prepaid" ? (
             <span>余额 {formatBillingMoney(st.currency, Number(st.remaining_balance ?? 0))} · 本期 {formatBillingMoney(st.currency, Number(st.cycle_cost ?? 0))}</span>
           ) : st.mode === "package" && Number(st.limit_gb ?? 0) > 0 ? (
@@ -827,6 +842,11 @@ function BillingBody({ host, nodeName, onClose }: { host: string; nodeName?: str
 
       {tab === "rule" ? (
         <form id="billing-rule-form" noValidate onSubmit={saveRule}>
+          {entry && !entry.rule_configured && meterKind === "provider_meter" && Number(st?.billed_gb ?? 0) > 0 && (
+            <div class="card-subtle small muted" style="margin-bottom:10px">
+              保存自定义规则时，系统将自动以当前云商读数（{Number(st!.billed_gb).toFixed(1)} GB）作为初始校准锚点，不会清零已用流量。
+            </div>
+          )}
           <div class="field-row">
             <div class="field">
               <label for="billing-mode">计费模式</label>
@@ -1060,6 +1080,79 @@ function BillingBody({ host, nodeName, onClose }: { host: string; nodeName?: str
   );
 }
 
+function AttachAgentBody({ host, nodeName, onClose }: { host: string; nodeName: string; onClose: () => void }) {
+  const [command, setCommand] = useState("");
+  const [errMsg, setErrMsg] = useState("");
+  const [expiresIn, setExpiresIn] = useState(900);
+  const [loadingCmd, setLoadingCmd] = useState(true);
+
+  const issue = async () => {
+    setLoadingCmd(true);
+    setErrMsg("");
+    try {
+      const res = await dashboardApi.postAttachAgent({ host, name: nodeName });
+      if (!res?.ok || !res.command) {
+        setErrMsg(res?.error || "未能生成安装命令");
+        return;
+      }
+      setCommand(res.command);
+      if (typeof res.expires_in === "number" && res.expires_in > 0) setExpiresIn(res.expires_in);
+    } catch (err) {
+      setErrMsg(`生成失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setLoadingCmd(false);
+    }
+  };
+
+  useEffect(() => {
+    void issue();
+  }, [host, nodeName]);
+
+  const mins = Math.max(1, Math.round(expiresIn / 60));
+
+  return (
+    <>
+      <p class="small muted" style="margin:0">
+        仅安装轻量流量统计 agent，不重启 sing-box，不影响代理与 SSH 连接；令牌 {mins} 分钟有效且仅可使用一次。
+      </p>
+      {loadingCmd ? (
+        <div class="card-subtle small muted">正在生成一次性接入命令...</div>
+      ) : errMsg ? (
+        <div class="card-subtle small text-bad" role="status">{errMsg}</div>
+      ) : (
+        <div class="copy-box" id="attach-agent-command" style="word-break:break-all">{command}</div>
+      )}
+      <div class="dialog-actions">
+        <button class="btn tiny" type="button" disabled={loadingCmd} onClick={() => void issue()}>
+          重新生成令牌
+        </button>
+        {command && (
+          <button
+            class="btn tiny"
+            type="button"
+            onClick={() => void copyText(command).then((ok) => notify(ok ? "安装命令已复制" : "请手动复制"))}
+          >
+            <Icon name="copy" size={13} />
+            <span>复制安装命令</span>
+          </button>
+        )}
+        <button
+          class="btn tiny primary"
+          type="button"
+          onClick={() => {
+            void (async () => {
+              await Promise.all([refreshBootstrap(), refreshBilling()]);
+              onClose();
+            })();
+          }}
+        >
+          已执行，刷新状态
+        </button>
+      </div>
+    </>
+  );
+}
+
 function LegacySubscription() {
   const [expanded, setExpanded] = useState(false);
   return (
@@ -1096,6 +1189,7 @@ export function Modals() {
       <Sheet id="relay-dialog" title={m?.kind === "relay" ? `中转路由 · ${m.nodeName}` : "中转路由"} icon="globe" open={m?.kind === "relay"} onClose={close}>{m?.kind === "relay" && <RelayBody nodeName={m.nodeName} onClose={close} />}</Sheet>
       <Sheet id="isp-dialog" title={m?.kind === "isp" ? `挂载家宽 · ${m.nodeName}` : "挂载家宽"} icon="home" open={m?.kind === "isp"} onClose={close}>{m?.kind === "isp" && <IspBody nodeName={m.nodeName} onClose={close} />}</Sheet>
       <Sheet id="billing-dialog" title={m?.kind === "billing" ? `计费与额度 · ${m.nodeName || m.host}` : "计费与额度"} icon="gauge" open={m?.kind === "billing"} onClose={close}>{m?.kind === "billing" && <BillingBody key={m.host} host={m.host} nodeName={m.nodeName} onClose={close} />}</Sheet>
+      <Sheet id="attach-agent-dialog" title={m?.kind === "attach-agent" ? `开启流量统计 · ${m.nodeName}` : "开启流量统计"} icon="activity" open={m?.kind === "attach-agent"} onClose={close}>{m?.kind === "attach-agent" && <AttachAgentBody key={m.host} host={m.host} nodeName={m.nodeName} onClose={close} />}</Sheet>
       <Sheet id="settings-dialog" title="偏好设置与更新" icon="settings" open={m?.kind === "settings"} onClose={close}><SettingsBody onClose={close} /></Sheet>
       <Sheet id="account-dialog" title="账户与安全" icon="lock" open={m?.kind === "account"} onClose={close}><AccountBody onClose={close} /></Sheet>
       <Sheet id="backup-dialog" title={m?.kind === "backup" && m.mode === "import" ? "解密恢复备份" : "备份加密口令"} icon="hard-drive" open={m?.kind === "backup"} onClose={close}>{m?.kind === "backup" && <BackupBody mode={m.mode} fileText={m.fileText} onClose={close} />}</Sheet>

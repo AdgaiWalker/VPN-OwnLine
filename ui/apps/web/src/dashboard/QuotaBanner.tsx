@@ -1,7 +1,7 @@
 import { Icon } from "@ownline/ui-kit";
 import { getQuotaThreshold } from "@ownline/core-sdk";
-import type { BillingHostEntry } from "./api";
-import { activeModal, billing, loading, quota, settings, traffic } from "./state";
+import type { BillingHostEntry, MeterKind } from "./api";
+import { activeModal, billing, loading, quota, serverViews, settings, traffic } from "./state";
 import { TrafficHeatmap } from "./TrafficHeatmap";
 
 interface UsageRow {
@@ -34,6 +34,7 @@ interface GuardLike {
   total_gb?: unknown;
   status?: string;
   source?: string;
+  meter_kind?: string;
   paused?: boolean;
   stale?: boolean;
   reset_day?: number | null;
@@ -116,8 +117,26 @@ function billingModeLabel(mode: string): string {
   return "不限";
 }
 
+function resolveMeterKind(h: BillingHostEntry): MeterKind {
+  if (h.meter_kind === "provider_meter" || h.meter_kind === "nic_meter" || h.meter_kind === "unmetered") {
+    return h.meter_kind;
+  }
+  if (h.data_source === "cloud_api" && !h.rule_configured) return "provider_meter";
+  if (h.rule_configured || h.agent_registered || h.data_source === "agent" || h.data_source === "local_nic") {
+    return "nic_meter";
+  }
+  return "unmetered";
+}
+
+function resolveHostDirectional(h: BillingHostEntry): boolean {
+  if (typeof h.has_directional === "boolean") return h.has_directional;
+  if (typeof h.status.has_directional === "boolean") return h.status.has_directional;
+  return resolveMeterKind(h) === "nic_meter";
+}
+
 function billingHostTone(h: BillingHostEntry): "" | "warn" | "bad" {
   if (h.manual_paused || h.quota_paused || h.status.state === "tripped") return "bad";
+  if (resolveMeterKind(h) === "unmetered") return "";
   if (h.status.state === "warning") return "warn";
   return "";
 }
@@ -130,11 +149,31 @@ function FleetBillingBanner({
   stale: boolean;
 }) {
   const fleet = billing.value!.fleet_total;
-  const rxTotal = Number(fleet?.this_cycle_rx_gb ?? 0);
-  const txTotal = Number(fleet?.this_cycle_tx_gb ?? 0);
   const billedTotal = Number(fleet?.this_cycle_billed_gb ?? 0);
   const hostCount = hosts.length;
-  const onlineCount = hosts.filter((h) => h.agent_online).length;
+  const proxyOnlineCount =
+    typeof fleet?.proxy_online_hosts === "number"
+      ? fleet.proxy_online_hosts
+      : Math.min(hostCount, serverViews.value.filter((s) => s.healthy).length);
+  const meteredHosts =
+    typeof fleet?.metered_hosts === "number"
+      ? fleet.metered_hosts
+      : hosts.filter((h) => resolveMeterKind(h) !== "unmetered").length;
+  const meteredOnline =
+    typeof fleet?.metered_online_hosts === "number"
+      ? fleet.metered_online_hosts
+      : hosts.filter((h) => resolveMeterKind(h) !== "unmetered" && (h.meter_online ?? h.agent_online)).length;
+  const unmeteredHosts =
+    typeof fleet?.unmetered_hosts === "number"
+      ? fleet.unmetered_hosts
+      : Math.max(0, hostCount - meteredHosts);
+  const hasDirectional =
+    typeof fleet?.has_directional === "boolean"
+      ? fleet.has_directional
+      : hosts.some((h) => resolveHostDirectional(h));
+  const directionalPartial = Boolean(fleet?.directional_partial);
+  const rxTotal = Number((fleet?.directional_rx_gb ?? fleet?.this_cycle_rx_gb) ?? 0);
+  const txTotal = Number((fleet?.directional_tx_gb ?? fleet?.this_cycle_tx_gb) ?? 0);
   const costEntries = Object.entries(fleet?.estimated_cost_by_currency || {})
     .filter(([, amt]) => Number.isFinite(Number(amt)) && Number(amt) > 0)
     .sort(([a], [b]) => a.localeCompare(b));
@@ -146,6 +185,11 @@ function FleetBillingBanner({
     return (a.name || a.host).localeCompare(b.name || b.host);
   });
 
+  const headMetaText =
+    unmeteredHosts > 0
+      ? `代理 ${proxyOnlineCount}/${hostCount} 台在线 · 计量覆盖 ${meteredHosts}/${hostCount}${meteredOnline < meteredHosts ? ` · 计量 ${meteredOnline}/${meteredHosts} 在线` : ""}`
+      : `代理 ${proxyOnlineCount}/${hostCount} 台在线 · 计量 ${meteredOnline}/${hostCount} 台在线`;
+
   return (
     <section class="usage-section billing-fleet-section" id="quota-summary-banner" aria-labelledby="usage-title">
       <div class="usage-head">
@@ -154,7 +198,7 @@ function FleetBillingBanner({
           <span>流量使用状况</span>
         </h2>
         <div class="billing-head-meta small">
-          <span class="muted num">{onlineCount}/{hostCount} 台在线</span>
+          <span class="muted num">{headMetaText}</span>
           {stale && <span class="usage-stale">用量待刷新</span>}
         </div>
       </div>
@@ -165,7 +209,17 @@ function FleetBillingBanner({
           <div class="usage-figure">
             <span class="usage-used mono num">{billedTotal.toFixed(1)}</span>
             <span class="usage-unit">GB</span>
-            <span class="usage-total mono num">入 {rxTotal.toFixed(1)} / 出 {txTotal.toFixed(1)} GB</span>
+            {hasDirectional ? (
+              <span class="usage-total mono num">
+                {directionalPartial
+                  ? `网卡计量 入 ${rxTotal.toFixed(1)} / 出 ${txTotal.toFixed(1)} GB（其余为云商官方口径）`
+                  : `入 ${rxTotal.toFixed(1)} / 出 ${txTotal.toFixed(1)} GB`}
+              </span>
+            ) : (
+              <span class="usage-total num">
+                {meteredHosts > 0 ? `云商官方口径 · 覆盖 ${meteredHosts}/${hostCount} 台` : `尚未开启流量统计`}
+              </span>
+            )}
           </div>
         </div>
         {costEntries.length > 0 && (
@@ -185,14 +239,18 @@ function FleetBillingBanner({
 
       <div class="usage-bottom">
         <dl class="usage-kpis">
-          <div class="usage-kpi">
-            <dt>本期出站</dt>
-            <dd class="mono num">{txTotal.toFixed(1)} GB</dd>
-          </div>
-          <div class="usage-kpi">
-            <dt>本期入站</dt>
-            <dd class="mono num">{rxTotal.toFixed(1)} GB</dd>
-          </div>
+          {hasDirectional && (
+            <>
+              <div class="usage-kpi">
+                <dt>本期出站</dt>
+                <dd class="mono num">{txTotal.toFixed(1)} GB</dd>
+              </div>
+              <div class="usage-kpi">
+                <dt>本期入站</dt>
+                <dd class="mono num">{rxTotal.toFixed(1)} GB</dd>
+              </div>
+            </>
+          )}
           {mixed && relayBilled != null && (
             <div class="usage-kpi">
               <dt>中转计费</dt>
@@ -206,9 +264,19 @@ function FleetBillingBanner({
             </div>
           )}
           <div class="usage-kpi">
-            <dt>在线节点</dt>
-            <dd class="mono num">{onlineCount} / {hostCount}</dd>
+            <dt>代理在线</dt>
+            <dd class="mono num">{proxyOnlineCount} / {hostCount}</dd>
           </div>
+          <div class="usage-kpi">
+            <dt>计量覆盖</dt>
+            <dd class="mono num">{meteredHosts} / {hostCount}</dd>
+          </div>
+          {meteredHosts > 0 && meteredOnline < meteredHosts && (
+            <div class="usage-kpi">
+              <dt>计量在线</dt>
+              <dd class="mono num">{meteredOnline} / {meteredHosts}</dd>
+            </div>
+          )}
         </dl>
       </div>
 
@@ -228,6 +296,8 @@ function FleetBillingBanner({
         <div class="usage-rows billing-host-list">
           {sortedHosts.map((h) => {
             const st = h.status;
+            const kind = resolveMeterKind(h);
+            const meterOnline = h.meter_online ?? h.agent_online;
             const tone = billingHostTone(h);
             const rx = Number(st.effective_rx_gb ?? 0);
             const tx = Number(st.effective_tx_gb ?? 0);
@@ -235,27 +305,64 @@ function FleetBillingBanner({
             const limitGB = Number(st.limit_gb ?? 0);
             const pct = Number(st.percent ?? 0);
             const label = h.name || h.host;
+            const canAttach =
+              kind !== "provider_meter" &&
+              (typeof h.can_attach_agent === "boolean" ? h.can_attach_agent : !h.local && !h.agent_registered);
             return (
-              <div class="usage-row billing-host-row" key={h.host} data-billing-host={h.host}>
+              <div class="usage-row billing-host-row" key={h.host} data-billing-host={h.host} data-meter-kind={kind}>
                 <div class="usage-row-head billing-host-head">
                   <div class="billing-host-id">
-                    <span class={`status-dot ${h.agent_online ? "ok" : "warn"}`} aria-hidden="true" />
+                    <span
+                      class={`status-dot ${kind === "unmetered" ? "muted" : meterOnline ? "ok" : "warn"}`}
+                      aria-hidden="true"
+                    />
                     <span class="usage-row-name">{label}</span>
                     <span class="tag">{billingRoleLabel(h.role)}</span>
-                    <span class={`tag ${h.agent_online ? "ok" : "warn"}`}>{h.agent_online ? "在线" : "离线"}</span>
-                    <span class="tag billing-mode-tag">{billingModeLabel(st.mode)}</span>
+                    {kind === "provider_meter" ? (
+                      <span class={`tag ${meterOnline ? "ok" : "warn"}`}>
+                        {meterOnline ? "云商计量" : "云商待刷新"}
+                      </span>
+                    ) : kind === "unmetered" ? (
+                      <span class="tag">未开启流量统计</span>
+                    ) : (
+                      <>
+                        <span class={`tag ${meterOnline ? "ok" : "warn"}`}>
+                          {meterOnline ? "计量在线" : "计量离线"}
+                        </span>
+                        <span class="tag billing-mode-tag">{billingModeLabel(st.mode)}</span>
+                      </>
+                    )}
                     {h.manual_paused ? (
                       <span class="tag bad">已暂停</span>
                     ) : h.quota_paused || st.state === "tripped" ? (
                       <span class="tag bad">已熔断</span>
-                    ) : st.state === "warning" ? (
+                    ) : kind !== "unmetered" && st.state === "warning" ? (
                       <span class="tag warn">预警</span>
                     ) : null}
                   </div>
                   <div class="billing-host-right">
-                    <span class="usage-row-val mono num">
-                      入 {rx.toFixed(1)} / 出 {tx.toFixed(1)} GB
-                    </span>
+                    {kind === "provider_meter" ? (
+                      <span class="usage-row-val num muted">官方口径 · 无分向</span>
+                    ) : (
+                      <>
+                        {canAttach && (
+                          <button
+                            class="btn tiny billing-attach-btn"
+                            type="button"
+                            onClick={() => {
+                              activeModal.value = { kind: "attach-agent", host: h.host, nodeName: label };
+                            }}
+                          >
+                            开启流量统计
+                          </button>
+                        )}
+                        {kind !== "unmetered" && (
+                          <span class="usage-row-val mono num">
+                            入 {rx.toFixed(1)} / 出 {tx.toFixed(1)} GB
+                          </span>
+                        )}
+                      </>
+                    )}
                     <button
                       class="btn tiny billing-edit-btn"
                       type="button"
@@ -268,7 +375,11 @@ function FleetBillingBanner({
                   </div>
                 </div>
 
-                {st.mode === "package" && limitGB > 0 ? (
+                {kind === "unmetered" ? (
+                  <div class="billing-host-detail muted">
+                    代理正常服务中；如需查看该机流量或启用超限熔断，可随时一键接入轻量统计。
+                  </div>
+                ) : st.mode === "package" && limitGB > 0 ? (
                   <div class="usage-row-bar">
                     <span class="billing-host-detail mono num">
                       {billedGB.toFixed(1)} / {formatTotal(limitGB)} GB
@@ -331,25 +442,45 @@ export function QuotaBanner() {
   const hasLegacyCloudQuota =
     (guards as GuardLike[]).some((g) => {
       const total = Number(g.total_gb);
-      return Number.isFinite(total) && total > 0 && (g.source === undefined || g.source === "" || g.source === "cloud_api");
+      return (
+        Number.isFinite(total) &&
+        total > 0 &&
+        (g.source === undefined ||
+          g.source === "" ||
+          g.source === "cloud_api" ||
+          g.source === "tencent_api" ||
+          g.meter_kind === "provider_meter")
+      );
     }) ||
     Object.values(trafficNodes).some((n) => {
       const total = Number(n.total_gb);
       return Number.isFinite(total) && total > 0;
     });
 
+  const hasSingleRemoteUnmetered =
+    billingHosts.length === 1 &&
+    resolveMeterKind(billingHosts[0]) === "unmetered" &&
+    (billingHosts[0].can_attach_agent ?? !billingHosts[0].local) === true &&
+    !hasLegacyCloudQuota;
+
   // Pure legacy cloud-API single-server installs without explicit billing.json rules
   // or registered remote agents keep the classic cloud package gauge intact; any
-  // configured billing rule, multi-node cluster, or real local NIC telemetry renders
-  // the unified FleetBillingBanner (which also overlays cloud_api package metrics).
+  // configured billing rule, multi-node cluster, single remote unmetered host, or
+  // real local NIC telemetry renders the unified FleetBillingBanner (which also
+  // overlays cloud_api package metrics).
   const useFleetBanner =
     billingHosts.length > 0 &&
-    (hasExplicitMultiOrBilling || billingHosts.length > 1 || (hasRealLocalTelemetry && !hasLegacyCloudQuota));
+    (hasExplicitMultiOrBilling ||
+      billingHosts.length > 1 ||
+      hasSingleRemoteUnmetered ||
+      (hasRealLocalTelemetry && !hasLegacyCloudQuota));
   if (useFleetBanner) {
     const stale =
-      (quota.value as { usage_fresh?: boolean }).usage_fresh === false ||
-      traffic.value.partial === true ||
-      billingHosts.some((h) => h.agent_registered && !h.agent_online);
+      typeof billingData?.fleet_total?.meter_stale === "boolean"
+        ? billingData.fleet_total.meter_stale
+        : (quota.value as { usage_fresh?: boolean }).usage_fresh === false ||
+          traffic.value.partial === true ||
+          billingHosts.some((h) => h.agent_registered && !h.agent_online);
     return <FleetBillingBanner hosts={billingHosts} stale={stale} />;
   }
 

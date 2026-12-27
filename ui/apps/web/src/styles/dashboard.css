@@ -23,6 +23,7 @@
 .status-dot.ok { background: var(--ok); }
 .status-dot.warn { background: var(--warn); }
 .status-dot.bad { background: var(--bad); }
+.status-dot.muted { background: var(--ink-muted); opacity: 0.45; }
 .update-dot { position: absolute; top: 6px; right: 6px; width: 6px; height: 6px; border-radius: 50%; background: var(--bad); }
 .user-avatar { width: 26px; height: 26px; border-radius: 50%; background: var(--btn-primary-bg); color: var(--accent-fg); font-size: 11.5px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; }
 

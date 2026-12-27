@@ -588,4 +588,553 @@ describe("Multi-node billing banner and modal (M5-P1-01 / M5-P1-02)", () => {
       expect((call!.body.rule as Record<string, unknown>).auto_pause).toBe(true);
     });
   });
+
+  it("decouples proxy liveness and meter coverage for v.goodloop.si (provider_meter + unmetered) and supports attach-agent", async () => {
+    const svHost = "198.51.100.10";
+    const orHost = "203.0.113.20";
+    const goodloopBilling: BillingPayload = {
+      ok: true,
+      fleet_total: {
+        host_count: 2,
+        online_agents: 0,
+        proxy_online_hosts: 2,
+        metered_hosts: 1,
+        metered_online_hosts: 1,
+        unmetered_hosts: 1,
+        provider_meter_hosts: 1,
+        nic_meter_hosts: 0,
+        has_directional: false,
+        directional_partial: false,
+        meter_stale: false,
+        this_cycle_rx_gb: 0,
+        this_cycle_tx_gb: 0,
+        directional_rx_gb: null,
+        directional_tx_gb: null,
+        this_cycle_billed_gb: 2.96,
+        by_role_billed_gb: { exit: 2.96 },
+        mixed_relay_and_exit: false,
+        estimated_cost_by_currency: {},
+      },
+      hosts: {
+        [svHost]: {
+          host: svHost,
+          name: "硅谷",
+          role: "exit",
+          local: true,
+          meter_kind: "provider_meter",
+          meter_online: true,
+          proxy_online: true,
+          has_directional: false,
+          can_attach_agent: false,
+          stale: false,
+          provider_source: "tencent_api",
+          rule_configured: false,
+          agent_registered: false,
+          agent_online: true,
+          singbox_active: true,
+          quota_paused: false,
+          manual_paused: false,
+          data_source: "cloud_api",
+          rule: {
+            mode: "unlimited",
+            direction: "tx_only",
+            currency: "USD",
+            cycle: { mode: "monthly", reset_day: 1 },
+            balance_anchor: { amount: 0 },
+            auto_pause: true,
+          },
+          status: {
+            mode: "package",
+            direction: "tx_only",
+            currency: "USD",
+            effective_rx_bytes: 0,
+            effective_tx_bytes: 0,
+            has_directional: false,
+            directional_rx_gb: null,
+            directional_tx_gb: null,
+            billed_bytes: Math.round(2.96 * 1024 ** 3),
+            effective_rx_gb: 0,
+            effective_tx_gb: 0,
+            billed_gb: 2.96,
+            billable_gb: 0,
+            limit_gb: 512,
+            cycle_cost: 0,
+            percent: 0.6,
+            warn_pct: 75,
+            trip_pct: 85,
+            state: "ok",
+            should_pause: false,
+            auto_pause: true,
+            remaining_allowance_bytes: -1,
+          },
+        },
+        [orHost]: {
+          host: orHost,
+          name: "俄勒冈",
+          role: "exit",
+          local: false,
+          meter_kind: "unmetered",
+          meter_online: false,
+          proxy_online: true,
+          has_directional: false,
+          can_attach_agent: true,
+          stale: false,
+          rule_configured: false,
+          agent_registered: false,
+          agent_online: false,
+          singbox_active: false,
+          quota_paused: false,
+          manual_paused: false,
+          data_source: "none",
+          rule: {
+            mode: "unlimited",
+            direction: "tx_only",
+            currency: "USD",
+            cycle: { mode: "monthly", reset_day: 1 },
+            balance_anchor: { amount: 0 },
+            auto_pause: true,
+          },
+          status: {
+            mode: "unlimited",
+            direction: "tx_only",
+            currency: "USD",
+            effective_rx_bytes: 0,
+            effective_tx_bytes: 0,
+            has_directional: false,
+            directional_rx_gb: null,
+            directional_tx_gb: null,
+            billed_bytes: 0,
+            effective_rx_gb: 0,
+            effective_tx_gb: 0,
+            billed_gb: 0,
+            billable_gb: 0,
+            cycle_cost: 0,
+            percent: 0,
+            warn_pct: 75,
+            trip_pct: 85,
+            state: "ok",
+            should_pause: false,
+            auto_pause: true,
+            remaining_allowance_bytes: -1,
+          },
+        },
+      },
+    };
+
+    const boot: BootstrapWithBilling = {
+      ok: true,
+      user: { ok: true, username: "dora" },
+      settings: { domain: "panel.example.invalid", sub_token: "tok-gl", version: "v1.4.2", quota_threshold: 85 },
+      nodes: [
+        { name: "硅谷", host: svHost, port: 443, role: "exit", type: "vless", enabled: true, local: true, health: "ok" },
+        { name: "俄勒冈", host: orHost, port: 443, role: "exit", type: "vless", enabled: true, health: "ok" },
+      ],
+      quota: { ok: true, usage_fresh: true, guards: [] },
+      status: { ok: true, 硅谷: { ok: true, ms: 1 }, 俄勒冈: { ok: true, ms: 18 } },
+      traffic: { ok: true, partial: false, daily: [], as_of: "2026-12-27" },
+      billing: goodloopBilling,
+    };
+
+    const attachCalls: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/api/node/attach-agent" && init?.method === "POST") {
+          attachCalls.push(JSON.parse(String(init.body || "{}")));
+          return jsonRes({
+            ok: true,
+            node: "俄勒冈",
+            host: orHost,
+            expires_in: 900,
+            command: "curl -fsSL --proto '=https' --proto-redir '=https' https://panel.example.invalid/join/attach/deadbeef | bash",
+          });
+        }
+        if (url.includes("/api/bootstrap")) return jsonRes(boot);
+        return jsonRes({ ok: true });
+      }),
+    );
+
+    const { container } = render(<DashboardApp />);
+    await waitFor(() => expect(container.querySelector(".billing-fleet-section")).toBeTruthy());
+
+    const banner = container.querySelector("#quota-summary-banner")!;
+    expect(banner.textContent).toContain("代理 2/2 台在线");
+    expect(banner.textContent).toContain("计量覆盖 1/2");
+    expect(banner.textContent).not.toContain("1/2 台在线");
+    expect(banner.textContent).not.toContain("用量待刷新");
+    expect(banner.textContent).toContain("3.0");
+    expect(banner.textContent).toContain("云商官方口径");
+    expect(banner.textContent).not.toContain("入 0.0 / 出 0.0 GB");
+
+    const svRow = banner.querySelector(`[data-billing-host="${svHost}"]`)!;
+    expect(svRow.getAttribute("data-meter-kind")).toBe("provider_meter");
+    expect(svRow.textContent).toContain("云商计量");
+    expect(svRow.textContent).toContain("官方口径 · 无分向");
+
+    const orRow = banner.querySelector(`[data-billing-host="${orHost}"]`)!;
+    expect(orRow.getAttribute("data-meter-kind")).toBe("unmetered");
+    expect(orRow.textContent).toContain("未开启流量统计");
+    expect(orRow.textContent).not.toContain("离线");
+
+    const attachBtn = orRow.querySelector(".billing-attach-btn")!;
+    expect(attachBtn).toBeTruthy();
+    fireEvent.click(attachBtn);
+
+    await waitFor(() => expect(container.querySelector("#attach-agent-dialog")).toBeTruthy());
+    await waitFor(() =>
+      expect(container.querySelector("#attach-agent-command")?.textContent).toContain("curl -fsSL"),
+    );
+    expect(attachCalls).toEqual([{ host: orHost, name: "俄勒冈" }]);
+  });
+
+  it("renders FleetBillingBanner with attach button for a single remote unmetered host without regressing null/undefined billing", async () => {
+    // billing === null keeps legacy empty state
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).includes("/api/bootstrap")) return jsonRes(makeBillingBootstrap(null));
+        return jsonRes({ ok: true });
+      }),
+    );
+    const nullView = render(<DashboardApp />);
+    await waitFor(() => expect(nullView.container.querySelector("#quota-summary-banner")).toBeTruthy());
+    expect(nullView.container.textContent).toContain("等待云账单同步");
+    cleanup();
+    resetDashboardState();
+
+    // Single remote unmetered host with can_attach_agent: true renders FleetBillingBanner
+    const remoteHost = "203.0.113.55";
+    const singleRemoteBilling: BillingPayload = {
+      ok: true,
+      fleet_total: {
+        host_count: 1,
+        online_agents: 0,
+        proxy_online_hosts: 1,
+        metered_hosts: 0,
+        metered_online_hosts: 0,
+        unmetered_hosts: 1,
+        has_directional: false,
+        directional_partial: false,
+        meter_stale: false,
+        this_cycle_rx_gb: 0,
+        this_cycle_tx_gb: 0,
+        this_cycle_billed_gb: 0,
+        by_role_billed_gb: {},
+        mixed_relay_and_exit: false,
+        estimated_cost_by_currency: {},
+      },
+      hosts: {
+        [remoteHost]: {
+          host: remoteHost,
+          name: "Oregon-Single",
+          role: "exit",
+          local: false,
+          meter_kind: "unmetered",
+          meter_online: false,
+          proxy_online: true,
+          has_directional: false,
+          can_attach_agent: true,
+          stale: false,
+          rule_configured: false,
+          agent_registered: false,
+          agent_online: false,
+          singbox_active: false,
+          quota_paused: false,
+          manual_paused: false,
+          data_source: "none",
+          rule: {
+            mode: "unlimited",
+            direction: "tx_only",
+            currency: "USD",
+            cycle: { mode: "monthly", reset_day: 1 },
+            balance_anchor: { amount: 0 },
+            auto_pause: true,
+          },
+          status: {
+            mode: "unlimited",
+            direction: "tx_only",
+            currency: "USD",
+            effective_rx_bytes: 0,
+            effective_tx_bytes: 0,
+            has_directional: false,
+            billed_bytes: 0,
+            effective_rx_gb: 0,
+            effective_tx_gb: 0,
+            billed_gb: 0,
+            billable_gb: 0,
+            cycle_cost: 0,
+            percent: 0,
+            warn_pct: 75,
+            trip_pct: 85,
+            state: "ok",
+            should_pause: false,
+            auto_pause: true,
+            remaining_allowance_bytes: -1,
+          },
+        },
+      },
+    };
+
+    const boot: BootstrapWithBilling = {
+      ok: true,
+      user: { ok: true, username: "admin" },
+      settings: { domain: "panel.example.invalid", sub_token: "tok-single", version: "v1.4.2", quota_threshold: 85 },
+      nodes: [
+        { name: "Oregon-Single", host: remoteHost, port: 443, role: "exit", type: "vless", enabled: true, health: "ok" },
+      ],
+      quota: { ok: true, usage_fresh: true, guards: [] },
+      status: { ok: true, "Oregon-Single": { ok: true, ms: 30 } },
+      traffic: { ok: true, partial: false, daily: [], as_of: "2026-12-27" },
+      billing: singleRemoteBilling,
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).includes("/api/bootstrap")) return jsonRes(boot);
+        return jsonRes({ ok: true });
+      }),
+    );
+
+    const { container } = render(<DashboardApp />);
+    await waitFor(() => expect(container.querySelector(".billing-fleet-section")).toBeTruthy());
+
+    const banner = container.querySelector("#quota-summary-banner")!;
+    expect(banner.textContent).not.toContain("等待云账单同步");
+    expect(banner.textContent).toContain("未开启流量统计");
+    const attachBtn = banner.querySelector(`[data-billing-host="${remoteHost}"] .billing-attach-btn`);
+    expect(attachBtn).toBeTruthy();
+    expect(attachBtn?.textContent).toContain("开启流量统计");
+  });
+
+  it("recognizes tencent_api and provider_meter guard sources as legacy cloud quota on single-master installs", async () => {
+    const boot: BootstrapWithBilling = {
+      ok: true,
+      user: { username: "admin" },
+      settings: { domain: "panel.example.invalid", sub_token: "tok-tc", quota_threshold: 85 },
+      nodes: [
+        { name: "tc-master", host: "203.0.113.10", port: 443, role: "exit", type: "vless", enabled: true, local: true },
+      ],
+      quota: {
+        ok: true,
+        usage_fresh: true,
+        guards: [
+          {
+            name: "tc-master",
+            ip: "203.0.113.10",
+            used_gb: 88,
+            total_gb: 500,
+            percent: 17.6,
+            status: "normal",
+            source: "tencent_api",
+            meter_kind: "provider_meter",
+            stale: false,
+            paused: false,
+            reset_day: 10,
+          } as unknown as NonNullable<BootstrapWithBilling["quota"]["guards"]>[number],
+        ],
+      },
+      traffic: {
+        ok: true,
+        as_of: "2026-12-27",
+        daily_source: "cloud_api",
+        daily: [{ date: "2026-12-27", gb: 5 }],
+      },
+      billing: {
+        ok: true,
+        fleet_total: {
+          host_count: 1,
+          online_agents: 0,
+          this_cycle_rx_gb: 0,
+          this_cycle_tx_gb: 0,
+          this_cycle_billed_gb: 88,
+          by_role_billed_gb: { exit: 88 },
+          mixed_relay_and_exit: false,
+          estimated_cost_by_currency: {},
+        },
+        hosts: {
+          "203.0.113.10": {
+            host: "203.0.113.10",
+            name: "tc-master",
+            role: "exit",
+            local: true,
+            meter_kind: "provider_meter",
+            meter_online: true,
+            proxy_online: true,
+            has_directional: false,
+            can_attach_agent: false,
+            provider_source: "tencent_api",
+            rule_configured: false,
+            agent_registered: false,
+            agent_online: false,
+            singbox_active: true,
+            quota_paused: false,
+            manual_paused: false,
+            data_source: "local_nic",
+            rule: {
+              mode: "unlimited",
+              direction: "tx_only",
+              currency: "USD",
+              cycle: { mode: "monthly", reset_day: 1 },
+              balance_anchor: { amount: 0 },
+              auto_pause: true,
+            },
+            status: {
+              mode: "package",
+              direction: "tx_only",
+              currency: "USD",
+              effective_rx_bytes: 10 * 1024 ** 3,
+              effective_tx_bytes: 20 * 1024 ** 3,
+              billed_bytes: 20 * 1024 ** 3,
+              effective_rx_gb: 10,
+              effective_tx_gb: 20,
+              billed_gb: 20,
+              billable_gb: 0,
+              limit_gb: 500,
+              cycle_cost: 0,
+              percent: 4,
+              warn_pct: 75,
+              trip_pct: 85,
+              state: "ok",
+              should_pause: false,
+              auto_pause: true,
+              remaining_allowance_bytes: -1,
+            },
+          },
+        },
+      },
+      status: { "tc-master": { ok: true, ms: 20 } },
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).includes("/api/bootstrap")) return jsonRes(boot);
+        return jsonRes({ ok: true });
+      }),
+    );
+
+    const { container } = render(<DashboardApp />);
+    await waitFor(() => expect(container.textContent).toContain("88.0"));
+    expect(container.textContent).toContain("/ 500 GB");
+    expect(container.textContent).not.toContain("全网本期计费");
+  });
+
+  it("shows attach-agent button in both banner and node drawer when a billing rule exists without an agent token", async () => {
+    const remoteHost = "198.51.100.88";
+    const ruleBeforeAgentBilling: BillingPayload = {
+      ok: true,
+      fleet_total: {
+        host_count: 1,
+        online_agents: 0,
+        proxy_online_hosts: 1,
+        metered_hosts: 1,
+        metered_online_hosts: 0,
+        unmetered_hosts: 0,
+        has_directional: true,
+        directional_partial: false,
+        meter_stale: false,
+        this_cycle_rx_gb: 0,
+        this_cycle_tx_gb: 0,
+        this_cycle_billed_gb: 0,
+        by_role_billed_gb: { exit: 0 },
+        mixed_relay_and_exit: false,
+        estimated_cost_by_currency: { USD: 5 },
+      },
+      hosts: {
+        [remoteHost]: {
+          host: remoteHost,
+          name: "PreConfigured-Exit",
+          role: "exit",
+          local: false,
+          meter_kind: "nic_meter",
+          meter_online: false,
+          proxy_online: true,
+          has_directional: true,
+          can_attach_agent: true,
+          stale: false,
+          rule_configured: true,
+          agent_registered: false,
+          agent_online: false,
+          singbox_active: false,
+          quota_paused: false,
+          manual_paused: false,
+          data_source: "none",
+          rule: {
+            mode: "package",
+            direction: "tx_only",
+            currency: "USD",
+            cycle: { mode: "monthly", reset_day: 1 },
+            package_limit_gb: 500,
+            monthly_fee: 5,
+            balance_anchor: { amount: 0 },
+            warn_pct: 75,
+            trip_pct: 85,
+            auto_pause: true,
+          },
+          status: {
+            mode: "package",
+            direction: "tx_only",
+            currency: "USD",
+            effective_rx_bytes: 0,
+            effective_tx_bytes: 0,
+            billed_bytes: 0,
+            effective_rx_gb: 0,
+            effective_tx_gb: 0,
+            billed_gb: 0,
+            billable_gb: 0,
+            limit_gb: 500,
+            cycle_cost: 0,
+            monthly_fee: 5,
+            percent: 0,
+            warn_pct: 75,
+            trip_pct: 85,
+            state: "ok",
+            should_pause: false,
+            auto_pause: true,
+            remaining_allowance_bytes: 500 * 1024 ** 3,
+          },
+        },
+      },
+    };
+
+    const boot: BootstrapWithBilling = {
+      ok: true,
+      user: { ok: true, username: "admin" },
+      settings: { domain: "panel.example.invalid", sub_token: "tok-rule", version: "v1.4.2", quota_threshold: 85 },
+      nodes: [
+        { name: "PreConfigured-Exit", host: remoteHost, port: 443, role: "exit", type: "vless", enabled: true, health: "ok" },
+      ],
+      quota: { ok: true, usage_fresh: true, guards: [] },
+      status: { ok: true, "PreConfigured-Exit": { ok: true, ms: 22 } },
+      traffic: { ok: true, partial: false, daily: [], as_of: "2026-12-27" },
+      billing: ruleBeforeAgentBilling,
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).includes("/api/bootstrap")) return jsonRes(boot);
+        return jsonRes({ ok: true });
+      }),
+    );
+
+    const { container } = render(<DashboardApp />);
+    await waitFor(() => expect(container.querySelector(".billing-fleet-section")).toBeTruthy());
+
+    const bannerRow = container.querySelector(`[data-billing-host="${remoteHost}"]`)!;
+    expect(bannerRow.getAttribute("data-meter-kind")).toBe("nic_meter");
+    const bannerAttach = bannerRow.querySelector(".billing-attach-btn");
+    expect(bannerAttach).toBeTruthy();
+    expect(bannerAttach?.textContent).toContain("开启流量统计");
+
+    const manageBtn = container.querySelector('[data-node-name="PreConfigured-Exit"] button[aria-expanded]')!;
+    fireEvent.click(manageBtn);
+    await waitFor(() => {
+      const drawer = container.querySelector('[data-node-name="PreConfigured-Exit"] .node-drawer');
+      expect(drawer).toBeTruthy();
+      expect(drawer?.textContent).toContain("开启流量统计");
+    });
+  });
 });

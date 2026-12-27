@@ -24,6 +24,7 @@ type ActiveModal =
   | { kind: "relay"; nodeName: string }
   | { kind: "isp"; nodeName: string }
   | { kind: "billing"; host: string; nodeName?: string }
+  | { kind: "attach-agent"; host: string; nodeName: string }
   | { kind: "settings" }
   | { kind: "account" }
   | { kind: "backup"; mode: "export" | "import"; fileText?: string }

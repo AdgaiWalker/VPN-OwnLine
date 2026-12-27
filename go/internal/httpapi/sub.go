@@ -169,7 +169,17 @@ func (s *Server) buildSubURL(hostHeader string) (domain, token, subURL string) {
 func (s *Server) computeUserInfoHeader(nodes []core.Node, usage map[string]any) string {
 	billingDoc, _ := s.billing.LoadAll()
 	telDoc, _ := s.telemetry.LoadAll()
-	now := time.Now().UTC()
+	agentTokensDoc, _ := s.agentTokens.LoadAll()
+	fleet := core.BuildFleetMeterSnapshot(core.FleetMeterInput{
+		Now:            time.Now().UTC(),
+		Nodes:          nodes,
+		BillingDoc:     billingDoc,
+		TelDoc:         telDoc,
+		Usage:          usage,
+		AgentTokensDoc: agentTokensDoc,
+		Threshold:      s.quotaThreshold(),
+		HostPaused:     guard.IsQuotaPaused(),
+	})
 
 	var uploadBytes, downloadBytes, totalBytes int64
 	seen := map[string]bool{}
@@ -183,48 +193,36 @@ func (s *Server) computeUserInfoHeader(nodes []core.Node, usage map[string]any) 
 		}
 		seen[hk] = true
 
-		rule, hasRule := billingDoc.Hosts[hk]
-		tel, hasTel := telDoc.Hosts[hk]
-		rawU, hasCloudRow := usage[n.Host].(map[string]any)
-		cloudFresh := hasCloudRow && core.UsageFresh(usage, n.Host, now)
-		// I16-B: explicit billing.json rules always govern metrics; fresh cloud
-		// usage.json is used only as fallback when !hasRule.
-		useBilling := hasRule || (!cloudFresh && hasTel)
-
-		if useBilling {
-			if !hasRule {
-				rule = core.DefaultBillingRule()
-			}
-			eval := guard.EvaluateBilling(rule, tel.CycleRxBytes, tel.CycleTxBytes, tel.BreakerState == "tripped", tel.ManualPaused)
-			switch eval.Mode {
+		h, ok := fleet.Hosts[hk]
+		if !ok {
+			continue
+		}
+		switch h.MeterKind {
+		case core.MeterKindNIC:
+			switch h.Status.Mode {
 			case core.BillingModePackage:
-				if rule.PackageLimitGB > 0 {
-					limitBytes := int64(math.Round(rule.PackageLimitGB * float64(core.BytesPerGiB)))
-					uploadBytes = core.SaturatingAdd(uploadBytes, eval.EffectiveTxBytes)
-					downloadBytes = core.SaturatingAdd(downloadBytes, eval.EffectiveRxBytes)
+				if h.Rule.PackageLimitGB > 0 {
+					limitBytes := int64(math.Round(h.Rule.PackageLimitGB * float64(core.BytesPerGiB)))
+					uploadBytes = core.SaturatingAdd(uploadBytes, h.Status.EffectiveTxBytes)
+					downloadBytes = core.SaturatingAdd(downloadBytes, h.Status.EffectiveRxBytes)
 					totalBytes = core.SaturatingAdd(totalBytes, limitBytes)
 				}
 			case core.BillingModePrepaid:
-				if eval.RemainingAllowanceBytes >= 0 {
-					capBytes := core.SaturatingAdd(eval.BilledBytes, eval.RemainingAllowanceBytes)
+				if h.Status.RemainingAllowanceBytes >= 0 {
+					capBytes := core.SaturatingAdd(h.Status.BilledBytes, h.Status.RemainingAllowanceBytes)
 					if capBytes > 0 {
-						uploadBytes = core.SaturatingAdd(uploadBytes, eval.EffectiveTxBytes)
-						downloadBytes = core.SaturatingAdd(downloadBytes, eval.EffectiveRxBytes)
+						uploadBytes = core.SaturatingAdd(uploadBytes, h.Status.EffectiveTxBytes)
+						downloadBytes = core.SaturatingAdd(downloadBytes, h.Status.EffectiveRxBytes)
 						totalBytes = core.SaturatingAdd(totalBytes, capBytes)
 					}
 				}
 			}
-			continue
-		}
-
-		if !hasCloudRow {
-			continue
-		}
-		uVal, uOK := rawU["used"].(float64)
-		tVal, tOK := rawU["total"].(float64)
-		if uOK && tOK && !math.IsNaN(uVal) && !math.IsNaN(tVal) && tVal > 0 && uVal >= 0 {
-			downloadBytes = core.SaturatingAdd(downloadBytes, int64(uVal*1073741824))
-			totalBytes = core.SaturatingAdd(totalBytes, int64(tVal*1073741824))
+		case core.MeterKindProvider:
+			if h.Status.LimitGB > 0 {
+				limitBytes := int64(math.Round(h.Status.LimitGB * float64(core.BytesPerGiB)))
+				downloadBytes = core.SaturatingAdd(downloadBytes, h.Status.BilledBytes)
+				totalBytes = core.SaturatingAdd(totalBytes, limitBytes)
+			}
 		}
 	}
 	if totalBytes <= 0 {
@@ -233,50 +231,51 @@ func (s *Server) computeUserInfoHeader(nodes []core.Node, usage map[string]any) 
 	return fmt.Sprintf("upload=%d; download=%d; total=%d", uploadBytes, downloadBytes, totalBytes)
 }
 
-func (s *Server) subscriptionNodesFrom(nodes []core.Node, usage, status, qState map[string]any, qStateErr error, paused bool, threshold int, now time.Time) ([]core.Node, error) {
-	if qStateErr != nil {
-		return nil, qStateErr
+func (s *Server) subscriptionNodesFrom(snap *requestSnapshot) ([]core.Node, error) {
+	if snap.qStateErr != nil {
+		return nil, snap.qStateErr
 	}
+	fleet := snap.fleetMeter()
 	blocked, failed := map[string]bool{}, map[string]bool{}
-	if rawList, ok := qState["stopped_ips"].([]any); ok {
-		for _, item := range rawList {
-			if host, ok := item.(string); ok && host != "" {
-				blocked[host] = true
-				blocked[strings.ToLower(strings.TrimSpace(host))] = true
-			}
-		}
-	}
-	thresholdF := float64(threshold)
-	checkStatus := core.UsageFresh(status, "", now)
-	for _, n := range nodes {
+	checkStatus := core.UsageFresh(snap.status, "", snap.now)
+	for _, n := range snap.nodes {
 		hk := strings.ToLower(strings.TrimSpace(n.Host))
-		if blocked[hk] {
-			blocked[n.Host] = true
-		}
-		if n.Local && paused {
-			blocked[n.Host] = true
-		}
-		if n.QuotaManaged() && core.UsageFresh(usage, n.Host, now) {
-			row, _ := usage[n.Host].(map[string]any)
-			used, _ := row["used"].(float64)
-			total, _ := row["total"].(float64)
-			if total > 0 && used*100 >= total*thresholdF {
+		if h, ok := fleet.Hosts[hk]; ok {
+			if h.Paused || (n.QuotaManaged() && h.MeterKind == core.MeterKindProvider && h.MeterOnline && h.Status.ShouldPause) {
 				blocked[n.Host] = true
 			}
 		}
 		if checkStatus {
-			st, _ := status[n.Name].(map[string]any)
+			st, _ := snap.status[n.Name].(map[string]any)
 			if ok, known := st["ok"].(bool); known && !ok {
 				failed[n.Name] = true
 			}
 		}
 	}
-	return core.SubscriptionNodes(nodes, blocked, failed), nil
+	return core.SubscriptionNodes(snap.nodes, blocked, failed), nil
 }
 
 func (s *Server) subscriptionNodes(nodes []core.Node, usage, status map[string]any) ([]core.Node, error) {
-	qState, err := store.LoadJSON(s.quotaStatePath, map[string]any{})
-	return s.subscriptionNodesFrom(nodes, usage, status, qState, err, guard.IsQuotaPaused(), s.quotaThreshold(), time.Now())
+	qState, qStateErr := store.LoadJSON(s.quotaStatePath, map[string]any{})
+	billingDoc, billingErr := s.billing.LoadAll()
+	telDoc, telErr := s.telemetry.LoadAll()
+	agentTokensDoc, _ := s.agentTokens.LoadAll()
+	snap := requestSnapshot{
+		now:            time.Now().UTC(),
+		nodes:          nodes,
+		usage:          usage,
+		status:         status,
+		qState:         qState,
+		qStateErr:      qStateErr,
+		billingDoc:     billingDoc,
+		billingErr:     billingErr,
+		telDoc:         telDoc,
+		telErr:         telErr,
+		agentTokensDoc: agentTokensDoc,
+		threshold:      s.quotaThreshold(),
+		hostPaused:     guard.IsQuotaPaused(),
+	}
+	return s.subscriptionNodesFrom(&snap)
 }
 
 func (s *Server) buildSubFastCacheKey(format, profile string) subFastCacheKey {
@@ -289,6 +288,7 @@ func (s *Server) buildSubFastCacheKey(format, profile string) subFastCacheKey {
 		quotaSettingsEpoch: store.PathEpoch(s.quotaSettingsPath),
 		billingEpoch:       store.PathEpoch(s.billing.Path()),
 		telemetryEpoch:     store.PathEpoch(s.telemetry.Path()),
+		agentTokensEpoch:   store.PathEpoch(s.agentTokens.Path()),
 		usageEpoch:         store.PathEpoch(s.usagePath),
 		statusEpoch:        store.PathEpoch(s.statusPath),
 		nodesMeta:          store.StatMeta(s.nodesPath),
@@ -297,6 +297,7 @@ func (s *Server) buildSubFastCacheKey(format, profile string) subFastCacheKey {
 		quotaPausedMeta:    store.StatMeta(guard.QuotaPausedPath),
 		billingMeta:        store.StatMeta(s.billing.Path()),
 		telemetryMeta:      store.StatMeta(s.telemetry.Path()),
+		agentTokensMeta:    store.StatMeta(s.agentTokens.Path()),
 		usageMeta:          store.StatMeta(s.usagePath),
 		statusMeta:         store.StatMeta(s.statusPath),
 	}

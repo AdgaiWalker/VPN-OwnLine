@@ -6,7 +6,6 @@ import (
 	"log"
 	"math"
 	"net/http"
-	"sort"
 	"strings"
 	"time"
 
@@ -57,11 +56,6 @@ func (s *Server) replayPendingBillingSettlements(snap *requestSnapshot) bool {
 }
 
 func (s *Server) buildBillingPayloadFrom(snap requestSnapshot) (map[string]any, error) {
-	now := snap.now
-	if now.IsZero() {
-		now = time.Now().UTC()
-		snap.now = now
-	}
 	if snap.nodesErr != nil {
 		return nil, snap.nodesErr
 	}
@@ -71,169 +65,60 @@ func (s *Server) buildBillingPayloadFrom(snap requestSnapshot) (map[string]any, 
 	if snap.telErr != nil {
 		return nil, snap.telErr
 	}
-	nodes := snap.nodes
-	billingDoc := snap.billingDoc
-	telDoc := snap.telDoc
-	usageMap := snap.usage
-	agentTokensDoc := snap.agentTokensDoc
-	tripPct := float64(snap.threshold)
-	warnPct := max(1.0, tripPct-10.0)
-
-	type hostMeta struct {
-		host  string
-		name  string
-		role  string
-		local bool
-	}
-	metas := map[string]hostMeta{}
-	for _, n := range nodes {
-		k := strings.ToLower(strings.TrimSpace(n.Host))
-		if k == "" {
-			continue
-		}
-		if _, exists := metas[k]; !exists || !strings.EqualFold(n.Type, "hysteria2") {
-			role := strings.ToLower(strings.TrimSpace(n.Role))
-			if role == "" {
-				role = "exit"
-			}
-			metas[k] = hostMeta{host: strings.TrimSpace(n.Host), name: n.Name, role: role, local: n.Local}
-		}
-	}
-	for k := range billingDoc.Hosts {
-		if _, exists := metas[k]; !exists {
-			metas[k] = hostMeta{host: k, name: k, role: "exit"}
-		}
-	}
-	for k, t := range telDoc.Hosts {
-		if _, exists := metas[k]; !exists {
-			h := strings.TrimSpace(t.Host)
-			if h == "" {
-				h = k
-			}
-			metas[k] = hostMeta{host: h, name: h, role: "exit"}
+	fleet := snap.fleetMeter()
+	hostsOut := make(map[string]any, len(fleet.Order))
+	for _, k := range fleet.Order {
+		h := fleet.Hosts[k]
+		hostsOut[h.Host] = map[string]any{
+			"host":             h.Host,
+			"name":             h.Name,
+			"role":             h.Role,
+			"local":            h.Local,
+			"meter_kind":       h.MeterKind,
+			"meter_online":     h.MeterOnline,
+			"proxy_online":     h.ProxyOnline,
+			"has_directional":  h.HasDirectional,
+			"can_attach_agent": h.CanAttachAgent,
+			"stale":            h.Stale,
+			"provider_source":  h.ProviderSource,
+			"rule_configured":  h.RuleConfigured,
+			"agent_registered": h.AgentRegistered,
+			"agent_online":     h.AgentOnline,
+			"last_seen_at":     h.LastSeenAt,
+			"singbox_active":   h.SingBoxActive,
+			"quota_paused":     h.QuotaPaused,
+			"manual_paused":    h.ManualPaused,
+			"data_source":      h.DataSource,
+			"cycle_start_at":   h.CycleStartAt,
+			"cycle_end_at":     h.CycleEndAt,
+			"rule":             h.Rule,
+			"status":           h.Status,
 		}
 	}
 
-	keys := make([]string, 0, len(metas))
-	for k := range metas {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-
-	hostsOut := make(map[string]any, len(keys))
-	var (
-		totalRxBytes     int64
-		totalTxBytes     int64
-		totalBilledBytes int64
-		onlineAgents     int
-		hasRelay         bool
-		hasExit          bool
-	)
-	byRoleBilled := map[string]int64{}
-	costByCurrency := map[string]float64{}
-
-	for _, k := range keys {
-		meta := metas[k]
-		rule, hasRule := billingDoc.Hosts[k]
-		if !hasRule {
-			rule = core.DefaultBillingRule()
-		}
-		tel, hasTel := telDoc.Hosts[k]
-		prevTripped := tel.BreakerState == "tripped" || tel.QuotaPaused
-		eval := guard.EvaluateBilling(rule, tel.CycleRxBytes, tel.CycleTxBytes, prevTripped, tel.ManualPaused)
-		online := meta.local || (hasTel && tel.Online(now, core.DefaultAgentOfflineTTL))
-		if !meta.local && hasTel && tel.Online(now, core.DefaultAgentOfflineTTL) {
-			onlineAgents++
-		}
-
-		dataSource := "none"
-		if hasTel && tel.Source != "" {
-			dataSource = tel.Source
-		}
-
-		// Preserve official cloud API package usage (e.g. Tencent Lighthouse tc.json)
-		// when no explicit billing.json rule overrides this host, so mixed clusters and
-		// legacy users never see their real package quota hidden behind "0.0 GB unlimited".
-		if !hasRule && core.UsageFresh(usageMap, meta.host, now) {
-			if row, ok := usageMap[meta.host].(map[string]any); ok {
-				uVal, uOK := row["used"].(float64)
-				tVal, tOK := row["total"].(float64)
-				if uOK && tOK && !math.IsNaN(uVal) && !math.IsNaN(tVal) && uVal >= 0 && tVal > 0 {
-					usedBytes := int64(math.Round(uVal * float64(core.BytesPerGiB)))
-					limitBytes := int64(math.Round(tVal * float64(core.BytesPerGiB)))
-					q := guard.EvaluateQuota(usedBytes, limitBytes, warnPct, tripPct)
-					eval.Mode = core.BillingModePackage
-					eval.BilledBytes = usedBytes
-					eval.BilledGB = round2f(uVal)
-					eval.LimitGB = round2f(tVal)
-					eval.Percent = math.Round(q.Percent*10) / 10
-					eval.WarnPct = warnPct
-					eval.TripPct = tripPct
-					eval.State = q.State
-					if q.ShouldPause {
-						eval.ShouldPause = true
-						eval.Reason = "package_limit"
-					}
-					if eval.EffectiveTxBytes == 0 && eval.EffectiveRxBytes == 0 {
-						eval.EffectiveTxBytes = usedBytes
-						eval.EffectiveTxGB = round2f(uVal)
-					}
-					dataSource = "cloud_api"
-				}
-			}
-		}
-
-		totalRxBytes = core.SaturatingAdd(totalRxBytes, eval.EffectiveRxBytes)
-		totalTxBytes = core.SaturatingAdd(totalTxBytes, eval.EffectiveTxBytes)
-		totalBilledBytes = core.SaturatingAdd(totalBilledBytes, eval.BilledBytes)
-		byRoleBilled[meta.role] = core.SaturatingAdd(byRoleBilled[meta.role], eval.BilledBytes)
-		if meta.role == "relay" {
-			hasRelay = true
-		} else {
-			hasExit = true
-		}
-
-		hostCost := eval.CycleCost + eval.MonthlyFee
-		if hostCost > 0 {
-			costByCurrency[eval.Currency] = round4f(costByCurrency[eval.Currency] + hostCost)
-		}
-
-		hostsOut[meta.host] = map[string]any{
-			"host":             meta.host,
-			"name":             meta.name,
-			"role":             meta.role,
-			"local":            meta.local,
-			"rule_configured":  hasRule,
-			"agent_registered": hasAgentToken(agentTokensDoc, meta.host),
-			"agent_online":     online,
-			"last_seen_at":     tel.LastSeenAt,
-			"singbox_active":   tel.SingBoxActive,
-			"quota_paused":     tel.QuotaPaused,
-			"manual_paused":    tel.ManualPaused,
-			"data_source":      dataSource,
-			"cycle_start_at":   tel.CycleStartAt,
-			"cycle_end_at":     tel.CycleEndAt,
-			"rule":             rule,
-			"status":           eval,
-		}
-	}
-
-	byRoleGB := map[string]float64{}
-	for r, b := range byRoleBilled {
-		byRoleGB[r] = round2f(float64(b) / float64(core.BytesPerGiB))
-	}
-
+	sum := fleet.Summary
 	return map[string]any{
 		"ok": true,
 		"fleet_total": map[string]any{
-			"host_count":                 len(keys),
-			"online_agents":              onlineAgents,
-			"this_cycle_rx_gb":           round2f(float64(totalRxBytes) / float64(core.BytesPerGiB)),
-			"this_cycle_tx_gb":           round2f(float64(totalTxBytes) / float64(core.BytesPerGiB)),
-			"this_cycle_billed_gb":       round2f(float64(totalBilledBytes) / float64(core.BytesPerGiB)),
-			"by_role_billed_gb":          byRoleGB,
-			"mixed_relay_and_exit":       hasRelay && hasExit,
-			"estimated_cost_by_currency": costByCurrency,
+			"host_count":                 sum.HostCount,
+			"online_agents":              sum.OnlineAgents,
+			"proxy_online_hosts":         sum.ProxyOnlineHosts,
+			"metered_hosts":              sum.MeteredHosts,
+			"metered_online_hosts":       sum.MeteredOnlineHosts,
+			"unmetered_hosts":            sum.UnmeteredHosts,
+			"provider_meter_hosts":       sum.ProviderMeterHosts,
+			"nic_meter_hosts":            sum.NICMeterHosts,
+			"has_directional":            sum.HasDirectional,
+			"directional_partial":        sum.DirectionalPartial,
+			"meter_stale":                sum.MeterStale,
+			"this_cycle_rx_gb":           sum.ThisCycleRxGB,
+			"this_cycle_tx_gb":           sum.ThisCycleTxGB,
+			"directional_rx_gb":          sum.DirectionalRxGB,
+			"directional_tx_gb":          sum.DirectionalTxGB,
+			"this_cycle_billed_gb":       sum.ThisCycleBilledGB,
+			"by_role_billed_gb":          sum.ByRoleBilledGB,
+			"mixed_relay_and_exit":       sum.MixedRelayAndExit,
+			"estimated_cost_by_currency": sum.EstimatedCostByCurrency,
 		},
 		"hosts": hostsOut,
 	}, nil
@@ -247,6 +132,8 @@ func (s *Server) buildBillingPayload(now time.Time) (map[string]any, error) {
 	billingDoc, billingErr := s.billing.LoadAll()
 	telDoc, telErr := s.telemetry.LoadAll()
 	usageMap, usageErr := store.LoadJSON(s.usagePath, map[string]any{})
+	statusMap, statusErr := store.LoadJSON(s.statusPath, map[string]any{})
+	qState, qStateErr := store.LoadJSON(s.quotaStatePath, map[string]any{})
 	agentTokensDoc, _ := s.agentTokens.LoadAll()
 	snap := requestSnapshot{
 		now:            now,
@@ -258,11 +145,19 @@ func (s *Server) buildBillingPayload(now time.Time) (map[string]any, error) {
 		telErr:         telErr,
 		usage:          usageMap,
 		usageErr:       usageErr,
+		status:         statusMap,
+		statusErr:      statusErr,
+		qState:         qState,
+		qStateErr:      qStateErr,
 		agentTokensDoc: agentTokensDoc,
 		threshold:      s.quotaThreshold(),
+		hostPaused:     guard.IsQuotaPaused(),
 	}
-	if snap.telErr == nil {
-		s.replayPendingBillingSettlements(&snap)
+	if snap.telErr == nil && s.replayPendingBillingSettlements(&snap) {
+		snap.billingDoc, snap.billingErr = s.billing.LoadAll()
+		snap.telDoc, snap.telErr = s.telemetry.LoadAll()
+		snap.qState, snap.qStateErr = store.LoadJSON(s.quotaStatePath, map[string]any{})
+		snap.fleetReady = false
 	}
 	return s.buildBillingPayloadFrom(snap)
 }
@@ -309,8 +204,33 @@ func (s *Server) handlePostBillingRule(w http.ResponseWriter, body map[string]an
 		writeErr(w, http.StatusBadRequest, "invalid rule json")
 		return
 	}
+	now := time.Now().UTC()
 	tel, _, _ := s.telemetry.GetHost(host)
-	saved, err := s.billing.UpsertRuleAnchored(host, rule, tel.CycleRxBytes, tel.CycleTxBytes, time.Now().UTC())
+	// When transitioning a host for the first time from provider_meter (cloud
+	// usage.json scalar) to an explicit billing.json rule without caller-supplied
+	// calibration and without a registered agent token, auto-anchor from a valid
+	// positive usage.json row regardless of 30m staleness so consumed cycle
+	// traffic matches BuildFleetMeterSnapshot and the UI prompt.
+	if _, existed, _ := s.billing.GetHost(host); !existed && rule.Calibration == (core.TrafficCalibration{}) && !s.agentTokens.HasToken(host) {
+		usageMap, _ := store.LoadJSON(s.usagePath, map[string]any{})
+		row, ok := usageMap[host].(map[string]any)
+		if !ok {
+			normKey := strings.ToLower(strings.TrimSpace(host))
+			if r, ok2 := usageMap[normKey].(map[string]any); ok2 {
+				row = r
+			}
+		}
+		if row != nil {
+			uVal, uOK := row["used"].(float64)
+			tVal, tOK := row["total"].(float64)
+			if uOK && tOK &&
+				!math.IsNaN(uVal) && !math.IsInf(uVal, 0) && uVal > 0 &&
+				!math.IsNaN(tVal) && !math.IsInf(tVal, 0) && tVal > 0 {
+				rule.Calibration = core.AutoAnchorCalibrationFromUsage(rule, tel.CycleRxBytes, tel.CycleTxBytes, uVal, now)
+			}
+		}
+	}
+	saved, err := s.billing.UpsertRuleAnchored(host, rule, tel.CycleRxBytes, tel.CycleTxBytes, now)
 	if err != nil {
 		if errors.Is(err, core.ErrInvalidBillingRule) || errors.Is(err, core.ErrBillingHostMissing) {
 			writeErr(w, http.StatusBadRequest, err.Error())

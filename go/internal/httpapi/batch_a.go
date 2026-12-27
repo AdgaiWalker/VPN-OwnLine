@@ -103,6 +103,33 @@ type requestSnapshot struct {
 	telErr         error
 	agentTokensDoc core.AgentTokenDoc
 	hostPaused     bool
+	fleetReady     bool
+	fleet          core.FleetMeterSnapshot
+}
+
+func (snap *requestSnapshot) fleetMeter() core.FleetMeterSnapshot {
+	if snap.fleetReady {
+		return snap.fleet
+	}
+	now := snap.now
+	if now.IsZero() {
+		now = time.Now().UTC()
+		snap.now = now
+	}
+	snap.fleet = core.BuildFleetMeterSnapshot(core.FleetMeterInput{
+		Now:            now,
+		Nodes:          snap.nodes,
+		BillingDoc:     snap.billingDoc,
+		TelDoc:         snap.telDoc,
+		Usage:          snap.usage,
+		Status:         snap.status,
+		QuotaState:     snap.qState,
+		AgentTokensDoc: snap.agentTokensDoc,
+		Threshold:      snap.threshold,
+		HostPaused:     snap.hostPaused,
+	})
+	snap.fleetReady = true
+	return snap.fleet
 }
 
 func (s *Server) loadRequestSnapshot(now time.Time) requestSnapshot {
@@ -147,7 +174,7 @@ func (s *Server) buildNodesEnrichedFrom(snap requestSnapshot) ([]map[string]any,
 	ipHealthMap := snap.ipHealth
 
 	visible := map[string]bool{}
-	eligible, err := s.subscriptionNodesFrom(nodes, usageMap, statusMap, snap.qState, snap.qStateErr, snap.hostPaused, snap.threshold, snap.now)
+	eligible, err := s.subscriptionNodesFrom(&snap)
 	if err != nil {
 		return nil, err
 	}
@@ -218,27 +245,7 @@ func (s *Server) buildNodesEnrichedFrom(snap requestSnapshot) ([]map[string]any,
 }
 
 func (s *Server) buildNodesEnriched() ([]map[string]any, error) {
-	nodes, err := s.nodes.List()
-	if err != nil {
-		return nil, err
-	}
-	statusMap, statusErr := store.LoadJSON(s.statusPath, map[string]any{})
-	usageMap, usageErr := store.LoadJSON(s.usagePath, map[string]any{})
-	ipHealthMap, _ := store.LoadJSON(s.ipHealthPath, map[string]any{})
-	qState, qStateErr := store.LoadJSON(s.quotaStatePath, map[string]any{})
-	return s.buildNodesEnrichedFrom(requestSnapshot{
-		now:        time.Now(),
-		nodes:      nodes,
-		status:     statusMap,
-		statusErr:  statusErr,
-		usage:      usageMap,
-		usageErr:   usageErr,
-		ipHealth:   ipHealthMap,
-		qState:     qState,
-		qStateErr:  qStateErr,
-		threshold:  s.quotaThreshold(),
-		hostPaused: guard.IsQuotaPaused(),
-	})
+	return s.buildNodesEnrichedFrom(s.loadRequestSnapshot(time.Now().UTC()))
 }
 
 func (s *Server) handleGetNodesEnriched(w http.ResponseWriter) {
@@ -294,7 +301,11 @@ func (s *Server) handleGetBootstrap(w http.ResponseWriter, r *http.Request) {
 		snap.billingDoc, snap.billingErr = s.billing.LoadAll()
 		snap.telDoc, snap.telErr = s.telemetry.LoadAll()
 		snap.qState, snap.qStateErr = store.LoadJSON(s.quotaStatePath, map[string]any{})
+		snap.fleetReady = false
 	}
+	// Build the canonical fleet metering snapshot once per request so bootstrap,
+	// billing, quota guard, and traffic stats share identical derived state.
+	_ = snap.fleetMeter()
 	nodes, err := s.buildNodesEnrichedFrom(snap)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -352,7 +363,7 @@ func (s *Server) handleGetBootstrap(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) computeTrafficStatsFrom(snap requestSnapshot) map[string]any {
-	stats := core.TrafficStats(s.dataDir, snap.nodes, snap.usage, snap.threshold, snap.now)
+	stats := core.TrafficStatsWithSnapshot(s.dataDir, snap.fleetMeter(), snap.usage, snap.threshold, snap.now)
 	if snap.usageErr != nil || snap.nodesErr != nil {
 		stats["ok"] = false
 		stats["partial"] = true
@@ -363,13 +374,28 @@ func (s *Server) computeTrafficStatsFrom(snap requestSnapshot) map[string]any {
 func (s *Server) computeTrafficStats() map[string]any {
 	usage, err := store.LoadJSON(s.usagePath, map[string]any{})
 	nodes, nodeErr := s.nodes.List()
+	status, statusErr := store.LoadJSON(s.statusPath, map[string]any{})
+	qState, qStateErr := store.LoadJSON(s.quotaStatePath, map[string]any{})
+	billingDoc, billingErr := s.billing.LoadAll()
+	telDoc, telErr := s.telemetry.LoadAll()
+	agentTokensDoc, _ := s.agentTokens.LoadAll()
 	return s.computeTrafficStatsFrom(requestSnapshot{
-		now:       time.Now(),
-		nodes:     nodes,
-		nodesErr:  nodeErr,
-		usage:     usage,
-		usageErr:  err,
-		threshold: s.quotaThreshold(),
+		now:            time.Now().UTC(),
+		nodes:          nodes,
+		nodesErr:       nodeErr,
+		usage:          usage,
+		usageErr:       err,
+		status:         status,
+		statusErr:      statusErr,
+		qState:         qState,
+		qStateErr:      qStateErr,
+		billingDoc:     billingDoc,
+		billingErr:     billingErr,
+		telDoc:         telDoc,
+		telErr:         telErr,
+		agentTokensDoc: agentTokensDoc,
+		threshold:      s.quotaThreshold(),
+		hostPaused:     guard.IsQuotaPaused(),
 	})
 }
 

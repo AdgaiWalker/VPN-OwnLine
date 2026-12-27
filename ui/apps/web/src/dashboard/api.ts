@@ -6,6 +6,7 @@ export { copyText };
 export type BillingMode = "package" | "prepaid" | "unlimited";
 export type BillingDirection = "tx_only" | "rx_only" | "rx_plus_tx" | "max_rx_tx" | "min_rx_tx";
 export type BillingCycleMode = "monthly" | "fixed_days" | "manual";
+export type MeterKind = "provider_meter" | "nic_meter" | "unmetered";
 
 export interface BillingCycleConfig {
   mode: BillingCycleMode;
@@ -60,6 +61,9 @@ export interface BillingStatus {
   billed_bytes: number;
   effective_rx_gb: number;
   effective_tx_gb: number;
+  has_directional?: boolean;
+  directional_rx_gb?: number | null;
+  directional_tx_gb?: number | null;
   billed_gb: number;
   billable_gb: number;
   limit_gb?: number;
@@ -83,6 +87,13 @@ export interface BillingHostEntry {
   name: string;
   role: string;
   local: boolean;
+  meter_kind?: MeterKind;
+  meter_online?: boolean;
+  proxy_online?: boolean;
+  has_directional?: boolean;
+  can_attach_agent?: boolean;
+  stale?: boolean;
+  provider_source?: string;
   rule_configured: boolean;
   agent_registered: boolean;
   agent_online: boolean;
@@ -100,8 +111,19 @@ export interface BillingHostEntry {
 export interface BillingFleetTotal {
   host_count: number;
   online_agents: number;
+  proxy_online_hosts?: number;
+  metered_hosts?: number;
+  metered_online_hosts?: number;
+  unmetered_hosts?: number;
+  provider_meter_hosts?: number;
+  nic_meter_hosts?: number;
+  has_directional?: boolean;
+  directional_partial?: boolean;
+  meter_stale?: boolean;
   this_cycle_rx_gb: number;
   this_cycle_tx_gb: number;
+  directional_rx_gb?: number | null;
+  directional_tx_gb?: number | null;
   this_cycle_billed_gb: number;
   by_role_billed_gb: Record<string, number>;
   mixed_relay_and_exit: boolean;
@@ -159,6 +181,11 @@ export const dashboardApi = {
   }) => post<{ ok: boolean; host: string; rule: HostBillingRule; status: BillingStatus }>("/api/billing/calibrate", body),
   postBillingResume: (body: { host: string; paused: boolean }) =>
     post<{ ok: boolean; host: string; manual_paused: boolean; status: BillingStatus }>("/api/billing/resume", body),
+  postAttachAgent: (body: { host?: string; name?: string }) =>
+    post<{ ok: boolean; node?: string; host?: string; command?: string; expires_in?: number; error?: string }>(
+      "/api/node/attach-agent",
+      body,
+    ),
   getLogs: () => requestJson<{ ok?: boolean; logs?: LogEntry[] | string; lines?: string[] }>("/api/logs"),
   getBackup: () => requestJson<Record<string, unknown>>("/api/backup"),
   postRestore: (body: Record<string, unknown>) => post<ApiOk>("/api/restore", body),

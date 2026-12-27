@@ -352,6 +352,27 @@ export function NodesSection() {
                         <Icon name="home" size={14} />
                         <span>{s.isp?.server ? "切换住宅 IP" : "挂载家宽"}</span>
                       </button>
+                      {(s.host || n.host) &&
+                        bh &&
+                        bh.meter_kind !== "provider_meter" &&
+                        (typeof bh.can_attach_agent === "boolean"
+                          ? bh.can_attach_agent
+                          : bh.meter_kind === "unmetered" && !n.local && !bh.agent_registered) && (
+                        <button
+                          class="btn tiny"
+                          type="button"
+                          onClick={() => {
+                            activeModal.value = {
+                              kind: "attach-agent",
+                              host: s.host || n.host,
+                              nodeName: n.name,
+                            };
+                          }}
+                        >
+                          <Icon name="activity" size={14} />
+                          <span>开启流量统计</span>
+                        </button>
+                      )}
                       {(s.host || n.host) && (
                         <button
                           class="btn tiny"

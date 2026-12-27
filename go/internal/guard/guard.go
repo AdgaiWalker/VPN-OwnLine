@@ -1,22 +1,17 @@
 package guard
 
-import "os"
+import (
+	"os"
+
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
+)
 
 // QuotaPausedPath is the host sentinel file checked by systemd ConditionPathExists=!/var/lib/ownline/quota-paused.
 // It is a var so tests can override it safely.
 var QuotaPausedPath = "/var/lib/ownline/quota-paused"
 
-type QuotaStatus struct {
-	UsedBytes    int64   `json:"used_bytes"`
-	LimitBytes   int64   `json:"limit_bytes"`
-	Percent      float64 `json:"percent"`
-	State        string  `json:"state"` // ok | warning | tripped
-	ShouldPause  bool    `json:"should_pause"`
-	Paused       bool    `json:"paused"`
-	SentinelPath string  `json:"sentinel_path,omitempty"`
-	WarningPct   float64 `json:"warning_pct"`
-	TripPct      float64 `json:"trip_pct"`
-}
+// QuotaStatus aliases core.QuotaStatus so existing callers remain source-compatible.
+type QuotaStatus = core.QuotaStatus
 
 func resolveSentinelPath(sentinelPath ...string) string {
 	if len(sentinelPath) > 0 && sentinelPath[0] != "" {
@@ -35,31 +30,9 @@ func IsQuotaPaused(sentinelPath ...string) bool {
 	return err == nil
 }
 
+// EvaluateQuota delegates to the pure core.EvaluateQuota implementation.
 func EvaluateQuota(usedBytes, limitBytes int64, warnPct, tripPct float64) QuotaStatus {
-	if warnPct <= 0 {
-		warnPct = 75
-	}
-	if tripPct <= 0 {
-		tripPct = 85
-	}
-	st := QuotaStatus{
-		UsedBytes:  usedBytes,
-		LimitBytes: limitBytes,
-		State:      "ok",
-		WarningPct: warnPct,
-		TripPct:    tripPct,
-	}
-	if limitBytes <= 0 {
-		return st
-	}
-	st.Percent = (float64(usedBytes) / float64(limitBytes)) * 100.0
-	if st.Percent >= tripPct {
-		st.State = "tripped"
-		st.ShouldPause = true
-	} else if st.Percent >= warnPct {
-		st.State = "warning"
-	}
-	return st
+	return core.EvaluateQuota(usedBytes, limitBytes, warnPct, tripPct)
 }
 
 // EvaluateQuotaWithSentinel evaluates byte usage against thresholds and overlays

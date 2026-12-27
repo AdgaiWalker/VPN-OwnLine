@@ -314,177 +314,101 @@ func UsageFresh(usage map[string]any, host string, now time.Time) bool {
 func TrafficStats(dir string, nodes []Node, usage map[string]any, threshold int, now time.Time) map[string]any {
 	telDoc, _ := NewTelemetryStore(dir).LoadAll()
 	billingDoc, _ := NewBillingStore(dir).LoadAll()
+	agentTokensDoc, _ := NewAgentTokenStore(dir).LoadAll()
+	fleet := BuildFleetMeterSnapshot(FleetMeterInput{
+		Now:            now,
+		Nodes:          nodes,
+		BillingDoc:     billingDoc,
+		TelDoc:         telDoc,
+		Usage:          usage,
+		AgentTokensDoc: agentTokensDoc,
+		Threshold:      threshold,
+	})
+	return TrafficStatsWithSnapshot(dir, fleet, usage, threshold, now)
+}
 
-	// Deduplicate nodes by physical host, preferring non-HY2 entries for display name/role.
-	seenNodes := make(map[string]Node, len(nodes))
-	order := make([]string, 0, len(nodes))
-	var hasLocal bool
-	for _, n := range nodes {
-		hasLocal = hasLocal || n.Local
-		key := billingHostKey(n.Host)
-		if key == "" {
-			continue
-		}
-		prev, exists := seenNodes[key]
-		if !exists {
-			seenNodes[key] = n
-			order = append(order, key)
-		} else if strings.EqualFold(prev.Type, "hysteria2") && !strings.EqualFold(n.Type, "hysteria2") {
-			seenNodes[key] = n
-		}
+// TrafficStatsWithSnapshot renders the /api/traffic/stats payload directly from a
+// precomputed FleetMeterSnapshot so callers like /api/bootstrap avoid duplicate disk reads.
+func TrafficStatsWithSnapshot(dir string, fleet FleetMeterSnapshot, usage map[string]any, threshold int, now time.Time) map[string]any {
+	if now.IsZero() {
+		now = fleet.Now
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
 	}
 
-	byHost := make(map[string]any, len(order))
+	byHost := make(map[string]any, len(fleet.Order))
 	var (
 		total                 float64
-		partial               bool
+		hasLocal              bool
 		hasTelemetryOrBilling bool
-		totalRxBytes          int64
-		totalTxBytes          int64
-		totalBilledBytes      int64
-		onlineAgents          int
-		hasRelay              bool
-		hasExit               bool
 	)
-	byRoleBilled := map[string]int64{}
-	costByCurrency := map[string]float64{}
 
-	for _, key := range order {
-		n := seenNodes[key]
-		row, _ := usage[n.Host].(map[string]any)
-		used, ok := row["used"].(float64)
-		limit, _ := row["total"].(float64)
-		fresh := UsageFresh(usage, n.Host, now)
+	for _, key := range fleet.Order {
+		h := fleet.Hosts[key]
+		hasLocal = hasLocal || h.Local
+
+		used := h.Status.BilledGB
+		limit := h.Status.LimitGB
 		var pct any
-		if ok && validUsage(used) {
-			used = roundGB(used)
+		if h.MeterKind == MeterKindProvider {
 			if limit > 0 {
-				pct = math.Round(used/limit*1000) / 10
+				pct = h.Status.Percent
+			}
+		} else if h.MeterKind == MeterKindNIC {
+			if h.Status.Mode == BillingModePackage && limit > 0 {
+				pct = h.Status.Percent
+			} else {
+				limit = 0
 			}
 		} else {
 			used = 0
-			fresh = false
-		}
-		startVal := row["start"]
-		endVal := row["end"]
-
-		tel, hasTel := telDoc.Hosts[key]
-		rule, hasRule := billingDoc.Hosts[key]
-		role := strings.ToLower(strings.TrimSpace(n.Role))
-		if role == "" {
-			role = "exit"
-		}
-		if role == "relay" {
-			hasRelay = true
-		} else {
-			hasExit = true
+			limit = 0
 		}
 
 		entry := map[string]any{
-			"name": n.Name, "host": n.Host,
-			"used_gb": used, "total_gb": limit, "percent": pct,
-			"stale": !fresh, "start": startVal, "end": endVal,
+			"name":            h.Name,
+			"host":            h.Host,
+			"used_gb":         used,
+			"total_gb":        limit,
+			"percent":         pct,
+			"stale":           h.Stale,
+			"start":           h.Start,
+			"end":             h.End,
+			"meter_kind":      h.MeterKind,
+			"has_directional": h.HasDirectional,
 		}
 
-		if hasTel || hasRule {
+		if h.HasBillingOrTel || h.MeterKind == MeterKindNIC {
 			hasTelemetryOrBilling = true
-			normRule := DefaultBillingRule()
-			if hasRule {
-				normRule = normalizeBillingRule(rule)
-			}
-			effRx := EffectiveBytes(tel.CycleRxBytes, normRule.Calibration.OffsetRxBytes)
-			effTx := EffectiveBytes(tel.CycleTxBytes, normRule.Calibration.OffsetTxBytes)
-			dirNorm, okDir := NormalizeBillingDirection(normRule.Direction)
-			if !okDir {
-				dirNorm = DirectionTxOnly
-			}
-			billedBytes := ComputeDirectionalBytes(dirNorm, effRx, effTx)
-			billedGBRaw := float64(billedBytes) / float64(BytesPerGiB)
-			rxGB := roundGB(float64(effRx) / float64(BytesPerGiB))
-			txGB := roundGB(float64(effTx) / float64(BytesPerGiB))
-			billedGB := roundGB(billedGBRaw)
-			online := n.Local || (hasTel && tel.Online(now, DefaultAgentOfflineTTL))
-			if !n.Local && hasTel && tel.Online(now, DefaultAgentOfflineTTL) {
-				onlineAgents++
-			}
-			dataSource := "none"
-			if hasTel && tel.Source != "" {
-				dataSource = tel.Source
-			} else if n.Local {
-				dataSource = "local_nic"
-			} else if !hasRule && fresh {
-				dataSource = "cloud_api"
-			}
-
-			// Align precedence with buildBillingPayload: explicit billing.json rules
-			// always govern metrics; fresh cloud usage.json is used only when !hasRule.
-			useTelemetry := hasRule || (!fresh && hasTel)
-			if useTelemetry {
-				used = billedGB
-				entry["used_gb"] = used
-				if normRule.Mode == BillingModePackage && normRule.PackageLimitGB > 0 {
-					limit = roundGB(normRule.PackageLimitGB)
-					entry["total_gb"] = limit
-					entry["percent"] = math.Round(billedGBRaw/normRule.PackageLimitGB*1000) / 10
-				} else {
-					limit = 0
-					entry["total_gb"] = 0.0
-					entry["percent"] = nil
+			if h.MeterKind == MeterKindNIC {
+				entry["rx_gb"] = h.Status.EffectiveRxGB
+				entry["tx_gb"] = h.Status.EffectiveTxGB
+				entry["billed_gb"] = h.Status.BilledGB
+				entry["billing_mode"] = h.Status.Mode
+				entry["direction"] = h.Status.Direction
+				entry["currency"] = h.Status.Currency
+				entry["data_source"] = h.DataSource
+				entry["agent_online"] = h.AgentOnline
+				if h.Status.Mode == BillingModePrepaid {
+					entry["cycle_cost"] = h.Status.CycleCost
+					entry["remaining_balance"] = h.Status.RemainingBalance
 				}
-				fresh = online
-				entry["stale"] = !fresh
-				if startVal == nil && tel.CycleStartAt != nil {
-					entry["start"] = tel.CycleStartAt.UTC().Format(time.DateOnly)
+				if h.LastSeenAt != "" {
+					entry["last_seen_at"] = h.LastSeenAt
 				}
-				if endVal == nil && tel.CycleEndAt != nil {
-					entry["end"] = tel.CycleEndAt.UTC().Format(time.DateOnly)
+				if h.BreakerReason != "" {
+					entry["breaker_state"] = h.Status.State
 				}
+			} else if h.MeterKind == MeterKindProvider {
+				entry["billed_gb"] = h.Status.BilledGB
+				entry["data_source"] = h.DataSource
+				entry["agent_online"] = h.AgentOnline
 			}
-
-			totalRxBytes = SaturatingAdd(totalRxBytes, effRx)
-			totalTxBytes = SaturatingAdd(totalTxBytes, effTx)
-			hostBilledBytes := billedBytes
-			if !useTelemetry && !hasTel && used > 0 {
-				hostBilledBytes = int64(math.Round(used * float64(BytesPerGiB)))
-			}
-			totalBilledBytes = SaturatingAdd(totalBilledBytes, hostBilledBytes)
-			byRoleBilled[role] = SaturatingAdd(byRoleBilled[role], hostBilledBytes)
-
-			var cycleCost float64
-			if normRule.Mode == BillingModePrepaid {
-				cycleCost = ComputePrepaidCycleCost(normRule, tel.CycleRxBytes, tel.CycleTxBytes)
-				remBal := round4(normRule.BalanceAnchor.Amount - (cycleCost - normRule.BalanceAnchor.CostAtAnchor))
-				entry["cycle_cost"] = cycleCost
-				entry["remaining_balance"] = remBal
-			}
-			hostCost := cycleCost + normRule.MonthlyFee
-			if hostCost > 0 {
-				costByCurrency[normRule.Currency] = math.Round((costByCurrency[normRule.Currency]+hostCost)*10000) / 10000
-			}
-
-			entry["rx_gb"] = rxGB
-			entry["tx_gb"] = txGB
-			entry["billed_gb"] = billedGB
-			entry["billing_mode"] = normRule.Mode
-			entry["direction"] = dirNorm
-			entry["currency"] = normRule.Currency
-			entry["data_source"] = dataSource
-			entry["agent_online"] = online
-			if tel.LastSeenAt != "" {
-				entry["last_seen_at"] = tel.LastSeenAt
-			}
-			if tel.BreakerState != "" {
-				entry["breaker_state"] = tel.BreakerState
-			}
-		} else if used > 0 {
-			cloudBytes := int64(math.Round(used * float64(BytesPerGiB)))
-			totalBilledBytes = SaturatingAdd(totalBilledBytes, cloudBytes)
-			byRoleBilled[role] = SaturatingAdd(byRoleBilled[role], cloudBytes)
 		}
 
 		total += used
-		partial = partial || !fresh
-		byHost[n.Host] = entry
+		byHost[h.Host] = entry
 	}
 
 	daily := LoadTrafficDaily(dir, now, 371)
@@ -542,23 +466,48 @@ func TrafficStats(dir string, nodes []Node, usage map[string]any, threshold int,
 		}
 	}
 
-	totalMap := map[string]any{"this_month_gb": roundGB(total), "today_gb": today}
+	sum := fleet.Summary
+	totalMap := map[string]any{
+		"this_month_gb": roundGB(total),
+		"today_gb":      today,
+	}
 	if hasTelemetryOrBilling {
-		byRoleGB := make(map[string]float64, len(byRoleBilled))
-		for r, b := range byRoleBilled {
-			byRoleGB[r] = roundGB(float64(b) / float64(BytesPerGiB))
-		}
-		totalMap["this_cycle_rx_gb"] = roundGB(float64(totalRxBytes) / float64(BytesPerGiB))
-		totalMap["this_cycle_tx_gb"] = roundGB(float64(totalTxBytes) / float64(BytesPerGiB))
-		totalMap["this_cycle_billed_gb"] = roundGB(float64(totalBilledBytes) / float64(BytesPerGiB))
-		totalMap["by_role_billed_gb"] = byRoleGB
-		totalMap["mixed_relay_and_exit"] = hasRelay && hasExit
-		totalMap["estimated_cost_by_currency"] = costByCurrency
-		totalMap["online_agents"] = onlineAgents
-		totalMap["host_count"] = len(byHost)
+		totalMap["this_cycle_rx_gb"] = sum.ThisCycleRxGB
+		totalMap["this_cycle_tx_gb"] = sum.ThisCycleTxGB
+		totalMap["directional_rx_gb"] = sum.DirectionalRxGB
+		totalMap["directional_tx_gb"] = sum.DirectionalTxGB
+		totalMap["this_cycle_billed_gb"] = sum.ThisCycleBilledGB
+		totalMap["by_role_billed_gb"] = sum.ByRoleBilledGB
+		totalMap["mixed_relay_and_exit"] = sum.MixedRelayAndExit
+		totalMap["estimated_cost_by_currency"] = sum.EstimatedCostByCurrency
+		totalMap["online_agents"] = sum.OnlineAgents
+		totalMap["host_count"] = sum.HostCount
+		totalMap["has_directional"] = sum.HasDirectional
+		totalMap["metered_hosts"] = sum.MeteredHosts
+		totalMap["unmetered_hosts"] = sum.UnmeteredHosts
+		totalMap["proxy_online_hosts"] = sum.ProxyOnlineHosts
+		totalMap["meter_stale"] = sum.MeterStale
 	}
 
-	return map[string]any{"ok": true, "as_of": now.Format(time.DateOnly), "_ts": usage["_ts"], "breaker_threshold_pct": threshold, "nodes": byHost,
-		"daily": daily, "daily_source": source, "partial": partial,
-		"total": totalMap}
+	return map[string]any{
+		"ok":                    true,
+		"as_of":                 now.Format(time.DateOnly),
+		"_ts":                   usage["_ts"],
+		"breaker_threshold_pct": threshold,
+		"nodes":                 byHost,
+		"daily":                 daily,
+		"daily_source":          source,
+		"partial":               fleet.Partial,
+		"total":                 totalMap,
+		"meter_summary": map[string]any{
+			"host_count":           sum.HostCount,
+			"proxy_online_hosts":   sum.ProxyOnlineHosts,
+			"metered_hosts":        sum.MeteredHosts,
+			"metered_online_hosts": sum.MeteredOnlineHosts,
+			"unmetered_hosts":      sum.UnmeteredHosts,
+			"has_directional":      sum.HasDirectional,
+			"directional_partial":  sum.DirectionalPartial,
+			"meter_stale":          sum.MeterStale,
+		},
+	}
 }
