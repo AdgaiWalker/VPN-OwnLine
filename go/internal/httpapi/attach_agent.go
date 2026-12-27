@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -161,6 +162,56 @@ func (a *attachTokenStore) ConsumeBinary(dataDir, tok string) (attachTokenRecord
 		a.tokens[tok] = rec
 	}
 	return rec, true
+}
+
+func (a *attachTokenStore) Revoke(tok string) {
+	if tok == "" {
+		return
+	}
+	a.mu.Lock()
+	delete(a.tokens, tok)
+	a.mu.Unlock()
+}
+
+func isLoopbackHost(hostPort string) bool {
+	h := strings.TrimSpace(hostPort)
+	if h == "" {
+		return false
+	}
+	if parsed, _, err := net.SplitHostPort(h); err == nil {
+		h = parsed
+	}
+	h = strings.TrimPrefix(strings.TrimSuffix(strings.TrimSpace(h), "]"), "[")
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return false
+}
+
+// resolveMasterBaseURL returns a non-loopback HTTPS base URL suitable for remote
+// ownline-agent callbacks, falling back to settings.domain when r.Host is loopback.
+func (s *Server) resolveMasterBaseURL(hostHeader string) string {
+	if base := joinBaseURL(hostHeader); base != "" && !isLoopbackHost(hostHeader) {
+		return base
+	}
+	settings := s.loadSettings()
+	domain, _ := settings["domain"].(string)
+	domain = strings.TrimSpace(domain)
+	if domain == "" || isLoopbackHost(domain) {
+		return ""
+	}
+	portSuffix := ""
+	if rawPort, ok := settings["sub_port"]; ok && rawPort != nil {
+		if f, ok := rawPort.(float64); ok && f > 0 && f != 80 && f != 443 {
+			portSuffix = fmt.Sprintf(":%d", int(f))
+		}
+	} else if strings.Contains(domain, ".") && !strings.Contains(domain, ":") {
+		portSuffix = ":8443"
+	}
+	return joinBaseURL(domain + portSuffix)
 }
 
 // renderOwnlinedDownloadSnippet renders POSIX-awk compatible bash steps that fetch

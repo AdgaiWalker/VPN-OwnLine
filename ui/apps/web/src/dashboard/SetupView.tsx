@@ -2,7 +2,7 @@ import { useState } from "preact/hooks";
 import { Icon, SecretInput, useAsyncAction } from "@ownline/ui-kit";
 import { parseServerInput } from "@ownline/core-sdk";
 import { copyText, dashboardApi } from "./api";
-import { activeModal, notify, scene, trackInstallJob } from "./state";
+import { activeModal, notify, refreshBootstrap, scene, trackInstallJob } from "./state";
 
 type SetupTab = "direct" | "tencent" | "join";
 const TABS: ReadonlyArray<[SetupTab, string]> = [["direct", "直连 SSH"], ["tencent", "腾讯云 API"], ["join", "反向入网"]];
@@ -59,8 +59,21 @@ export function SetupView() {
       try {
         const res = await dashboardApi.postAddNode(body);
         formEl.reset();
-        if (res.job_id) trackInstallJob(res.job_id, `正在接入 ${body.name}`, true);
-        notify(res.message || (res.job_id ? "已提交节点部署任务" : "节点已接入"));
+        if (res.job_id) {
+          trackInstallJob(res.job_id, `正在接入 ${body.name}`, true);
+        } else {
+          await refreshBootstrap();
+        }
+        const msg =
+          res.message ||
+          (res.job_id
+            ? "已提交节点部署任务"
+            : res.agent_attached === true
+              ? "节点已接入并自动开启流量统计"
+              : res.agent_attach_error
+                ? "节点已接入（流量统计未自动开启，可在面板按需开启）"
+                : "节点已接入");
+        notify(msg);
         scene.value = "dashboard";
       } catch (err) {
         const data = (err as { data?: { code?: string; fingerprint?: string } })?.data;

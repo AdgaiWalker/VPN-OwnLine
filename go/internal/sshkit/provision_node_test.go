@@ -68,3 +68,91 @@ func TestProvisionRemoteNodePureGoSSH(t *testing.T) {
 		t.Fatal("private key must not be returned in node records")
 	}
 }
+
+func TestProvisionRemoteNodeAutoAttachAgentSuccess(t *testing.T) {
+	var sawAgentBash, rolledBack bool
+	srv := startFakeSSHServer(t, "test-pass", func(cmd string, stdin []byte) (int, string, string) {
+		switch {
+		case strings.Contains(cmd, "ARCH=$(uname -m"):
+			return 0, "OS_ID=ubuntu\nOS_VER=24.04\nARCH=x86_64\nIS_ROOT=1\nSUDO_OK=1\nMID=0123456789abcdef0123456789abcdef\nSYSTEMD=1\nFREE_KB=4096000\nEXIST_SB=0\nEXIST_CTL=0\nSB_SVC=inactive\nCD_SVC=inactive\nAD_SVC=inactive\n", ""
+		case strings.Contains(cmd, "bash -s"):
+			if !strings.Contains(string(stdin), "ownline-agent") {
+				return 1, "", "missing agent script"
+			}
+			sawAgentBash = true
+			return 0, "[INFO] ownline-agent attached for host=test\n", ""
+		case strings.Contains(cmd, "sh -s"):
+			return 0, "PROVISION_OK\n", ""
+		default:
+			return 0, "", ""
+		}
+	})
+	defer func() { _ = srv.ln.Close(); srv.wg.Wait() }()
+	addr := srv.ln.Addr().(*net.TCPAddr)
+
+	res, err := ProvisionRemoteNode(context.Background(), ProvisionNodeRequest{
+		Target: Target{
+			Host:        addr.IP.String(),
+			Address:     addr.IP.String(),
+			Port:        addr.Port,
+			Username:    "root",
+			Fingerprint: srv.fingerprint,
+		},
+		Creds:        Credentials{Password: "test-pass"},
+		Name:         "tokyo-auto",
+		Port:         443,
+		Role:         "exit",
+		MasterSecret: []byte("0123456789abcdef0123456789abcdef"),
+		PrepareAgentAttach: func(host string) (string, func(), error) {
+			return "echo '[INFO] ownline-agent attached for host=" + host + "'\n", func() { rolledBack = true }, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("ProvisionRemoteNode failed: %v", err)
+	}
+	if !res.OK || !sawAgentBash || !res.AgentAttached || res.AgentAttachError != "" || rolledBack {
+		t.Fatalf("unexpected auto-attach result: %+v saw=%v rolledBack=%v", res, sawAgentBash, rolledBack)
+	}
+}
+
+func TestProvisionRemoteNodeAutoAttachAgentDegradesGracefully(t *testing.T) {
+	var rolledBack bool
+	srv := startFakeSSHServer(t, "test-pass", func(cmd string, stdin []byte) (int, string, string) {
+		switch {
+		case strings.Contains(cmd, "ARCH=$(uname -m"):
+			return 0, "OS_ID=ubuntu\nOS_VER=24.04\nARCH=x86_64\nIS_ROOT=1\nSUDO_OK=1\nMID=0123456789abcdef0123456789abcdef\nSYSTEMD=1\nFREE_KB=4096000\nEXIST_SB=0\nEXIST_CTL=0\nSB_SVC=inactive\nCD_SVC=inactive\nAD_SVC=inactive\n", ""
+		case strings.Contains(cmd, "bash -s"):
+			return 1, "", "curl failed"
+		case strings.Contains(cmd, "sh -s"):
+			return 0, "PROVISION_OK\n", ""
+		default:
+			return 0, "", ""
+		}
+	})
+	defer func() { _ = srv.ln.Close(); srv.wg.Wait() }()
+	addr := srv.ln.Addr().(*net.TCPAddr)
+
+	res, err := ProvisionRemoteNode(context.Background(), ProvisionNodeRequest{
+		Target: Target{
+			Host:        addr.IP.String(),
+			Address:     addr.IP.String(),
+			Port:        addr.Port,
+			Username:    "root",
+			Fingerprint: srv.fingerprint,
+		},
+		Creds:        Credentials{Password: "test-pass"},
+		Name:         "tokyo-fallback",
+		Port:         443,
+		Role:         "exit",
+		MasterSecret: []byte("0123456789abcdef0123456789abcdef"),
+		PrepareAgentAttach: func(host string) (string, func(), error) {
+			return "echo installing ownline-agent\n", func() { rolledBack = true }, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("provisioning must succeed even when agent attach fails: %v", err)
+	}
+	if !res.OK || len(res.Nodes) != 2 || res.AgentAttached || res.AgentAttachError == "" || !rolledBack {
+		t.Fatalf("expected graceful degradation with rollback: %+v rolledBack=%v", res, rolledBack)
+	}
+}

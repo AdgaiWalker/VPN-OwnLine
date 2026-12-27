@@ -211,6 +211,60 @@ func TestAutoAnchorWhenTransitioningFromProviderMeterToCustomRule(t *testing.T) 
 	}
 }
 
+func TestResolveMasterBaseURLAndAttachRollbackUnmetered(t *testing.T) {
+	const remoteHost = "203.0.113.55"
+	s, _ := newBillingTestServer(t, []core.Node{
+		{
+			Name: "remote-1", Host: remoteHost, Port: 443, Role: "exit", Type: "vless",
+			UUID: "44444444-4444-4444-8444-444444444444", PublicKey: "abcdefghijklmnopqrstuvwxyz0123456789ABCDEF",
+			ShortID: "99aabbcc", SNI: "www.apple.com", Enabled: true, Source: "builtin",
+		},
+	})
+	if _, err := s.settings.UpdateSettings(func(cur map[string]any) (map[string]any, error) {
+		cur["domain"] = ""
+		return cur, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.resolveMasterBaseURL("127.0.0.1:8443"); got != "" {
+		t.Fatalf("loopback host without configured domain must return empty URL, got %q", got)
+	}
+	if got := s.resolveMasterBaseURL("panel.example.com:8443"); got != "https://panel.example.com:8443" {
+		t.Fatalf("non-loopback host must return directly, got %q", got)
+	}
+	if _, err := s.settings.UpdateSettings(func(cur map[string]any) (map[string]any, error) {
+		cur["domain"] = "vpn.example.com"
+		return cur, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.resolveMasterBaseURL("127.0.0.1:8443"); got != "https://vpn.example.com:8443" {
+		t.Fatalf("loopback host with domain setting must fall back to domain:8443, got %q", got)
+	}
+
+	// Simulate attach prepare + failure rollback.
+	rec := s.attachTokens.Create(s.dataDir, "remote-1", remoteHost, attachTokenTTLSec)
+	if _, err := s.agentTokens.Issue(remoteHost, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	s.attachTokens.Revoke(rec.Token)
+	if err := s.agentTokens.Revoke(remoteHost); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.attachTokens.LookupBinary(s.dataDir, rec.Token); ok {
+		t.Fatal("revoked attach token must not remain valid")
+	}
+	if s.agentTokens.HasToken(remoteHost) {
+		t.Fatal("revoked agent token must not remain persisted")
+	}
+
+	_, qg := doTestJSON(t, s, http.MethodGet, "/api/quota/guard", nil)
+	g := findGuardByIP(t, qg, remoteHost)
+	if g["meter_kind"] != core.MeterKindUnmetered || g["stale"] != false || g["can_attach_agent"] != true {
+		t.Fatalf("expected clean unmetered host after attach rollback, got %+v", g)
+	}
+}
+
 func fetchSubV2Ray(t *testing.T, s *Server, subToken string) (string, string) {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, "https://panel.example.invalid/s/"+subToken+"/v2ray", nil)

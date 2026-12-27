@@ -851,6 +851,31 @@ func (s *Server) handlePostAddNode(w http.ResponseWriter, r *http.Request, body 
 		writeErr(w, 500, "cannot load controller provenance key")
 		return
 	}
+	var issuedAttachTok string
+	var agentRollback func()
+	var prepareAgentAttach func(host string) (string, func(), error)
+	if !dryRun {
+		prepareAgentAttach = func(targetHost string) (string, func(), error) {
+			base := s.resolveMasterBaseURL(r.Host)
+			if base == "" {
+				return "", nil, nil
+			}
+			rec := s.attachTokens.Create(s.dataDir, name, targetHost, attachTokenTTLSec)
+			agentToken, ierr := s.agentTokens.Issue(targetHost, time.Now().UTC())
+			if ierr != nil {
+				s.attachTokens.Revoke(rec.Token)
+				return "", nil, ierr
+			}
+			issuedAttachTok = rec.Token
+			rb := func() {
+				s.attachTokens.Revoke(rec.Token)
+				_ = s.agentTokens.Revoke(targetHost)
+			}
+			agentRollback = rb
+			script := renderAttachAgentScript(base, rec, agentToken, s.loadMasterInternalCACertB64())
+			return script, rb, nil
+		}
+	}
 	res, err := sshkit.ProvisionRemoteNode(r.Context(), sshkit.ProvisionNodeRequest{
 		Target: sshkit.Target{
 			Host:        host,
@@ -864,14 +889,21 @@ func (s *Server) handlePostAddNode(w http.ResponseWriter, r *http.Request, body 
 			PrivateKey: privKey,
 			Passphrase: passphrase,
 		},
-		Name:         name,
-		Port:         port,
-		Role:         role,
-		SNI:          stringField(body, "sni"),
-		MasterSecret: secret,
-		DryRun:       dryRun,
+		Name:               name,
+		Port:               port,
+		Role:               role,
+		SNI:                stringField(body, "sni"),
+		MasterSecret:       secret,
+		DryRun:             dryRun,
+		PrepareAgentAttach: prepareAgentAttach,
 	})
+	if issuedAttachTok != "" {
+		s.attachTokens.Revoke(issuedAttachTok)
+	}
 	if err != nil {
+		if agentRollback != nil {
+			agentRollback()
+		}
 		status := http.StatusInternalServerError
 		code := "PROVISION_FAILED"
 		fp := ""
@@ -890,6 +922,9 @@ func (s *Server) handlePostAddNode(w http.ResponseWriter, r *http.Request, body 
 	}
 	if !dryRun {
 		if err := s.nodes.AddBatch(res.Nodes); err != nil {
+			if agentRollback != nil {
+				agentRollback()
+			}
 			if errors.Is(err, core.ErrNodeExists) {
 				writeCodeErr(w, 409, "NODE_EXISTS", "provisioned node name conflict")
 				return

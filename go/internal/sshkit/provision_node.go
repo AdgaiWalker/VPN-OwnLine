@@ -43,15 +43,21 @@ type ProvisionNodeRequest struct {
 	ISP             *core.ISPConfig
 	DryRun          bool
 	DownloadOptions DownloadOptions
+	// PrepareAgentAttach is an optional best-effort hook invoked on the same SSH
+	// connection right after sing-box is active. On failure, rollback is called
+	// and provisioning still succeeds with AgentAttached=false.
+	PrepareAgentAttach func(host string) (script string, rollback func(), err error)
 }
 
 // ProvisionNodeResult returns the newly created managed node records.
 type ProvisionNodeResult struct {
-	OK           bool        `json:"ok"`
-	DryRun       bool        `json:"dry_run,omitempty"`
-	Architecture string      `json:"arch"`
-	Role         string      `json:"role"`
-	Nodes        []core.Node `json:"nodes"`
+	OK               bool        `json:"ok"`
+	DryRun           bool        `json:"dry_run,omitempty"`
+	Architecture     string      `json:"arch"`
+	Role             string      `json:"role"`
+	Nodes            []core.Node `json:"nodes"`
+	AgentAttached    bool        `json:"agent_attached"`
+	AgentAttachError string      `json:"agent_attach_error,omitempty"`
 }
 
 func randomHexBytes(n int) string {
@@ -284,7 +290,29 @@ systemctl is-active --quiet sing-box
 		nodesToRender[i].ProvenanceID = norm.Address
 		nodesToRender[i].Health = "unknown"
 	}
-	return ProvisionNodeResult{OK: true, Architecture: goArch, Role: role, Nodes: nodesToRender}, nil
+	result := ProvisionNodeResult{OK: true, Architecture: goArch, Role: role, Nodes: nodesToRender}
+	if req.PrepareAgentAttach != nil {
+		script, rollback, aerr := req.PrepareAgentAttach(norm.Address)
+		if aerr != nil {
+			if rollback != nil {
+				rollback()
+			}
+			result.AgentAttachError = "failed preparing ownline-agent attach script"
+		} else if strings.TrimSpace(script) != "" {
+			agentCtx, agentCancel := context.WithTimeout(ctx, 90*time.Second)
+			aRes, runErr := cli.Run(agentCtx, wrapSudo("bash -s", useSudo), []byte(script), nil)
+			agentCancel()
+			if runErr == nil && aRes.ExitCode == 0 && strings.Contains(aRes.Stdout, "ownline-agent attached") {
+				result.AgentAttached = true
+			} else {
+				if rollback != nil {
+					rollback()
+				}
+				result.AgentAttachError = "remote ownline-agent attach failed; node stays unmetered and can be attached from dashboard"
+			}
+		}
+	}
+	return result, nil
 }
 
 func injectNodeHostStdin(host, script string) string {
