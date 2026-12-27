@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,15 +20,20 @@ type cachedRawEntry struct {
 	raw     []byte
 }
 
+type refMutex struct {
+	mu   sync.Mutex
+	refs int
+}
+
 const lockShards = 256
 
 var (
-	lockStripes   [lockShards]sync.Mutex
-	opLockStripes [lockShards]sync.Mutex
-	pathEpochs    [lockShards]atomic.Uint64
-	rawCacheMu    sync.RWMutex
-	rawCache      = make(map[string]cachedRawEntry)
-	writeEpoch    atomic.Uint64
+	pathMuGuard sync.Mutex
+	pathMutexes = make(map[string]*refMutex)
+	pathEpochs  [lockShards]atomic.Uint64
+	rawCacheMu  sync.RWMutex
+	rawCache    = make(map[string]cachedRawEntry)
+	writeEpoch  atomic.Uint64
 )
 
 // WriteEpoch returns a monotonic counter incremented on every in-process store write.
@@ -54,19 +60,35 @@ func PathEpoch(path string) uint64 {
 	return pathEpochs[pathShard(abs)].Load()
 }
 
-func isOpLockPath(cleaned string) bool {
-	return strings.HasSuffix(cleaned, ".operation") ||
-		strings.HasSuffix(cleaned, ".transition") ||
-		strings.HasSuffix(cleaned, ".lock")
+func canonicalLockKey(absPath string) string {
+	cleaned := filepath.Clean(absPath)
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(cleaned)
+	}
+	return cleaned
 }
 
-func memLock(absPath string) *sync.Mutex {
-	cleaned := filepath.Clean(absPath)
-	idx := pathShard(cleaned)
-	if isOpLockPath(cleaned) {
-		return &opLockStripes[idx]
+func lockPath(absPath string) func() {
+	key := canonicalLockKey(absPath)
+	pathMuGuard.Lock()
+	rm := pathMutexes[key]
+	if rm == nil {
+		rm = &refMutex{}
+		pathMutexes[key] = rm
 	}
-	return &lockStripes[idx]
+	rm.refs++
+	pathMuGuard.Unlock()
+
+	rm.mu.Lock()
+	return func() {
+		rm.mu.Unlock()
+		pathMuGuard.Lock()
+		rm.refs--
+		if rm.refs == 0 {
+			delete(pathMutexes, key)
+		}
+		pathMuGuard.Unlock()
+	}
 }
 
 func invalidateRawCache(absPath string) {
@@ -201,9 +223,8 @@ func withLock(path string, fn func(abs string) error) error {
 	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 		return err
 	}
-	m := memLock(abs)
-	m.Lock()
-	defer m.Unlock()
+	unlockMem := lockPath(abs)
+	defer unlockMem()
 	unlock, err := lockFile(abs)
 	if err != nil {
 		return err

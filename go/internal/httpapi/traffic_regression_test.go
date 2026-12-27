@@ -86,7 +86,7 @@ func TestRegressionQuotaAndSubscription(t *testing.T) {
 func TestRegressionMissingUsage(t *testing.T) {
 	dir := t.TempDir()
 	s := NewServer(dir)
-	now := time.Now()
+	now := time.Now().UTC()
 	if err := s.nodes.Add(core.Node{Name: "local", Host: "192.0.2.10", Port: 443}); err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func TestRegressionMissingUsage(t *testing.T) {
 func TestRegressionMixedBillingCycles(t *testing.T) {
 	dir := t.TempDir()
 	s := NewServer(dir)
-	now := time.Now()
+	now := time.Now().UTC()
 	usage := map[string]any{"_ts": now.UTC().Format(time.RFC3339)}
 	for host, used := range map[string]float64{"192.0.2.10": 2, "192.0.2.20": 105} {
 		if err := s.nodes.Add(core.Node{Name: host, Host: host, Port: 443}); err != nil {

@@ -27,7 +27,7 @@ func TestTrafficStatsDailyDeltasIgnoreUnmanagedUsageHosts(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "usage.json"), rawUsage, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	now := time.Now()
+	now := time.Now().UTC()
 	yesterday := now.AddDate(0, 0, -1).Format("2006-01-02")
 	today := now.Format("2006-01-02")
 	// Only the sampler writes history. An unrelated cloud host must not enter the delta.
@@ -35,8 +35,14 @@ func TestTrafficStatsDailyDeltasIgnoreUnmanagedUsageHosts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for off, used := range map[int]float64{-1: 100, 0: 125.5} {
-		if err := core.RecordHostTraffic(dir, nodes, map[string]map[string]any{"203.0.113.10": {"used": used}, "198.51.100.99": {"used": 999.0}}, now.AddDate(0, 0, off)); err != nil {
+	for _, sample := range []struct {
+		off  int
+		used float64
+	}{
+		{-1, 100},
+		{0, 125.5},
+	} {
+		if err := core.RecordHostTraffic(dir, nodes, map[string]map[string]any{"203.0.113.10": {"used": sample.used}, "198.51.100.99": {"used": 999.0}}, now.AddDate(0, 0, sample.off)); err != nil {
 			t.Fatal(err)
 		}
 	}

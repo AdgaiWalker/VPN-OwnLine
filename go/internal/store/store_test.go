@@ -1,11 +1,13 @@
 package store
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestAtomicStoreSensitiveModeAndConcurrency(t *testing.T) {
@@ -99,5 +101,59 @@ func TestUpdateRefusesUnreadableOrMalformedDocuments(t *testing.T) {
 		if err != nil || string(after) != raw {
 			t.Fatal("original input lost")
 		}
+	}
+}
+
+func TestWithFileLockNoHashCollisionDeadlockAndZeroLeak(t *testing.T) {
+	dir := t.TempDir()
+	fileA := filepath.Join(dir, "job_alpha.json")
+	shardA := pathShard(fileA)
+	var fileB string
+	for i := 0; i < 4096; i++ {
+		cand := filepath.Join(dir, fmt.Sprintf("nodes_%d.json", i))
+		if cand != fileA && pathShard(cand) == shardA {
+			fileB = cand
+			break
+		}
+	}
+	if fileB == "" {
+		t.Fatalf("failed to find distinct path colliding on shard %d", shardA)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		err := WithFileLock(fileA, func(_ string) error {
+			// Nested lock on colliding shard in same goroutine must not self-deadlock.
+			if err := WithFileLock(fileB, func(_ string) error {
+				return nil
+			}); err != nil {
+				return err
+			}
+			// Concurrent lock on colliding shard from another goroutine while fileA is held.
+			childErr := make(chan error, 1)
+			go func() {
+				childErr <- WithFileLock(fileB, func(_ string) error {
+					return nil
+				})
+			}()
+			return <-childErr
+		})
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("colliding shard WithFileLock failed: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("deadlock on colliding shard %d (%s vs %s)", shardA, fileA, fileB)
+	}
+
+	pathMuGuard.Lock()
+	remaining := len(pathMutexes)
+	pathMuGuard.Unlock()
+	if remaining != 0 {
+		t.Fatalf("expected 0 leaked path mutex entries, got %d", remaining)
 	}
 }

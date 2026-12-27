@@ -39,11 +39,19 @@ func isTelemetrySample(s BillingSample) bool {
 func roundGB(v float64) float64 { return math.Round(v*100) / 100 }
 func validUsage(v float64) bool { return v >= 0 && !math.IsInf(v, 0) && !math.IsNaN(v) }
 
+func normalizeUTCTime(now time.Time) time.Time {
+	if now.IsZero() {
+		return time.Now().UTC()
+	}
+	return now.UTC()
+}
+
 // Keep the legacy writer for installations importing daily totals.
 func RecordTrafficSnapshot(dir string, used float64, now time.Time) error {
 	if dir == "" || !validUsage(used) {
 		return nil
 	}
+	now = normalizeUTCTime(now)
 	_, err := NewFleetStateStore(dir).Update(func(state *FleetStateDoc) error {
 		if state.TrafficHistory.Days == nil {
 			state.TrafficHistory.Days = map[string]float64{}
@@ -56,6 +64,7 @@ func RecordTrafficSnapshot(dir string, used float64, now time.Time) error {
 }
 
 func (doc *TrafficHistoryDoc) prune(now time.Time) {
+	now = normalizeUTCTime(now)
 	cutoff := now.AddDate(0, 0, -400).Format(time.DateOnly)
 	for d := range doc.Days {
 		if d < cutoff {
@@ -73,6 +82,7 @@ func (doc *TrafficHistoryDoc) prune(now time.Time) {
 // RecordHostTraffic is called only by the sampler. Missing observations never
 // overwrite a previous reading with zero, even during a partial cloud refresh.
 func RecordHostTraffic(dir string, nodes []Node, entries map[string]map[string]any, now time.Time) error {
+	now = normalizeUTCTime(now)
 	samples := map[string]BillingSample{}
 	partial := false
 	for _, n := range nodes {
@@ -130,9 +140,7 @@ func applyTelemetryDaily(doc *TrafficHistoryDoc, host string, rxDelta, txDelta, 
 	if doc == nil || host == "" {
 		return
 	}
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
+	now = normalizeUTCTime(now)
 	rx := max(rxDelta, 0)
 	tx := max(txDelta, 0)
 	billed := max(billedDelta, 0)
@@ -199,6 +207,7 @@ func LoadTrafficDaily(dir string, now time.Time, maxDays int) []TrafficDaily {
 }
 
 func loadTrafficDailyFromDoc(doc TrafficHistoryDoc, now time.Time, maxDays int) []TrafficDaily {
+	now = normalizeUTCTime(now)
 	dates := make([]string, 0, len(doc.Days)+len(doc.Hosts))
 	for d := range doc.Days {
 		if doc.Hosts[d] == nil {
