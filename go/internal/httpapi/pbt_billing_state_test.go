@@ -90,7 +90,13 @@ func TestCacheIsolationAndExternalInvalidation(t *testing.T) {
 
 	checkUnrelated := func(name string, write func(p string) error) {
 		t.Helper()
+		// Re-warm caches before each unrelated write so a prior shard collision
+		// cannot leave a stale key for the next assertion.
+		if c, _, _ := fetchSub(); c != http.StatusOK {
+			t.Fatalf("cache warm fetch failed before %s: %d", name, c)
+		}
 		p := filepath.Join(s.dataDir, name)
+		fastKeyBefore := s.buildSubFastCacheKey("v2ray", "")
 		before := make([]uint64, len(watched))
 		for i, wp := range watched {
 			before[i] = store.PathEpoch(wp)
@@ -107,6 +113,8 @@ func TestCacheIsolationAndExternalInvalidation(t *testing.T) {
 		}
 		s.subCacheMu.RLock()
 		fastKeyNow := s.buildSubFastCacheKey("v2ray", "")
+		// Ignore wall-clock :00 minute boundary crossings during write(p).
+		fastKeyNow.minuteBucket = fastKeyBefore.minuteBucket
 		_, stillFast := s.subFastCache[fastKeyNow]
 		tokSame := s.subTokenCache.settingsEpoch == store.PathEpoch(s.settingsPath) &&
 			s.subTokenCache.caddyEpoch == store.PathEpoch(s.caddyfilePath()) &&
@@ -116,7 +124,7 @@ func TestCacheIsolationAndExternalInvalidation(t *testing.T) {
 		if !tokSame {
 			t.Fatalf("unrelated write to %s busted subTokenCache", name)
 		}
-		if !stillFast {
+		if fastKeyNow != fastKeyBefore || !stillFast {
 			t.Fatalf("unrelated write to %s busted subFastCache", name)
 		}
 	}
