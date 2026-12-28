@@ -21,8 +21,10 @@ type HeartbeatRequest struct {
 	UptimeSec       int64  `json:"uptime_sec,omitempty"`
 	SingBoxActive   bool   `json:"singbox_active"`
 	QuotaPaused     bool   `json:"quota_paused"`
-	ConfigSHA256    string `json:"config_sha256,omitempty"`
-	AgentVersion    string `json:"agent_version,omitempty"`
+	ConfigSHA256        string `json:"config_sha256,omitempty"`
+	AgentVersion        string `json:"agent_version,omitempty"`
+	LastError           string `json:"last_error,omitempty"`
+	OfflineGuardTripped bool   `json:"offline_guard_tripped,omitempty"`
 }
 
 // LocalGuardPolicy translates any master billing rule (package or prepaid) into

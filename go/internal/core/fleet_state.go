@@ -61,12 +61,18 @@ type HeartbeatTransactionOptions struct {
 
 // HeartbeatTransactionResult captures all outcomes of a single-transaction heartbeat.
 type HeartbeatTransactionResult struct {
-	Telemetry    HostTelemetry
-	Deduped      bool
-	ClosedCycle  *ClosedCycleSnapshot
-	Eval         BillingStatus
-	QuotaChanged bool
-	Recovered    bool
+	Telemetry        HostTelemetry
+	Deduped          bool
+	ClosedCycle      *ClosedCycleSnapshot
+	Eval             BillingStatus
+	QuotaChanged     bool
+	Recovered        bool
+	PrevLastSeenAt   string
+	PrevBootID       string
+	PrevBreakerState string
+	FirstSeen        bool
+	Reconnected      bool
+	RebootDetected   bool
 }
 
 // FleetStateStore manages fleet_state.json atomically (0600, flock + temp + fsync + rename).
@@ -894,12 +900,18 @@ func (s *FleetStateStore) ApplyHeartbeatTransaction(in HeartbeatApplyInput, opts
 		}
 
 		res = HeartbeatTransactionResult{
-			Telemetry:    nextTel,
-			Deduped:      deduped,
-			ClosedCycle:  closedCycle,
-			Eval:         eval,
-			QuotaChanged: quotaChanged,
-			Recovered:    !eval.ShouldPause && (quotaChanged || prevTripped),
+			Telemetry:        nextTel,
+			Deduped:          deduped,
+			ClosedCycle:      closedCycle,
+			Eval:             eval,
+			QuotaChanged:     quotaChanged,
+			Recovered:        !eval.ShouldPause && (quotaChanged || prevTripped),
+			PrevLastSeenAt:   prevTel.LastSeenAt,
+			PrevBootID:       prevTel.BootID,
+			PrevBreakerState: prevTel.BreakerState,
+			FirstSeen:        prevTel.LastSeenAt == "",
+			Reconnected:      prevTel.LastSeenAt != "" && !prevTel.Online(now, DefaultAgentOfflineTTL),
+			RebootDetected:   prevTel.BootID != "" && nextTel.BootID != "" && prevTel.BootID != nextTel.BootID,
 		}
 		return nil
 	})

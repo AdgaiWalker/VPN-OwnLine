@@ -243,6 +243,11 @@ describe("Multi-node billing banner and modal (M5-P1-01 / M5-P1-02)", () => {
     expect(banner.textContent).toContain("USD 1.85");
     expect(banner.textContent).toContain("2/3 台在线");
     expect(banner.textContent).toContain("中转机与落地机两端各自计费");
+    expect(banner.querySelector(".usage-hero")?.textContent).not.toMatch(/入\s*[\d.]+\s*\/\s*出\s*[\d.]+\s*GB/);
+    const kpiText = banner.querySelector(".usage-kpis")?.textContent || "";
+    expect(kpiText).not.toContain("代理在线");
+    expect(kpiText).not.toContain("计量覆盖");
+    expect(kpiText).not.toContain("计量在线");
     expect(banner.querySelector(".heat-svg")).toBeTruthy();
 
     const rows = banner.querySelectorAll(".billing-host-row");
@@ -308,7 +313,7 @@ describe("Multi-node billing banner and modal (M5-P1-01 / M5-P1-02)", () => {
       }),
     );
 
-    const { container, getByText } = render(<DashboardApp />);
+    const { container } = render(<DashboardApp />);
     await waitFor(() => expect(container.querySelector('[data-billing-host="203.0.113.10"]')).toBeTruthy());
 
     fireEvent.click(container.querySelector('[data-billing-host="203.0.113.10"] .billing-edit-btn')!);
@@ -361,9 +366,14 @@ describe("Multi-node billing banner and modal (M5-P1-01 / M5-P1-02)", () => {
     expect(container.textContent).toContain("已保存 CN-Relay-01 计费规则");
 
     // Verify NodesSection drawer also exposes the billing modal trigger.
-    const manageBtns = container.querySelectorAll("button[aria-expanded]");
+    const manageBtns = container.querySelectorAll("#nodes-list button[aria-expanded]");
     fireEvent.click(manageBtns[1]);
-    fireEvent.click(getByText("计费与额度"));
+    const drawer = container.querySelector("#nodes-list .node-drawer")!;
+    const drawerBillingBtn = Array.from(drawer.querySelectorAll("button")).find(
+      (btn) => btn.textContent?.includes("计费设置"),
+    );
+    expect(drawerBillingBtn).toBeTruthy();
+    fireEvent.click(drawerBillingBtn!);
     await waitFor(() => expect(container.querySelector("#billing-dialog")?.textContent).toContain("US-GCP-Exit"));
   });
 
@@ -766,7 +776,9 @@ describe("Multi-node billing banner and modal (M5-P1-01 / M5-P1-02)", () => {
     expect(banner.textContent).not.toContain("用量待刷新");
     expect(banner.textContent).toContain("3.0");
     expect(banner.textContent).toContain("云商官方口径");
+    expect(banner.querySelector(".usage-hero")?.textContent).not.toMatch(/入\s*[\d.]+\s*\/\s*出\s*[\d.]+\s*GB/);
     expect(banner.textContent).not.toContain("入 0.0 / 出 0.0 GB");
+    expect(banner.querySelector(".usage-kpis")).toBeNull();
 
     const svRow = banner.querySelector(`[data-billing-host="${svHost}"]`)!;
     expect(svRow.getAttribute("data-meter-kind")).toBe("provider_meter");

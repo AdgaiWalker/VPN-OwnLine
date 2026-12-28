@@ -477,7 +477,8 @@ func (s *Server) handlePostNodeAttachAgent(w http.ResponseWriter, r *http.Reques
 		"expires_in":       rec.ExpiresAt - rec.CreatedAt,
 		"command":          fmt.Sprintf("curl -fsSL --proto '=https' --proto-redir '=https' %s%s | bash", base, attachPath),
 	}
-	if issue, _ := body["issue_token"].(bool); issue {
+	directToken, _ := body["issue_token"].(bool)
+	if directToken {
 		plain, ierr := s.agentTokens.Issue(target.Host, time.Now().UTC())
 		if ierr != nil {
 			writeErr(w, http.StatusInternalServerError, "failed issuing agent token")
@@ -486,6 +487,8 @@ func (s *Server) handlePostNodeAttachAgent(w http.ResponseWriter, r *http.Reques
 		resp["agent_token"] = plain
 		resp["agent_registered"] = true
 	}
+	s.events.Log(core.EventLevelInfo, core.EventSrcAgent, "agent_attach_issued", target.Host,
+		fmt.Sprintf("node=%s direct_token=%t", target.Name, directToken))
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -516,6 +519,8 @@ func (s *Server) handleGetAttachScript(w http.ResponseWriter, r *http.Request, t
 		return
 	}
 	script := renderAttachAgentScript(base, rec, agentToken, s.loadMasterInternalCACertB64())
+	s.events.Log(core.EventLevelInfo, core.EventSrcAgent, "agent_attach_fetched", rec.Host,
+		fmt.Sprintf("node=%s", rec.NodeName))
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)

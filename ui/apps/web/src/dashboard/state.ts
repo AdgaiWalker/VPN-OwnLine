@@ -137,6 +137,8 @@ export async function refreshBilling(): Promise<BillingPayload | null> {
 export const localRtt = signal<Record<string, number | null>>({});
 export const logsText = signal<string>("");
 export const logsLoading = signal<boolean>(false);
+export const logLevelFilter = signal<"ALL" | "WARN,ERROR">("ALL");
+export const logSrcFilter = signal<"ALL" | "CONTROL" | "METER" | "GUARD" | "AGENT">("ALL");
 export const toastMsg = signal<string>("");
 export const hasUpdate = signal<boolean>(false);
 export const installTask = signal<InstallTaskState | null>(null);
@@ -202,15 +204,43 @@ function applyBootstrap(data: BootstrapWithBilling) {
   loading.value = false;
 }
 
+export function buildDiagnosticSummaryHeader(): string {
+  const ver = settings.value.version || "unknown";
+  const srvCount = serverViews.value.length;
+  const lvl = logLevelFilter.value;
+  const src = logSrcFilter.value;
+  const lines = [
+    `Evergreen Diagnostics | version=${ver} | servers=${srvCount} | filter=${lvl}/${src}`,
+  ];
+  const ft = billing.value?.ok ? billing.value.fleet_total : undefined;
+  if (ft) {
+    const proxyOnline = ft.proxy_online_hosts ?? ft.host_count;
+    const meterOnline = ft.metered_online_hosts ?? ft.online_agents;
+    const metered = ft.metered_hosts ?? ft.host_count;
+    lines.push(
+      `Fleet | proxy_online=${proxyOnline}/${ft.host_count} | meter_online=${meterOnline}/${metered} | billed_gb=${ft.this_cycle_billed_gb}`,
+    );
+  }
+  lines.push("---");
+  return lines.join("\n");
+}
+
+let logsReqSeq = 0;
 export async function fetchLogsLazy(): Promise<void> {
+  const seq = ++logsReqSeq;
   logsLoading.value = true;
   try {
-    const res = await dashboardApi.getLogs();
+    const res = await dashboardApi.getLogs({
+      level: logLevelFilter.value,
+      src: logSrcFilter.value,
+    });
+    if (seq !== logsReqSeq) return;
     logsText.value = formatLogEntries(res);
   } catch (err) {
+    if (seq !== logsReqSeq) return;
     logsText.value = `日志加载失败: ${err instanceof Error ? err.message : String(err)}`;
   } finally {
-    logsLoading.value = false;
+    if (seq === logsReqSeq) logsLoading.value = false;
   }
 }
 
@@ -299,8 +329,11 @@ export function resetDashboardState() {
   billing.value = null;
   traffic.value = {};
   localRtt.value = {};
+  logsReqSeq += 1;
   logsText.value = "";
   logsLoading.value = false;
+  logLevelFilter.value = "ALL";
+  logSrcFilter.value = "ALL";
   dismissInstallJob();
 }
 

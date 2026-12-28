@@ -50,7 +50,7 @@ function ClientHubBody({ onClose }: { onClose: () => void }) {
   const [revealUrl, setRevealUrl] = useState(false);
   const url = subUrl.value;
   const clashEnc = url ? encodeURIComponent(`${url}?format=clash`) : "";
-  const sr = { href: `shadowrocket://add/sub://${utf8ToBase64(url)}?remark=OwnLine`, icon: "/assets/icons/shadowrocket.svg", label: "导入 Shadowrocket" };
+  const sr = { href: `shadowrocket://add/sub://${utf8ToBase64(url)}?remark=Evergreen`, icon: "/assets/icons/shadowrocket.svg", label: "导入 Shadowrocket" };
   const fl = { href: `flclash://install-config?url=${clashEnc}`, icon: "/assets/icons/flclash.svg", label: "导入 FL Clash" };
   const cl = { href: `clash://install-config?url=${clashEnc}`, icon: "/assets/icons/clash.svg", label: "导入 Clash / Mihomo" };
   const links = url ? (isIosClient() ? [sr, fl, cl] : [fl, cl, sr]).map((l, i) => ({ ...l, primary: i === 0 })) : [];

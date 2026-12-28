@@ -97,6 +97,7 @@ export function NodesSection() {
   const [editingName, setEditingName] = useState("");
   const [busyNode, setBusyNode] = useState("");
   const servers = serverViews.value;
+  const hasRelay = servers.some((s) => s.primary.role === "relay" || Boolean(s.primary.landing?.host));
 
   async function runOp(nodeName: string, failPrefix: string, fn: () => Promise<string>) {
     setBusyNode(nodeName);
@@ -187,7 +188,7 @@ export function NodesSection() {
           <span class="meta-count num">{servers.length} 台</span>
         </h2>
         <div class="node-actions">
-          {servers.length >= 2 && (
+          {servers.length >= 2 && hasRelay && (
             <button class="btn tiny" type="button" onClick={() => void autoPair()}>
               自动配对中转
             </button>
@@ -238,6 +239,8 @@ export function NodesSection() {
                 ? Math.round((Number(q.used_gb) / Number(q.total_gb)) * 100)
                 : null;
             const bh = findBillingHost(s.host || n.host);
+            const showWarp = Boolean(n.local || n.warp_enabled);
+            const showRelayRoute = servers.length >= 2 && (n.role === "relay" || Boolean(n.landing?.host));
 
             return (
               <article class="node-row" key={s.key} data-node-name={n.name}>
@@ -318,19 +321,17 @@ export function NodesSection() {
                 {isOpen && (
                   <div class="node-drawer">
                     <div class="node-actions drawer-actions">
-                      <button class="btn tiny" type="button" disabled={isBusy} onClick={() => void checkNode(n)}>
-                        <Icon name="activity" size={14} />
-                        <span>节点体检</span>
-                      </button>
                       <button class="btn tiny" type="button" disabled={isBusy} onClick={() => void toggleHy2(s)}>
                         <Icon name="power" size={14} />
                         <span>{s.derived.isHy2Active ? "关闭 HY2" : "开启 HY2"}</span>
                       </button>
-                      <button class="btn tiny" type="button" disabled={isBusy} onClick={() => void toggleWarp(n)}>
-                        <Icon name="wifi" size={14} />
-                        <span>{n.warp_enabled ? "关闭 WARP" : "开启 WARP"}</span>
-                      </button>
-                      {servers.length >= 2 && (
+                      {showWarp && (
+                        <button class="btn tiny" type="button" disabled={isBusy} onClick={() => void toggleWarp(n)}>
+                          <Icon name="wifi" size={14} />
+                          <span>{n.warp_enabled ? "关闭 WARP" : "开启 WARP"}</span>
+                        </button>
+                      )}
+                      {showRelayRoute && (
                         <button
                           class="btn tiny"
                           type="button"
@@ -351,6 +352,11 @@ export function NodesSection() {
                       >
                         <Icon name="home" size={14} />
                         <span>{s.isp?.server ? "切换住宅 IP" : "挂载家宽"}</span>
+                      </button>
+                      <span class="drawer-sep" aria-hidden="true" />
+                      <button class="btn tiny" type="button" disabled={isBusy} onClick={() => void checkNode(n)}>
+                        <Icon name="activity" size={14} />
+                        <span>节点体检</span>
                       </button>
                       {(s.host || n.host) &&
                         bh &&
@@ -386,7 +392,7 @@ export function NodesSection() {
                           }}
                         >
                           <Icon name="gauge" size={14} />
-                          <span>计费与额度</span>
+                          <span>计费设置</span>
                         </button>
                       )}
                       <button

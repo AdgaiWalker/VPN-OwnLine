@@ -351,7 +351,7 @@ export function LocalSetupApp() {
       <header>
         <div class="brand">
           <BrandMark />
-          <span class="brand-title">OwnLine</span>
+          <span class="brand-title">长青</span>
         </div>
         <span id="header-stage-label">{view === "preview" ? "" : view === "job" ? "安装进度" : view === "stopped" ? "服务已关闭" : "服务器配置"}</span>
       </header>

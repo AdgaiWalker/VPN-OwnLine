@@ -75,8 +75,30 @@ export function DashboardApp() {
         )}
       </main>
       <footer class="site-footer">
-        <span>Evergreen</span>
-        <span>OwnLine</span>
+        <span>长青 · Evergreen</span>
+        <nav class="footer-links" aria-label="相关站点">
+          <a
+            class="footer-link"
+            id="footer-author-link"
+            href="https://www.iwalk.pro/"
+            target="_blank"
+            rel="noopener noreferrer"
+            title="访问 iwalk.pro"
+          >
+            Walker · Dora
+          </a>
+          <span class="footer-sep" aria-hidden="true">/</span>
+          <a
+            class="footer-link"
+            id="footer-goodloop-link"
+            href="https://goodloop.si/"
+            target="_blank"
+            rel="noopener noreferrer"
+            title="访问 Goodloop"
+          >
+            Goodloop
+          </a>
+        </nav>
         <span class="mono" id="footer-version-tag">
           {settings.value.version || "v1.5.3"}
         </span>

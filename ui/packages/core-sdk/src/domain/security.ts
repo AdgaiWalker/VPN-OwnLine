@@ -30,10 +30,12 @@ export function redactLog(raw: string): string {
   return String(raw || "")
     .replace(/-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z0-9]+ )?PRIVATE KEY-----/g, "[REDACTED_KEY]")
     .replace(/-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----[\s\S]*/g, "[REDACTED_KEY]")
+    .replace(/\b(Basic|Bearer)\s+[^\s"';,]{4,}/gi, "$1 [REDACTED]")
     .replace(/\bAKID[A-Za-z0-9]{12,}\b/g, "[REDACTED_AKID]")
     .replace(/[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s/@'"]+:[^\s/@'"]+@[^\s'"]*/g, "[REDACTED_URL_CRED]")
     .replace(/\/s\/[A-Za-z0-9_-]{8,}/g, "/s/[REDACTED_TOKEN]")
-    .replace(/(^|[^A-Za-z0-9_])(password|passwd|secret_key|private_key|token|密码|口令)(\s*[:=]\s*)([A-Za-z0-9_!@#$%^&*+=./-]{4,})/gi, "$1$2$3[REDACTED]");
+    .replace(/(\/join\/(?:attach\/|attach-binary\/)?)[0-9a-fA-F]{16,}/g, "$1[REDACTED_TOKEN]")
+    .replace(/(^|[^A-Za-z0-9_])(password|passwd|secret_key|private_key|agent_token|sub_token|token|密码|口令)(\s*[:=]\s*)([A-Za-z0-9_!@#$%^&*+=./-]{4,})/gi, "$1$2$3[REDACTED]");
 }
 
 export function sanitizeAiPromptText(

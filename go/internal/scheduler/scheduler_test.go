@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -326,4 +327,129 @@ func TestSchedulerInitialRunRecordsLocalTelemetryImmediately(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 	t.Fatal("expected fleet_state.json to record source=local_nic within 500ms on Scheduler.Start")
+}
+
+func readSchedEvents(t *testing.T, dir string) []core.EventRecord {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(dir, "events.log"))
+	if err != nil {
+		t.Fatalf("read events.log failed: %v", err)
+	}
+	var out []core.EventRecord
+	for _, ln := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		if strings.TrimSpace(ln) == "" {
+			continue
+		}
+		var ev core.EventRecord
+		if err := json.Unmarshal([]byte(ln), &ev); err != nil {
+			t.Fatalf("invalid jsonl %q: %v", ln, err)
+		}
+		out = append(out, ev)
+	}
+	return out
+}
+
+func TestSchedulerProbeEdgeTransitionsAndAgentOfflineEvent(t *testing.T) {
+	dir := t.TempDir()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+
+	nm := core.NewNodeManager(dir)
+	if err := nm.Add(core.Node{
+		Name: "probe-node", Host: "127.0.0.1", Port: port, Role: "exit", Type: "vless", Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = store.DumpJSON(filepath.Join(dir, "status.json"), map[string]any{
+		"probe-node": map[string]any{"ok": true, "ms": 5},
+	})
+
+	sched := New(Options{DataDir: dir})
+	// Fail twice -> only 1 probe_failed event.
+	sched.RunProbeOnce(context.Background())
+	sched.RunProbeOnce(context.Background())
+
+	// Bring listener back -> 1 probe_recovered event.
+	ln2, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln2.Close()
+	sched.RunProbeOnce(context.Background())
+	sched.RunProbeOnce(context.Background())
+
+	// Remote agent online -> offline transition emits agent_offline once.
+	t0 := time.Now().UTC()
+	if _, err := sched.fleetState.ApplyHeartbeatTransaction(core.HeartbeatApplyInput{
+		Host:          "198.51.100.88",
+		Source:        "agent",
+		Seq:           1,
+		SingBoxActive: true,
+	}, core.HeartbeatTransactionOptions{Now: t0}); err != nil {
+		t.Fatal(err)
+	}
+	sched.checkRemoteAgentLiveness(t0.Add(time.Minute))
+	sched.checkRemoteAgentLiveness(t0.Add(core.DefaultAgentOfflineTTL + time.Minute))
+	sched.checkRemoteAgentLiveness(t0.Add(core.DefaultAgentOfflineTTL + 2*time.Minute))
+
+	evs := readSchedEvents(t, dir)
+	counts := map[string]int{}
+	for _, ev := range evs {
+		counts[ev.Event]++
+	}
+	if counts["probe_failed"] != 1 || counts["probe_recovered"] != 1 || counts["agent_offline"] != 1 {
+		t.Fatalf("expected 1 probe_failed, 1 probe_recovered, 1 agent_offline, got %+v", counts)
+	}
+}
+
+func TestSchedulerCloudUsageFailureDedupAndRecoveryEvent(t *testing.T) {
+	fail := true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if fail {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"Response":{"Error":{"Code":"InternalError","Message":"boom"}}}`))
+			return
+		}
+		action := r.Header.Get("X-TC-Action")
+		switch action {
+		case "DescribeRegions":
+			_, _ = w.Write([]byte(`{"Response":{"RegionSet":[{"Region":"ap-guangzhou","RegionState":"AVAILABLE"}]}}`))
+		case "DescribeInstancesTrafficPackages":
+			_, _ = w.Write([]byte(`{"Response":{"InstanceTrafficPackageSet":[{"InstanceId":"lhins-1","TrafficPackageSet":[{"TrafficUsed":2147483648,"TrafficPackageTotal":549755813888}]}]}}`))
+		case "DescribeInstances":
+			_, _ = w.Write([]byte(`{"Response":{"InstanceSet":[{"InstanceId":"lhins-1","PublicAddresses":["198.51.100.55"],"InstanceState":"RUNNING"}]}}`))
+		default:
+			_, _ = w.Write([]byte(`{"Response":{}}`))
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	_ = store.DumpJSON(filepath.Join(dir, "tc.json"), map[string]any{
+		"secret_id":  "AKIDTESTSECRETID1234",
+		"secret_key": "TESTSECRETKEY123456",
+	})
+	sched := New(Options{
+		DataDir:         dir,
+		TencentEndpoint: srv.URL,
+		HTTPClient:      srv.Client(),
+	})
+
+	sched.RunUsageRefreshOnce(context.Background())
+	sched.RunUsageRefreshOnce(context.Background())
+	fail = false
+	sched.RunUsageRefreshOnce(context.Background())
+
+	evs := readSchedEvents(t, dir)
+	counts := map[string]int{}
+	for _, ev := range evs {
+		counts[ev.Event]++
+	}
+	if counts["cloud_usage_failed"] != 1 || counts["cloud_usage_recovered"] != 1 {
+		t.Fatalf("expected 1 cloud_usage_failed and 1 cloud_usage_recovered, got %+v", counts)
+	}
 }

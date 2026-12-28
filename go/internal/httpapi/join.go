@@ -240,6 +240,8 @@ func (s *Server) handlePostJoinToken(w http.ResponseWriter, r *http.Request, bod
 	}
 	rec := s.joinTokens.Create(name, rawRole, port, landing, 900)
 	joinPath := "/join/" + rec.Token
+	s.events.Log(core.EventLevelInfo, core.EventSrcAgent, "join_token_issued", "",
+		fmt.Sprintf("name=%s role=%s port=%d", rec.Name, rec.Role, rec.Port))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":         true,
 		"token":      rec.Token,
@@ -766,6 +768,8 @@ func (s *Server) handlePostNodeJoin(w http.ResponseWriter, r *http.Request, body
 	provJSON, _ := json.Marshal(manifest)
 	provB64 := base64.StdEncoding.EncodeToString(provJSON)
 	s.invalidateSubCache()
+	s.events.Log(core.EventLevelInfo, core.EventSrcAgent, "node_joined", entry.Host,
+		fmt.Sprintf("name=%s role=%s port=%d hy2=%t", entry.Name, entry.Role, entry.Port, entry.HY2Enabled))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":             true,
 		"node":           entry,

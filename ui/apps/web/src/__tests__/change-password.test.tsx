@@ -21,6 +21,8 @@ describe("ChangePasswordApp", () => {
     await waitFor(() => {
       expect(container.querySelector("#display-username")?.textContent).toBe("ops_admin");
     });
+    const expectedBrand = document.documentElement.lang === "zh-CN" ? "长青" : "Evergreen";
+    expect(container.querySelector(".brand-title")?.textContent).toBe(expectedBrand);
     expect((container.querySelector("#link-back") as HTMLElement)?.hidden).toBe(true);
 
     const cur = container.querySelector("#current") as HTMLInputElement;

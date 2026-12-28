@@ -77,8 +77,10 @@ type PersistedState struct {
 	PendingTxBytes int64                     `json:"pending_tx_bytes"`
 	OfflineRxBytes int64                     `json:"offline_rx_bytes"`
 	OfflineTxBytes int64                     `json:"offline_tx_bytes"`
-	Interfaces     map[string]*NICTrackState `json:"interfaces,omitempty"`
-	LocalGuard     *LocalGuardPolicy         `json:"local_guard,omitempty"`
+	Interfaces          map[string]*NICTrackState `json:"interfaces,omitempty"`
+	LocalGuard          *LocalGuardPolicy         `json:"local_guard,omitempty"`
+	LastError           string                    `json:"last_error,omitempty"`
+	OfflineGuardTripped bool                      `json:"offline_guard_tripped,omitempty"`
 }
 
 func LoadConfig(path string) (Config, error) {

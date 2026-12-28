@@ -1,8 +1,8 @@
-# Evergreen · OwnLine (长青 · 个人专线)
+# 长青 · Evergreen
 
-> **纯 Go 零依赖 · 2 分钟帮小白搭建安全、可控、便宜的专属出海节点。**  
-> **核心成本**：搭建普通节点每年仅需 **0 ~ 99 元**（服务器可完全白嫖），在此基础上只需再加 **约 95 元/年**（约 13 美元）挂载美国家宽 IP，即可升级为彻底防封的家庭住宅节点。  
-> **核心优势**：客户端安装器与服务器控制面 **100% 纯 Golang 静态编译（安装器约 7.7 ~ 9.8 MiB）**，全程零 Python、零第三方运行库；单包内置向导、CLI 与 Skill 自注册；资产 100% 自有，独享原生纯净 IP，非合租、非机场，一个私有网页多端同步。
+> **把自己的 VPS 变成独享纯净专线。默认无访问日志、多机流量统计与超限自动熔断，纯 Go 零依赖 3 分钟装配。**  
+> **Turn your own VPS into a private, log-free VPN line — multi-node metering, automatic traffic cutoff, and a pure-Go single binary with zero runtime dependencies.**  
+> 仓库与命令行沿用历史标识 `OwnLine`（`VPN-OwnLine` / `ownline`）；核心成本：普通节点每年约 **0 ~ 99 元**（服务器可白嫖），可选再加 **约 95 元/年**（约 \$13）挂载美国家宽 IP。
 
 [![Release](https://img.shields.io/github/v/release/AdgaiWalker/VPN-OwnLine?label=Release&color=blue)](https://github.com/AdgaiWalker/VPN-OwnLine/releases/latest)
 [![Runtime: Pure Go](https://img.shields.io/badge/Runtime-Pure%20Go%20(Zero%20Python)-00ADD8.svg)](https://github.com/AdgaiWalker/VPN-OwnLine/releases/latest)
@@ -10,6 +10,12 @@
 [![Gateway: Caddy 2.10](https://img.shields.io/badge/Gateway-Caddy%202.10-cyan.svg)](https://github.com/caddyserver/caddy)
 [![Platform: macOS | Windows | Linux](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-success.svg)](https://github.com/AdgaiWalker/VPN-OwnLine/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+
+| 维度 | 合租机场 | 传统运维面板 | 长青 Evergreen |
+| :--- | :--- | :--- | :--- |
+| **IP 与隐私** | 多人共享 IP，易连带风控，流量经过第三方 | 独享服务器，但需自行配置日志与安全边界 | 独享原生 IP，默认不记录访问日志，凭据与密钥不出机 |
+| **部署与依赖** | 买订阅即用，但资产不受控 | 依赖 Docker / Python / 数据库与手工写配置 | 纯 Go 静态单文件（约 7.7 ~ 9.8 MiB），官方原版 `sing-box` + `Caddy` 验签装配 |
+| **流量与熔断** | 按套餐限流，跑路或超额不可控 | 通常只看单机统计，少见自动停服兜底 | 多机流量汇总、分币种估算、85% 超额/余额自动熔断与 20 秒回滚 |
 
 ---
 
@@ -122,6 +128,13 @@ curl -fsSL https://raw.githubusercontent.com/AdgaiWalker/VPN-OwnLine/main/deploy
 * [sing-box](https://github.com/SagerNet/sing-box) - 下一代通用代理核心引擎
 * [Caddy](https://github.com/caddyserver/caddy) - 现代化自动证书管理与反向代理网关
 * [Shadowrocket](https://apps.apple.com/app/shadowrocket/id932747118) / [FlClash](https://github.com/chen08209/FlClash) / [Clash Meta (mihomo)](https://github.com/MetaCubeX/mihomo) - 客户端标准生态
+
+---
+
+## 作者与延伸阅读
+
+* **作者主页**：[Walker · Dora](https://www.iwalk.pro/) — 个人作品、工程实践与日常记录
+* **延伸阅读**：[Goodloop](https://goodloop.si/) — 关于长期主义、数字自主与工具方法论的持续写作
 
 ---
 

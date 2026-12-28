@@ -365,12 +365,14 @@ func (s *Server) mutateAndSyncSingBox(w http.ResponseWriter, r *http.Request, na
 				return
 			}
 		}
+		op := strings.TrimPrefix(NormalizeAPIPath(r.URL.Path), "/")
 		if s.hasAffectedLocalNode(name, host) {
 			if aerr := s.applyLocalSingBoxConfig(r.Context()); aerr != nil {
 				if err := tx.SaveAll(prevNodes); err != nil {
 					writeErr(w, 500, "apply and node rollback failed")
 					return
 				}
+				s.events.Log(core.EventLevelError, core.EventSrcControl, "config_sync_failed", host, fmt.Sprintf("op=%s name=%s rolled_back=true err=%s", op, name, aerr.Error()))
 				writeErr(w, http.StatusInternalServerError, "sing-box apply failed (nodes.json rolled back): "+aerr.Error())
 				return
 			}
@@ -379,6 +381,7 @@ func (s *Server) mutateAndSyncSingBox(w http.ResponseWriter, r *http.Request, na
 			res["config_sync"] = "remote_manual_required"
 		}
 		s.invalidateSubCache()
+		s.events.Log(core.EventLevelInfo, core.EventSrcControl, "config_synced", host, fmt.Sprintf("op=%s name=%s config_sync=%v", op, name, res["config_sync"]))
 		writeJSON(w, http.StatusOK, res)
 	})
 }

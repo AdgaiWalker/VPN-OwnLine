@@ -53,15 +53,20 @@ type Options struct {
 }
 
 type Scheduler struct {
-	opts       Options
-	nodes      *core.NodeManager
-	settings   *core.SettingsStore
-	fleetState *core.FleetStateStore
-	billing    *core.BillingStore
-	telemetry  *core.TelemetryStore
-	wg         sync.WaitGroup
-	usageMu    sync.Mutex
-	localNicMu sync.Mutex
+	opts             Options
+	nodes            *core.NodeManager
+	settings         *core.SettingsStore
+	fleetState       *core.FleetStateStore
+	billing          *core.BillingStore
+	telemetry        *core.TelemetryStore
+	agentTokens      *core.AgentTokenStore
+	events           *core.EventLogger
+	wg               sync.WaitGroup
+	usageMu          sync.Mutex
+	localNicMu       sync.Mutex
+	stateMu          sync.Mutex
+	agentOnlineState map[string]bool
+	cloudUsageFailed bool
 }
 
 func New(opts Options) *Scheduler {
@@ -90,12 +95,15 @@ func New(opts Options) *Scheduler {
 		opts.HTTPClient = &http.Client{Timeout: 8 * time.Second}
 	}
 	return &Scheduler{
-		opts:       opts,
-		nodes:      core.NewNodeManager(opts.DataDir),
-		settings:   core.NewSettingsStore(opts.DataDir),
-		fleetState: core.NewFleetStateStore(opts.DataDir),
-		billing:    core.NewBillingStore(opts.DataDir),
-		telemetry:  core.NewTelemetryStore(opts.DataDir),
+		opts:             opts,
+		nodes:            core.NewNodeManager(opts.DataDir),
+		settings:         core.NewSettingsStore(opts.DataDir),
+		fleetState:       core.NewFleetStateStore(opts.DataDir),
+		billing:          core.NewBillingStore(opts.DataDir),
+		telemetry:        core.NewTelemetryStore(opts.DataDir),
+		agentTokens:      core.NewAgentTokenStore(opts.DataDir),
+		events:           core.NewEventLogger(opts.DataDir),
+		agentOnlineState: make(map[string]bool),
 	}
 }
 
@@ -257,7 +265,30 @@ func (s *Scheduler) RunProbeOnce(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
-	_ = store.DumpJSON(filepath.Join(s.opts.DataDir, "status.json"), status)
+	statusPath := filepath.Join(s.opts.DataDir, "status.json")
+	prevStatus, _ := store.LoadJSON(statusPath, map[string]any{})
+	_ = store.DumpJSON(statusPath, status)
+	for _, n := range eligible {
+		curEntry, ok := status[n.Name].(map[string]any)
+		if !ok {
+			continue
+		}
+		curOK, _ := curEntry["ok"].(bool)
+		prevEntry, hadPrev := prevStatus[n.Name].(map[string]any)
+		var prevOK bool
+		if hadPrev {
+			prevOK, _ = prevEntry["ok"].(bool)
+		}
+		if !curOK && (!hadPrev || prevOK) {
+			reason, _ := curEntry["reason"].(string)
+			s.events.Log(core.EventLevelWarn, core.EventSrcGuard, "probe_failed", n.Host,
+				fmt.Sprintf("node=%s type=%s reason=%s", n.Name, n.Type, reason))
+		} else if curOK && hadPrev && !prevOK {
+			ms, _ := curEntry["ms"].(int64)
+			s.events.Log(core.EventLevelInfo, core.EventSrcGuard, "probe_recovered", n.Host,
+				fmt.Sprintf("node=%s type=%s latency=%dms", n.Name, n.Type, ms))
+		}
+	}
 }
 
 func (s *Scheduler) quotaThreshold() int {
@@ -361,6 +392,58 @@ func (s *Scheduler) RunLocalTelemetryOnce(ctx context.Context) {
 		return
 	}
 	s.sampleLocalTelemetry(ctx, nodes, s.hasTencentConfig(), false)
+	s.checkRemoteAgentLiveness(time.Now().UTC())
+}
+
+func (s *Scheduler) checkRemoteAgentLiveness(now time.Time) {
+	if s.events == nil || s.fleetState == nil {
+		return
+	}
+	doc, err := s.fleetState.LoadAll()
+	if err != nil {
+		return
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	type offlineTransition struct {
+		host     string
+		lastSeen string
+	}
+	var wentOffline []offlineTransition
+	seen := make(map[string]bool)
+
+	s.stateMu.Lock()
+	if s.agentOnlineState == nil {
+		s.agentOnlineState = make(map[string]bool)
+	}
+	for key, entry := range doc.Hosts {
+		if entry.Telemetry == nil || entry.Telemetry.Source != "agent" {
+			continue
+		}
+		tel := entry.Telemetry
+		seen[key] = true
+		online := tel.Online(now, core.DefaultAgentOfflineTTL)
+		prev, known := s.agentOnlineState[key]
+		s.agentOnlineState[key] = online
+		if known && prev && !online {
+			wentOffline = append(wentOffline, offlineTransition{
+				host:     tel.Host,
+				lastSeen: tel.LastSeenAt,
+			})
+		}
+	}
+	for k := range s.agentOnlineState {
+		if !seen[k] {
+			delete(s.agentOnlineState, k)
+		}
+	}
+	s.stateMu.Unlock()
+
+	for _, tr := range wentOffline {
+		s.events.Log(core.EventLevelWarn, core.EventSrcAgent, "agent_offline", tr.host,
+			fmt.Sprintf("agent heartbeat timed out (last_seen=%s ttl=%s)", tr.lastSeen, core.DefaultAgentOfflineTTL))
+	}
 }
 
 // sampleLocalTelemetry returns true when the local host is explicitly governed
@@ -470,6 +553,25 @@ func (s *Scheduler) sampleLocalTelemetry(ctx context.Context, nodes []core.Node,
 	if err := store.DumpJSON(statePath, next); err != nil {
 		log.Print("local nic state write failed")
 	}
+	if txRes.RebootDetected || confirmedReboot {
+		s.events.Log(core.EventLevelInfo, core.EventSrcAgent, "local_reboot_detected", host,
+			fmt.Sprintf("uptime_sec=%d seq=%d", sample.UptimeSec, txRes.Telemetry.LastSeq))
+	}
+	if txRes.ClosedCycle != nil {
+		cc := txRes.ClosedCycle
+		s.events.Log(core.EventLevelInfo, core.EventSrcMeter, "cycle_rolled_over", host,
+			fmt.Sprintf("start=%s end=%s rx=%.2fGB tx=%.2fGB billed=%.2fGB cost=%.4f",
+				cc.CycleStartAt.UTC().Format("2006-01-02"), cc.CycleEndAt.UTC().Format("2006-01-02"),
+				float64(cc.EffectiveRx)/float64(core.BytesPerGiB), float64(cc.EffectiveTx)/float64(core.BytesPerGiB),
+				float64(cc.BilledBytes)/float64(core.BytesPerGiB), cc.CycleCost))
+	}
+	if !txRes.Deduped && s.events.ShouldEmitMeterRollup("local_nic:"+strings.ToLower(host), txRes.Telemetry.CycleRxBytes, txRes.Telemetry.CycleTxBytes, txRes.Eval.BilledBytes, now) {
+		const mib = 1024.0 * 1024.0
+		s.events.Log(core.EventLevelInfo, core.EventSrcMeter, "meter_rollup", host,
+			fmt.Sprintf("source=local_nic rx=%.1fMB tx=%.1fMB billed=%.1fMB seq=%d",
+				float64(txRes.Telemetry.CycleRxBytes)/mib, float64(txRes.Telemetry.CycleTxBytes)/mib,
+				float64(txRes.Eval.BilledBytes)/mib, txRes.Telemetry.LastSeq))
+	}
 
 	if enforce {
 		if err := s.enforceLocalBillingBreaker(ctx, host, txRes.Eval); err != nil {
@@ -532,6 +634,11 @@ func (s *Scheduler) RunUsageRefreshOnce(ctx context.Context) {
 	}
 	cli, cerr := providers.NewTencentClient(sid, skey, opts)
 	if cerr != nil {
+		s.stateMu.Lock()
+		s.cloudUsageFailed = true
+		s.stateMu.Unlock()
+		s.events.LogDedup(core.DefaultEventDedupWindow, core.EventLevelWarn, core.EventSrcMeter, "cloud_usage_failed", "",
+			fmt.Sprintf("tencent client init failed: %s", cerr.Error()))
 		s.sampleLocalTelemetry(ctx, nodes, true, false)
 		return
 	}
@@ -540,11 +647,36 @@ func (s *Scheduler) RunUsageRefreshOnce(ctx context.Context) {
 	usageEntries, servers, qerr := cli.DescribeTrafficAndServers(ctx)
 	if qerr != nil || len(usageEntries) == 0 {
 		// Do NOT touch usage.json _ts on failure so quota_guard honestly reports stale.
+		s.stateMu.Lock()
+		s.cloudUsageFailed = true
+		s.stateMu.Unlock()
+		detail := "tencent lighthouse usage returned empty result"
+		if qerr != nil {
+			detail = fmt.Sprintf("tencent lighthouse usage query failed: %s", qerr.Error())
+		}
+		s.events.LogDedup(core.DefaultEventDedupWindow, core.EventLevelWarn, core.EventSrcMeter, "cloud_usage_failed", "", detail)
 		s.sampleLocalTelemetry(ctx, nodes, true, false)
 		return
 	}
 
 	now := time.Now().UTC()
+	s.stateMu.Lock()
+	wasFailed := s.cloudUsageFailed
+	s.cloudUsageFailed = false
+	s.stateMu.Unlock()
+	if wasFailed {
+		s.events.ResetDedup(core.EventSrcMeter, "cloud_usage_failed", "")
+		s.events.Log(core.EventLevelInfo, core.EventSrcMeter, "cloud_usage_recovered", "",
+			fmt.Sprintf("tencent lighthouse usage refreshed (%d hosts)", len(usageEntries)))
+	}
+	for ip, entry := range usageEntries {
+		used, _ := entry["used"].(float64)
+		total, _ := entry["total"].(float64)
+		if used > 0 && s.events.ShouldEmitMeterRollup("tencent:"+strings.ToLower(ip), 0, 0, int64(used*float64(core.BytesPerGiB)), now) {
+			s.events.Log(core.EventLevelInfo, core.EventSrcMeter, "meter_rollup", ip,
+				fmt.Sprintf("source=tencent used=%.2fGB total=%.2fGB", used, total))
+		}
+	}
 	nowTS := now.Format(time.RFC3339)
 	existing, err := s.fleetState.UpdateCloudUsage(func(cur map[string]any) (map[string]any, error) {
 		next := make(map[string]any, len(cur)+len(usageEntries)+1)
@@ -628,7 +760,12 @@ func (s *Scheduler) applyLocalQuotaTransition(ctx context.Context, host string, 
 		return nil
 	}
 	flag := s.opts.QuotaSentinelPath
-	return store.WithFileLock(s.fleetState.TransitionLockPath(), func(string) error {
+	var (
+		actionAttempted string
+		actionDone      string
+		actionErr       error
+	)
+	lockErr := store.WithFileLock(s.fleetState.TransitionLockPath(), func(string) error {
 		paused := guard.IsQuotaPaused(flag)
 		setFlag := func() error {
 			return store.AtomicWriteFile(flag, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o644)
@@ -660,12 +797,15 @@ func (s *Scheduler) applyLocalQuotaTransition(ctx context.Context, host string, 
 		if err != nil || action == "" {
 			return err
 		}
+		actionAttempted = action
 
 		if action == "stop" {
 			if err := setFlag(); err != nil {
+				actionErr = err
 				return err
 			}
 			if err := s.controlSingBox(ctx, "stop"); err != nil {
+				actionErr = err
 				return err
 			}
 			// Narrow post-systemctl UpdateQuotaState against latest FleetStateDoc.
@@ -682,13 +822,18 @@ func (s *Scheduler) applyLocalQuotaTransition(ctx context.Context, host string, 
 				st.Pending = ""
 				return nil
 			})
+			if err == nil {
+				actionDone = "stop"
+			}
 			return err
 		}
 
 		if err := os.Remove(flag); err != nil && !os.IsNotExist(err) {
+			actionErr = err
 			return err
 		}
 		if err := s.controlSingBox(ctx, "start"); err != nil {
+			actionErr = err
 			return errors.Join(err, setFlag())
 		}
 		_, err = s.fleetState.UpdateQuotaState(func(st *core.FleetQuotaState) error {
@@ -708,8 +853,23 @@ func (s *Scheduler) applyLocalQuotaTransition(ctx context.Context, host string, 
 			st.Pending = ""
 			return nil
 		})
+		if err == nil {
+			actionDone = "start"
+		}
 		return err
 	})
+	if actionErr != nil {
+		s.events.LogDedup(core.DefaultEventDedupWindow, core.EventLevelError, core.EventSrcGuard, "breaker_action_failed", host,
+			fmt.Sprintf("action=%s err=%s", actionAttempted, actionErr.Error()))
+	} else if actionDone == "stop" {
+		s.events.ResetDedup(core.EventSrcGuard, "breaker_action_failed", host)
+		s.events.Log(core.EventLevelWarn, core.EventSrcGuard, "breaker_tripped", host,
+			fmt.Sprintf("local sing-box stopped (reason=%s)", reason))
+	} else if actionDone == "start" {
+		s.events.ResetDedup(core.EventSrcGuard, "breaker_action_failed", host)
+		s.events.Log(core.EventLevelInfo, core.EventSrcGuard, "breaker_recovered", host, "local sing-box resumed")
+	}
+	return lockErr
 }
 
 func (s *Scheduler) enforceLocalBillingBreaker(ctx context.Context, host string, eval guard.BillingStatus) error {
