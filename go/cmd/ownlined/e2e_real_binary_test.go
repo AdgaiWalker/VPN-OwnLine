@@ -327,6 +327,43 @@ func TestRealBinaryLegacyMigrationAttachHeartbeatAndExport(t *testing.T) {
 		t.Fatalf("post-heartbeat subscription missing nodes: code=%d", subCode2)
 	}
 
+	// Verify real structured event chain via GET /api/logs and secret-free events.log on disk.
+	logCode, logResp, logRaw := doRealHTTPJSON(t, client, http.MethodGet, baseURL+"/api/logs?limit=50", nil, nil)
+	if logCode != http.StatusOK || logResp["ok"] != true {
+		t.Fatalf("GET /api/logs failed: %d %s", logCode, logRaw)
+	}
+	rawLogs, _ := logResp["logs"].([]any)
+	seenEvents := map[string]bool{}
+	for _, item := range rawLogs {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if ev, ok := m["event"].(string); ok {
+			seenEvents[ev] = true
+		}
+	}
+	for _, wantEv := range []string{"agent_attach_issued", "agent_online", "meter_rollup"} {
+		if !seenEvents[wantEv] {
+			t.Fatalf("expected event %q in real-binary /api/logs, got %+v", wantEv, logRaw)
+		}
+	}
+	meterCode, meterResp, meterRaw := doRealHTTPJSON(t, client, http.MethodGet, baseURL+"/api/logs?src=METER", nil, nil)
+	if meterCode != http.StatusOK || meterResp["ok"] != true {
+		t.Fatalf("GET /api/logs?src=METER failed: %d %s", meterCode, meterRaw)
+	}
+	meterLogs, _ := meterResp["logs"].([]any)
+	if len(meterLogs) == 0 {
+		t.Fatalf("expected at least 1 METER log entry, got %s", meterRaw)
+	}
+	rawEventsFile, err := os.ReadFile(filepath.Join(dataDir, "events.log"))
+	if err != nil {
+		t.Fatalf("expected events.log on disk: %v", err)
+	}
+	if strings.Contains(string(rawEventsFile), agentToken) || strings.Contains(string(rawEventsFile), subToken) {
+		t.Fatalf("secret token leaked into real-binary events.log")
+	}
+
 	// Stop daemon cleanly and test export-legacy rollback subcommand.
 	stopProc()
 	expCmd := exec.Command(binPath, "export-legacy", "--data-dir", dataDir, "--keep-fleet-state")

@@ -83,6 +83,9 @@ export interface LogEntry {
   timestamp?: string;
   level?: string;
   src?: string;
+  event?: string;
+  host?: string;
+  suppressed?: number;
   msg?: string;
   message?: string;
   raw?: string;

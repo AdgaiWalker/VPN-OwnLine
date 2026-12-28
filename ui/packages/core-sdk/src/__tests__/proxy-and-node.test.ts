@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { isValidProxyHost, parseWebshareProxy } from "../domain/proxy";
+import { redactLog } from "../domain/security";
+import { translate } from "../i18n";
 import {
   deriveNodeState,
   extractStatusMap,
@@ -164,6 +166,26 @@ describe("deriveNodeState, getQuotaThreshold", () => {
         ],
       }),
     ).toBe("2026-12-18 12:00:00 [INFO] started\n2026-12-18 12:01:00 [ERROR] [PROBE] timeout");
+    expect(
+      formatLogEntries({
+        logs: [
+          {
+            ts: "2026-12-28T12:00:00Z",
+            level: "WARN",
+            src: "AGENT",
+            event: "heartbeat_auth_failed",
+            host: "198.51.100.9",
+            msg: "invalid_credentials",
+            suppressed: 3,
+          },
+        ],
+      }),
+    ).toBe("2026-12-28T12:00:00Z [WARN] [AGENT] heartbeat_auth_failed (198.51.100.9) invalid_credentials (suppressed=3)");
     expect(formatLogEntries({ logs: [] })).toBe("(暂无日志)");
+    expect(
+      redactLog("GET /join/attach/0123456789abcdef0123456789abcdef Bearer secretBearer123456"),
+    ).toBe("GET /join/attach/[REDACTED_TOKEN] Bearer [REDACTED]");
+    expect(translate("app_title", "zh")).toBe("长青");
+    expect(translate("app_title", "en")).toBe("Evergreen");
   });
 });

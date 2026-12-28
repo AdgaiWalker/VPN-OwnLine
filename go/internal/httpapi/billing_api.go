@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"strings"
@@ -226,6 +227,11 @@ func (s *Server) evaluateAndSyncBillingHost(host string) (core.HostBillingRule, 
 			s.clearHostStaleProbeFailure(host)
 		}
 		s.invalidateSubCache()
+		if eval.ShouldPause {
+			s.events.Log(core.EventLevelWarn, core.EventSrcGuard, "breaker_tripped", host, fmt.Sprintf("reason=%s billed=%.2fGB state=%s", eval.Reason, eval.BilledGB, eval.State))
+		} else {
+			s.events.Log(core.EventLevelInfo, core.EventSrcGuard, "breaker_recovered", host, fmt.Sprintf("billed=%.2fGB state=%s", eval.BilledGB, eval.State))
+		}
 	}
 	return rule, eval, nil
 }
@@ -290,6 +296,8 @@ func (s *Server) handlePostBillingRule(w http.ResponseWriter, body map[string]an
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.events.Log(core.EventLevelInfo, core.EventSrcControl, "billing_rule_saved", host,
+		fmt.Sprintf("mode=%s direction=%s auto_pause=%t state=%s", saved.Mode, saved.Direction, saved.AutoPause, eval.State))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":     true,
 		"host":   host,
@@ -370,6 +378,8 @@ func (s *Server) handlePostBillingCalibrate(w http.ResponseWriter, body map[stri
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.events.Log(core.EventLevelInfo, core.EventSrcControl, "billing_calibrated", host,
+		fmt.Sprintf("rx=%.2fGB tx=%.2fGB billed=%.2fGB state=%s", eval.EffectiveRxGB, eval.EffectiveTxGB, eval.BilledGB, eval.State))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":     true,
 		"host":   host,
@@ -402,6 +412,8 @@ func (s *Server) handlePostBillingTopup(w http.ResponseWriter, body map[string]a
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.events.Log(core.EventLevelInfo, core.EventSrcControl, "billing_topup", host,
+		fmt.Sprintf("amount=%.2f currency=%s remaining=%.2f state=%s", *amt, eval.Currency, eval.RemainingBalance, eval.State))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":     true,
 		"host":   host,
@@ -455,7 +467,14 @@ func (s *Server) handlePostBillingResume(w http.ResponseWriter, body map[string]
 			s.clearHostStaleProbeFailure(host)
 		}
 		s.invalidateSubCache()
+		if eval.ShouldPause {
+			s.events.Log(core.EventLevelWarn, core.EventSrcGuard, "breaker_tripped", host, fmt.Sprintf("reason=%s billed=%.2fGB state=%s", eval.Reason, eval.BilledGB, eval.State))
+		} else {
+			s.events.Log(core.EventLevelInfo, core.EventSrcGuard, "breaker_recovered", host, fmt.Sprintf("billed=%.2fGB state=%s", eval.BilledGB, eval.State))
+		}
 	}
+	s.events.Log(core.EventLevelInfo, core.EventSrcControl, "billing_pause_changed", host,
+		fmt.Sprintf("manual_paused=%t state=%s reason=%s", manualPaused, eval.State, eval.Reason))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":            true,
 		"host":          host,

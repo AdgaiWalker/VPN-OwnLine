@@ -186,7 +186,14 @@ export const dashboardApi = {
       "/api/node/attach-agent",
       body,
     ),
-  getLogs: () => requestJson<{ ok?: boolean; logs?: LogEntry[] | string; lines?: string[] }>("/api/logs"),
+  getLogs: (params?: { level?: string; src?: string; limit?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.level && params.level !== "ALL") qs.set("level", params.level);
+    if (params?.src && params.src !== "ALL") qs.set("src", params.src);
+    if (typeof params?.limit === "number" && params.limit > 0) qs.set("limit", String(params.limit));
+    const q = qs.toString();
+    return requestJson<{ ok?: boolean; logs?: LogEntry[] | string; lines?: string[] }>(q ? `/api/logs?${q}` : "/api/logs");
+  },
   getBackup: () => requestJson<Record<string, unknown>>("/api/backup"),
   postRestore: (body: Record<string, unknown>) => post<ApiOk>("/api/restore", body),
   postVerify: (name: string) =>

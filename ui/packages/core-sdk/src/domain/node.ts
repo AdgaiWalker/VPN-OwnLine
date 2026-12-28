@@ -239,8 +239,11 @@ export function formatLogEntries(payload: { logs?: unknown; lines?: unknown } | 
         const ts = e.ts || e.time || e.timestamp || "";
         const lvl = e.level ? `[${String(e.level).toUpperCase()}]` : "";
         const src = e.src && e.src !== "SYSTEM" ? `[${e.src}]` : "";
+        const ev = e.event ? String(e.event) : "";
+        const host = e.host ? `(${e.host})` : "";
         const msg = e.msg || e.message || e.raw || "";
-        const parts = [ts, lvl, src, msg].filter(Boolean);
+        const sup = typeof e.suppressed === "number" && e.suppressed > 0 ? `(suppressed=${e.suppressed})` : "";
+        const parts = [ts, lvl, src, ev, host, msg, sup].filter(Boolean);
         return parts.length > 0 ? parts.join(" ") : JSON.stringify(item);
       })
       .filter(Boolean);

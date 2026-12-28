@@ -35,6 +35,7 @@ export type IconName =
   | "link"
   | "chevron-right"
   | "gauge"
+  | "more-horizontal"
   | "x";
 
 export function Icon({

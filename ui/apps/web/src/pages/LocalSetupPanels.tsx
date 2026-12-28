@@ -50,7 +50,7 @@ export function PreviewPanel({
   const [copyMsg, setCopyMsg] = useState("");
   return (
     <section id="experience-preview" class="experience-preview" hidden={hidden}>
-      <h1 id="preview-title">OwnLine</h1>
+      <h1 id="preview-title">长青</h1>
       <p id="preview-subtitle" class="field-note">连接你的云服务器，自动部署个人加密网络并签发 HTTPS 证书。</p>
       <button id="start-setup" type="button" onClick={onStart}>
         <Icon name="zap" size={16} />
@@ -178,7 +178,7 @@ export function ConfirmationPanel({
       </h2>
       <div id="target" class="target-card"><strong>{target}</strong></div>
       <p id="install-scope" class="field-note">
-        将安装 sing-box、Caddy 与 OwnLine 控制面，自动生成 sslip.io 域名并签发 HTTPS 证书。请确认云防火墙已放行 22/80/443/8443 TCP 与 443 UDP 端口。
+        将安装 sing-box、Caddy 与长青控制面，自动生成 sslip.io 域名并签发 HTTPS 证书。请确认云防火墙已放行 22/80/443/8443 TCP 与 443 UDP 端口。
       </p>
       <div class="actions">
         <button id="install" type="button" disabled={busy} onClick={onInstall}>开始安装</button>
@@ -252,7 +252,7 @@ export function ProgressAndDeliveryPanel({
 
   return (
     <section id="progress" hidden={hidden}>
-      <h2 id="progress-title">{attention ? "安装需要核对" : isDone ? "安装已完成" : "正在安装 OwnLine..."}</h2>
+      <h2 id="progress-title">{attention ? "安装需要核对" : isDone ? "安装已完成" : "正在安装长青..."}</h2>
       <p id="progress-summary" class="field-note" hidden={!summaryText}>{summaryText}</p>
       <div class="field-note">
         <span id="progress-stage">{stageLabel ? (isDone ? `已完成阶段：${stageLabel}` : stageLabel) : ""}</span>

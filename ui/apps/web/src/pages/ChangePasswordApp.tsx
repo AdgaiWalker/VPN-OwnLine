@@ -1,6 +1,6 @@
 import type { JSX } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { detectLang, isValidUsername, requestJson, validatePasswordStrength } from "@ownline/core-sdk";
+import { detectLang, isValidUsername, requestJson, translate, validatePasswordStrength } from "@ownline/core-sdk";
 import { BrandMark, Icon, SecretInput, useAsyncAction } from "@ownline/ui-kit";
 
 const COPY = {
@@ -82,6 +82,7 @@ export function ChangePasswordApp() {
     setLang(detected);
     if (typeof document !== "undefined") {
       document.documentElement.lang = detected === "zh" ? "zh-CN" : "en";
+      document.title = detected === "zh" ? "修改管理登录凭据 · 长青" : "Account Settings · Evergreen";
     }
     requestJson<{ username?: string }>("/api/user")
       .then((d) => { if (d?.username) setMeta((m) => ({ ...m, user: d.username! })); })
@@ -161,7 +162,7 @@ export function ChangePasswordApp() {
       <div class="header-bar">
         <div class="brand">
           <BrandMark />
-          <span class="brand-title notranslate" translate={false}>OwnLine</span>
+          <span class="brand-title notranslate" translate={false}>{translate("app_title", lang)}</span>
         </div>
       </div>
 

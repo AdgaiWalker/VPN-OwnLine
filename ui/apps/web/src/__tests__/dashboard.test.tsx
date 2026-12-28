@@ -162,7 +162,7 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     await waitFor(() => expect(container.textContent).toContain("US-Exit-01"), { timeout: 4000 });
 
     // Open drawer for first node
-    const manageBtns = container.querySelectorAll('button[aria-expanded]');
+    const manageBtns = container.querySelectorAll("#nodes-list button[aria-expanded]");
     fireEvent.click(manageBtns[0]);
 
     // Toggle HY2
@@ -200,6 +200,38 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
       expect(pre).toContain("[REDACTED]");
       expect(pre).not.toContain("secret123456");
     });
+
+    // Test minimal log filter controls & diagnostic summary pack copy
+    const fetchMock = globalThis.fetch as ReturnType<typeof vi.fn>;
+    const warnBtn = container.querySelector("#diag-log-level-warn") as HTMLButtonElement;
+    fireEvent.click(warnBtn);
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/api/logs?level=WARN%2CERROR"))).toBe(true));
+
+    const srcSelect = container.querySelector("#diag-log-src-filter") as HTMLSelectElement;
+    fireEvent.change(srcSelect, { target: { value: "AGENT" } });
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes("src=AGENT"))).toBe(true));
+
+    let copiedText = "";
+    const origExec = document.execCommand;
+    const clipSpy = typeof navigator.clipboard?.writeText === "function"
+      ? vi.spyOn(navigator.clipboard, "writeText").mockImplementation(async (t: string) => {
+          copiedText = t;
+        })
+      : null;
+    document.execCommand = vi.fn(() => {
+      const tas = document.querySelectorAll("textarea");
+      copiedText = tas.length > 0 ? tas[tas.length - 1].value : "";
+      return true;
+    });
+    try {
+      fireEvent.click(getByText("复制脱敏日志"));
+      await waitFor(() => expect(copiedText).toContain("Evergreen Diagnostics |"));
+      expect(copiedText).toContain("filter=WARN,ERROR/AGENT");
+      expect(copiedText).not.toContain("secret123456");
+    } finally {
+      clipSpy?.mockRestore();
+      document.execCommand = origExec;
+    }
   });
 
   it("confirms a HY2 toggle that actually landed when restarting sing-box drops the response", async () => {
@@ -225,7 +257,7 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
 
     const { container, getByText } = render(<DashboardApp />);
     await waitFor(() => expect(container.textContent).toContain("US-Exit-01"), { timeout: 4000 });
-    fireEvent.click(container.querySelectorAll("button[aria-expanded]")[0]);
+    fireEvent.click(container.querySelectorAll("#nodes-list button[aria-expanded]")[0]);
     fireEvent.click(getByText("开启 HY2"));
     await waitFor(
       () => {
@@ -274,8 +306,10 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
       expect(form?.getAttribute("autocomplete")).toBe("off");
     });
 
-    // Feedback modal: redacts secrets & IPs and sends plural diagnostics key
+    // Feedback modal via overflow menu: redacts secrets & IPs and sends plural diagnostics key
+    fireEvent.click(container.querySelector("#btn-topbar-more")!);
     fireEvent.click(container.querySelector("#btn-footer-feedback")!);
+    expect(container.querySelector("#btn-topbar-more")?.getAttribute("aria-expanded")).toBe("false");
     const fbMsg = await waitFor(() => container.querySelector("#feedback-message") as HTMLTextAreaElement);
     fireEvent.input(fbMsg, { target: { value: "My server 198.51.100.99 password=SuperSecret99" } });
     fireEvent.click(getByText("发送反馈"));
@@ -334,13 +368,15 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     await waitFor(() => expect(container.textContent).toContain("US-Exit-01"), { timeout: 4000 });
 
     // Verify IspBody shows currently mounted residential IP
-    const manageBtns = container.querySelectorAll("button[aria-expanded]");
+    const manageBtns = container.querySelectorAll("#nodes-list button[aria-expanded]");
     fireEvent.click(manageBtns[0]);
     fireEvent.click(getByText("切换住宅 IP"));
     await waitFor(() => expect(container.textContent).toContain("当前已挂载：SOCKS · 168.158.185.30:6297"), { timeout: 4000 });
 
-    // Verify SettingsBody upgrade flow polls /api/system/upgrade-status
+    // Verify SettingsBody upgrade flow polls /api/system/upgrade-status via overflow menu
+    fireEvent.click(container.querySelector("#btn-topbar-more")!);
     fireEvent.click(container.querySelector('button[aria-label="偏好设置"]')!);
+    expect(container.querySelector("#btn-topbar-more")?.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(await waitFor(() => container.querySelector("#btn-check-update")!));
     const upBtn = await waitFor(() => getByText("立即更新到 v1.3.0"));
     fireEvent.click(upBtn);
@@ -406,8 +442,37 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     fireEvent.click(genericSubscription);
     await waitFor(() => expect(container.querySelector("#qr-dialog .legacy-sub img")?.getAttribute("src")).toBe("/api/qr?url=https%3A%2F%2Fvpn.example.com%2Fs%2Ftok-test-12345678"));
 
-    expect(container.querySelectorAll(".topbar-group button, .topbar-group a")).toHaveLength(3);
-    expect(container.querySelector(".topbar-group")?.getAttribute("data-ux-single-stroke")).toBe("true");
+    expect(container.querySelector(".brand-title")?.textContent).toBe("长青");
+    expect(container.querySelector(".topbar-group")).toBeNull();
+    const moreBtn = container.querySelector("#btn-topbar-more") as HTMLButtonElement;
+    expect(moreBtn).toBeTruthy();
+    expect(moreBtn.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(moreBtn);
+    await waitFor(() => expect(moreBtn.getAttribute("aria-expanded")).toBe("true"));
+    const moreMenu = container.querySelector("#topbar-more-menu")!;
+    expect(moreMenu.getAttribute("data-ux-single-stroke")).toBe("true");
+    expect(moreMenu.querySelectorAll("button, a")).toHaveLength(5);
+    expect(moreMenu.textContent).toContain("偏好设置与更新");
+    expect(moreMenu.textContent).toContain("反馈与诊断");
+    expect(moreMenu.textContent).toContain("GitHub 开源仓库");
+    const authorMenuLink = moreMenu.querySelector("#btn-topbar-author") as HTMLAnchorElement;
+    expect(authorMenuLink?.getAttribute("href")).toBe("https://www.iwalk.pro/");
+    expect(authorMenuLink?.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(authorMenuLink?.textContent).toContain("Walker · iwalk.pro");
+    expect(moreMenu.querySelector("#btn-topbar-studio")).toBeNull();
+    const goodloopMenuLink = moreMenu.querySelector("#btn-topbar-goodloop") as HTMLAnchorElement;
+    expect(goodloopMenuLink?.getAttribute("href")).toBe("https://goodloop.si/");
+    expect(goodloopMenuLink?.getAttribute("rel")).toBe("noopener noreferrer");
+    const footerAuthorLink = container.querySelector("#footer-author-link") as HTMLAnchorElement;
+    expect(footerAuthorLink?.getAttribute("href")).toBe("https://www.iwalk.pro/");
+    expect(footerAuthorLink?.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(footerAuthorLink?.textContent).toBe("Walker · Dora");
+    expect(container.querySelector("#footer-studio-link")).toBeNull();
+    const footerGoodloopLink = container.querySelector("#footer-goodloop-link") as HTMLAnchorElement;
+    expect(footerGoodloopLink?.getAttribute("href")).toBe("https://goodloop.si/");
+    expect(footerGoodloopLink?.getAttribute("rel")).toBe("noopener noreferrer");
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(moreBtn.getAttribute("aria-expanded")).toBe("false"));
   });
 
   it("folds companion HY2 into one server card and honors real Go wire contracts for ping, verify, repair, reconcile, and node jobs", async () => {
@@ -481,7 +546,7 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     await waitFor(() => expect(container.textContent).toContain("9 ms"), { timeout: 4000 });
 
     // Per-node check calls /api/verify with { name: "硅谷" } (NOT /api/node/check)
-    fireEvent.click(container.querySelector("button[aria-expanded]")!);
+    fireEvent.click(container.querySelector("#nodes-list button[aria-expanded]")!);
     fireEvent.click(getByText("节点体检"));
     await waitFor(() => {
       expect(postCalls.some((c) => c.url === "/api/verify" && c.body.name === "硅谷")).toBe(true);
@@ -517,5 +582,42 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
       expect(installTask.value?.done).toBe(true);
       expect(installTask.value?.message).toBe("部署完成");
     });
+  });
+
+  it("hides WARP on remote nodes and hides relay controls when no relay node exists", async () => {
+    const dualExitBoot = makeBootstrap({
+      nodes: [
+        { name: "Local-Exit", host: "43.153.56.137", port: 443, role: "exit", type: "vless", enabled: true, local: true, health: "ok" },
+        { name: "Remote-Exit", host: "198.51.100.22", port: 443, role: "exit", type: "vless", enabled: true, local: false, health: "ok" },
+      ],
+      status: { _ts: "now", "Local-Exit": { ok: true, ms: 12 }, "Remote-Exit": { ok: true, ms: 48 } },
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).includes("/api/bootstrap")) return jsonRes(dualExitBoot);
+        return jsonRes({ ok: true });
+      }),
+    );
+
+    const { container, queryByText } = render(<DashboardApp />);
+    await waitFor(() => expect(container.querySelectorAll("article.node-row")).toHaveLength(2));
+    expect(queryByText("自动配对中转")).toBeNull();
+
+    const manageBtns = container.querySelectorAll("#nodes-list button[aria-expanded]");
+    // Local node drawer shows 开启 WARP and 计费设置, hides 中转路由
+    fireEvent.click(manageBtns[0]);
+    const localDrawer = container.querySelector("#nodes-list .node-drawer")!;
+    expect(localDrawer.textContent).toContain("开启 WARP");
+    expect(localDrawer.textContent).toContain("计费设置");
+    expect(localDrawer.textContent).not.toContain("中转路由");
+
+    // Remote node drawer hides 开启 WARP and 中转路由, shows 计费设置
+    fireEvent.click(manageBtns[1]);
+    const remoteDrawer = container.querySelector("#nodes-list .node-drawer")!;
+    expect(remoteDrawer.textContent).not.toContain("开启 WARP");
+    expect(remoteDrawer.textContent).not.toContain("中转路由");
+    expect(remoteDrawer.textContent).toContain("计费设置");
   });
 });

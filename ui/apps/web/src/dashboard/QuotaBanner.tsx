@@ -190,6 +190,9 @@ function FleetBillingBanner({
       ? `代理 ${proxyOnlineCount}/${hostCount} 台在线 · 计量覆盖 ${meteredHosts}/${hostCount}${meteredOnline < meteredHosts ? ` · 计量 ${meteredOnline}/${meteredHosts} 在线` : ""}`
       : `代理 ${proxyOnlineCount}/${hostCount} 台在线 · 计量 ${meteredOnline}/${hostCount} 台在线`;
 
+  const showBottom =
+    hasDirectional || (mixed && (relayBilled != null || exitBilled != null));
+
   return (
     <section class="usage-section billing-fleet-section" id="quota-summary-banner" aria-labelledby="usage-title">
       <div class="usage-head">
@@ -210,11 +213,9 @@ function FleetBillingBanner({
             <span class="usage-used mono num">{billedTotal.toFixed(1)}</span>
             <span class="usage-unit">GB</span>
             {hasDirectional ? (
-              <span class="usage-total mono num">
-                {directionalPartial
-                  ? `网卡计量 入 ${rxTotal.toFixed(1)} / 出 ${txTotal.toFixed(1)} GB（其余为云商官方口径）`
-                  : `入 ${rxTotal.toFixed(1)} / 出 ${txTotal.toFixed(1)} GB`}
-              </span>
+              directionalPartial ? (
+                <span class="usage-total num">含云商官方口径与网卡分向计量</span>
+              ) : null
             ) : (
               <span class="usage-total num">
                 {meteredHosts > 0 ? `云商官方口径 · 覆盖 ${meteredHosts}/${hostCount} 台` : `尚未开启流量统计`}
@@ -237,48 +238,36 @@ function FleetBillingBanner({
         )}
       </div>
 
-      <div class="usage-bottom">
-        <dl class="usage-kpis">
-          {hasDirectional && (
-            <>
+      {showBottom && (
+        <div class="usage-bottom">
+          <dl class="usage-kpis">
+            {hasDirectional && (
+              <>
+                <div class="usage-kpi">
+                  <dt>本期出站</dt>
+                  <dd class="mono num">{txTotal.toFixed(1)} GB</dd>
+                </div>
+                <div class="usage-kpi">
+                  <dt>本期入站</dt>
+                  <dd class="mono num">{rxTotal.toFixed(1)} GB</dd>
+                </div>
+              </>
+            )}
+            {mixed && relayBilled != null && (
               <div class="usage-kpi">
-                <dt>本期出站</dt>
-                <dd class="mono num">{txTotal.toFixed(1)} GB</dd>
+                <dt>中转计费</dt>
+                <dd class="mono num">{Number(relayBilled).toFixed(1)} GB</dd>
               </div>
+            )}
+            {mixed && exitBilled != null && (
               <div class="usage-kpi">
-                <dt>本期入站</dt>
-                <dd class="mono num">{rxTotal.toFixed(1)} GB</dd>
+                <dt>出口计费</dt>
+                <dd class="mono num">{Number(exitBilled).toFixed(1)} GB</dd>
               </div>
-            </>
-          )}
-          {mixed && relayBilled != null && (
-            <div class="usage-kpi">
-              <dt>中转计费</dt>
-              <dd class="mono num">{Number(relayBilled).toFixed(1)} GB</dd>
-            </div>
-          )}
-          {mixed && exitBilled != null && (
-            <div class="usage-kpi">
-              <dt>出口计费</dt>
-              <dd class="mono num">{Number(exitBilled).toFixed(1)} GB</dd>
-            </div>
-          )}
-          <div class="usage-kpi">
-            <dt>代理在线</dt>
-            <dd class="mono num">{proxyOnlineCount} / {hostCount}</dd>
-          </div>
-          <div class="usage-kpi">
-            <dt>计量覆盖</dt>
-            <dd class="mono num">{meteredHosts} / {hostCount}</dd>
-          </div>
-          {meteredHosts > 0 && meteredOnline < meteredHosts && (
-            <div class="usage-kpi">
-              <dt>计量在线</dt>
-              <dd class="mono num">{meteredOnline} / {meteredHosts}</dd>
-            </div>
-          )}
-        </dl>
-      </div>
+            )}
+          </dl>
+        </div>
+      )}
 
       {mixed && (
         <p class="small muted usage-mixed-note">

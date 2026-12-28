@@ -1,7 +1,7 @@
 export type I18nLang = "en" | "zh";
 
 const EN_DICT = {
-  app_title: "OwnLine",
+  app_title: "Evergreen",
   status_ok: "All Nodes Operational",
   status_empty: "No Nodes Connected",
   status_degraded: "Nodes Degraded",
@@ -35,7 +35,7 @@ const EN_DICT = {
 export type I18nKey = keyof typeof EN_DICT;
 
 const ZH_DICT: Record<I18nKey, string> = {
-  app_title: "OwnLine",
+  app_title: "长青",
   status_ok: "运行正常",
   status_empty: "未连接节点",
   status_degraded: "节点异常",

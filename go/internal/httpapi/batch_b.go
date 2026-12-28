@@ -62,6 +62,7 @@ func (s *Server) handlePostPasswordChange(w http.ResponseWriter, r *http.Request
 		return
 	}
 	_ = os.Remove(filepath.Join(s.dataDir, ".initial-password-required"))
+	s.events.Log(core.EventLevelInfo, core.EventSrcControl, "credentials_changed", "", fmt.Sprintf("user=%s", targetUser))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "username": targetUser, "message": "credentials updated"})
 }
 
@@ -104,6 +105,7 @@ func (s *Server) handlePostDomainChange(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	s.invalidateSubCache()
+	s.events.Log(core.EventLevelInfo, core.EventSrcControl, "domain_changed", dom, fmt.Sprintf("tls_internal=%t", wantTLSInternal))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "domain": dom})
 }
 
@@ -120,6 +122,7 @@ func (s *Server) handlePostRotate(w http.ResponseWriter, r *http.Request, body m
 	}
 	s.invalidateSubCache()
 	_, _, newURL := s.buildSubURL(r.Host)
+	s.events.Log(core.EventLevelInfo, core.EventSrcControl, "sub_rotated", "", "subscription token rotated")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "url": newURL, "message": msg})
 }
 
@@ -138,6 +141,7 @@ func (s *Server) handlePostQuotaSettings(w http.ResponseWriter, body map[string]
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.events.Log(core.EventLevelInfo, core.EventSrcControl, "quota_threshold_saved", "", fmt.Sprintf("threshold=%d%%", th))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "threshold": th})
 }
 
@@ -347,6 +351,20 @@ func (s *Server) handlePostRemoveNode(w http.ResponseWriter, r *http.Request, bo
 			break
 		}
 	}
+	primaryHost := ""
+	for host := range cleanedHosts {
+		for _, old := range prevNodes {
+			if strings.EqualFold(strings.TrimSpace(old.Host), host) {
+				primaryHost = strings.TrimSpace(old.Host)
+				break
+			}
+		}
+		if primaryHost != "" {
+			break
+		}
+	}
+	s.events.Log(core.EventLevelInfo, core.EventSrcControl, "node_removed", primaryHost,
+		fmt.Sprintf("removed=%s config_sync=%s", strings.Join(removed, ","), configSync))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":          true,
 		"removed":     removed,
@@ -544,6 +562,8 @@ func (s *Server) handlePostRestore(w http.ResponseWriter, r *http.Request, body 
 		}
 	}
 	s.invalidateSubCache()
+	s.events.Log(core.EventLevelInfo, core.EventSrcControl, "backup_restored", "",
+		fmt.Sprintf("nodes=%d config_sync=%s fleet_state=%t sub_token_restored=%t", len(restored), configSync, hasFleetState, hasToken))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":                   true,
 		"restored_count":       len(restored),
@@ -642,6 +662,7 @@ func (s *Server) handlePostSystemUpgrade(w http.ResponseWriter, r *http.Request,
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.events.Log(core.EventLevelInfo, core.EventSrcControl, "upgrade_started", "", fmt.Sprintf("target=%s job=%s", targetVer, jobID))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job_id": jobID, "target_version": targetVer})
 }
 
@@ -668,6 +689,7 @@ func (s *Server) handlePostSystemUpgradeKernel(w http.ResponseWriter, r *http.Re
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.events.Log(core.EventLevelInfo, core.EventSrcControl, "kernel_upgrade_started", "", fmt.Sprintf("component=%s dry_run=%t job=%s", comp, dryRun, jobID))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job_id": jobID, "component": comp, "dry_run": dryRun})
 }
 

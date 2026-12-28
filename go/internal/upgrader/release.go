@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/provenance"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/sshkit"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
@@ -436,15 +437,18 @@ func restoreStaticWebFiles(backupDir, webDir string) {
 // UpgradeRelease performs a verified, transactional ownlined upgrade with self-check and automatic rollback.
 func UpgradeRelease(ctx context.Context, opts UpgradeOptions) (UpgradeResult, error) {
 	opts.defaults()
+	ev := core.NewEventLogger(opts.DataDir)
 	target := strings.TrimSpace(opts.TargetVersion)
 	if target == "" || target == "latest" {
 		resolved, err := resolveLatestTag(ctx, opts)
 		if err != nil {
+			ev.Log(core.EventLevelError, core.EventSrcControl, "upgrade_failed", "", fmt.Sprintf("stage=resolve_latest err=%s", err.Error()))
 			return UpgradeResult{}, fmt.Errorf("resolve latest release: %w", err)
 		}
 		target = resolved
 	}
 	if !validRefRe.MatchString(target) || strings.Contains(target, "..") {
+		ev.Log(core.EventLevelError, core.EventSrcControl, "upgrade_failed", "", "stage=validate_target err=invalid target version")
 		return UpgradeResult{}, errors.New("invalid target version")
 	}
 
@@ -461,6 +465,7 @@ func UpgradeRelease(ctx context.Context, opts UpgradeOptions) (UpgradeResult, er
 
 	sumsText, err := fetchOfficialText(ctx, sumsURL, 262144, opts.HTTPClient, opts.AllowCustomHost)
 	if err != nil {
+		ev.Log(core.EventLevelError, core.EventSrcControl, "upgrade_failed", "", fmt.Sprintf("target=%s stage=fetch_sums err=%s", target, err.Error()))
 		writeUpgradeStatus(opts.StatusFile, map[string]any{"ok": false, "status": "failed", "error": err.Error()})
 		return UpgradeResult{}, fmt.Errorf("fetch SHA256SUMS.txt: %w", err)
 	}
@@ -468,6 +473,7 @@ func UpgradeRelease(ctx context.Context, opts UpgradeOptions) (UpgradeResult, er
 	expectedSHA := sums[assetName]
 	if expectedSHA == "" {
 		err = fmt.Errorf("SHA256SUMS.txt missing asset %s", assetName)
+		ev.Log(core.EventLevelError, core.EventSrcControl, "upgrade_failed", "", fmt.Sprintf("target=%s stage=missing_asset err=%s", target, err.Error()))
 		writeUpgradeStatus(opts.StatusFile, map[string]any{"ok": false, "status": "failed", "error": err.Error()})
 		return UpgradeResult{}, err
 	}
@@ -479,6 +485,7 @@ func UpgradeRelease(ctx context.Context, opts UpgradeOptions) (UpgradeResult, er
 		BaseBackoff:     200 * time.Millisecond,
 	})
 	if err != nil {
+		ev.Log(core.EventLevelError, core.EventSrcControl, "upgrade_failed", "", fmt.Sprintf("target=%s stage=download err=%s", target, err.Error()))
 		writeUpgradeStatus(opts.StatusFile, map[string]any{"ok": false, "status": "failed", "error": err.Error()})
 		return UpgradeResult{}, fmt.Errorf("download %s: %w", assetName, err)
 	}
@@ -498,6 +505,7 @@ func UpgradeRelease(ctx context.Context, opts UpgradeOptions) (UpgradeResult, er
 	// Mandatory --self-check BEFORE touching live binary.
 	out, err := opts.Runner(ctx, nextBin, "--self-check")
 	if err != nil {
+		ev.Log(core.EventLevelError, core.EventSrcControl, "upgrade_failed", "", fmt.Sprintf("target=%s stage=self_check err=failed", target))
 		writeUpgradeStatus(opts.StatusFile, map[string]any{"ok": false, "status": "failed", "error": "self-check failed"})
 		return UpgradeResult{}, fmt.Errorf("ownlined --self-check failed: %s", strings.TrimSpace(string(out)))
 	}
@@ -507,6 +515,7 @@ func UpgradeRelease(ctx context.Context, opts UpgradeOptions) (UpgradeResult, er
 	}
 	if err := json.Unmarshal(out, &checkInfo); err != nil || !checkInfo.OK || checkInfo.Version != target {
 		err = fmt.Errorf("ownlined --self-check mismatch: ok=%v version=%q expected=%q", checkInfo.OK, checkInfo.Version, target)
+		ev.Log(core.EventLevelError, core.EventSrcControl, "upgrade_failed", "", fmt.Sprintf("target=%s stage=self_check_mismatch err=%s", target, err.Error()))
 		writeUpgradeStatus(opts.StatusFile, map[string]any{"ok": false, "status": "failed", "error": err.Error()})
 		return UpgradeResult{}, err
 	}
@@ -514,11 +523,13 @@ func UpgradeRelease(ctx context.Context, opts UpgradeOptions) (UpgradeResult, er
 	// Verify provenance ownership before restarting services.
 	if opts.Authorize != nil {
 		if err := opts.Authorize(ctx); err != nil {
+			ev.Log(core.EventLevelError, core.EventSrcControl, "upgrade_failed", "", fmt.Sprintf("target=%s stage=authorize err=%s", target, err.Error()))
 			writeUpgradeStatus(opts.StatusFile, map[string]any{"ok": false, "status": "failed", "error": err.Error()})
 			return UpgradeResult{}, err
 		}
 	} else {
 		if _, err := provenance.LoadMasterSecret(opts.DataDir, false); err != nil {
+			ev.Log(core.EventLevelError, core.EventSrcControl, "upgrade_failed", "", fmt.Sprintf("target=%s stage=authorize err=%s", target, err.Error()))
 			return UpgradeResult{}, fmt.Errorf("provenance authorization failed: %w", err)
 		}
 	}
@@ -627,6 +638,7 @@ func UpgradeRelease(ctx context.Context, opts UpgradeOptions) (UpgradeResult, er
 		}
 		_ = os.Remove(opts.JournalPath)
 		res := UpgradeResult{OK: false, Status: "rolled_back", Version: target, ReleaseID: releaseID, Recovered: hadPrev, Asset: assetName}
+		ev.Log(core.EventLevelWarn, core.EventSrcControl, "upgrade_rolled_back", "", fmt.Sprintf("target=%s recovered=%t", target, hadPrev))
 		writeUpgradeStatus(opts.StatusFile, map[string]any{"ok": false, "status": "rolled_back", "recovered": hadPrev, "target_version": target})
 		return res, errors.New("runtime probe failed after upgrade; rolled back to previous binary")
 	}
@@ -637,6 +649,7 @@ func UpgradeRelease(ctx context.Context, opts UpgradeOptions) (UpgradeResult, er
 	_ = os.RemoveAll(webBackupDir)
 	_ = os.Remove(opts.JournalPath)
 	res := UpgradeResult{OK: true, Status: "succeeded", Version: target, ReleaseID: releaseID, Recovered: false, Asset: assetName}
+	ev.Log(core.EventLevelInfo, core.EventSrcControl, "upgrade_succeeded", "", fmt.Sprintf("version=%s asset=%s", target, assetName))
 	writeUpgradeStatus(opts.StatusFile, map[string]any{"ok": true, "status": "succeeded", "recovered": false, "version": target, "release_id": releaseID})
 	return res, nil
 }
@@ -644,6 +657,7 @@ func UpgradeRelease(ctx context.Context, opts UpgradeOptions) (UpgradeResult, er
 // RecoverRelease rolls back to .ownlined.prev (and .web-prev if present) if an upgrade journal exists and runtime probe fails.
 func RecoverRelease(ctx context.Context, opts UpgradeOptions) (UpgradeResult, error) {
 	opts.defaults()
+	ev := core.NewEventLogger(opts.DataDir)
 	journal, err := store.LoadJSON(opts.JournalPath, map[string]any{})
 	if err != nil || len(journal) == 0 {
 		return UpgradeResult{OK: true, Status: "no_journal"}, nil
@@ -670,6 +684,7 @@ func RecoverRelease(ctx context.Context, opts UpgradeOptions) (UpgradeResult, er
 	restoreStaticWebFiles(filepath.Join(opts.WebDir, ".web-prev"), opts.WebDir)
 	_, _ = opts.Runner(ctx, "systemctl", "restart", "admin.service")
 	_ = os.Remove(opts.JournalPath)
+	ev.Log(core.EventLevelWarn, core.EventSrcControl, "upgrade_recovered", "", fmt.Sprintf("target=%s rolled_back_to_prev=true", target))
 	return UpgradeResult{OK: true, Status: "recovered", Version: target, ReleaseID: releaseID, Recovered: true}, nil
 }
 

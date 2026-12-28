@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"regexp"
@@ -337,10 +338,20 @@ func (s *Server) handlePostRepair(w http.ResponseWriter, r *http.Request, body m
 		return
 	}
 	allOK := true
+	targets := make([]string, 0, len(results))
 	for _, res := range results {
 		if ok, _ := res["ok"].(bool); !ok {
 			allOK = false
 		}
+		if nm, _ := res["name"].(string); nm != "" {
+			targets = append(targets, nm)
+		}
 	}
+	lvl := core.EventLevelInfo
+	if !allOK {
+		lvl = core.EventLevelWarn
+	}
+	s.events.Log(lvl, core.EventSrcControl, "repair_executed", "",
+		fmt.Sprintf("all_ok=%t targets=%s", allOK, strings.Join(targets, ",")))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "all_ok": allOK, "results": results})
 }

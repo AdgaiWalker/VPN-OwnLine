@@ -131,6 +131,7 @@ type Server struct {
 	billing           *core.BillingStore
 	telemetry         *core.TelemetryStore
 	agentTokens       *core.AgentTokenStore
+	events            *core.EventLogger
 	publicRL         *rateLimiter
 	agentRL          *rateLimiter
 	passwordRL       *rateLimiter
@@ -174,6 +175,7 @@ func NewServer(dataDir string) *Server {
 		billing:           core.NewBillingStore(dataDir),
 		telemetry:         core.NewTelemetryStore(dataDir),
 		agentTokens:       core.NewAgentTokenStore(dataDir),
+		events:            core.NewEventLogger(dataDir),
 		publicRL:       newRateLimiter(60, 60*time.Second),
 		agentRL:        newRateLimiter(30, 60*time.Second),
 		passwordRL:     newRateLimiter(5, 300*time.Second),
@@ -917,6 +919,9 @@ func (s *Server) handlePostAddNode(w http.ResponseWriter, r *http.Request, body 
 				code = prob.Code
 			}
 		}
+		if !dryRun {
+			s.events.Log(core.EventLevelError, core.EventSrcControl, "node_add_failed", host, fmt.Sprintf("name=%s code=%s err=%s", name, code, err.Error()))
+		}
 		writeJSON(w, status, map[string]any{"ok": false, "code": code, "error": err.Error(), "fingerprint": fp})
 		return
 	}
@@ -948,6 +953,10 @@ func (s *Server) handlePostAddNode(w http.ResponseWriter, r *http.Request, body 
 			Passphrase: passphrase,
 		})
 		s.invalidateSubCache()
+		s.events.Log(core.EventLevelInfo, core.EventSrcControl, "node_added", host, fmt.Sprintf("name=%s role=%s arch=%s agent_attached=%t", name, res.Role, res.Architecture, res.AgentAttached))
+		if !res.AgentAttached && res.AgentAttachError != "" {
+			s.events.Log(core.EventLevelWarn, core.EventSrcAgent, "agent_attach_degraded", host, fmt.Sprintf("name=%s reason=%s", name, res.AgentAttachError))
+		}
 	}
 	writeJSON(w, http.StatusOK, res)
 }
@@ -1240,30 +1249,37 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 		}
 	}
 	resp := map[string]any{"ok": true, "node": updated}
+	syncState := "unchanged"
 	if runtimeAffected {
 		if updated.Local {
 			if aerr := s.applyLocalSingBoxConfig(r.Context()); aerr != nil {
 				_ = tx.SaveAll(prevNodes)
+				s.events.Log(core.EventLevelError, core.EventSrcControl, "node_edit_failed", updated.Host, fmt.Sprintf("name=%s rolled_back=true err=%s", updated.Name, aerr.Error()))
 				writeErr(w, http.StatusInternalServerError, "sing-box apply failed (nodes.json rolled back): "+aerr.Error())
 				return
 			}
-			resp["config_sync"] = "applied_local"
+			syncState = "applied_local"
+			resp["config_sync"] = syncState
 		} else {
 			applied, aerr := s.applyRemoteHostConfig(r.Context(), tx, updated)
 			if aerr != nil {
 				_ = tx.SaveAll(prevNodes)
+				s.events.Log(core.EventLevelError, core.EventSrcControl, "node_edit_failed", updated.Host, fmt.Sprintf("name=%s rolled_back=true err=%s", updated.Name, aerr.Error()))
 				writeErr(w, http.StatusBadGateway, "remote sing-box apply failed (nodes.json rolled back): "+aerr.Error())
 				return
 			}
 			if applied {
-				resp["config_sync"] = "applied_remote"
+				syncState = "applied_remote"
+				resp["config_sync"] = syncState
 			} else {
-				resp["config_sync"] = "remote_manual_required"
+				syncState = "remote_manual_required"
+				resp["config_sync"] = syncState
 				resp["config_sync_reason"] = "该远程节点的 SSH 凭据已不在当前进程内存中；请重新连接 SSH 或手动应用配置。"
 			}
 		}
 	}
 	s.invalidateSubCache()
+	s.events.Log(core.EventLevelInfo, core.EventSrcControl, "node_edited", updated.Host, fmt.Sprintf("name=%s enabled=%t isp=%t config_sync=%s", updated.Name, updated.Enabled, updated.ISP != nil, syncState))
 	writeJSON(w, http.StatusOK, resp)
 }
 

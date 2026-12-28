@@ -5,7 +5,10 @@ import { custom_domain, ios_apple_id } from "@ownline/core-sdk/src/generated/onb
 import { copyText, dashboardApi } from "./api";
 import {
   activeModal,
+  buildDiagnosticSummaryHeader,
   fetchLogsLazy,
+  logLevelFilter,
+  logSrcFilter,
   logsLoading,
   logsText,
   notify,
@@ -134,7 +137,8 @@ export function MaintenanceBand() {
   });
 
   async function copyRedactedLogs() {
-    const text = redactLog(logsText.value || "(暂无日志)");
+    const header = buildDiagnosticSummaryHeader();
+    const text = redactLog(`${header}\n${logsText.value || "(暂无日志)"}`);
     const ok = await copyText(text);
     notify(ok ? "已复制脱敏诊断日志" : "复制失败，请手动选中复制");
   }
@@ -284,6 +288,55 @@ export function MaintenanceBand() {
                 <span>复制脱敏日志</span>
               </button>
             </div>
+          </div>
+          <div class="log-filter-bar" role="group" aria-label="日志筛选">
+            <button
+              id="diag-log-level-all"
+              type="button"
+              class={`log-filter-pill${logLevelFilter.value === "ALL" ? " active" : ""}`}
+              aria-pressed={logLevelFilter.value === "ALL"}
+              onClick={() => {
+                if (logLevelFilter.value === "ALL") return;
+                logLevelFilter.value = "ALL";
+                void fetchLogsLazy();
+              }}
+            >
+              全部
+            </button>
+            <button
+              id="diag-log-level-warn"
+              type="button"
+              class={`log-filter-pill${logLevelFilter.value === "WARN,ERROR" ? " active" : ""}`}
+              aria-pressed={logLevelFilter.value === "WARN,ERROR"}
+              onClick={() => {
+                if (logLevelFilter.value === "WARN,ERROR") return;
+                logLevelFilter.value = "WARN,ERROR";
+                void fetchLogsLazy();
+              }}
+            >
+              仅告警与错误
+            </button>
+            <select
+              id="diag-log-src-filter"
+              class="log-filter-select"
+              aria-label="日志模块筛选"
+              value={logSrcFilter.value}
+              onChange={(e) => {
+                logSrcFilter.value = (e.currentTarget as HTMLSelectElement).value as
+                  | "ALL"
+                  | "CONTROL"
+                  | "METER"
+                  | "GUARD"
+                  | "AGENT";
+                void fetchLogsLazy();
+              }}
+            >
+              <option value="ALL">全部模块</option>
+              <option value="CONTROL">控制面</option>
+              <option value="METER">流量计量</option>
+              <option value="GUARD">熔断探活</option>
+              <option value="AGENT">节点接入</option>
+            </select>
           </div>
           <div class="log-box-wrap">
             <pre

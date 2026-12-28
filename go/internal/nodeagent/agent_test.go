@@ -206,3 +206,106 @@ func TestNewHTTPClientAppendsCustomCAToSystemPool(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentCarriesAndClearsLastErrorAndOfflineGuardTripped(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		failNext = true
+		seen     []HeartbeatRequest
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		shouldFail := failNext
+		mu.Unlock()
+		if shouldFail {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		var req HeartbeatRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		seen = append(seen, req)
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(HeartbeatResponse{
+			OK:             true,
+			AckedSeq:       req.Seq,
+			HeartbeatSec:   60,
+			DesiredService: ServiceStateRunning,
+		})
+	}))
+	defer srv.Close()
+
+	statePath := filepath.Join(t.TempDir(), "agent-state.json")
+	if err := SaveState(statePath, PersistedState{
+		NextSeq: 1,
+		LocalGuard: &LocalGuardPolicy{
+			Enabled:                 true,
+			Direction:               core.DirectionTxOnly,
+			RemainingAllowanceBytes: 100,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sampler := &fakeSampler{
+		bootID:   "boot-err",
+		uptime:   30,
+		counters: map[string]core.NetCounter{"eth0": {RxBytes: 1000, TxBytes: 1000}},
+	}
+	svc := &fakeService{active: true}
+	ag := &Agent{
+		Config: Config{
+			MasterURL:            srv.URL,
+			Host:                 "198.51.100.30",
+			AgentToken:           "0123456789abcdef0123456789abcdef",
+			StatePath:            statePath,
+			HeartbeatIntervalSec: 60,
+		},
+		Version:    "v1.5.3",
+		Sampler:    sampler,
+		Service:    svc,
+		HTTPClient: srv.Client(),
+	}
+
+	// First tick establishes counter baseline and fails with 502; second tick exceeds allowance -> offline guard trips.
+	_ = ag.TickOnce(context.Background())
+	sampler.mu.Lock()
+	sampler.counters["eth0"] = core.NetCounter{RxBytes: 1000, TxBytes: 1200}
+	sampler.mu.Unlock()
+	rFail := ag.TickOnce(context.Background())
+	if rFail.OK || !rFail.OfflineGuardTrip {
+		t.Fatalf("expected failed tick with offline guard trip, got %+v", rFail)
+	}
+	stAfterFail, err := LoadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stAfterFail.LastError, "502") || !stAfterFail.OfflineGuardTripped {
+		t.Fatalf("expected persisted last_error & offline_guard_tripped, got %+v", stAfterFail)
+	}
+
+	// Master recovers: agent sends persisted last_error & offline_guard_tripped, then clears them on ack.
+	mu.Lock()
+	failNext = false
+	mu.Unlock()
+	rOK := ag.TickOnce(context.Background())
+	if !rOK.OK {
+		t.Fatalf("expected recovered tick ok, got %+v", rOK)
+	}
+	mu.Lock()
+	if len(seen) != 1 || !strings.Contains(seen[0].LastError, "502") || !seen[0].OfflineGuardTripped {
+		mu.Unlock()
+		t.Fatalf("expected recovered heartbeat to carry last_error and offline_guard_tripped, got %+v", seen)
+	}
+	mu.Unlock()
+
+	stAfterOK, err := LoadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stAfterOK.LastError != "" || stAfterOK.OfflineGuardTripped {
+		t.Fatalf("expected last_error & offline_guard_tripped cleared after ack, got %+v", stAfterOK)
+	}
+}

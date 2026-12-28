@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/guard"
@@ -235,6 +236,21 @@ func (a *Agent) checkOfflineGuard(ctx context.Context, st *PersistedState, rxDel
 	return false
 }
 
+func sanitizeAgentError(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := core.RedactText(err.Error())
+	msg = strings.ReplaceAll(msg, "\r", " ")
+	msg = strings.ReplaceAll(msg, "\n", " ")
+	msg = strings.TrimSpace(msg)
+	if utf8.RuneCountInString(msg) > 240 {
+		runes := []rune(msg)
+		return string(runes[:237]) + "..."
+	}
+	return msg
+}
+
 // TickOnce samples NIC counters, posts the spooled delta to master, applies any
 // pause/resume directive, or evaluates the offline local guard if master is unreachable.
 func (a *Agent) TickOnce(ctx context.Context) TickResult {
@@ -245,22 +261,28 @@ func (a *Agent) TickOnce(ctx context.Context) TickResult {
 	rxDelta, txDelta, bootID, uptimeSec := a.sampleIntoState(&st)
 
 	reqBody := HeartbeatRequest{
-		Host:            a.Config.Host,
-		Seq:             st.NextSeq,
-		RxDeltaBytes:    st.PendingRxBytes,
-		TxDeltaBytes:    st.PendingTxBytes,
-		SampleWindowSec: a.Config.HeartbeatIntervalSec,
-		BootID:          bootID,
-		UptimeSec:       uptimeSec,
-		SingBoxActive:   a.Service.IsActive(ctx),
-		QuotaPaused:     a.Service.IsPaused(),
-		ConfigSHA256:    a.Service.ConfigSHA256(),
-		AgentVersion:    a.Version,
+		Host:                a.Config.Host,
+		Seq:                 st.NextSeq,
+		RxDeltaBytes:        st.PendingRxBytes,
+		TxDeltaBytes:        st.PendingTxBytes,
+		SampleWindowSec:     a.Config.HeartbeatIntervalSec,
+		BootID:              bootID,
+		UptimeSec:           uptimeSec,
+		SingBoxActive:       a.Service.IsActive(ctx),
+		QuotaPaused:         a.Service.IsPaused(),
+		ConfigSHA256:        a.Service.ConfigSHA256(),
+		AgentVersion:        a.Version,
+		LastError:           st.LastError,
+		OfflineGuardTripped: st.OfflineGuardTripped,
 	}
 
 	resp, herr := a.postHeartbeat(ctx, reqBody)
 	if herr != nil {
 		tripped := a.checkOfflineGuard(ctx, &st, rxDelta, txDelta)
+		st.LastError = sanitizeAgentError(herr)
+		if tripped {
+			st.OfflineGuardTripped = true
+		}
 		_ = SaveState(a.Config.StatePath, st)
 		return TickResult{
 			OK:               false,
@@ -278,6 +300,8 @@ func (a *Agent) TickOnce(ctx context.Context) TickResult {
 		st.PendingTxBytes = 0
 		st.OfflineRxBytes = 0
 		st.OfflineTxBytes = 0
+		st.LastError = ""
+		st.OfflineGuardTripped = false
 		st.NextSeq = resp.AckedSeq + 1
 	}
 	if resp.LocalGuard != nil {

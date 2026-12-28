@@ -209,7 +209,7 @@ export function LocalVaultApp() {
       <header>
         <div class="brand">
           <BrandMark />
-          <span class="brand-title">OwnLine</span>
+          <span class="brand-title">长青</span>
         </div>
         <span class="vault-badge">本机安全输入</span>
       </header>
@@ -225,7 +225,7 @@ export function LocalVaultApp() {
             <span>{req.slot ? TITLES[req.slot] : "本机安全凭据输入"}</span>
           </h1>
           {req.ctx && <p class="vault-context">{req.ctx}</p>}
-          <p class="field-note">凭据仅存入本机 OwnLine 进程内存，绝不落盘、绝不进入对话日志，用完即焚。</p>
+          <p class="field-note">凭据仅存入本机长青进程内存，绝不落盘、绝不进入对话日志，用完即焚。</p>
 
           <form id="vault-form" noValidate autocomplete="off" onSubmit={onSubmit}>
             <div id="slot-ssh" hidden={req.slot !== "ssh"}>

@@ -434,9 +434,34 @@ func (s *Server) handleGetTrafficStats(w http.ResponseWriter) {
 	writeJSON(w, http.StatusOK, s.computeTrafficStats())
 }
 
+func parseLogFilterSet(raw string) map[string]bool {
+	s := strings.ToUpper(strings.TrimSpace(raw))
+	if s == "" || s == "ALL" {
+		return nil
+	}
+	set := make(map[string]bool)
+	for _, part := range strings.Split(s, ",") {
+		p := strings.TrimSpace(part)
+		if p == "" {
+			continue
+		}
+		if p == "ALL" {
+			return nil
+		}
+		set[p] = true
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	return set
+}
+
 // readTailMatchingLogs scans path backwards from EOF in 16KB chunks so tailing large logs
 // is O(limit) rather than O(file_size), returning entries in chronological order.
 func readTailMatchingLogs(path string, limit int, levelFilter, srcFilter string) ([]map[string]any, error) {
+	if limit <= 0 {
+		return []map[string]any{}, nil
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -451,6 +476,8 @@ func readTailMatchingLogs(path string, limit int, levelFilter, srcFilter string)
 		return []map[string]any{}, nil
 	}
 
+	levels := parseLogFilterSet(levelFilter)
+	srcs := parseLogFilterSet(srcFilter)
 	const chunkSize = 16 * 1024
 	pos := size
 	var carry []byte
@@ -470,10 +497,10 @@ func readTailMatchingLogs(path string, limit int, levelFilter, srcFilter string)
 		}
 		lvl := strings.ToUpper(stringField(entry, "level"))
 		src := strings.ToUpper(stringField(entry, "src"))
-		if levelFilter != "ALL" && lvl != levelFilter {
+		if levels != nil && !levels[lvl] {
 			return
 		}
-		if srcFilter != "ALL" && src != srcFilter {
+		if srcs != nil && !srcs[src] {
 			return
 		}
 		matched = append(matched, entry)
@@ -528,10 +555,19 @@ func (s *Server) handleGetLogs(w http.ResponseWriter, r *http.Request) {
 	if srcFilter == "" {
 		srcFilter = "ALL"
 	}
-	logs, err := readTailMatchingLogs(filepath.Join(s.dataDir, "events.log"), limit, levelFilter, srcFilter)
-	if err != nil {
+	activePath := filepath.Join(s.dataDir, "events.log")
+	logs, err := readTailMatchingLogs(activePath, limit, levelFilter, srcFilter)
+	if err != nil && !os.IsNotExist(err) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "logs": []any{}})
 		return
+	}
+	if logs == nil {
+		logs = []map[string]any{}
+	}
+	if len(logs) < limit {
+		if older, oerr := readTailMatchingLogs(activePath+".1", limit-len(logs), levelFilter, srcFilter); oerr == nil && len(older) > 0 {
+			logs = append(older, logs...)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "logs": logs})
 }
