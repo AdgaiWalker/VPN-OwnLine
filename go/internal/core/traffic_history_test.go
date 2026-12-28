@@ -78,3 +78,35 @@ func TestPartialRefreshCannotMakeOldUsageFresh(t *testing.T) {
 		t.Fatal("freshness must be per host")
 	}
 }
+
+func TestTrafficStatsNormalizesCSTToUTC(t *testing.T) {
+	dir := t.TempDir()
+	cst := time.FixedZone("CST", 8*3600)
+	local3am := time.Date(2026, 12, 28, 3, 0, 0, 0, cst) // 2026-12-27 19:00:00Z
+	nodes := []Node{{Name: "sv", Host: "203.0.113.10", Port: 443, Local: true}}
+	if err := RecordHostTraffic(dir, nodes, map[string]map[string]any{"203.0.113.10": {"used": 100.0}}, local3am.AddDate(0, 0, -1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordHostTraffic(dir, nodes, map[string]map[string]any{"203.0.113.10": {"used": 125.5}}, local3am); err != nil {
+		t.Fatal(err)
+	}
+	usage := map[string]any{
+		"203.0.113.10": map[string]any{"used": 125.5, "total": 512.0},
+		"_ts":          local3am.UTC().Format(time.RFC3339),
+	}
+	stats := TrafficStats(dir, nodes, usage, 80, local3am)
+	if stats["as_of"] != "2026-12-27" {
+		t.Fatalf("expected as_of=2026-12-27, got %v", stats["as_of"])
+	}
+	daily, ok := stats["daily"].([]TrafficDaily)
+	if !ok || len(daily) != 2 {
+		t.Fatalf("expected 2 daily entries, got %+v", stats["daily"])
+	}
+	if daily[1].Date != "2026-12-27" || daily[1].GB != 25.5 {
+		t.Fatalf("expected 2026-12-27 GB=25.5, got %+v", daily[1])
+	}
+	total, _ := stats["total"].(map[string]any)
+	if total["today_gb"] != 25.5 {
+		t.Fatalf("expected today_gb=25.5, got %v", total["today_gb"])
+	}
+}

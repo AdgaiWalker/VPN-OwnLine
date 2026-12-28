@@ -1,11 +1,15 @@
 package sshkit
 
 import (
+	"context"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -133,5 +137,60 @@ func TestPanelRejectsUntrustedOrigin(t *testing.T) {
 	got, err := PanelOrigin("https://EXAMPLE.INVALID:8443/")
 	if err != nil || got != "https://example.invalid:8443" {
 		t.Fatal("unexpected origin normalization")
+	}
+}
+
+type errRoundTripper struct {
+	err error
+}
+
+func (e errRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, e.err
+}
+
+func TestClassifyPanelRequestErrorAndNoLeak(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"canceled", fmt.Errorf("wrap: %w", context.Canceled), "canceled"},
+		{"deadline", fmt.Errorf("wrap: %w", context.DeadlineExceeded), "timeout"},
+		{"eof", io.ErrUnexpectedEOF, "eof"},
+		{"tls_x509", x509.UnknownAuthorityError{}, "tls"},
+		{"tls_text", errors.New("tls: handshake failure against 198.51.100.77 secret=pw123"), "tls"},
+		{"connect", &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused 198.51.100.77")}, "connect"},
+		{"other", errors.New("Get https://secret.example.invalid/api?token=abcd1234"), "network"},
+	}
+	for _, tc := range cases {
+		if got := classifyPanelRequestError(tc.err); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+
+	sensitive := errors.New("Get https://198.51.100.77:8443/api/nodes: tls: bad cert pw=CANARY_SECRET_999")
+	pc, err := NewPanelClient(map[string]string{
+		"dashboard_url": "https://panel.example.invalid",
+		"username":      "admin",
+		"password":      "fixture",
+	}, errRoundTripper{err: sensitive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = pc.ListNodes(context.Background())
+	if err == nil {
+		t.Fatal("expected error from ListNodes")
+	}
+	var prob *Problem
+	if !errors.As(err, &prob) || prob.Code != "PANEL_REQUEST_FAILED" {
+		t.Fatalf("expected PANEL_REQUEST_FAILED Problem, got %v", err)
+	}
+	if !strings.Contains(prob.Message, "(tls)") {
+		t.Fatalf("expected safe (tls) tag in message, got %q", prob.Message)
+	}
+	for _, leak := range []string{"198.51.100.77", "CANARY_SECRET_999", "bad cert"} {
+		if strings.Contains(prob.Message, leak) || strings.Contains(err.Error(), leak) {
+			t.Fatalf("sensitive string %q leaked in %q / %q", leak, prob.Message, err.Error())
+		}
 	}
 }

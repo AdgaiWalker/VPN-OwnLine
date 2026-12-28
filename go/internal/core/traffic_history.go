@@ -331,6 +331,7 @@ func UsageFresh(usage map[string]any, host string, now time.Time) bool {
 
 // TrafficStats is a read-only view shared by HTTP and the scheduled snapshot.
 func TrafficStats(dir string, nodes []Node, usage map[string]any, threshold int, now time.Time) map[string]any {
+	now = normalizeUTCTime(now)
 	var (
 		billingDoc     BillingDoc
 		telDoc         TelemetryDoc
@@ -372,9 +373,7 @@ func TrafficStatsWithSnapshot(dir string, fleet FleetMeterSnapshot, usage map[st
 	if now.IsZero() {
 		now = fleet.Now
 	}
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
+	now = normalizeUTCTime(now)
 	return trafficStatsWithSnapshot(dir, fleet, usage, threshold, now, LoadTrafficDaily(dir, now, 371))
 }
 
@@ -382,9 +381,7 @@ func trafficStatsWithSnapshot(dir string, fleet FleetMeterSnapshot, usage map[st
 	if now.IsZero() {
 		now = fleet.Now
 	}
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
+	now = normalizeUTCTime(now)
 
 	byHost := make(map[string]any, len(fleet.Order))
 	var (

@@ -100,6 +100,7 @@ export function TrafficHeatmap({ daily, asOf }: { daily?: unknown; asOf?: unknow
     const weeks: HeatCell[][] = [];
     const monthLabels: Array<{ week: number; label: string }> = [];
     let lastMonth = -1;
+    let lastLabelWeek = -10;
     for (let w = 0; w < WEEKS; w++) {
       const week: HeatCell[] = [];
       for (let d = 0; d < 7; d++) {
@@ -114,7 +115,13 @@ export function TrafficHeatmap({ daily, asOf }: { daily?: unknown; asOf?: unknow
       const firstReal = week.find((c) => !c.future) ?? week[0];
       const month = Number(firstReal.date.slice(5, 7));
       if (month !== lastMonth) {
-        monthLabels.push({ week: w, label: `${month}月` });
+        if (monthLabels.length === 1 && monthLabels[0].week === 0 && w - lastLabelWeek < 3) {
+          monthLabels[0] = { week: w, label: `${month}月` };
+          lastLabelWeek = w;
+        } else if (w - lastLabelWeek >= (w >= WEEKS - 2 ? 4 : 3)) {
+          monthLabels.push({ week: w, label: `${month}月` });
+          lastLabelWeek = w;
+        }
         lastMonth = month;
       }
     }
@@ -193,7 +200,7 @@ export function TrafficHeatmap({ daily, asOf }: { daily?: unknown; asOf?: unknow
       <div class="heat-head">
         <div class="heat-title">
           <h3>每日消耗</h3>
-          <span class="small muted">近 52 周</span>
+          <span class="small muted">近 52 周 · UTC</span>
         </div>
         <span class={`heat-detail small mono num${hover ? " is-active" : ""}`}>{detail}</span>
       </div>

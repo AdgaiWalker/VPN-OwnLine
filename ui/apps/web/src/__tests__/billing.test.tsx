@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/preact";
 import { DashboardApp } from "../pages/DashboardApp";
+import { TrafficHeatmap } from "../dashboard/TrafficHeatmap";
 import { resetDashboardState } from "../dashboard/state";
 import type { BillingPayload, BootstrapWithBilling } from "../dashboard/api";
 
@@ -1136,5 +1137,34 @@ describe("Multi-node billing banner and modal (M5-P1-01 / M5-P1-02)", () => {
       expect(drawer).toBeTruthy();
       expect(drawer?.textContent).toContain("开启流量统计");
     });
+  });
+
+  it("keeps TrafficHeatmap month labels spaced across boundary dates and clarifies UTC", () => {
+    const boundaryDates = [
+      "2026-12-27",
+      "2026-12-28",
+      "2026-01-01",
+      "2026-01-05",
+      "2026-02-01",
+      "2026-03-01",
+      "2026-06-30",
+      "2026-09-01",
+      "2027-01-03",
+      "2028-02-29",
+    ];
+    for (const date of boundaryDates) {
+      const { container, unmount } = render(<TrafficHeatmap daily={[]} asOf={date} />);
+      expect(container.textContent).toContain("UTC");
+      const labels = Array.from(container.querySelectorAll("text.heat-month"));
+      expect(labels.length).toBeGreaterThanOrEqual(10);
+      for (let i = 1; i < labels.length; i++) {
+        const prevX = Number(labels[i - 1].getAttribute("x"));
+        const curX = Number(labels[i].getAttribute("x"));
+        const anchor = labels[i].getAttribute("text-anchor") || labels[i].getAttribute("textAnchor");
+        const minGap = anchor === "end" ? 56 : 42;
+        expect(curX - prevX, `${date}: ${labels[i - 1].textContent}@${prevX} vs ${labels[i].textContent}@${curX}`).toBeGreaterThanOrEqual(minGap);
+      }
+      unmount();
+    }
   });
 });

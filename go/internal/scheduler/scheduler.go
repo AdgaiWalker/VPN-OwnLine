@@ -499,7 +499,7 @@ func (s *Scheduler) RunUsageRefreshOnce(ctx context.Context) {
 	for _, n := range nodes {
 		if n.Local {
 			counters := core.ReadInterfaceTxCounters()
-			now := time.Now()
+			now := time.Now().UTC()
 			if err := core.BackfillSysstat(ctx, s.opts.DataDir, now, counters); err != nil {
 				log.Print("historical interface samples unavailable")
 			}
@@ -540,8 +540,8 @@ func (s *Scheduler) RunUsageRefreshOnce(ctx context.Context) {
 		return
 	}
 
-	now := time.Now()
-	nowTS := now.UTC().Format(time.RFC3339)
+	now := time.Now().UTC()
+	nowTS := now.Format(time.RFC3339)
 	existing, err := s.fleetState.UpdateCloudUsage(func(cur map[string]any) (map[string]any, error) {
 		next := make(map[string]any, len(cur)+len(usageEntries)+1)
 		// Preserve the original observation time when another region succeeds.

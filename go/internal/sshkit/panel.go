@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -17,6 +19,52 @@ import (
 	"strings"
 	"time"
 )
+
+func classifyPanelRequestError(err error) string {
+	if err == nil {
+		return "network"
+	}
+	if errors.Is(err, context.Canceled) {
+		return "canceled"
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return "timeout"
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return "eof"
+	}
+	var unk x509.UnknownAuthorityError
+	var hne x509.HostnameError
+	var cinv x509.CertificateInvalidError
+	if errors.As(err, &unk) || errors.As(err, &hne) || errors.As(err, &cinv) {
+		return "tls"
+	}
+	low := strings.ToLower(err.Error())
+	if strings.Contains(low, "tls:") || strings.Contains(low, "x509:") {
+		return "tls"
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) {
+		return "connect"
+	}
+	return "network"
+}
+
+func panelErrTag(err error) string {
+	if err != nil {
+		msg := err.Error()
+		for _, tag := range []string{"timeout", "canceled", "tls", "connect", "eof", "network"} {
+			if msg == "panel request failed ("+tag+")" {
+				return tag
+			}
+		}
+	}
+	return classifyPanelRequestError(err)
+}
 
 // PanelOrigin never accepts a subscription link or a URL containing credentials.
 func PanelOrigin(raw string) (string, error) {
@@ -80,7 +128,7 @@ func (p *PanelClient) request(ctx context.Context, method, path string, payload 
 	}
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return nil, 0, bad
+		return nil, 0, fmt.Errorf("panel request failed (%s)", classifyPanelRequestError(err))
 	}
 	defer resp.Body.Close()
 	const maxBody = 4 << 20
@@ -187,7 +235,7 @@ type PanelVerifyResult struct {
 func (p *PanelClient) IssueJoinToken(ctx context.Context, req JoinTokenRequest) (*JoinTokenResult, error) {
 	raw, status, err := p.request(ctx, http.MethodPost, "/api/node/join-token", req, true)
 	if err != nil {
-		return nil, &Problem{Code: "PANEL_REQUEST_FAILED", Message: "failed to issue join token", Status: 502}
+		return nil, &Problem{Code: "PANEL_REQUEST_FAILED", Message: fmt.Sprintf("failed to issue join token (%s)", panelErrTag(err)), Status: 502}
 	}
 	if status == http.StatusConflict {
 		return nil, &Problem{Code: "NODE_EXISTS", Message: "node name already exists on master panel", Status: 409}
@@ -228,7 +276,7 @@ func (p *PanelClient) FetchJoinScript(ctx context.Context, joinPath string) (str
 func (p *PanelClient) ListNodes(ctx context.Context) ([]PanelNode, error) {
 	raw, status, err := p.request(ctx, http.MethodGet, "/api/nodes", nil, true)
 	if err != nil {
-		return nil, &Problem{Code: "PANEL_REQUEST_FAILED", Message: "failed to list nodes", Status: 502}
+		return nil, &Problem{Code: "PANEL_REQUEST_FAILED", Message: fmt.Sprintf("failed to list nodes (%s)", panelErrTag(err)), Status: 502}
 	}
 	if status != http.StatusOK {
 		return nil, &Problem{Code: "PANEL_REQUEST_FAILED", Message: fmt.Sprintf("list nodes returned HTTP %d", status), Status: status}
@@ -265,7 +313,7 @@ func (p *PanelClient) RelayAutoPair(ctx context.Context, nodeName ...string) (*R
 	}
 	raw, status, err := p.request(ctx, http.MethodPost, "/api/relay/auto-pair", payload, true)
 	if err != nil {
-		return nil, &Problem{Code: "PANEL_REQUEST_FAILED", Message: "failed to auto-pair relay", Status: 502}
+		return nil, &Problem{Code: "PANEL_REQUEST_FAILED", Message: fmt.Sprintf("failed to auto-pair relay (%s)", panelErrTag(err)), Status: 502}
 	}
 	if status != http.StatusOK {
 		return nil, &Problem{Code: "PANEL_REQUEST_FAILED", Message: fmt.Sprintf("relay auto-pair returned HTTP %d", status), Status: status}
@@ -285,7 +333,7 @@ func (p *PanelClient) RelayBind(ctx context.Context, relayName, landingName stri
 	}
 	raw, status, err := p.request(ctx, http.MethodPost, "/api/relay/bind", map[string]any{"name": rn, "target": ln}, true)
 	if err != nil {
-		return &Problem{Code: "PANEL_REQUEST_FAILED", Message: "failed to bind relay", Status: 502}
+		return &Problem{Code: "PANEL_REQUEST_FAILED", Message: fmt.Sprintf("failed to bind relay (%s)", panelErrTag(err)), Status: 502}
 	}
 	if status != http.StatusOK {
 		return &Problem{Code: "PANEL_REQUEST_FAILED", Message: fmt.Sprintf("relay bind returned HTTP %d", status), Status: status}

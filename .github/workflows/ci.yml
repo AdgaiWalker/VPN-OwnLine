@@ -45,6 +45,13 @@ jobs:
           chmod +x scripts/test.sh
           ./scripts/test.sh
 
+      - name: Run Multi-Timezone Go Regression Gate (CST & PST)
+        if: matrix.python-version == '3.12'
+        run: |
+          cd go
+          TZ=Asia/Shanghai GOPROXY=off go test -mod=vendor -race ./internal/core/... ./internal/httpapi/... ./internal/scheduler/... ./cmd/ownlined/...
+          TZ=America/Los_Angeles GOPROXY=off go test -mod=vendor ./internal/core/... ./internal/httpapi/... ./internal/scheduler/...
+
   local-engine-cross-platform:
     name: Local Engine Cross-Platform (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
