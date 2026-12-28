@@ -30,7 +30,7 @@ import (
 
 const (
 	MaxBodyBytes   = 1_000_000
-	CurrentVersion = "v1.5.1"
+	CurrentVersion = "v1.5.2"
 )
 
 var (
@@ -858,7 +858,7 @@ func (s *Server) handlePostAddNode(w http.ResponseWriter, r *http.Request, body 
 		prepareAgentAttach = func(targetHost string) (string, func(), error) {
 			base := s.resolveMasterBaseURL(r.Host)
 			if base == "" {
-				return "", nil, nil
+				return "", nil, errors.New("master public HTTPS URL unavailable")
 			}
 			rec := s.attachTokens.Create(s.dataDir, name, targetHost, attachTokenTTLSec)
 			agentToken, ierr := s.agentTokens.Issue(targetHost, time.Now().UTC())

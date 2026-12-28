@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/contracts"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/nodeagent"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/provenance"
@@ -812,5 +813,102 @@ func TestNodeAttachAgentScriptAndSingleUse(t *testing.T) {
 	s.ServeHTTP(expGet, expReq)
 	if expGet.Code != http.StatusNotFound {
 		t.Fatalf("expired attach token expected 404, got %d", expGet.Code)
+	}
+}
+
+func TestOwnlinedDownloadHardeningAndLoopbackMasterURLResolution(t *testing.T) {
+	dir := t.TempDir()
+	s := NewServer(dir)
+	if _, err := s.settings.UpdateSettings(func(cur map[string]any) (map[string]any, error) {
+		cur["domain"] = "vpn.example.com"
+		return cur, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	seedExitNodeForJoin(t, s, "remote-loopback-test", "198.51.100.77")
+
+	// 1. Both renderAttachAgentScript and renderJoinScript include CA pinning via curl -K - stdin
+	//    and China mirror fallback with strict SHA256 verification.
+	fakeCA := base64.StdEncoding.EncodeToString([]byte("-----BEGIN CERTIFICATE-----\nFAKECA\n-----END CERTIFICATE-----\n"))
+	attachScript := renderAttachAgentScript(
+		"https://vpn.example.com:8443",
+		attachTokenRecord{Token: strings.Repeat("a", 64), Host: "198.51.100.77"},
+		strings.Repeat("b", 64),
+		fakeCA,
+	)
+	joinRec := s.joinTokens.Create("mirror-join-test", "exit", 443, nil, 900)
+	deps, err := contracts.LoadDependencies()
+	if err != nil {
+		t.Fatal(err)
+	}
+	joinScript := renderJoinScript("https://vpn.example.com:8443", joinRec, deps.Components["sing-box"], fakeCA)
+
+	for label, script := range map[string]string{
+		"attach": attachScript,
+		"join":   joinScript,
+	} {
+		for _, required := range []string{
+			"MASTER_CA_CERT_B64=",
+			`cacert = \"$TMP/master-ca.crt\"`,
+			"for PFX in '' 'https://ghproxy.net/' 'https://ghfast.top/'; do",
+			"${PFX}${OWNLINE_REL_BASE}/SHA256SUMS.txt",
+			"${PFX}${OWNLINE_REL_BASE}/${OWNLINE_ASSET}",
+			`gsub(/^\.\//, "", $2)`,
+			`rm -f "$TMP/ownlined"`,
+		} {
+			if !strings.Contains(script, required) {
+				t.Fatalf("%s script missing required hardening snippet %q", label, required)
+			}
+		}
+		for _, forbidden := range []string{"--insecure", "InsecureSkipVerify"} {
+			if strings.Contains(script, forbidden) {
+				t.Fatalf("%s script must not contain %q", label, forbidden)
+			}
+		}
+		if bashBin, err := exec.LookPath("bash"); err == nil {
+			cmd := exec.Command(bashBin, "-n")
+			cmd.Stdin = strings.NewReader(script)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("%s script bash -n failed: %v\n%s", label, err, string(out))
+			}
+		}
+	}
+
+	// 2. POST /api/node/join-token and POST /api/node/attach-agent resolve settings.domain
+	//    when accessed via loopback Host (e.g. 127.0.0.1:8099 behind a tunnel/proxy).
+	for _, tc := range []struct {
+		path string
+		body map[string]any
+		want string
+	}{
+		{
+			path: "/api/node/join-token",
+			body: map[string]any{"name": "lb-join-1", "role": "exit"},
+			want: "https://vpn.example.com:8443/join/",
+		},
+		{
+			path: "/api/node/attach-agent",
+			body: map[string]any{"name": "remote-loopback-test"},
+			want: "https://vpn.example.com:8443/join/attach/",
+		},
+	} {
+		rawBody, _ := json.Marshal(tc.body)
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8099"+tc.path, bytes.NewReader(rawBody))
+		req.Host = "127.0.0.1:8099"
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", "http://127.0.0.1:8099")
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST %s via loopback failed: %d %s", tc.path, rec.Code, rec.Body.String())
+		}
+		var out map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		cmdStr, _ := out["command"].(string)
+		if !strings.Contains(cmdStr, tc.want) {
+			t.Fatalf("POST %s via loopback expected command containing %q, got %q", tc.path, tc.want, cmdStr)
+		}
 	}
 }

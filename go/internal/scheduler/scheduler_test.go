@@ -276,3 +276,54 @@ func TestProbeNodeHandlesUDPForHysteria2(t *testing.T) {
 		t.Fatalf("expected UDP HY2 listener to probe ok, got reason=%q", reason)
 	}
 }
+
+func TestSchedulerInitialRunRecordsLocalTelemetryImmediately(t *testing.T) {
+	dir := t.TempDir()
+	nm := core.NewNodeManager(dir)
+	if err := nm.Add(core.Node{
+		Name: "local-master", Host: "203.0.113.10", Port: 443, Role: "exit", Type: "vless", Local: true, Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	sched := New(Options{
+		DataDir:           dir,
+		ProbeEvery:        time.Hour,
+		LocalTrafficEvery: time.Hour,
+		UsageEvery:        time.Hour,
+		IPCheckEvery:      time.Hour,
+		BackupEvery:       time.Hour,
+		DisableInitialRun: false,
+		LocalNicSamplerFn: func() LocalNicSample {
+			return LocalNicSample{
+				Counters: map[string]core.NetCounter{
+					"eth0": {RxBytes: 1024, TxBytes: 2048},
+				},
+				BootID:        "boot-initial-1",
+				UptimeSec:     120,
+				SingBoxActive: true,
+				Now:           time.Now().UTC(),
+			}
+		},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	sched.Start(ctx)
+	defer func() {
+		cancel()
+		sched.Wait()
+	}()
+
+	fs := core.NewFleetStateStore(dir)
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		doc, err := fs.LoadAll()
+		if err == nil {
+			if entry, ok := doc.Hosts["203.0.113.10"]; ok && entry.Telemetry != nil && entry.Telemetry.Source == "local_nic" {
+				return
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatal("expected fleet_state.json to record source=local_nic within 500ms on Scheduler.Start")
+}

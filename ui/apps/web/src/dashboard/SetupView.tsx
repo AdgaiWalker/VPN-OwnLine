@@ -199,6 +199,7 @@ export function SetupView() {
             </div>
           </details>
           {directErr && <div id="setup-direct-error" class="small text-bad" role="status">{directErr}</div>}
+          <p class="small muted" style="margin:6px 0 0">接入后默认自动开启轻量流量统计（不保存 SSH 凭据）。</p>
           <div class="dialog-actions"><button class="btn primary" type="submit" id="btn-submit-direct" disabled={busy}>{busy ? "正在提交..." : "一键部署并接入"}</button></div>
         </form>
       )}
@@ -247,7 +248,7 @@ export function SetupView() {
 
       {tab === "join" && (
         <form noValidate onSubmit={generateJoin}>
-          <p class="small muted" style="margin-top:0">无需向控制面提供 SSH 密码：生成一次性高熵令牌命令，在目标机器终端执行即可自动回连注册。</p>
+          <p class="small muted" style="margin-top:0">无需向控制面提供 SSH 密码：生成一次性高熵令牌命令，在目标机器终端执行即可自动回连注册并默认开启流量统计。</p>
           <div class="field"><label for="join-node-name">节点名称（可选）</label><input id="join-node-name" name="name" type="text" placeholder="如 JP-Edge-01" /></div>
           <div class="dialog-actions"><button class="btn primary" type="submit" disabled={busy}>{busy ? "生成中..." : "生成一次性入网命令"}</button></div>
           {joinCmd && (

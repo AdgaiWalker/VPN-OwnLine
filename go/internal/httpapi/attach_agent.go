@@ -215,12 +215,23 @@ func (s *Server) resolveMasterBaseURL(hostHeader string) string {
 }
 
 // renderOwnlinedDownloadSnippet renders POSIX-awk compatible bash steps that fetch
-// ownlined from master first (via curl -K - stdin so tokens stay out of argv) and
-// fall back to the matching GitHub Release verified against SHA256SUMS.txt.
+// ownlined from master first (via curl -K - stdin so tokens stay out of argv, pinning
+// MASTER_CA_CERT_B64 via cacert when present) and fall back to the matching GitHub
+// Release (with China mirrors) verified against SHA256SUMS.txt.
 func renderOwnlinedDownloadSnippet(binaryURLFormat, tokenVarRef string) string {
 	return fmt.Sprintf(`BIN_HEADERS="$TMP/ownlined.headers"
-printf 'url = "%s"\n' "$SERVER_URL" %s "$ARCH" \
-  | curl -sSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 180 -K - -D "$BIN_HEADERS" -o "$TMP/ownlined" -w '%%{http_code}' > "$TMP/bin_code" || true
+CURL_CA_LINE=""
+if [ -n "${MASTER_CA_CERT_B64:-}" ]; then
+  if printf '%%s' "$MASTER_CA_CERT_B64" | base64 -d > "$TMP/master-ca.crt" 2>/dev/null && grep -q 'BEGIN CERTIFICATE' "$TMP/master-ca.crt" 2>/dev/null; then
+    CURL_CA_LINE="cacert = \"$TMP/master-ca.crt\""
+  fi
+fi
+{
+  if [ -n "$CURL_CA_LINE" ]; then
+    printf '%%s\n' "$CURL_CA_LINE"
+  fi
+  printf 'url = "%s"\n' "$SERVER_URL" %s "$ARCH"
+} | curl -sSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 180 -K - -D "$BIN_HEADERS" -o "$TMP/ownlined" -w '%%{http_code}' > "$TMP/bin_code" || true
 BIN_HTTP_CODE="$(tr -d '[:space:]' < "$TMP/bin_code" 2>/dev/null || true)"
 if [ "$BIN_HTTP_CODE" = "200" ]; then
   AGENT_EXPECTED_SHA="$(awk '{sub(/\r$/, ""); if (tolower($1) == "x-ownline-sha256:") val = tolower($2)} END{print val}' "$BIN_HEADERS")"
@@ -230,18 +241,39 @@ if [ "$BIN_HTTP_CODE" = "200" ]; then
     exit 4
   fi
 else
+  rm -f "$TMP/ownlined"
   OWNLINE_ASSET="ownlined-linux-${ARCH}"
   OWNLINE_REL_BASE="https://github.com/AdgaiWalker/VPN-OwnLine/releases/download/${OWNLINE_VERSION}"
-  curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 60 -o "$TMP/SHA256SUMS.txt" "${OWNLINE_REL_BASE}/SHA256SUMS.txt"
-  AGENT_EXPECTED_SHA="$(awk -v f="$OWNLINE_ASSET" '{gsub(/^\*/, "", $2); if ($2 == f) {print tolower($1); exit}}' "$TMP/SHA256SUMS.txt")"
+  GOT_SUMS=0
+  for PFX in '' 'https://ghproxy.net/' 'https://ghfast.top/'; do
+    if curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 60 -o "$TMP/SHA256SUMS.txt" "${PFX}${OWNLINE_REL_BASE}/SHA256SUMS.txt"; then
+      GOT_SUMS=1
+      break
+    fi
+    rm -f "$TMP/SHA256SUMS.txt"
+  done
+  if [ "$GOT_SUMS" != "1" ]; then
+    echo "[ERROR] unable to fetch SHA256SUMS.txt from release or mirrors" >&2
+    exit 4
+  fi
+  AGENT_EXPECTED_SHA="$(awk -v f="$OWNLINE_ASSET" '{gsub(/^\*/, "", $2); gsub(/^\.\//, "", $2); if ($2 == f) {print tolower($1); exit}}' "$TMP/SHA256SUMS.txt")"
   if ! printf '%%s' "$AGENT_EXPECTED_SHA" | grep -Eq '^[0-9a-f]{64}$'; then
     echo "[ERROR] missing checksum for ${OWNLINE_ASSET} in SHA256SUMS.txt" >&2
     exit 4
   fi
-  curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 180 -o "$TMP/ownlined" "${OWNLINE_REL_BASE}/${OWNLINE_ASSET}"
-  AGENT_ACTUAL_SHA="$(sha256sum "$TMP/ownlined" | awk '{print tolower($1)}')"
-  if [ "$AGENT_ACTUAL_SHA" != "$AGENT_EXPECTED_SHA" ]; then
-    echo "[ERROR] ownlined sha256 mismatch (release download)" >&2
+  GOT_BIN=0
+  for PFX in '' 'https://ghproxy.net/' 'https://ghfast.top/'; do
+    if curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 180 -o "$TMP/ownlined" "${PFX}${OWNLINE_REL_BASE}/${OWNLINE_ASSET}"; then
+      AGENT_ACTUAL_SHA="$(sha256sum "$TMP/ownlined" | awk '{print tolower($1)}')"
+      if [ "$AGENT_ACTUAL_SHA" = "$AGENT_EXPECTED_SHA" ]; then
+        GOT_BIN=1
+        break
+      fi
+    fi
+    rm -f "$TMP/ownlined"
+  done
+  if [ "$GOT_BIN" != "1" ]; then
+    echo "[ERROR] ownlined download or sha256 verification failed (release download)" >&2
     exit 4
   fi
 fi
@@ -415,7 +447,10 @@ func (s *Server) handlePostNodeAttachAgent(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadRequest, "local master host does not need a remote agent")
 		return
 	}
-	base := joinBaseURL(r.Host)
+	base := s.resolveMasterBaseURL(r.Host)
+	if base == "" {
+		base = joinBaseURL(r.Host)
+	}
 	if base == "" {
 		base = "https://127.0.0.1:8443"
 	}
@@ -450,7 +485,10 @@ func (s *Server) handleGetAttachScript(w http.ResponseWriter, r *http.Request, t
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	base := joinBaseURL(r.Host)
+	base := s.resolveMasterBaseURL(r.Host)
+	if base == "" {
+		base = joinBaseURL(r.Host)
+	}
 	if base == "" {
 		writeErr(w, http.StatusBadRequest, "invalid master host")
 		return

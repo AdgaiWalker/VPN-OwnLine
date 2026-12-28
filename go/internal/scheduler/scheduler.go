@@ -104,6 +104,10 @@ func (s *Scheduler) Start(ctx context.Context) {
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
+			func() {
+				defer func() { _ = recover() }()
+				s.RunLocalTelemetryOnce(ctx)
+			}()
 			timer := time.NewTimer(2 * time.Second)
 			defer timer.Stop()
 			select {

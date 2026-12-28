@@ -1167,4 +1167,111 @@ describe("Multi-node billing banner and modal (M5-P1-01 / M5-P1-02)", () => {
       unmount();
     }
   });
+
+  it("renders FleetBillingBanner immediately for a fresh single non-Tencent master at 0.0 GB", async () => {
+    const masterHost = "203.0.113.77";
+    const freshMasterBilling: BillingPayload = {
+      ok: true,
+      fleet_total: {
+        host_count: 1,
+        online_agents: 0,
+        proxy_online_hosts: 1,
+        metered_hosts: 1,
+        metered_online_hosts: 1,
+        unmetered_hosts: 0,
+        provider_meter_hosts: 0,
+        nic_meter_hosts: 1,
+        has_directional: true,
+        directional_partial: false,
+        meter_stale: false,
+        this_cycle_rx_gb: 0,
+        this_cycle_tx_gb: 0,
+        directional_rx_gb: 0,
+        directional_tx_gb: 0,
+        this_cycle_billed_gb: 0,
+        by_role_billed_gb: { exit: 0 },
+        mixed_relay_and_exit: false,
+        estimated_cost_by_currency: {},
+      },
+      hosts: {
+        [masterHost]: {
+          host: masterHost,
+          name: "Fresh-Master",
+          role: "exit",
+          local: true,
+          meter_kind: "nic_meter",
+          meter_online: true,
+          proxy_online: true,
+          has_directional: true,
+          can_attach_agent: false,
+          stale: false,
+          rule_configured: false,
+          agent_registered: false,
+          agent_online: true,
+          singbox_active: true,
+          quota_paused: false,
+          manual_paused: false,
+          data_source: "local_nic",
+          rule: {
+            mode: "unlimited",
+            direction: "tx_only",
+            currency: "USD",
+            cycle: { mode: "monthly", reset_day: 1 },
+            balance_anchor: { amount: 0 },
+            auto_pause: true,
+          },
+          status: {
+            mode: "unlimited",
+            direction: "tx_only",
+            currency: "USD",
+            effective_rx_bytes: 0,
+            effective_tx_bytes: 0,
+            has_directional: true,
+            billed_bytes: 0,
+            effective_rx_gb: 0,
+            effective_tx_gb: 0,
+            billed_gb: 0,
+            billable_gb: 0,
+            cycle_cost: 0,
+            percent: 0,
+            warn_pct: 75,
+            trip_pct: 85,
+            state: "ok",
+            should_pause: false,
+            auto_pause: true,
+            remaining_allowance_bytes: -1,
+          },
+        },
+      },
+    };
+
+    const boot: BootstrapWithBilling = {
+      ok: true,
+      user: { ok: true, username: "admin" },
+      settings: { domain: "panel.example.invalid", sub_token: "tok-fresh-master", version: "v1.5.2", quota_threshold: 85 },
+      nodes: [
+        { name: "Fresh-Master", host: masterHost, port: 443, role: "exit", type: "vless", enabled: true, local: true, health: "ok" },
+      ],
+      quota: { ok: true, usage_fresh: true, guards: [] },
+      status: { ok: true, "Fresh-Master": { ok: true, ms: 10 } },
+      traffic: { ok: true, partial: false, daily: [], as_of: "2026-12-28" },
+      billing: freshMasterBilling,
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).includes("/api/bootstrap")) return jsonRes(boot);
+        return jsonRes({ ok: true });
+      }),
+    );
+
+    const { container } = render(<DashboardApp />);
+    await waitFor(() => expect(container.querySelector(".billing-fleet-section")).toBeTruthy());
+
+    const banner = container.querySelector("#quota-summary-banner")!;
+    expect(banner.textContent).not.toContain("等待云账单同步");
+    expect(banner.textContent).toContain("计量在线");
+    expect(banner.textContent).toContain("代理 1/1 台在线 · 计量 1/1 台在线");
+  });
 });

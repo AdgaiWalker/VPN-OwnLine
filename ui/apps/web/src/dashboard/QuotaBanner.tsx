@@ -434,10 +434,8 @@ export function QuotaBanner() {
   const hasExplicitMultiOrBilling = billingHosts.some(
     (h) => h.rule_configured || h.agent_registered || h.data_source === "agent",
   );
-  const hasRealLocalTelemetry = billingHosts.some(
-    (h) =>
-      h.data_source === "local_nic" &&
-      (h.status.billed_bytes > 0 || h.status.effective_rx_bytes > 0 || h.status.effective_tx_bytes > 0),
+  const hasActiveLocalTelemetry = billingHosts.some(
+    (h) => h.data_source === "local_nic" && resolveMeterKind(h) === "nic_meter",
   );
   const hasLegacyCloudQuota =
     (guards as GuardLike[]).some((g) => {
@@ -473,7 +471,7 @@ export function QuotaBanner() {
     (hasExplicitMultiOrBilling ||
       billingHosts.length > 1 ||
       hasSingleRemoteUnmetered ||
-      (hasRealLocalTelemetry && !hasLegacyCloudQuota));
+      (hasActiveLocalTelemetry && !hasLegacyCloudQuota));
   if (useFleetBanner) {
     const stale =
       typeof billingData?.fleet_total?.meter_stale === "boolean"

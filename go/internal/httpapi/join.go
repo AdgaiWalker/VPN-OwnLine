@@ -231,7 +231,10 @@ func (s *Server) handlePostJoinToken(w http.ResponseWriter, r *http.Request, bod
 	if rawRole == "auto" {
 		rawRole = "exit"
 	}
-	base := joinBaseURL(r.Host)
+	base := s.resolveMasterBaseURL(r.Host)
+	if base == "" {
+		base = joinBaseURL(r.Host)
+	}
 	if base == "" {
 		base = "https://127.0.0.1"
 	}
@@ -545,7 +548,10 @@ func (s *Server) handleGetJoinScript(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("Error: Token is invalid or expired\n"))
 		return
 	}
-	base := joinBaseURL(r.Host)
+	base := s.resolveMasterBaseURL(r.Host)
+	if base == "" {
+		base = joinBaseURL(r.Host)
+	}
 	if base == "" {
 		writeErr(w, http.StatusBadRequest, "invalid master host")
 		return
