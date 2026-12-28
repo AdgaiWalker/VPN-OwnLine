@@ -849,7 +849,8 @@ func TestOwnlinedDownloadHardeningAndLoopbackMasterURLResolution(t *testing.T) {
 	} {
 		for _, required := range []string{
 			"MASTER_CA_CERT_B64=",
-			`cacert = \"$TMP/master-ca.crt\"`,
+			`cacert = \"$TMP/master-ca-bundle.crt\"`,
+			"/etc/ssl/certs/ca-certificates.crt",
 			"for PFX in '' 'https://ghproxy.net/' 'https://ghfast.top/'; do",
 			"${PFX}${OWNLINE_REL_BASE}/SHA256SUMS.txt",
 			"${PFX}${OWNLINE_REL_BASE}/${OWNLINE_ASSET}",

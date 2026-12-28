@@ -125,7 +125,10 @@ func NewHTTPClient(caCertPEM string, timeout time.Duration) (*http.Client, error
 	}
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	if strings.TrimSpace(caCertPEM) != "" {
-		pool := x509.NewCertPool()
+		pool, err := x509.SystemCertPool()
+		if err != nil || pool == nil {
+			pool = x509.NewCertPool()
+		}
 		if !pool.AppendCertsFromPEM([]byte(caCertPEM)) {
 			return nil, errors.New("invalid master_ca_cert_pem")
 		}
