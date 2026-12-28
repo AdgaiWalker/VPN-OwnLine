@@ -223,7 +223,16 @@ func renderOwnlinedDownloadSnippet(binaryURLFormat, tokenVarRef string) string {
 CURL_CA_LINE=""
 if [ -n "${MASTER_CA_CERT_B64:-}" ]; then
   if printf '%%s' "$MASTER_CA_CERT_B64" | base64 -d > "$TMP/master-ca.crt" 2>/dev/null && grep -q 'BEGIN CERTIFICATE' "$TMP/master-ca.crt" 2>/dev/null; then
-    CURL_CA_LINE="cacert = \"$TMP/master-ca.crt\""
+    : > "$TMP/master-ca-bundle.crt"
+    for SYS_CA in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem; do
+      if [ -r "$SYS_CA" ]; then
+        cat "$SYS_CA" > "$TMP/master-ca-bundle.crt"
+        printf '\n' >> "$TMP/master-ca-bundle.crt"
+        break
+      fi
+    done
+    cat "$TMP/master-ca.crt" >> "$TMP/master-ca-bundle.crt"
+    CURL_CA_LINE="cacert = \"$TMP/master-ca-bundle.crt\""
   fi
 fi
 {

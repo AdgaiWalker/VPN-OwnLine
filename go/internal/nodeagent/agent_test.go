@@ -2,12 +2,17 @@ package nodeagent
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
 )
@@ -159,5 +164,45 @@ func TestAgentTickHeartbeatPauseAndOfflineFallback(t *testing.T) {
 	defer mu.Unlock()
 	if len(received) != 2 || received[1].TxDeltaBytes != 1200 || received[1].Seq != 2 {
 		t.Fatalf("expected spooled 1200 bytes delivered on seq 2, got %+v", received)
+	}
+}
+
+func TestNewHTTPClientAppendsCustomCAToSystemPool(t *testing.T) {
+	if _, err := NewHTTPClient("not-a-valid-pem", time.Second); err == nil || !strings.Contains(err.Error(), "invalid master_ca_cert_pem") {
+		t.Fatalf("expected invalid master_ca_cert_pem error, got %v", err)
+	}
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	cli, err := NewHTTPClient(string(certPEM), 5*time.Second)
+	if err != nil {
+		t.Fatalf("NewHTTPClient failed: %v", err)
+	}
+	resp, err := cli.Get(srv.URL)
+	if err != nil {
+		t.Fatalf("GET with appended custom CA failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+
+	if sysPool, serr := x509.SystemCertPool(); serr == nil && sysPool != nil {
+		onlyCustom := x509.NewCertPool()
+		if !onlyCustom.AppendCertsFromPEM(certPEM) {
+			t.Fatal("failed building onlyCustom cert pool")
+		}
+		tr, ok := cli.Transport.(*http.Transport)
+		if !ok || tr.TLSClientConfig == nil || tr.TLSClientConfig.RootCAs == nil {
+			t.Fatalf("expected TLSClientConfig.RootCAs on transport, got %#v", cli.Transport)
+		}
+		var _ *tls.Config = tr.TLSClientConfig
+		if tr.TLSClientConfig.RootCAs.Equal(onlyCustom) {
+			t.Fatal("NewHTTPClient must preserve system cert pool rather than replacing it with only custom CA")
+		}
 	}
 }
