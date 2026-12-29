@@ -1,3 +1,4 @@
+import { useEffect } from "preact/hooks";
 import { Icon } from "@ownline/ui-kit";
 import {
   activeModal,
@@ -12,10 +13,23 @@ import {
   subUrl,
 } from "./state";
 
+const CLIENT_ICONS = ["/assets/icons/flclash.svg", "/assets/icons/clash.svg", "/assets/icons/shadowrocket.svg"];
+
 export function HeroConnect() {
   const task = installTask.value;
   const ready = enabledNodes.value.length > 0 && Boolean(subUrl.value);
   const domain = settings.value.domain;
+
+  // Warm the client icons once the subscription is ready so the connect sheet
+  // never opens with empty icon slots on a cold cache.
+  useEffect(() => {
+    if (!ready || typeof Image === "undefined") return;
+    for (const src of CLIENT_ICONS) {
+      const img = new Image();
+      img.decoding = "async";
+      img.src = src;
+    }
+  }, [ready]);
 
   return (
     <>

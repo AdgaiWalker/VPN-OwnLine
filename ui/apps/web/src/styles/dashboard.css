@@ -296,7 +296,7 @@
 .client-links { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .client-links .btn { width: 100%; }
 .client-icon { flex: none; box-sizing: content-box; padding: 2px; border-radius: 5px; background: #ffffff; }
-.ops-inline { flex-direction: row; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; }
+.ops-block.ops-inline { flex-direction: row; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; }
 dialog.sheet .field-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 dialog.sheet .field-row > .field:last-child:nth-child(odd) { grid-column: 1 / -1; }
 
