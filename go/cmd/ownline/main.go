@@ -8,7 +8,7 @@ import (
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/ownlinecli"
 )
 
-const Version = "v1.5.8"
+const Version = "v1.5.9"
 
 func cliInstallWorkflow(statePath string) localsetup.InstallWorkflowFactory {
 	return ownlinecli.CLIInstallWorkflow(Version, statePath)
