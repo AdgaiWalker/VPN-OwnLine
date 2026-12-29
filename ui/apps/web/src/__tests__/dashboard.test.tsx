@@ -717,7 +717,7 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     const boot = {
       ok: true,
       user: "dora",
-      settings: { domain: "v.example.com", sub_token: "tok-1", version: "v1.5.9" },
+      settings: { domain: "v.example.com", sub_token: "tok-1", version: "v1.5.10" },
       nodes: [
         {
           name: "俄勒冈",
