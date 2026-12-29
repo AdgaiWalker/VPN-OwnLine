@@ -275,5 +275,16 @@ func TestPBT_P20_CaddyfileCRLFIPv6AtomicChownAndLockFreeBcrypt(t *testing.T) {
 		if err := srv.nodes.Add(core.Node{Name: "clean", Host: "198.51.100.5", Port: 443, Role: "exit", Type: "vless", Enabled: true}); err != nil {
 			t.Fatal(err)
 		}
+		if h, isIP, ok := parseDomainOrIP("Https://V.Example.Org:8443/path"); !ok || isIP || h != "v.example.org" {
+			t.Fatalf("mixed-case scheme parseDomainOrIP failed: h=%q isIP=%v ok=%v", h, isIP, ok)
+		}
+		unsetDir := t.TempDir()
+		unsetSrv := NewServer(unsetDir)
+		if _, err := unsetSrv.settings.SetSubToken("deadbeefdeadbeefdeadbeefdeadbeef"); err != nil {
+			t.Fatal(err)
+		}
+		if dom, _, subURL := unsetSrv.buildSubURL("localhost:8099"); dom != "localhost" || subURL != "https://localhost/s/deadbeefdeadbeefdeadbeefdeadbeef" {
+			t.Fatalf("unset domain buildSubURL(localhost:8099) mismatch: dom=%q subURL=%q", dom, subURL)
+		}
 	})
 }

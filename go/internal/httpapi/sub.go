@@ -149,10 +149,13 @@ func (s *Server) buildSubURL(hostHeader string) (domain, token, subURL string) {
 	domain, _ = settings["domain"].(string)
 	domain = strings.TrimSpace(domain)
 	if domain == "" {
-		if h, _, ok := parseDomainOrIP(hostHeader); ok {
+		rawHost := strings.TrimSpace(hostHeader)
+		if h, _, ok := parseDomainOrIP(rawHost); ok {
 			domain = h
+		} else if h, _, err := net.SplitHostPort(rawHost); err == nil && strings.TrimSpace(h) != "" {
+			domain = strings.TrimSpace(h)
 		} else {
-			domain = strings.TrimSpace(hostHeader)
+			domain = rawHost
 		}
 	}
 	if domain == "" {

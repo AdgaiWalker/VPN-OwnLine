@@ -193,10 +193,12 @@ func updateCaddyCredentials(ctx context.Context, dataDir, caddyPath, currentPass
 
 func parseDomainOrIP(raw string) (host string, isIP bool, ok bool) {
 	dom := strings.TrimSpace(raw)
-	dom = strings.TrimPrefix(dom, "https://")
-	dom = strings.TrimPrefix(dom, "http://")
-	dom = strings.TrimPrefix(dom, "HTTPS://")
-	dom = strings.TrimPrefix(dom, "HTTP://")
+	low := strings.ToLower(dom)
+	if strings.HasPrefix(low, "https://") {
+		dom = dom[len("https://"):]
+	} else if strings.HasPrefix(low, "http://") {
+		dom = dom[len("http://"):]
+	}
 	if idx := strings.IndexAny(dom, "/?#"); idx >= 0 {
 		dom = dom[:idx]
 	}
