@@ -203,6 +203,12 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
       expect(pre).not.toContain("secret123456");
     });
 
+    // Ops layout: threshold carries a % suffix instead of a duplicated label value; guide shows a chevron
+    expect(container.querySelector("#quota-form .input-suffix #quota-threshold-input")).toBeTruthy();
+    expect(container.querySelector("#quota-form label")?.textContent).not.toMatch(/\d+%/);
+    expect(container.querySelector(".ops-inline #btn-backup-export")).toBeTruthy();
+    expect(container.querySelector("#panel-onboarding-guide summary .ops-guide-chevron")).toBeTruthy();
+
     // Test minimal log filter controls & diagnostic summary pack copy
     const fetchMock = globalThis.fetch as ReturnType<typeof vi.fn>;
     const warnBtn = container.querySelector("#diag-log-level-warn") as HTMLButtonElement;
@@ -298,15 +304,28 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     expect(hubHtml).toContain("flclash://install-config");
     expect(hubEl.textContent).toContain("/s/••••••••");
     expect(hubEl.textContent).not.toContain("tok-test-12345678");
+    expect(hubEl.querySelector(".copy-box.is-masked")).toBeTruthy();
+    expect(hubEl.querySelectorAll(".client-links a.btn img.client-icon")).toHaveLength(3);
     fireEvent.click(getByText("显示"));
     await waitFor(() => expect(hubEl.textContent).toContain("tok-test-12345678"), { timeout: 4000 });
+    expect(hubEl.querySelector(".copy-box.is-masked")).toBeNull();
 
-    // Account modal: autocomplete="off"
+    // Account modal: browser autofill cannot silently rename the account
     fireEvent.click(container.querySelector("#btn-open-account")!);
     await waitFor(() => {
       const form = container.querySelector("#settings-cred-form");
       expect(form?.getAttribute("autocomplete")).toBe("off");
     });
+    const credForm = container.querySelector("#settings-cred-form")!;
+    expect(credForm.querySelector("#settings-username")).toBeNull();
+    expect(credForm.querySelector('input[name="username"]')).toBeNull();
+    const loginInput = credForm.querySelector("#settings-new-login") as HTMLInputElement;
+    expect(loginInput.readOnly).toBe(true);
+    expect(loginInput.getAttribute("autocomplete")).toBe("off");
+    const fieldIds = Array.from(credForm.querySelectorAll("input")).map((el) => el.id).filter(Boolean);
+    expect(fieldIds.indexOf("settings-new-login")).toBeGreaterThan(fieldIds.indexOf("settings-confirm-pass"));
+    fireEvent.focus(loginInput);
+    await waitFor(() => expect(loginInput.readOnly).toBe(false));
 
     // Feedback modal via overflow menu: redacts secrets & IPs and sends plural diagnostics key
     fireEvent.click(container.querySelector("#btn-topbar-more")!);

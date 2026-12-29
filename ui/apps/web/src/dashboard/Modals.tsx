@@ -49,6 +49,7 @@ function maskSubUrl(url: string): string {
 function ClientHubBody({ onClose }: { onClose: () => void }) {
   const [revealUrl, setRevealUrl] = useState(false);
   const url = subUrl.value;
+  const urlClass = `copy-box${revealUrl ? "" : " is-masked"}`;
   const clashEnc = url ? encodeURIComponent(`${url}?format=clash`) : "";
   const sr = { href: `shadowrocket://add/sub://${utf8ToBase64(url)}?remark=Evergreen`, icon: "/assets/icons/shadowrocket.svg", label: "导入 Shadowrocket" };
   const fl = { href: `flclash://install-config?url=${clashEnc}`, icon: "/assets/icons/flclash.svg", label: "导入 FL Clash" };
@@ -73,7 +74,7 @@ function ClientHubBody({ onClose }: { onClose: () => void }) {
   return (
     <>
       <div class="sub-mask-row">
-        <div class="copy-box" style="flex:1">{revealUrl ? url || "订阅链接未就绪" : maskSubUrl(url)}</div>
+        <div class={urlClass} style="flex:1">{revealUrl ? url || "订阅链接未就绪" : maskSubUrl(url)}</div>
         {url && (
           <button
             class="btn tiny"
@@ -86,10 +87,10 @@ function ClientHubBody({ onClose }: { onClose: () => void }) {
           </button>
         )}
       </div>
-      <div class="node-actions">
+      <div class="client-links">
         {links.map((l) => (
           <a key={l.label} class={`btn${l.primary ? " primary" : ""}`} href={l.href}>
-            <img src={l.icon} width={16} height={16} alt="" aria-hidden="true" />
+            <img class="client-icon" src={l.icon} width={16} height={16} alt="" aria-hidden="true" />
             <span>{l.label}</span>
           </a>
         ))}
@@ -151,7 +152,7 @@ function RelayBody({ nodeName, onClose }: { nodeName: string; onClose: () => voi
   return (
     <form onSubmit={onSave}>
       <div class="field">
-        <label for="relay-target-select">选择落地出口节点</label>
+        <label for="relay-target-select">选择出口节点</label>
         <select id="relay-target-select" name="target" defaultValue={candidates.find((n) => n.host === cur?.landing?.host)?.name || candidates[0]?.name || ""}>
           {candidates.map((c) => <option key={c.name} value={c.name}>{c.name} ({c.host || c.ip || ""})</option>)}
         </select>
@@ -323,7 +324,7 @@ function SettingsBody({ onClose }: { onClose: () => void }) {
     <>
       <div class="card-subtle">
         <div class="banner-row">
-          <div><strong>系统版本</strong> <span class="version-tag mono num" id="current-version-tag">{settings.value.version || "v1.5.5"}</span></div>
+          <div><strong>系统版本</strong> <span class="version-tag mono num" id="current-version-tag">{settings.value.version || "v1.5.6"}</span></div>
           <button class="btn tiny" type="button" id="btn-check-update" disabled={busy || upd.upgrading} onClick={checkUpd}>检查更新</button>
         </div>
         {upd.status && <div class="small muted" style="margin-top:6px">{upd.status}</div>}
@@ -351,6 +352,7 @@ function SettingsBody({ onClose }: { onClose: () => void }) {
 
 function AccountBody({ onClose }: { onClose: () => void }) {
   const [newPass, setNewPass] = useState("");
+  const [loginLocked, setLoginLocked] = useState(true);
   const [msg, setMsg] = useState({ err: "", doneUser: "" });
   const { busy, run } = useAsyncAction();
   const score = newPass ? validatePasswordStrength(newPass).score : 0;
@@ -358,7 +360,7 @@ function AccountBody({ onClose }: { onClose: () => void }) {
   const submit = (e: Event) => {
     e.preventDefault();
     const current = formVal(e, "current");
-    const username = formVal(e, "username").trim();
+    const username = formVal(e, "new_login").trim();
     const confirm = formVal(e, "confirm");
     if (!current) return setMsg({ err: "请输入当前密码", doneUser: "" });
     if (username && !isValidUsername(username)) return setMsg({ err: "用户名仅支持字母、数字及 _ . -", doneUser: "" });
@@ -387,13 +389,28 @@ function AccountBody({ onClose }: { onClose: () => void }) {
   return (
     <form id="settings-cred-form" noValidate autocomplete="off" onSubmit={submit}>
       <div class="field"><label for="settings-curr-pass">当前密码</label><SecretInput id="settings-curr-pass" name="current" autocomplete="current-password" required /></div>
-      <div class="field"><label for="settings-username">新用户名（选填，留空不变）</label><input id="settings-username" name="username" type="text" autocomplete="off" placeholder={user.value} /></div>
       <div class="field">
         <label for="settings-new-pass"><span>新密码</span><span class="small muted">至少 6 位</span></label>
         <SecretInput id="settings-new-pass" name="new" autocomplete="new-password" minLength={6} value={newPass} onInput={setNewPass} />
         {newPass && <div class="strength-bar" aria-hidden="true">{[1, 2, 3, 4].map((i) => <div key={i} class={`strength-seg ${score >= i ? `s${score}` : ""}`} />)}</div>}
       </div>
       <div class="field"><label for="settings-confirm-pass">确认新密码</label><SecretInput id="settings-confirm-pass" name="confirm" autocomplete="new-password" /></div>
+      <div class="field">
+        <label for="settings-new-login">新用户名（选填，留空不变）</label>
+        <input
+          id="settings-new-login"
+          name="new_login"
+          type="text"
+          autocomplete="off"
+          autocapitalize="none"
+          spellcheck={false}
+          data-1p-ignore="true"
+          data-lpignore="true"
+          readOnly={loginLocked}
+          onFocus={() => setLoginLocked(false)}
+          placeholder={user.value}
+        />
+      </div>
       {msg.err && <div class="small text-bad" role="status" style="margin-bottom:8px">{msg.err}</div>}
       <div class="dialog-actions">
         <button class="btn tiny" type="button" onClick={onClose}>取消</button>
@@ -520,14 +537,38 @@ function parseOptionalNumber(raw: string): number | undefined {
   return Number.isFinite(num) ? num : Number.NaN;
 }
 
+type BillingEntryLike = ReturnType<typeof findBillingHost>;
+
+// Before a custom rule exists, mirror the provider package (e.g. a 512 GB cloud quota)
+// in the form so the defaults never contradict the status strip above it.
+function inferFormMode(entry: BillingEntryLike): BillingMode {
+  if (entry?.rule_configured) return entry.rule?.mode || "unlimited";
+  if (entry?.status?.mode === "package" && Number(entry.status.limit_gb ?? 0) > 0) return "package";
+  return entry?.rule?.mode || "unlimited";
+}
+
+function inferFormLimit(entry: BillingEntryLike): string {
+  if (entry?.rule?.package_limit_gb) return String(entry.rule.package_limit_gb);
+  if (!entry?.rule_configured && Number(entry?.status?.limit_gb ?? 0) > 0) return String(Number(entry!.status.limit_gb));
+  return "";
+}
+
 function BillingBody({ host, nodeName, onClose }: { host: string; nodeName?: string; onClose: () => void }) {
   void billing.value;
   const entry = findBillingHost(host);
   const currentRule = entry?.rule;
   const currentMode: BillingMode = currentRule?.mode || "unlimited";
+  const meterKind =
+    entry?.meter_kind ||
+    (entry?.data_source === "cloud_api" && !entry.rule_configured
+      ? "provider_meter"
+      : entry?.rule_configured || entry?.agent_registered || entry?.data_source === "agent" || entry?.data_source === "local_nic"
+        ? "nic_meter"
+        : "unmetered");
+  const isProviderMeter = meterKind === "provider_meter";
 
   const [tab, setTab] = useState<"rule" | "actions">("rule");
-  const [mode, setMode] = useState<BillingMode>(currentMode);
+  const [mode, setMode] = useState<BillingMode>(inferFormMode(entry));
   const [direction, setDirection] = useState<BillingDirection>(currentRule?.direction || "tx_only");
   const [currency, setCurrency] = useState((currentRule?.currency || "USD").toUpperCase());
   const [cycleMode, setCycleMode] = useState<BillingCycleMode>(currentRule?.cycle?.mode || "monthly");
@@ -536,9 +577,7 @@ function BillingBody({ host, nodeName, onClose }: { host: string; nodeName?: str
   const [anchorDate, setAnchorDate] = useState(
     currentRule?.cycle?.anchor_at ? String(currentRule.cycle.anchor_at).slice(0, 10) : new Date().toISOString().slice(0, 10),
   );
-  const [packageLimitGB, setPackageLimitGB] = useState(
-    currentRule?.package_limit_gb ? String(currentRule.package_limit_gb) : "",
-  );
+  const [packageLimitGB, setPackageLimitGB] = useState(inferFormLimit(entry));
   const [monthlyFee, setMonthlyFee] = useState(
     currentRule?.monthly_fee ? String(currentRule.monthly_fee) : "",
   );
@@ -591,14 +630,14 @@ function BillingBody({ host, nodeName, onClose }: { host: string; nodeName?: str
     if (!dirtyRef.current && syncedSigRef.current !== sig) {
       syncedSigRef.current = sig;
       const r = entry.rule;
-      setMode(r.mode || "unlimited");
+      setMode(inferFormMode(entry));
       setDirection(r.direction || "tx_only");
       setCurrency((r.currency || "USD").toUpperCase());
       setCycleMode(r.cycle?.mode || "monthly");
       setResetDay(String(r.cycle?.reset_day || 1));
       setIntervalDays(String(r.cycle?.interval_days || 30));
       setAnchorDate(r.cycle?.anchor_at ? String(r.cycle.anchor_at).slice(0, 10) : new Date().toISOString().slice(0, 10));
-      setPackageLimitGB(r.package_limit_gb ? String(r.package_limit_gb) : "");
+      setPackageLimitGB(inferFormLimit(entry));
       setMonthlyFee(r.monthly_fee ? String(r.monthly_fee) : "");
       setWarnPct(String(r.warn_pct || 75));
       setTripPct(String(r.trip_pct || 85));
@@ -789,13 +828,6 @@ function BillingBody({ host, nodeName, onClose }: { host: string; nodeName?: str
 
   const recentTopups = currentRule?.topups ? [...currentRule.topups].slice(-5).reverse() : [];
 
-  const meterKind =
-    entry?.meter_kind ||
-    (entry?.data_source === "cloud_api" && !entry.rule_configured
-      ? "provider_meter"
-      : entry?.rule_configured || entry?.agent_registered || entry?.data_source === "agent" || entry?.data_source === "local_nic"
-        ? "nic_meter"
-        : "unmetered");
   const meterOnline = entry?.meter_online ?? entry?.agent_online ?? false;
 
   return (
@@ -864,16 +896,6 @@ function BillingBody({ host, nodeName, onClose }: { host: string; nodeName?: str
               </select>
             </div>
             <div class="field">
-              <label for="billing-direction">计费方向</label>
-              <select id="billing-direction" value={direction} onChange={(e) => { markDirty(); setDirection((e.target as HTMLSelectElement).value as BillingDirection); }}>
-                <option value="tx_only">仅出站</option>
-                <option value="rx_only">仅入站</option>
-                <option value="rx_plus_tx">双向相加</option>
-                <option value="max_rx_tx">取大值</option>
-                <option value="min_rx_tx">取小值</option>
-              </select>
-            </div>
-            <div class="field">
               <label for="billing-currency">币种</label>
               <select id="billing-currency" value={currency} onChange={(e) => { markDirty(); setCurrency((e.target as HTMLSelectElement).value); }}>
                 {currencyList.map((cur) => <option key={cur} value={cur}>{cur}</option>)}
@@ -882,6 +904,18 @@ function BillingBody({ host, nodeName, onClose }: { host: string; nodeName?: str
           </div>
 
           <div class="field-row">
+            {!isProviderMeter && (
+              <div class="field">
+                <label for="billing-direction">计费方向</label>
+                <select id="billing-direction" value={direction} onChange={(e) => { markDirty(); setDirection((e.target as HTMLSelectElement).value as BillingDirection); }}>
+                  <option value="tx_only">仅出站</option>
+                  <option value="rx_only">仅入站</option>
+                  <option value="rx_plus_tx">双向相加</option>
+                  <option value="max_rx_tx">取大值</option>
+                  <option value="min_rx_tx">取小值</option>
+                </select>
+              </div>
+            )}
             <div class="field">
               <label for="billing-cycle-mode">账期方式</label>
               <select id="billing-cycle-mode" value={cycleMode} onChange={(e) => { markDirty(); setCycleMode((e.target as HTMLSelectElement).value as BillingCycleMode); }}>
@@ -1188,7 +1222,7 @@ export function Modals() {
       </Sheet>
       <Sheet id="relay-dialog" title={m?.kind === "relay" ? `中转路由 · ${m.nodeName}` : "中转路由"} icon="globe" open={m?.kind === "relay"} onClose={close}>{m?.kind === "relay" && <RelayBody nodeName={m.nodeName} onClose={close} />}</Sheet>
       <Sheet id="isp-dialog" title={m?.kind === "isp" ? `挂载家宽 · ${m.nodeName}` : "挂载家宽"} icon="home" open={m?.kind === "isp"} onClose={close}>{m?.kind === "isp" && <IspBody nodeName={m.nodeName} onClose={close} />}</Sheet>
-      <Sheet id="billing-dialog" title={m?.kind === "billing" ? `计费与额度 · ${m.nodeName || m.host}` : "计费与额度"} icon="gauge" open={m?.kind === "billing"} onClose={close}>{m?.kind === "billing" && <BillingBody key={m.host} host={m.host} nodeName={m.nodeName} onClose={close} />}</Sheet>
+      <Sheet id="billing-dialog" title={m?.kind === "billing" ? `计费设置 · ${m.nodeName || m.host}` : "计费设置"} icon="gauge" open={m?.kind === "billing"} onClose={close}>{m?.kind === "billing" && <BillingBody key={m.host} host={m.host} nodeName={m.nodeName} onClose={close} />}</Sheet>
       <Sheet id="attach-agent-dialog" title={m?.kind === "attach-agent" ? `开启流量统计 · ${m.nodeName}` : "开启流量统计"} icon="activity" open={m?.kind === "attach-agent"} onClose={close}>{m?.kind === "attach-agent" && <AttachAgentBody key={m.host} host={m.host} nodeName={m.nodeName} onClose={close} />}</Sheet>
       <Sheet id="settings-dialog" title="偏好设置与更新" icon="settings" open={m?.kind === "settings"} onClose={close}><SettingsBody onClose={close} /></Sheet>
       <Sheet id="account-dialog" title="账户与安全" icon="lock" open={m?.kind === "account"} onClose={close}><AccountBody onClose={close} /></Sheet>

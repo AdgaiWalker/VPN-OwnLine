@@ -144,7 +144,7 @@ describe("deriveNodeState, getQuotaThreshold", () => {
     expect(views[0].primary.name).toBe("硅谷");
     expect(views[0].hy2Node?.name).toBe("硅谷-HY2");
     expect(views[0].protocols).toEqual(["VLESS", "HY2"]);
-    expect(views[0].roleLabel).toBe("落地出口");
+    expect(views[0].roleLabel).toBe("出口");
     expect(views[0].exitIp).toBe("168.158.185.30");
     expect(views[0].latencyMs).toBe(18);
     expect(views[0].quota?.used_gb).toBe(176.7);

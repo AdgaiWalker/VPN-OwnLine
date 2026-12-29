@@ -197,15 +197,15 @@ export function deriveNodeState(
 export function roleDisplayLabel(role?: string | null): string {
   switch (String(role || "").toLowerCase()) {
     case "relay":
-      return "中转入口";
+      return "中转";
     case "exit":
-      return "落地出口";
+      return "出口";
     case "standalone":
-      return "直连节点";
+      return "直连";
     case "auto":
       return "自动路由";
     default:
-      return "直连节点";
+      return "直连";
   }
 }
 

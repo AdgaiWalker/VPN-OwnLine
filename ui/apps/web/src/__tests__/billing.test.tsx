@@ -785,6 +785,18 @@ describe("Multi-node billing banner and modal (M5-P1-01 / M5-P1-02)", () => {
     expect(svRow.textContent).toContain("云商计量");
     expect(svRow.textContent).toContain("官方口径 · 无分向");
 
+    // Provider-metered host: form mirrors the cloud package and hides the irrelevant direction field.
+    fireEvent.click(svRow.querySelector(".billing-edit-btn")!);
+    await waitFor(() => expect(container.querySelector("#billing-dialog #billing-mode")).toBeTruthy());
+    const billingDlg = container.querySelector("#billing-dialog")!;
+    expect(billingDlg.querySelector(".sheet-title")?.textContent).toContain("计费设置 · 硅谷");
+    expect((billingDlg.querySelector("#billing-mode") as HTMLSelectElement).value).toBe("package");
+    expect((billingDlg.querySelector("#billing-limit-gb") as HTMLInputElement).value).toBe("512");
+    expect(billingDlg.querySelector("#billing-direction")).toBeNull();
+    expect(billingDlg.querySelector("#billing-currency")).toBeTruthy();
+    (billingDlg.querySelector(".sheet-close") as HTMLButtonElement).click();
+    await waitFor(() => expect(container.querySelector("#billing-dialog #billing-mode")).toBeNull());
+
     const orRow = banner.querySelector(`[data-billing-host="${orHost}"]`)!;
     expect(orRow.getAttribute("data-meter-kind")).toBe("unmetered");
     expect(orRow.textContent).toContain("未开启流量统计");
@@ -1260,7 +1272,7 @@ describe("Multi-node billing banner and modal (M5-P1-01 / M5-P1-02)", () => {
     const boot: BootstrapWithBilling = {
       ok: true,
       user: { ok: true, username: "admin" },
-      settings: { domain: "panel.example.invalid", sub_token: "tok-fresh-master", version: "v1.5.5", quota_threshold: 85 },
+      settings: { domain: "panel.example.invalid", sub_token: "tok-fresh-master", version: "v1.5.6", quota_threshold: 85 },
       nodes: [
         { name: "Fresh-Master", host: masterHost, port: 443, role: "exit", type: "vless", enabled: true, local: true, health: "ok" },
       ],

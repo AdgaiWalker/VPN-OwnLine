@@ -175,95 +175,92 @@ export function MaintenanceBand() {
 
       <div class="ops-body">
         <div class="maint-grid">
-          <div class="ops-block">
-            <div class="subhead">加密备份</div>
-            <div class="node-actions ops-actions">
-              <button
-                class="btn tiny"
-                type="button"
-                id="btn-backup-export"
-                onClick={() => {
-                  activeModal.value = { kind: "backup", mode: "export" };
-                }}
-              >
-                <Icon name="download" size={13} />
-                <span>导出加密备份</span>
-              </button>
-              <button
-                class="btn tiny"
-                type="button"
-                id="btn-backup-import"
-                onClick={() => fileRef.current?.click()}
-              >
-                <Icon name="upload" size={13} />
-                <span>恢复备份</span>
-              </button>
-              <input
-                ref={fileRef}
-                type="file"
-                accept=".json,application/json"
-                hidden
-                onChange={handleRestoreFile}
-              />
-            </div>
-          </div>
-
-          <div class="ops-block">
-            <form id="quota-form" noValidate onSubmit={saveThreshold}>
-              <div class="subhead">流量与账单</div>
-              <div class="field" style="margin-bottom:8px">
-                <label for="quota-threshold-input">
-                  <span>熔断阈值</span>
-                  <span class="mono num">{threshold}%</span>
-                </label>
-                <div class="inline-form-row">
-                  <input
-                    id="quota-threshold-input"
-                    type="number"
-                    min={1}
-                    max={100}
-                    value={threshold}
-                    onInput={(e) => setThreshold(Number((e.target as HTMLInputElement).value))}
-                  />
-                  <button class="btn tiny primary" type="submit" disabled={busy === "quota"}>
-                    保存阈值
-                  </button>
-                </div>
-              </div>
-            </form>
-            <form id="billing-reconcile-form" noValidate onSubmit={runReconcile} class="subform">
-              <div class="small muted sublabel">账单核对</div>
-              <div class="inline-form-row">
+          <form id="quota-form" class="ops-block" noValidate onSubmit={saveThreshold}>
+            <label class="subhead" for="quota-threshold-input">流量熔断阈值</label>
+            <div class="small muted sublabel">用量达到套餐的该比例时自动停服</div>
+            <div class="inline-form-row">
+              <div class="input-suffix">
                 <input
-                  id="reconcile-official-gb"
-                  type="number"
-                  step="0.1"
-                  min={0}
-                  value={officialGb}
-                  placeholder="云后台已用 GB"
-                  aria-label="云后台已用流量 GB"
-                  onInput={(e) => setOfficialGb((e.target as HTMLInputElement).value)}
-                />
-                <input
-                  id="reconcile-reset-day"
+                  id="quota-threshold-input"
                   type="number"
                   min={1}
-                  max={31}
-                  value={resetDay}
-                  placeholder="重置日(选填)"
-                  aria-label="账单重置日 1-31"
-                  onInput={(e) => setResetDay((e.target as HTMLInputElement).value)}
+                  max={100}
+                  value={threshold}
+                  onInput={(e) => setThreshold(Number((e.target as HTMLInputElement).value))}
                 />
-                <button class="btn tiny" type="submit" disabled={busy === "reconcile"}>
-                  核对账单
-                </button>
+                <span aria-hidden="true">%</span>
               </div>
-              {reconcileNote && (
-                <div class="small muted mono" style="margin-top:6px" role="status">
-                  {reconcileNote}
-                </div>
-              )}
-            </form>
+              <button class="btn tiny primary" type="submit" disabled={busy === "quota"}>
+                保存阈值
+              </button>
+            </div>
+          </form>
+          <form id="billing-reconcile-form" class="ops-block" noValidate onSubmit={runReconcile}>
+            <div class="subhead">账单核对</div>
+            <div class="small muted sublabel">填入云后台已用流量，核对面板统计偏差</div>
+            <div class="inline-form-row">
+              <input
+                id="reconcile-official-gb"
+                type="number"
+                step="0.1"
+                min={0}
+                value={officialGb}
+                placeholder="已用 GB"
+                aria-label="云后台已用流量 GB"
+                onInput={(e) => setOfficialGb((e.target as HTMLInputElement).value)}
+              />
+              <input
+                id="reconcile-reset-day"
+                type="number"
+                min={1}
+                max={31}
+                value={resetDay}
+                placeholder="重置日（选填）"
+                aria-label="账单重置日 1-31"
+                onInput={(e) => setResetDay((e.target as HTMLInputElement).value)}
+              />
+              <button class="btn tiny" type="submit" disabled={busy === "reconcile"}>
+                核对账单
+              </button>
+            </div>
+            {reconcileNote && (
+              <div class="small muted mono" style="margin-top:6px" role="status">
+                {reconcileNote}
+              </div>
+            )}
+          </form>
+        </div>
+
+        <div class="ops-block ops-inline">
+          <div class="subhead">加密备份</div>
+          <div class="node-actions ops-actions">
+            <button
+              class="btn tiny"
+              type="button"
+              id="btn-backup-export"
+              onClick={() => {
+                activeModal.value = { kind: "backup", mode: "export" };
+              }}
+            >
+              <Icon name="download" size={13} />
+              <span>导出加密备份</span>
+            </button>
+            <button
+              class="btn tiny"
+              type="button"
+              id="btn-backup-import"
+              onClick={() => fileRef.current?.click()}
+            >
+              <Icon name="upload" size={13} />
+              <span>恢复备份</span>
+            </button>
+            <input
+              ref={fileRef}
+              type="file"
+              accept=".json,application/json"
+              hidden
+              onChange={handleRestoreFile}
+            />
           </div>
         </div>
 
@@ -354,8 +351,9 @@ export function MaintenanceBand() {
         </div>
 
         <details id="panel-onboarding-guide" class="ops-guide">
-          <summary class="small" aria-label="客户端与自定义域名安全指引" style="cursor:pointer;font-weight:600">
-            客户端与自定义域名安全指引
+          <summary aria-label="客户端与自定义域名安全指引">
+            <span>客户端与自定义域名安全指引</span>
+            <Icon name="chevron-right" size={14} className="ops-guide-chevron" />
           </summary>
           <div class="small muted" style="margin-top:8px;display:flex;flex-direction:column;gap:6px">
             <div>

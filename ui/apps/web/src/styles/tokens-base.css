@@ -39,8 +39,9 @@
     --ink: #f1f3f5;
     --ink-muted: #98a2b3;
     --navy: #60a5fa;
-    --btn-primary-bg: #2563eb;
-    --btn-primary-hover: #1d4ed8;
+    --btn-primary-bg: #f1f3f5;
+    --btn-primary-hover: #ffffff;
+    --accent-fg: #0b0d10;
     --line: #202734;
     --line-input: #4f627d;
     --ok: #4ade80;

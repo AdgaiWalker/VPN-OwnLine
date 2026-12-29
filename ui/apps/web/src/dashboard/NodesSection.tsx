@@ -76,8 +76,8 @@ function NodeEditor({ node, onDone }: { node: NodeRecord; onDone: () => void }) 
           <label>角色</label>
           <select value={role} onChange={(e) => setRole((e.target as HTMLSelectElement).value as NodeRecord["role"])}>
             <option value="standalone">直连 (standalone)</option>
-            <option value="relay">中转入口 (relay)</option>
-            <option value="exit">落地出口 (exit)</option>
+            <option value="relay">中转 (relay)</option>
+            <option value="exit">出口 (exit)</option>
           </select>
         </div>
       </div>

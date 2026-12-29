@@ -58,7 +58,7 @@ function pointGB(item: DailyPoint): number | null {
 export function TrafficHeatmap({ daily, asOf }: { daily?: unknown; asOf?: unknown }) {
   const [hover, setHover] = useState<HeatCell | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const autoScrolled = useRef(false);
+  const userScrolled = useRef(false);
 
   const model = useMemo(() => {
     const today = startOfToday(asOf);
@@ -169,14 +169,24 @@ export function TrafficHeatmap({ daily, asOf }: { daily?: unknown; asOf?: unknow
     return { weeks, monthLabels, levelPaths, cursorOf, hasHistory, average, recordedDays, missing: missing.join(""), pending: pending.join(""), estimateCount, todayCell };
   }, [daily, asOf]);
 
+  // Keep the newest weeks in view (first paint, phone rotation, window resize)
+  // until the user scrolls the grid themselves.
   useEffect(() => {
     const el = scrollRef.current;
-    if (!el || autoScrolled.current) return;
-    if (el.scrollWidth > el.clientWidth) {
-      autoScrolled.current = true;
-      el.scrollLeft = el.scrollWidth;
-    }
+    if (!el) return;
+    const stick = () => {
+      if (!userScrolled.current && el.scrollWidth > el.clientWidth) el.scrollLeft = el.scrollWidth;
+    };
+    stick();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(stick);
+    ro.observe(el);
+    return () => ro.disconnect();
   }, [daily]);
+
+  const markUserScroll = () => {
+    userScrolled.current = true;
+  };
 
   function cellValue(cell: HeatCell) {
     if (cell.coverage === "missing") return "无记录";
@@ -215,7 +225,7 @@ export function TrafficHeatmap({ daily, asOf }: { daily?: unknown; asOf?: unknow
           <span />
           <span />
         </div>
-        <div class="heat-scroll" ref={scrollRef}>
+        <div class="heat-scroll" ref={scrollRef} onPointerDown={markUserScroll} onWheel={markUserScroll} onTouchStart={markUserScroll}>
           <div class="heat-canvas">
             <svg
             class="heat-svg"

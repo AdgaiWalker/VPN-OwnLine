@@ -566,11 +566,11 @@ func (s *Scheduler) sampleLocalTelemetry(ctx context.Context, nodes []core.Node,
 				float64(cc.BilledBytes)/float64(core.BytesPerGiB), cc.CycleCost))
 	}
 	if !txRes.Deduped && s.events.ShouldEmitMeterRollup("local_nic:"+strings.ToLower(host), txRes.Telemetry.CycleRxBytes, txRes.Telemetry.CycleTxBytes, txRes.Eval.BilledBytes, now) {
-		const mib = 1024.0 * 1024.0
+		gib := float64(core.BytesPerGiB)
 		s.events.Log(core.EventLevelInfo, core.EventSrcMeter, "meter_rollup", host,
-			fmt.Sprintf("source=local_nic rx=%.1fMB tx=%.1fMB billed=%.1fMB seq=%d",
-				float64(txRes.Telemetry.CycleRxBytes)/mib, float64(txRes.Telemetry.CycleTxBytes)/mib,
-				float64(txRes.Eval.BilledBytes)/mib, txRes.Telemetry.LastSeq))
+			fmt.Sprintf("source=local_nic rx=%.2fGB tx=%.2fGB billed=%.2fGB seq=%d",
+				float64(txRes.Telemetry.CycleRxBytes)/gib, float64(txRes.Telemetry.CycleTxBytes)/gib,
+				float64(txRes.Eval.BilledBytes)/gib, txRes.Telemetry.LastSeq))
 	}
 
 	if enforce {

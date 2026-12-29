@@ -1,13 +1,13 @@
 # OwnLine Current State
 
 - **Snapshot Date**: `2026-12-28`
-- **Baseline**: `v1.5.5` (fixes Topbar `#topbar-more-menu` SSR hydration mismatch so native `popover="auto"` and `popovertarget` mount cleanly without stale `hidden` attribute; builds on `v1.5.4` PR #8)
+- **Baseline**: `v1.5.6` (UI audit fixes: account dialog autofill guard, heatmap stays on newest weeks across resize, readable diagnostic log wrapping with GB rollups, unified `计费设置` / `出口` copy, provider-metered billing defaults, client hub layout, ops band layout, neutral dark-mode primary; builds on `v1.5.5` Topbar popover hydration fix)
 - **Rules Entrypoint**: [AGENTS.md](../AGENTS.md)
 
 ## Release, CI & Online Status
 
-- **Release Target**: `v1.5.5` (patch release on `main` following `v1.5.4` CD `52313354351` 6/6 PASS).
-- **Production (`v.goodloop.si`)**: Upgrading from `v1.5.4` to `v1.5.5` after Release CD completes (Silicon Valley + Oregon `2/2` live metering online).
+- **Release Target**: `v1.5.6` (patch release on `main` following `v1.5.5` CD `52435128589` 6/6 PASS).
+- **Production (`v.goodloop.si`)**: Upgrading from `v1.5.5` to `v1.5.6` after Release CD completes (Silicon Valley + Oregon `2/2` live metering online).
 - **Verification Gates**: Offline `./scripts/test.sh`, multi-timezone CI (`UTC`, `Asia/Shanghai`, `America/Los_Angeles`), and real compiled `ownlined` E2E (`TestRealBinaryLegacyMigrationAttachHeartbeatAndExport`).
 
 ## Local Workspace State

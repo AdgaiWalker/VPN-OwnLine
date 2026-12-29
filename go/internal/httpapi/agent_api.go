@@ -263,7 +263,6 @@ func (s *Server) handlePostAgentHeartbeat(w http.ResponseWriter, r *http.Request
 func (s *Server) logAgentHeartbeatEvents(host string, req nodeagent.HeartbeatRequest, txRes core.HeartbeatTransactionResult, now time.Time) {
 	tel := txRes.Telemetry
 	eval := txRes.Eval
-	const mib = 1024.0 * 1024.0
 
 	if txRes.FirstSeen {
 		s.events.ResetDedup(core.EventSrcAgent, "heartbeat_auth_failed", host)
@@ -305,8 +304,8 @@ func (s *Server) logAgentHeartbeatEvents(host string, req nodeagent.HeartbeatReq
 	}
 	if !txRes.Deduped && s.events.ShouldEmitMeterRollup("agent:"+strings.ToLower(host), tel.CycleRxBytes, tel.CycleTxBytes, eval.BilledBytes, now) {
 		s.events.Log(core.EventLevelInfo, core.EventSrcMeter, "meter_rollup", host,
-			fmt.Sprintf("source=agent rx=%.1fMB tx=%.1fMB billed=%.1fMB seq=%d",
-				float64(tel.CycleRxBytes)/mib, float64(tel.CycleTxBytes)/mib, float64(eval.BilledBytes)/mib, tel.LastSeq))
+			fmt.Sprintf("source=agent rx=%.2fGB tx=%.2fGB billed=%.2fGB seq=%d",
+				float64(tel.CycleRxBytes)/float64(core.BytesPerGiB), float64(tel.CycleTxBytes)/float64(core.BytesPerGiB), float64(eval.BilledBytes)/float64(core.BytesPerGiB), tel.LastSeq))
 	}
 }
 

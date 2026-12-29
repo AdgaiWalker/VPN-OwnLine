@@ -7,7 +7,7 @@ import (
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/ownlinecli"
 )
 
-const Version = "v1.5.5"
+const Version = "v1.5.6"
 
 func main() {
 	os.Exit(run(os.Args[1:]))
