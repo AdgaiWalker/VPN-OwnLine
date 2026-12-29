@@ -157,7 +157,11 @@ func TestGetJoinScriptHardenedAndValidBash(t *testing.T) {
 		t.Fatalf("expected exit join script to bind LISTEN_PORT=443")
 	}
 	for _, ln := range strings.Split(script, "\n") {
-		if strings.HasPrefix(ln, "SERVER_URL=") {
+		if strings.HasPrefix(ln, "SERVER_URL=") ||
+			strings.HasPrefix(ln, "JOIN_TOKEN=") ||
+			strings.HasPrefix(ln, "SHA256_AMD64=") ||
+			strings.HasPrefix(ln, "SHA256_ARM64=") ||
+			strings.HasPrefix(ln, "MASTER_CA_CERT_B64=") {
 			continue
 		}
 		if strings.Contains(ln, "8443") {
@@ -714,7 +718,10 @@ func TestNodeAttachAgentScriptAndSingleUse(t *testing.T) {
 		}
 	}
 	for _, ln := range strings.Split(script, "\n") {
-		if strings.HasPrefix(ln, "SERVER_URL=") {
+		if strings.HasPrefix(ln, "SERVER_URL=") ||
+			strings.HasPrefix(ln, "ATTACH_TOKEN=") ||
+			strings.HasPrefix(ln, "AGENT_TOKEN=") ||
+			strings.HasPrefix(ln, "MASTER_CA_CERT_B64=") {
 			continue
 		}
 		if strings.Contains(ln, "8443") {

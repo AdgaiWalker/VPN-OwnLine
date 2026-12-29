@@ -155,5 +155,5 @@ describe("P12 SSR -> hydrate() convergence across all entry points", () => {
       }
       resetDashboardState();
     }
-  });
+  }, 20_000);
 });

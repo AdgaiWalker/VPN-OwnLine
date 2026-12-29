@@ -73,7 +73,7 @@ export interface NodeRecord {
   landing?: { host?: string };
   capability?: { managed?: boolean; local?: boolean; mode?: string; controllable?: boolean } | null;
   lifecycle?: { state?: string; badge_text?: string; days_left?: number; expire_at?: string };
-  isp?: { type?: string; server: string; server_port?: number; username?: string } | null;
+  isp?: { type?: string; server: string; server_port?: number; username?: string; udp?: boolean; ai_only?: boolean } | null;
   iphealth?: NodeIpHealth | null;
 }
 

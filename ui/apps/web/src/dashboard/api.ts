@@ -52,6 +52,65 @@ export interface HostBillingRule {
   updated_at?: string;
 }
 
+export interface NetworkDiagResult {
+  ok: boolean;
+  node: string;
+  host: string;
+  probe_vantage: string;
+  has_isp: boolean;
+  isp_ai_only: boolean;
+  isp_udp: boolean;
+  kernel_tuning?: {
+    congestion_control?: string;
+    qdisc?: string;
+    rmem_max?: number;
+    bbr_active: boolean;
+  };
+  node_tcp: {
+    ok: boolean;
+    host: string;
+    port: number;
+    samples: number;
+    min_ms: number;
+    avg_ms: number;
+    max_ms: number;
+    error?: string;
+  };
+  direct_egress: {
+    ok: boolean;
+    exit_ip?: string;
+    colo?: string;
+    http_status?: number;
+    rate_limited?: boolean;
+    cold_ttfb_ms: number;
+    warm_rtt_ms: number;
+    avg_mbps: number;
+    steady_mbps: number;
+    bytes: number;
+    error?: string;
+  };
+  isp_egress?: {
+    ok: boolean;
+    exit_ip?: string;
+    colo?: string;
+    http_status?: number;
+    rate_limited?: boolean;
+    cold_ttfb_ms: number;
+    warm_rtt_ms: number;
+    avg_mbps: number;
+    steady_mbps: number;
+    bytes: number;
+    error?: string;
+  };
+  verdict: {
+    code: string;
+    severity: "ok" | "warn" | "bad";
+    summary: string;
+    warnings?: string[];
+    recommendations?: string[];
+  };
+}
+
 export interface BillingStatus {
   mode: BillingMode;
   direction: BillingDirection;
@@ -213,6 +272,8 @@ export const dashboardApi = {
     post<{ ok?: boolean; status?: Record<string, unknown>; results?: Record<string, number | null>; exit_ip_updated?: boolean }>("/api/ping", {}),
   postRotate: () => post<{ ok?: boolean; url?: string; message?: string }>("/api/rotate", {}),
   postNodeCheck: (body: Record<string, unknown>) => post<ApiOk>("/api/node/check", body),
+  postNodeDiagnose: (name: string, download_mb = 4) =>
+    post<NetworkDiagResult>("/api/node/diagnose", { name, download_mb }),
   postAddNode: (body: Record<string, unknown>) => post<ApiOk>("/api/addnode", body),
   postEditNode: (body: Record<string, unknown>) => post<ApiOk>("/api/editnode", body),
   postRemoveNode: (name: string, cleanup_confirmed: boolean) => post<ApiOk>("/api/removenode", { name, cleanup_confirmed }),

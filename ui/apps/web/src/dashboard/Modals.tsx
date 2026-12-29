@@ -12,7 +12,7 @@ import {
   validatePasswordStrength,
 } from "../sdk";
 import { copyText, dashboardApi } from "./api";
-import type { BillingCycleMode, BillingDirection, BillingMode, HostBillingRule } from "./api";
+import type { BillingCycleMode, BillingDirection, BillingMode, HostBillingRule, NetworkDiagResult } from "./api";
 import { Sheet } from "./Sheet";
 import { DevicePairing } from "./DevicePairing";
 import {
@@ -171,12 +171,13 @@ function IspBody({ nodeName, onClose }: { nodeName: string; onClose: () => void 
   const { busy, run } = useAsyncAction();
   const curView = serverViews.value.find((s) => s.primary.name === nodeName);
   const curIsp = curView?.isp || nodes.value.find((n) => n.name === nodeName)?.isp || null;
+  const [aiOnly, setAiOnly] = useState<boolean>(curIsp?.server ? Boolean(curIsp.ai_only) : true);
   const parsed = parseWebshareProxy(raw);
 
-  const applyIsp = (isp: typeof parsed | null, okMsg: string, manualMsg: (r: Record<string, unknown>) => string, failPrefix: string, confirmFn: () => boolean) =>
+  const applyPayload = (body: Record<string, unknown>, okMsg: string, manualMsg: (r: Record<string, unknown>) => string, failPrefix: string, confirmFn: () => boolean) =>
     void run(async () => {
       try {
-        const res = await dashboardApi.postEditNode({ name: nodeName, isp });
+        const res = await dashboardApi.postEditNode({ name: nodeName, ...body });
         notify(syncApplied(res.config_sync) ? okMsg : manualMsg(res));
         await refreshBootstrap();
         onClose();
@@ -193,8 +194,8 @@ function IspBody({ nodeName, onClose }: { nodeName: string; onClose: () => void 
   const save = (e: Event) => {
     e.preventDefault();
     if (!parsed) return notify("请粘贴有效的 SOCKS5 / HTTP 住宅代理地址");
-    applyIsp(
-      parsed,
+    applyPayload(
+      { isp: { ...parsed, ai_only: aiOnly } },
       `已为 ${nodeName} 切换并生效家宽出口`,
       (res) => `已保存 ${nodeName} 的家宽配置，但远端尚未应用：${String(res.config_sync_reason || "请登录该节点手动应用")}`,
       "保存失败",
@@ -205,13 +206,23 @@ function IspBody({ nodeName, onClose }: { nodeName: string; onClose: () => void 
     );
   };
 
-  const clearIsp = () => applyIsp(
-    null,
+  const saveSplitMode = () => applyPayload(
+    { isp_ai_only: aiOnly },
+    `已将 ${nodeName} 切换为${aiOnly ? "仅 AI 走家宽" : "全局走家宽"}`,
+    (res) => `已保存分流模式，但远端尚未应用：${String(res.config_sync_reason || "请登录该节点手动应用")}`,
+    "保存分流失败",
+    () => Boolean(nodes.value.find((n) => n.name === nodeName)?.isp?.ai_only) === aiOnly,
+  );
+
+  const clearIsp = () => applyPayload(
+    { isp: null },
     `已移除 ${nodeName} 家宽挂载并重载生效`,
     () => `已移除 ${nodeName} 家宽挂载，但远端尚未应用`,
     "移除失败",
     () => !nodes.value.find((n) => n.name === nodeName)?.isp,
   );
+
+  const splitDirty = Boolean(curIsp?.server) && !raw.trim() && aiOnly !== Boolean(curIsp?.ai_only);
 
   return (
     <form onSubmit={save}>
@@ -219,20 +230,111 @@ function IspBody({ nodeName, onClose }: { nodeName: string; onClose: () => void 
         <div class="card-subtle small mono" style="margin-bottom:10px">
           当前已挂载：{(curIsp.type || "socks").toUpperCase()} · {curIsp.server}
           {curIsp.server_port ? `:${curIsp.server_port}` : ""}
-          {curIsp.username ? ` · ${curIsp.username}` : ""}
+          {curIsp.username ? ` · ${curIsp.username}` : ""} · {curIsp.ai_only ? "仅 AI" : "全局"}
         </div>
       )}
+      <label class="billing-toggle-row" for="isp-ai-only-toggle" style="margin-bottom:10px">
+        <input
+          id="isp-ai-only-toggle"
+          type="checkbox"
+          checked={aiOnly}
+          onChange={(e) => setAiOnly((e.target as HTMLInputElement).checked)}
+        />
+        <span>仅 AI 域名走家宽（推荐：日常流量直连 VPS，避免跨洲绕行与 429）</span>
+      </label>
       <div class="field">
         <label for="isp-raw-input">粘贴代理字符串（支持 host:port:user:pass / socks5:// / curl）</label>
         <textarea id="isp-raw-input" rows={3} value={raw} placeholder="socks5://user:pass@198.51.100.10:1080" onInput={(e) => setRaw(e.currentTarget.value)} />
       </div>
-      {parsed && <div class="card-subtle small mono">协议: {parsed.type} · 地址: {parsed.server}:{parsed.server_port}{parsed.username ? ` · 用户: ${parsed.username}` : ""}</div>}
+      {parsed && <div class="card-subtle small mono">协议: {parsed.type} · 地址: {parsed.server}:{parsed.server_port}{parsed.username ? ` · 用户: ${parsed.username}` : ""} · 分流: {aiOnly ? "仅 AI" : "全局"}</div>}
       <div class="dialog-actions">
         <button class="btn tiny danger" type="button" disabled={busy} onClick={clearIsp}>清除家宽</button>
+        {curIsp?.server && !raw.trim() && (
+          <button class="btn tiny primary" type="button" disabled={busy || !splitDirty} onClick={saveSplitMode}>保存分流模式</button>
+        )}
         <button class="btn tiny" type="button" onClick={onClose}>取消</button>
         <button class="btn tiny primary" type="submit" disabled={busy || !parsed}>挂载保存</button>
       </div>
     </form>
+  );
+}
+
+function NetworkDiagBody({ nodeName, onClose }: { nodeName: string; onClose: () => void }) {
+  const [res, setRes] = useState<NetworkDiagResult | null>(null);
+  const [errMsg, setErrMsg] = useState("");
+  const [running, setRunning] = useState(true);
+  const { busy, run } = useAsyncAction();
+
+  const runDiag = async () => {
+    setRunning(true);
+    setErrMsg("");
+    try {
+      const data = await dashboardApi.postNodeDiagnose(nodeName, 4);
+      setRes(data);
+    } catch (err) {
+      setErrMsg(`诊断失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  useEffect(() => {
+    void runDiag();
+  }, [nodeName]);
+
+  const switchAIOnly = () => void run(async () => {
+    try {
+      const r = await dashboardApi.postEditNode({ name: nodeName, isp_ai_only: true });
+      notify(syncApplied(r.config_sync) ? `已将 ${nodeName} 切为仅 AI 走家宽` : "已保存仅 AI 分流，远端仍需手动应用");
+      await refreshBootstrap();
+      void runDiag();
+    } catch (err) {
+      notify(`切换失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  });
+
+  const sevTag = res?.verdict.severity === "ok" ? "ok" : res?.verdict.severity === "bad" ? "bad" : "warn";
+
+  return (
+    <div id="network-diag-panel">
+      {running ? (
+        <div class="card-subtle small muted">正在执行三段式链路诊断（TCP / 直连出口 / 家宽出口）...</div>
+      ) : errMsg ? (
+        <div class="card-subtle small text-bad" role="status">{errMsg}</div>
+      ) : res ? (
+        <>
+          <div class="card-subtle" style="margin-bottom:10px">
+            <div class="banner-row">
+              <strong>{res.verdict.summary}</strong>
+              <span class={`tag ${sevTag}`}>{res.verdict.code}</span>
+            </div>
+            {res.verdict.warnings?.map((w, i) => (
+              <div key={i} class="small text-bad" style="margin-top:4px">{w}</div>
+            ))}
+            {res.verdict.recommendations?.map((r, i) => (
+              <div key={i} class="small muted" style="margin-top:4px">建议：{r}</div>
+            ))}
+          </div>
+          <div class="card-subtle small mono" style="margin-bottom:8px">
+            <div><strong>节点 TCP</strong> ({res.node_tcp.host}:{res.node_tcp.port}): {res.node_tcp.ok ? `${res.node_tcp.avg_ms} ms (min ${res.node_tcp.min_ms} / max ${res.node_tcp.max_ms})` : res.node_tcp.error || "失败"}</div>
+            <div style="margin-top:4px"><strong>直连出口</strong> ({res.probe_vantage}): {res.direct_egress.ok ? `${res.direct_egress.colo || "-"} · 热 RTT ${res.direct_egress.warm_rtt_ms} ms · 冷 TTFB ${res.direct_egress.cold_ttfb_ms} ms · 稳态 ${res.direct_egress.steady_mbps} Mbps` : res.direct_egress.error || "失败"}</div>
+            {res.has_isp && res.isp_egress && (
+              <div style="margin-top:4px"><strong>家宽出口</strong> ({res.isp_ai_only ? "仅 AI" : "全局"}): {res.isp_egress.rate_limited ? "HTTP 429 限流" : res.isp_egress.ok ? `${res.isp_egress.colo || "-"} · 热 RTT ${res.isp_egress.warm_rtt_ms} ms · 冷 TTFB ${res.isp_egress.cold_ttfb_ms} ms · 稳态 ${res.isp_egress.steady_mbps} Mbps` : res.isp_egress.error || "失败"}</div>
+            )}
+            {res.kernel_tuning?.congestion_control && (
+              <div style="margin-top:4px"><strong>内核调优</strong>: {res.kernel_tuning.congestion_control} / {res.kernel_tuning.qdisc || "-"}</div>
+            )}
+          </div>
+        </>
+      ) : null}
+      <div class="dialog-actions">
+        <button class="btn tiny" type="button" disabled={running || busy} onClick={() => void runDiag()}>重新测速</button>
+        {res?.has_isp && !res.isp_ai_only && (
+          <button class="btn tiny primary" type="button" disabled={running || busy} onClick={switchAIOnly}>一键切为仅 AI 分流</button>
+        )}
+        <button class="btn tiny" type="button" onClick={onClose}>关闭</button>
+      </div>
+    </div>
   );
 }
 
@@ -1211,6 +1313,9 @@ function LegacySubscription() {
 export function Modals() {
   const m = activeModal.value;
   const close = () => { activeModal.value = null; };
+  const closeKind = (kind: string) => {
+    if (activeModal.value?.kind === kind) activeModal.value = null;
+  };
   const { busy, run } = useAsyncAction();
 
   return (
@@ -1220,8 +1325,9 @@ export function Modals() {
         {m?.kind === "qr" && <DevicePairing key={m.deviceId || "list"} initialId={m.deviceId} />}
         <LegacySubscription />
       </Sheet>
-      <Sheet id="relay-dialog" title={m?.kind === "relay" ? `中转路由 · ${m.nodeName}` : "中转路由"} icon="globe" open={m?.kind === "relay"} onClose={close}>{m?.kind === "relay" && <RelayBody nodeName={m.nodeName} onClose={close} />}</Sheet>
-      <Sheet id="isp-dialog" title={m?.kind === "isp" ? `挂载家宽 · ${m.nodeName}` : "挂载家宽"} icon="home" open={m?.kind === "isp"} onClose={close}>{m?.kind === "isp" && <IspBody nodeName={m.nodeName} onClose={close} />}</Sheet>
+      <Sheet id="relay-dialog" title={m?.kind === "relay" ? `中转路由 · ${m.nodeName}` : "中转路由"} icon="globe" open={m?.kind === "relay"} onClose={close}>{m?.kind === "relay" && <RelayBody nodeName={m.nodeName} onClose={() => closeKind("relay")} />}</Sheet>
+      <Sheet id="isp-dialog" title={m?.kind === "isp" ? `挂载家宽 · ${m.nodeName}` : "挂载家宽"} icon="home" open={m?.kind === "isp"} onClose={close}>{m?.kind === "isp" && <IspBody nodeName={m.nodeName} onClose={() => closeKind("isp")} />}</Sheet>
+      <Sheet id="network-diag-dialog" title={m?.kind === "network-diag" ? `链路诊断 · ${m.nodeName}` : "链路诊断"} icon="gauge" open={m?.kind === "network-diag"} onClose={close}>{m?.kind === "network-diag" && <NetworkDiagBody key={m.nodeName} nodeName={m.nodeName} onClose={() => closeKind("network-diag")} />}</Sheet>
       <Sheet id="billing-dialog" title={m?.kind === "billing" ? `计费设置 · ${m.nodeName || m.host}` : "计费设置"} icon="gauge" open={m?.kind === "billing"} onClose={close}>{m?.kind === "billing" && <BillingBody key={m.host} host={m.host} nodeName={m.nodeName} onClose={close} />}</Sheet>
       <Sheet id="attach-agent-dialog" title={m?.kind === "attach-agent" ? `开启流量统计 · ${m.nodeName}` : "开启流量统计"} icon="activity" open={m?.kind === "attach-agent"} onClose={close}>{m?.kind === "attach-agent" && <AttachAgentBody key={m.host} host={m.host} nodeName={m.nodeName} onClose={close} />}</Sheet>
       <Sheet id="settings-dialog" title="偏好设置与更新" icon="settings" open={m?.kind === "settings"} onClose={close}><SettingsBody onClose={close} /></Sheet>

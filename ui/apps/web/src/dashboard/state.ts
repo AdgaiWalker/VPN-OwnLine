@@ -23,6 +23,7 @@ type ActiveModal =
   | { kind: "qr"; deviceId?: string }
   | { kind: "relay"; nodeName: string }
   | { kind: "isp"; nodeName: string }
+  | { kind: "network-diag"; nodeName: string }
   | { kind: "billing"; host: string; nodeName?: string }
   | { kind: "attach-agent"; host: string; nodeName: string }
   | { kind: "settings" }

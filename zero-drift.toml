@@ -5,7 +5,6 @@ min_tool_version = "0.1.0"
 [scope]
 forbid_paths = [
   "archive",
-  "research",
   "prompt",
   "docs/核心文档",
   "docs/设计",
@@ -16,6 +15,7 @@ include_globs = [
   "README.md",
   "skills/ownline-local/SKILL.md",
   "docs/**/*.md",
+  "research/**/*.md",
 ]
 exclude_globs = []
 
