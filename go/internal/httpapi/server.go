@@ -117,6 +117,28 @@ type caddyUserCacheEntry struct {
 	user      string
 }
 
+type deviceRoutesCacheKey struct {
+	generation         string
+	minuteBucket       int64
+	nodesEpoch         uint64
+	quotaSettingsEpoch uint64
+	fleetStateEpoch    uint64
+	agentTokensEpoch   uint64
+	statusEpoch        uint64
+	nodesMeta          store.FileMeta
+	quotaSettingsMeta  store.FileMeta
+	quotaPausedMeta    store.FileMeta
+	fleetStateMeta     store.FileMeta
+	agentTokensMeta    store.FileMeta
+	statusMeta         store.FileMeta
+}
+
+type deviceRoutesCacheEntry struct {
+	valid  bool
+	key    deviceRoutesCacheKey
+	routes deviceRouteSet
+}
+
 type Server struct {
 	dataDir           string
 	nodesPath         string
@@ -139,8 +161,9 @@ type Server struct {
 	subCacheMu       sync.RWMutex
 	subCache         map[string][]byte
 	subFastCache     map[subFastCacheKey]subFastCacheEntry
-	subTokenCache    subTokenCacheEntry
-	caddyUserCache   caddyUserCacheEntry
+	subTokenCache     subTokenCacheEntry
+	deviceRoutesCache deviceRoutesCacheEntry
+	caddyUserCache    caddyUserCacheEntry
 	bootstrapCacheMu sync.RWMutex
 	bootstrapCache   map[bootstrapCacheKey][]byte
 	updateCacheMu    sync.Mutex

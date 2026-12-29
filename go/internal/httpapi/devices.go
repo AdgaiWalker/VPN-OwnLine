@@ -92,6 +92,32 @@ type deviceRouteSet struct {
 }
 
 func (s *Server) deviceRoutes() (deviceRouteSet, error) {
+	generation := s.getSubToken()
+	if generation == "" {
+		return deviceRouteSet{}, errDeviceMissing
+	}
+	key := deviceRoutesCacheKey{
+		generation:         generation,
+		minuteBucket:       time.Now().Unix() / 60,
+		nodesEpoch:         store.PathEpoch(s.nodesPath),
+		quotaSettingsEpoch: store.PathEpoch(s.quotaSettingsPath),
+		fleetStateEpoch:    store.PathEpoch(s.fleetState.Path()),
+		agentTokensEpoch:   store.PathEpoch(s.agentTokens.Path()),
+		statusEpoch:        store.PathEpoch(s.statusPath),
+		nodesMeta:          store.StatMeta(s.nodesPath),
+		quotaSettingsMeta:  store.StatMeta(s.quotaSettingsPath),
+		quotaPausedMeta:    store.StatMeta(guard.QuotaPausedPath),
+		fleetStateMeta:     store.StatMeta(s.fleetState.Path()),
+		agentTokensMeta:    store.StatMeta(s.agentTokens.Path()),
+		statusMeta:         store.StatMeta(s.statusPath),
+	}
+	s.subCacheMu.RLock()
+	cached := s.deviceRoutesCache
+	s.subCacheMu.RUnlock()
+	if cached.valid && cached.key == key {
+		return cached.routes, nil
+	}
+
 	var routes deviceRouteSet
 	nodes, err := s.nodes.List()
 	if err != nil {
@@ -123,10 +149,6 @@ func (s *Server) deviceRoutes() (deviceRouteSet, error) {
 	if err != nil {
 		return routes, err
 	}
-	generation := s.getSubToken()
-	if generation == "" {
-		return routes, errDeviceMissing
-	}
 	routes.byID = make(map[string]core.Node)
 	for _, n := range nodes {
 		if n.Role == "relay" || n.Landing != nil || render.NodeURI(n) == "" {
@@ -141,6 +163,13 @@ func (s *Server) deviceRoutes() (deviceRouteSet, error) {
 			routes.preferred = id
 		}
 	}
+	s.subCacheMu.Lock()
+	s.deviceRoutesCache = deviceRoutesCacheEntry{
+		valid:  true,
+		key:    key,
+		routes: routes,
+	}
+	s.subCacheMu.Unlock()
 	return routes, nil
 }
 
@@ -307,14 +336,16 @@ func (s *Server) handlePostPair(w http.ResponseWriter, body map[string]any) {
 	now := time.Now().Unix()
 	d := deviceRecord{ID: deviceSecret(16), Job: job, Route: route, Created: now, Expires: now + int64(pairLifetime.Seconds())}
 	_, err = store.UpdateJSON(s.devicePath(), deviceRecords{}, func(all deviceRecords) (deviceRecords, error) {
-		for id, prev := range all {
+		for _, prev := range all {
 			if prev.Job == job {
 				if name != "" && prev.Route != route {
 					return nil, errJobMismatch
 				}
 				d = prev
-				return all, nil
+				return all, store.ErrNoChange
 			}
+		}
+		for id, prev := range all {
 			if (prev.Revoked > 0 && now-prev.Revoked > 86400) || (prev.Paired == 0 && now-prev.Expires > 86400) {
 				delete(all, id)
 			}
@@ -388,9 +419,10 @@ func (s *Server) handlePostDeviceRevoke(w http.ResponseWriter, body map[string]a
 		if !ok {
 			return nil, errDeviceMissing
 		}
-		if d.Revoked == 0 {
-			all[id] = deviceRecord{ID: id, Job: d.Job, Created: d.Created, Route: d.Route, Revoked: time.Now().Unix()}
+		if d.Revoked != 0 {
+			return all, store.ErrNoChange
 		}
+		all[id] = deviceRecord{ID: id, Job: d.Job, Created: d.Created, Route: d.Route, Revoked: time.Now().Unix()}
 		return all, nil
 	})
 	if err != nil {

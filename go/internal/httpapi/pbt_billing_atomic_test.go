@@ -7,22 +7,28 @@ import (
 	"sync"
 	"testing"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
 )
 
-func TestPBT_P15_AtomicBillingAndRolloverConservation(t *testing.T) {
+func runP15Conservation(t *testing.T, tzName string) {
+	t.Helper()
+	loc, err := time.LoadLocation(tzName)
+	if err != nil {
+		t.Fatalf("load timezone %q: %v", tzName, err)
+	}
 	rng := rand.New(rand.NewSource(2026122915))
 	dir := t.TempDir()
 	srv := NewServer(dir)
 	host := "203.0.113.55"
-	now := time.Date(2026, 12, 31, 22, 0, 0, 0, time.UTC)
+	now := time.Date(2026, 12, 31, 23, 40, 0, 0, loc)
 
-	_, _, _, err := srv.fleetState.UpsertBillingRuleTransaction(host, core.HostBillingRule{
+	_, _, _, err = srv.fleetState.UpsertBillingRuleTransaction(host, core.HostBillingRule{
 		Mode:           core.BillingModePrepaid,
 		Direction:      core.DirectionTxOnly,
 		Currency:       "USD",
-		Cycle:          core.CycleConfig{Mode: core.CycleModeMonthly, ResetDay: 1},
+		Cycle:          core.CycleConfig{Mode: core.CycleModeMonthly, ResetDay: 1, Timezone: tzName},
 		UnitPricePerGB: 1.0,
 		FreeTierGB:     0,
 		MinBalanceStop: 0,
@@ -42,17 +48,18 @@ func TestPBT_P15_AtomicBillingAndRolloverConservation(t *testing.T) {
 	for step := 0; step < 60; step++ {
 		action := rng.Intn(4)
 		switch action {
-		case 0: // Heartbeat delta (occasionally stepping 1h across a month boundary)
+		case 0: // Heartbeat delta (occasionally stepping 2m < CrossCycleGapLimit across a month boundary)
 			seq++
 			if rng.Intn(6) == 0 {
-				nextMonth := time.Date(now.Year(), now.Month()+1, 1, 0, 30, 0, 0, time.UTC)
-				// Seed last_seen right before the boundary so rollover is continuous, not a 31-day gap rebaseline.
+				nowInLoc := now.In(loc)
+				nextMonth := time.Date(nowInLoc.Year(), nowInLoc.Month()+1, 1, 0, 1, 0, 0, loc)
+				// Seed last_seen 2m before the boundary (< CrossCycleGapLimit=5m) so rollover is continuous.
 				preRes, err := srv.fleetState.ApplyHeartbeatTransaction(core.HeartbeatApplyInput{
 					Host:   host,
 					Source: "agent",
 					Seq:    seq,
 				}, core.HeartbeatTransactionOptions{
-					Now:            nextMonth.Add(-1 * time.Hour),
+					Now:            nextMonth.Add(-2 * time.Minute),
 					EvalBreaker:    true,
 					SyncQuotaState: true,
 					RecordDaily:    true,
@@ -66,7 +73,7 @@ func TestPBT_P15_AtomicBillingAndRolloverConservation(t *testing.T) {
 				seq++
 				now = nextMonth
 			} else {
-				now = now.Add(15 * time.Minute)
+				now = now.Add(2 * time.Minute)
 			}
 			txGB := int64(rng.Intn(5) + 1)
 			txRes, err := srv.fleetState.ApplyHeartbeatTransaction(core.HeartbeatApplyInput{
@@ -138,10 +145,90 @@ func TestPBT_P15_AtomicBillingAndRolloverConservation(t *testing.T) {
 		curCost := core.ComputePrepaidCycleCost(rule, tel.CycleRxBytes, tel.CycleTxBytes)
 		actualRemaining := rule.BalanceAnchor.Amount - (curCost - rule.BalanceAnchor.CostAtAnchor)
 		if math.Abs(actualRemaining-expectedBalance) > 1e-3 {
-			t.Fatalf("step %d: balance drift! got %.4f want %.4f (anchor=%+v curCost=%.4f)",
-				step, actualRemaining, expectedBalance, rule.BalanceAnchor, curCost)
+			t.Fatalf("step %d (%s): balance drift! got %.4f want %.4f (anchor=%+v curCost=%.4f)",
+				step, tzName, actualRemaining, expectedBalance, rule.BalanceAnchor, curCost)
 		}
 	}
+}
+
+func TestPBT_P15_AtomicBillingAndRolloverConservation(t *testing.T) {
+	rates := []float64{0.5, 1.0, 1.5, 2.0}
+	for _, tzName := range []string{"UTC", "Asia/Shanghai", "America/Los_Angeles"} {
+		t.Run(tzName, func(t *testing.T) {
+			runP15Conservation(t, tzName)
+		})
+	}
+
+	// Verify the stale-gap (> CrossCycleGapLimit) rebaseline branch explicitly:
+	// crossing a month boundary after a 1h gap closes the old cycle, does NOT
+	// overcharge stale gap bytes into the new cycle, and keeps subsequent deltas exact.
+	t.Run("StaleGapRolloverRebaselineDoesNotOvercharge", func(t *testing.T) {
+		dir := t.TempDir()
+		srv := NewServer(dir)
+		host := "203.0.113.66"
+		beforeBoundary := time.Date(2026, 12, 31, 23, 30, 0, 0, time.UTC)
+		afterGap := time.Date(2027, 1, 1, 0, 30, 0, 0, time.UTC) // 1h > CrossCycleGapLimit (5m)
+
+		_, _, _, err := srv.fleetState.UpsertBillingRuleTransaction(host, core.HostBillingRule{
+			Mode:           core.BillingModePrepaid,
+			Direction:      core.DirectionTxOnly,
+			Currency:       "USD",
+			Cycle:          core.CycleConfig{Mode: core.CycleModeMonthly, ResetDay: 1, Timezone: "UTC"},
+			UnitPricePerGB: 0.5,
+			BalanceAnchor:  core.BalanceAnchor{Amount: 100.0, CostAtAnchor: 0, SettledCycleID: "2026-11-01T00:00:00Z"},
+			AutoPause:      true,
+		}, false, beforeBoundary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := srv.fleetState.ApplyHeartbeatTransaction(core.HeartbeatApplyInput{
+			Host: host, Source: "agent", Seq: 1, TxDeltaBytes: 4 * core.BytesPerGiB,
+		}, core.HeartbeatTransactionOptions{Now: beforeBoundary, EvalBreaker: true, SyncQuotaState: true}); err != nil {
+			t.Fatal(err)
+		}
+		rollRes, err := srv.fleetState.ApplyHeartbeatTransaction(core.HeartbeatApplyInput{
+			Host: host, Source: "agent", Seq: 2, TxDeltaBytes: 1 * core.BytesPerGiB,
+		}, core.HeartbeatTransactionOptions{Now: afterGap, EvalBreaker: true, SyncQuotaState: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rollRes.ClosedCycle == nil {
+			t.Fatal("expected ClosedCycle across month boundary after stale gap")
+		}
+		expectedSettled := rollRes.ClosedCycle.CycleStartAt.UTC().Format(time.RFC3339)
+		rule, ok, err := srv.billing.GetHost(host)
+		if err != nil || !ok {
+			t.Fatalf("get billing: ok=%v err=%v", ok, err)
+		}
+		if rule.BalanceAnchor.SettledCycleID != expectedSettled {
+			t.Fatalf("SettledCycleID mismatch: got %q want %q", rule.BalanceAnchor.SettledCycleID, expectedSettled)
+		}
+		tel, _, err := srv.telemetry.GetHost(host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tel.CycleTxBytes != 0 {
+			t.Fatalf("expected stale-gap delta rebaselined to 0 in new cycle, got %d", tel.CycleTxBytes)
+		}
+		curCost := core.ComputePrepaidCycleCost(rule, tel.CycleRxBytes, tel.CycleTxBytes)
+		actualAfterGap := rule.BalanceAnchor.Amount - (curCost - rule.BalanceAnchor.CostAtAnchor)
+		if math.Abs(actualAfterGap-98.0) > 1e-3 {
+			t.Fatalf("expected balance 98.0000 (4GB * 0.5 deducted, 1GB stale gap skipped), got %.4f", actualAfterGap)
+		}
+		// Subsequent continuous delta (2m < 5m) must deduct accurately.
+		if _, err := srv.fleetState.ApplyHeartbeatTransaction(core.HeartbeatApplyInput{
+			Host: host, Source: "agent", Seq: 3, TxDeltaBytes: 2 * core.BytesPerGiB,
+		}, core.HeartbeatTransactionOptions{Now: afterGap.Add(2 * time.Minute), EvalBreaker: true, SyncQuotaState: true}); err != nil {
+			t.Fatal(err)
+		}
+		rule, _, _ = srv.billing.GetHost(host)
+		tel, _, _ = srv.telemetry.GetHost(host)
+		curCost = core.ComputePrepaidCycleCost(rule, tel.CycleRxBytes, tel.CycleTxBytes)
+		actualFinal := rule.BalanceAnchor.Amount - (curCost - rule.BalanceAnchor.CostAtAnchor)
+		if math.Abs(actualFinal-97.0) > 1e-3 {
+			t.Fatalf("expected final balance 97.0000, got %.4f", actualFinal)
+		}
+	})
 
 	// Concurrent stress subtest: rollovers racing topup/calibrate/rule must keep
 	// SettledCycleID non-empty and never anchor a fresh 0-byte cycle with stale positive cost.
@@ -149,12 +236,12 @@ func TestPBT_P15_AtomicBillingAndRolloverConservation(t *testing.T) {
 		cDir := t.TempDir()
 		cSrv := NewServer(cDir)
 		cHost := "203.0.113.77"
-		baseTime := time.Date(2026, 12, 31, 23, 30, 0, 0, time.UTC)
+		baseTime := time.Date(2026, 12, 31, 23, 58, 0, 0, time.UTC)
 		_, _, _, err := cSrv.fleetState.UpsertBillingRuleTransaction(cHost, core.HostBillingRule{
 			Mode:           core.BillingModePrepaid,
 			Direction:      core.DirectionTxOnly,
 			Currency:       "USD",
-			Cycle:          core.CycleConfig{Mode: core.CycleModeMonthly, ResetDay: 1},
+			Cycle:          core.CycleConfig{Mode: core.CycleModeMonthly, ResetDay: 1, Timezone: "UTC"},
 			UnitPricePerGB: 1.0,
 			BalanceAnchor:  core.BalanceAnchor{Amount: 100.0, CostAtAnchor: 0, SettledCycleID: "2026-11-01T00:00:00Z"},
 			AutoPause:      true,
@@ -173,8 +260,11 @@ func TestPBT_P15_AtomicBillingAndRolloverConservation(t *testing.T) {
 			for i := 0; i < 6; i++ {
 				rollAt := baseTime.AddDate(0, i+1, 0)
 				_, _ = cSrv.fleetState.ApplyHeartbeatTransaction(core.HeartbeatApplyInput{
-					Host: cHost, Source: "agent", Seq: uint64(2 + i),
-				}, core.HeartbeatTransactionOptions{Now: rollAt, EvalBreaker: true, SyncQuotaState: true})
+					Host: cHost, Source: "agent", Seq: uint64(2 + i*2),
+				}, core.HeartbeatTransactionOptions{Now: rollAt.Add(-1 * time.Minute), EvalBreaker: true, SyncQuotaState: true})
+				_, _ = cSrv.fleetState.ApplyHeartbeatTransaction(core.HeartbeatApplyInput{
+					Host: cHost, Source: "agent", Seq: uint64(3 + i*2),
+				}, core.HeartbeatTransactionOptions{Now: rollAt.Add(1 * time.Minute), EvalBreaker: true, SyncQuotaState: true})
 			}
 		}()
 		go func() {
@@ -198,7 +288,7 @@ func TestPBT_P15_AtomicBillingAndRolloverConservation(t *testing.T) {
 			for i := 0; i < 12; i++ {
 				r := core.HostBillingRule{
 					Mode: core.BillingModePrepaid, Direction: core.DirectionTxOnly,
-					Currency: "USD", Cycle: core.CycleConfig{Mode: core.CycleModeMonthly, ResetDay: 1},
+					Currency: "USD", Cycle: core.CycleConfig{Mode: core.CycleModeMonthly, ResetDay: 1, Timezone: "UTC"},
 					UnitPricePerGB: rates[i%len(rates)], AutoPause: true,
 				}
 				_ = doJSONReq(t, cSrv, http.MethodPost, "/api/billing/rule", nil, map[string]any{

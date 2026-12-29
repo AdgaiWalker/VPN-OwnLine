@@ -198,8 +198,18 @@ func WithFileLock(path string, fn func(abs string) error) error {
 	return withLock(path, fn)
 }
 
+// ErrNoChange signals UpdateJSON to skip writing to disk when mutate made no edits.
+var ErrNoChange = errors.New("store: no change")
+
 // AtomicWriteFile writes raw bytes atomically via temp file + fsync + rename with the requested permissions.
 func AtomicWriteFile(path string, data []byte, perm os.FileMode) error {
+	return AtomicWriteFileWithPrepare(path, data, perm, nil)
+}
+
+// AtomicWriteFileWithPrepare writes raw bytes atomically via temp file + fsync + chmod +
+// optional prepare(tmpPath) hook strictly before rename. If prepare fails, the temp file is
+// removed and the target path remains untouched.
+func AtomicWriteFileWithPrepare(path string, data []byte, perm os.FileMode, prepare func(tmpPath string) error) error {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return err
@@ -233,6 +243,11 @@ func AtomicWriteFile(path string, data []byte, perm os.FileMode) error {
 	}
 	if err := os.Chmod(tmpName, perm); err != nil {
 		return err
+	}
+	if prepare != nil {
+		if err := prepare(tmpName); err != nil {
+			return err
+		}
 	}
 	if err := os.Rename(tmpName, abs); err != nil {
 		return err
@@ -459,6 +474,10 @@ func UpdateJSON[T any](path string, fallback T, mutate func(cur T) (T, error)) (
 			return err
 		}
 		next, err := mutate(cur)
+		if errors.Is(err, ErrNoChange) {
+			updated = next
+			return nil
+		}
 		if err != nil {
 			return err
 		}

@@ -85,7 +85,6 @@ func TestPBT_P8_I10_AnchoredTopupLiveness(t *testing.T) {
 // and breaker state in a single atomic write; CommitBreakerAndSettlement only
 // clears matching CycleID (or "*").
 func TestPBT_P8_I11_CrashAtomicIdempotentRollover(t *testing.T) {
-	t.Parallel()
 	rng := rand.New(rand.NewSource(20261227))
 
 	for i := 0; i < 60; i++ {
