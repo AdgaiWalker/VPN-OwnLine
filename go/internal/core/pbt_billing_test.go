@@ -17,6 +17,7 @@ import (
 // Property P8 / I10: RecordTopupAnchored re-anchors CostAtAnchor at currentCycleCost
 // so large prior spend never keeps spendable balance hysteresis stuck tripped.
 func TestPBT_P8_I10_AnchoredTopupLiveness(t *testing.T) {
+	t.Parallel()
 	rng := rand.New(rand.NewSource(20261226))
 	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 
@@ -84,6 +85,7 @@ func TestPBT_P8_I10_AnchoredTopupLiveness(t *testing.T) {
 // and breaker state in a single atomic write; CommitBreakerAndSettlement only
 // clears matching CycleID (or "*").
 func TestPBT_P8_I11_CrashAtomicIdempotentRollover(t *testing.T) {
+	t.Parallel()
 	rng := rand.New(rand.NewSource(20261227))
 
 	for i := 0; i < 60; i++ {
@@ -209,6 +211,7 @@ func TestPBT_P8_I11_CrashAtomicIdempotentRollover(t *testing.T) {
 // during transient dips, counts only (current - reboundBase) on confirmed permanent
 // reset, preserves high-water mark across multi-dips, and clears ReboundBase on reboot.
 func TestPBT_P8_I12_ReboundCounterConservation(t *testing.T) {
+	t.Parallel()
 	// Mandatory counterexample regression: [1000, 10, 500, 900, 1010] => total 10, NOT 900.
 	var st CounterTrackState
 	var total uint64
@@ -286,6 +289,7 @@ func TestPBT_P8_I12_ReboundCounterConservation(t *testing.T) {
 // during DefaultAgentTokenGrace, rejects it after expiry, revokes both immediately,
 // and exposes LoadAll/Path cleanly.
 func TestPBT_P8_I13_DualSlotTokenRotation(t *testing.T) {
+	t.Parallel()
 	rng := rand.New(rand.NewSource(20261229))
 	dir := t.TempDir()
 	as := NewAgentTokenStore(dir)
@@ -363,6 +367,7 @@ func TestPBT_P8_I13_DualSlotTokenRotation(t *testing.T) {
 // UpsertRuleAnchored without changing BalanceAnchor.Amount must preserve remaining
 // balance instantaneously and charge only subsequent traffic at the new rule.
 func TestPBT_P8_I14B_MidCycleRateChangeNonRetroactive(t *testing.T) {
+	t.Parallel()
 	rng := rand.New(rand.NewSource(20261230))
 	dirs := []string{DirectionTxOnly, DirectionRxOnly, DirectionRxPlusTx, DirectionMaxRxTx, DirectionMinRxTx}
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
@@ -498,6 +503,7 @@ func TestPBT_P8_I14B_MidCycleRateChangeNonRetroactive(t *testing.T) {
 
 // Property P8 / I15: billing, telemetry, and traffic state files must persist with 0600 permissions.
 func TestPBT_P8_I15_SensitiveFileModes(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX file mode check not applicable on windows")
 	}
@@ -529,6 +535,7 @@ func TestPBT_P8_I15_SensitiveFileModes(t *testing.T) {
 // locks support >256 distinct paths concurrently including nested sentinel locks
 // (.operation / .transition) without deadlock or lost updates.
 func TestPBT_P8_I17_PathEpochAndStripedLocks(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	target := filepath.Join(dir, "target.json")
 	siblings := make([]string, 32)

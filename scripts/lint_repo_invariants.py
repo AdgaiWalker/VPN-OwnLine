@@ -195,7 +195,7 @@ def check_zero_emojis(root: Path, ctx: _RepoCtx | None = None) -> list[dict[str,
     cands = (
         c.files("server", (".py",))
         + c.files("web/src", (".ts", ".js", ".css", ".html"))
-        + [r for r in c.files("ui/apps", (".ts", ".tsx", ".css")) + c.files("ui/packages", (".ts", ".tsx", ".css")) if "__tests__" not in r]
+        + [r for r in c.files("ui/apps", (".ts", ".tsx", ".css")) if "__tests__" not in r]
         + c.files("scripts", (".py",), shallow=True)
         + c.files("deploy", (".sh", ".py"))
         + [s for s in ("AGENTS.md", "GLOSSARY.md") if c.exists(s)]
@@ -265,7 +265,7 @@ def check_dual_http_prefix_parity(root: Path, ctx: _RepoCtx | None = None) -> li
     local_routes = _extract_go_routes(c.text("go/internal/localsetup/server.go"))
     api_re = _rx(r"/api/[a-zA-Z0-9_./-]+")
     scan_files = (
-        [r for r in c.files("ui/apps/web/src", (".ts", ".tsx")) + c.files("ui/packages/core-sdk/src", (".ts", ".tsx")) if "__tests__" not in r]
+        [r for r in c.files("ui/apps/web/src", (".ts", ".tsx")) if "__tests__" not in r]
         if has_ui
         else []
     ) + (c.files(src_sub, src_ext, shallow=True) if has_legacy else [])
@@ -329,7 +329,7 @@ def check_credentials_and_crypto(root: Path, ctx: _RepoCtx | None = None) -> lis
     fe_files = (
         c.files("web/src/ts", (".ts",), shallow=True)
         + c.files("web/src/js", (".js",), shallow=True)
-        + [r for r in c.files("ui/apps", (".ts", ".tsx")) + c.files("ui/packages", (".ts", ".tsx")) if "__tests__" not in r]
+        + [r for r in c.files("ui/apps", (".ts", ".tsx")) if "__tests__" not in r]
     )
     for rel in fe_files:
         if b"Storage.setItem" in c.raw(rel) and _rx(r"""(?:localStorage|sessionStorage)\.setItem\(\s*["'][^"']*(?:password|passwd|passphrase|secret|private_key|sub_token)[^"']*["']""", re.I).search(c.text(rel)):
@@ -472,7 +472,7 @@ def check_function_size_guard(root: Path, ctx: _RepoCtx | None = None) -> list[d
 
 def check_i18n_key_parity(root: Path, ctx: _RepoCtx | None = None) -> list[dict[str, str]]:
     c = _ctx(root, ctx)
-    ui_i18n = "ui/packages/core-sdk/src/i18n/index.ts"
+    ui_i18n = "ui/apps/web/src/sdk/i18n/index.ts"
     if c.exists(ui_i18n):
         txt = c.text(ui_i18n)
         m_en = re.search(r"const\s+EN_DICT\b[^=]*=\s*\{([\s\S]*?)\}\s*(?:as\s+const)?;", txt)

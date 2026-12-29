@@ -1,7 +1,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef } from "preact/hooks";
-import { Icon } from "@ownline/ui-kit";
-import type { IconName } from "@ownline/ui-kit";
+import { Icon } from "../kit";
+import type { IconName } from "../kit";
 
 export function Sheet({
   id,

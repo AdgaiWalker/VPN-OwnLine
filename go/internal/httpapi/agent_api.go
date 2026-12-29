@@ -27,85 +27,14 @@ func extractBearerToken(r *http.Request) string {
 	return strings.TrimSpace(auth[7:])
 }
 
-// syncHostQuotaState atomically adds or removes host in fleet_state.json quota_state
-// so subscription filtering (/s/<token>) reflects multi-host breaker transitions immediately.
-func (s *Server) syncHostQuotaState(host string, shouldPause bool, reason string) (bool, error) {
-	host = strings.TrimSpace(host)
-	if host == "" {
-		return false, nil
-	}
-	var changed bool
-	_, err := s.fleetState.UpdateQuotaState(func(st *core.FleetQuotaState) error {
-		changed = false
-		if st.Reasons == nil {
-			st.Reasons = map[string]string{}
-		}
-		idx := -1
-		for i, ip := range st.Stopped {
-			if strings.EqualFold(strings.TrimSpace(ip), host) {
-				idx = i
-				break
-			}
-		}
-		if shouldPause {
-			if idx < 0 {
-				st.Stopped = append(st.Stopped, host)
-				changed = true
-			}
-			if reason != "" {
-				var existing string
-				var foundExact bool
-				for k, v := range st.Reasons {
-					if strings.EqualFold(strings.TrimSpace(k), host) {
-						if k == host {
-							existing = v
-							foundExact = true
-						} else {
-							delete(st.Reasons, k)
-							changed = true
-						}
-					}
-				}
-				if !foundExact || existing != reason {
-					st.Reasons[host] = reason
-					changed = true
-				}
-			}
-		} else {
-			if idx >= 0 {
-				filtered := make([]string, 0, len(st.Stopped))
-				for _, ip := range st.Stopped {
-					if strings.EqualFold(strings.TrimSpace(ip), host) {
-						changed = true
-						continue
-					}
-					filtered = append(filtered, ip)
-				}
-				st.Stopped = filtered
-			}
-			for k := range st.Reasons {
-				if strings.EqualFold(strings.TrimSpace(k), host) {
-					delete(st.Reasons, k)
-					changed = true
-				}
-			}
-		}
-		return nil
-	})
-	if err == nil && changed {
-		if !shouldPause {
-			s.clearHostStaleProbeFailure(host)
-		}
-		s.invalidateSubCache()
-	}
-	return changed, err
-}
-
 // clearHostStaleProbeFailure removes stale probe failure entries (e.g. reason="port"
 // recorded while sing-box was deliberately paused for billing) once the host recovers,
 // so subscriptions and dashboard status recover immediately instead of waiting for the
 // next periodic probe cycle.
-func (s *Server) clearHostStaleProbeFailure(host string) {
+// When markRecovery is false (steady-state healthy heartbeat), status.json is written
+// ONLY when an actual stale failure entry is removed — avoiding per-heartbeat writes
+// and preventing healthy heartbeats from masking genuine port failures.
+func (s *Server) clearHostStaleProbeFailure(host string, markRecovery bool) {
 	host = strings.TrimSpace(host)
 	if host == "" {
 		return
@@ -124,26 +53,55 @@ func (s *Server) clearHostStaleProbeFailure(host string) {
 		return
 	}
 	statusPath := filepath.Join(s.dataDir, "status.json")
+	now := time.Now().UTC()
+	cutoff := now.Add(-10 * time.Minute)
 	var removed bool
-	_ = store.WithFileLock(statusPath+".lock", func(string) error {
-		st, err := store.LoadJSON(statusPath, map[string]any{})
-		if err != nil || len(st) == 0 {
+	_ = store.WithFileLock(statusPath, func(abs string) error {
+		st, exists, err := store.ReadJSONExistingLocked(abs, map[string]any{})
+		if err != nil {
 			return err
+		}
+		if !exists {
+			if !markRecovery {
+				return nil
+			}
+			st = map[string]any{}
 		}
 		for _, name := range names {
 			entry, ok := st[name].(map[string]any)
-			if !ok {
-				continue
-			}
-			if v, known := entry["ok"].(bool); known && !v {
-				delete(st, name)
-				removed = true
+			if ok {
+				if v, known := entry["ok"].(bool); known && !v {
+					delete(st, name)
+					removed = true
+				}
 			}
 		}
-		if !removed {
+		if !removed && !markRecovery {
 			return nil
 		}
-		return store.DumpJSON(statusPath, st)
+		cleared, _ := st["_cleared"].(map[string]any)
+		if cleared == nil {
+			cleared = map[string]any{}
+		}
+		for k, v := range cleared {
+			ts, _ := v.(string)
+			t, perr := time.Parse(time.RFC3339Nano, ts)
+			if perr != nil || t.Before(cutoff) {
+				delete(cleared, k)
+			}
+		}
+		nowStr := now.Format(time.RFC3339Nano)
+		for _, name := range names {
+			// Record the recovery timestamp so an in-flight probe started before
+			// recovery cannot re-insert a stale failure after we unlock.
+			cleared[name] = nowStr
+		}
+		if len(cleared) > 0 {
+			st["_cleared"] = cleared
+		} else {
+			delete(st, "_cleared")
+		}
+		return store.WriteJSONLocked(abs, st)
 	})
 	if removed {
 		s.invalidateSubCache()
@@ -233,7 +191,7 @@ func (s *Server) handlePostAgentHeartbeat(w http.ResponseWriter, r *http.Request
 		s.invalidateSubCache()
 	}
 	if !eval.ShouldPause && (txRes.Recovered || (req.SingBoxActive && !req.QuotaPaused)) {
-		s.clearHostStaleProbeFailure(host)
+		s.clearHostStaleProbeFailure(host, txRes.Recovered)
 	}
 	s.logAgentHeartbeatEvents(host, req, txRes, now)
 

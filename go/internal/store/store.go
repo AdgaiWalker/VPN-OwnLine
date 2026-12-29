@@ -31,10 +31,37 @@ var (
 	pathMuGuard sync.Mutex
 	pathMutexes = make(map[string]*refMutex)
 	pathEpochs  [lockShards]atomic.Uint64
-	rawCacheMu  sync.RWMutex
-	rawCache    = make(map[string]cachedRawEntry)
-	writeEpoch  atomic.Uint64
+	rawCacheMu       sync.RWMutex
+	rawCache         = make(map[string]cachedRawEntry)
+	writeEpoch       atomic.Uint64
+	skipFsyncForTest atomic.Bool
 )
+
+// RawCacheSupported reports whether the current OS exposes reliable file identity
+// stamps (dev, ino, mtime_ns, size) for StatMeta-validated in-memory caches.
+func RawCacheSupported() bool {
+	return rawCacheSupported
+}
+
+// isGoTestBinary detects `go test` executables without importing "testing" into
+// production binaries (which would register global -test.* flags and bloat deps).
+func isGoTestBinary() bool {
+	if len(os.Args) == 0 {
+		return false
+	}
+	base := strings.ToLower(filepath.Base(os.Args[0]))
+	return strings.HasSuffix(base, ".test") || strings.HasSuffix(base, ".test.exe")
+}
+
+// SetSkipFsyncForTest disables tmp.Sync() during unit/property tests to avoid
+// APFS fsync amplification while leaving store's own durability tests untouched.
+// It is a hard no-op outside `go test`.
+func SetSkipFsyncForTest(skip bool) {
+	if !isGoTestBinary() {
+		return
+	}
+	skipFsyncForTest.Store(skip)
+}
 
 // WriteEpoch returns a monotonic counter incremented on every in-process store write.
 func WriteEpoch() uint64 {
@@ -195,9 +222,11 @@ func AtomicWriteFile(path string, data []byte, perm os.FileMode) error {
 		_ = tmp.Close()
 		return err
 	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
+	if !skipFsyncForTest.Load() {
+		if err := tmp.Sync(); err != nil {
+			_ = tmp.Close()
+			return err
+		}
 	}
 	if err := tmp.Close(); err != nil {
 		return err
@@ -254,9 +283,11 @@ func writeAtomic(abs string, value any) error {
 		_ = tmp.Close()
 		return err
 	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
+	if !skipFsyncForTest.Load() {
+		if err := tmp.Sync(); err != nil {
+			_ = tmp.Close()
+			return err
+		}
 	}
 	if err := tmp.Close(); err != nil {
 		return err
@@ -341,6 +372,19 @@ func RenameFileLocked(absOld, newPath string) error {
 	invalidateRawCache(absNew)
 	pathEpochs[pathShard(absOld)].Add(1)
 	pathEpochs[pathShard(absNew)].Add(1)
+	writeEpoch.Add(1)
+	return nil
+}
+
+// RemoveFileLocked removes abs while the caller holds WithFileLock on abs,
+// ignoring non-existence, invalidating rawCache, and advancing path epochs.
+func RemoveFileLocked(abs string) error {
+	err := os.Remove(abs)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	invalidateRawCache(abs)
+	pathEpochs[pathShard(abs)].Add(1)
 	writeEpoch.Add(1)
 	return nil
 }

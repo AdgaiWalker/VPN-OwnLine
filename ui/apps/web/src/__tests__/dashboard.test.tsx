@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/preact";
 import { hydrate } from "preact";
-import { saveSwrSnapshot } from "@ownline/core-sdk";
-import type { BootstrapPayload } from "@ownline/core-sdk";
+import { saveSwrSnapshot } from "../sdk";
+import type { BootstrapPayload } from "../sdk";
 import { Topbar } from "../dashboard/Topbar";
 import { DashboardApp } from "../pages/DashboardApp";
 import {

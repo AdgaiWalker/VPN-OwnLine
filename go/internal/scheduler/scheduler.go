@@ -221,8 +221,9 @@ func (s *Scheduler) RunProbeOnce(ctx context.Context) {
 			eligible = append(eligible, n)
 		}
 	}
+	probeStartedAt := time.Now().UTC()
 	status := map[string]any{
-		"_ts": time.Now().UTC().Format(time.RFC3339),
+		"_ts": probeStartedAt.Format(time.RFC3339),
 	}
 	if len(eligible) > 0 {
 		const maxWorkers = 8
@@ -266,8 +267,43 @@ func (s *Scheduler) RunProbeOnce(ctx context.Context) {
 		return
 	}
 	statusPath := filepath.Join(s.opts.DataDir, "status.json")
-	prevStatus, _ := store.LoadJSON(statusPath, map[string]any{})
-	_ = store.DumpJSON(statusPath, status)
+	var prevStatus map[string]any
+	cutoff := time.Now().UTC().Add(-10 * time.Minute)
+	_ = store.WithFileLock(statusPath, func(abs string) error {
+		cur, _, rerr := store.ReadJSONExistingLocked(abs, map[string]any{})
+		if rerr != nil {
+			prevStatus = map[string]any{}
+		} else {
+			prevStatus = cur
+		}
+		if cleared, ok := prevStatus["_cleared"].(map[string]any); ok && len(cleared) > 0 {
+			kept := make(map[string]any, len(cleared))
+			for name, rawTS := range cleared {
+				tsStr, _ := rawTS.(string)
+				t, perr := time.Parse(time.RFC3339Nano, tsStr)
+				if perr != nil || t.Before(cutoff) {
+					continue
+				}
+				if entry, exists := status[name].(map[string]any); exists {
+					if okVal, known := entry["ok"].(bool); known {
+						if okVal {
+							// Probe observed healthy node; recovery marker is satisfied.
+							continue
+						}
+						if !t.Before(probeStartedAt) {
+							// Node recovered while this probe was in flight; drop stale failure.
+							delete(status, name)
+						}
+					}
+				}
+				kept[name] = tsStr
+			}
+			if len(kept) > 0 {
+				status["_cleared"] = kept
+			}
+		}
+		return store.WriteJSONLocked(abs, status)
+	})
 	for _, n := range eligible {
 		curEntry, ok := status[n.Name].(map[string]any)
 		if !ok {
@@ -678,7 +714,11 @@ func (s *Scheduler) RunUsageRefreshOnce(ctx context.Context) {
 		}
 	}
 	nowTS := now.Format(time.RFC3339)
-	existing, err := s.fleetState.UpdateCloudUsage(func(cur map[string]any) (map[string]any, error) {
+	updatedDoc, err := s.fleetState.Update(func(doc *core.FleetStateDoc) error {
+		cur := doc.CloudUsage
+		if cur == nil {
+			cur = map[string]any{}
+		}
 		next := make(map[string]any, len(cur)+len(usageEntries)+1)
 		// Preserve the original observation time when another region succeeds.
 		for k, v := range cur {
@@ -705,12 +745,15 @@ func (s *Scheduler) RunUsageRefreshOnce(ctx context.Context) {
 			next[ip] = entry
 		}
 		next["_ts"] = nowTS
-		return next, nil
+		doc.CloudUsage = next
+		core.ApplyHostTrafficToDoc(&doc.TrafficHistory, nodes, usageEntries, now)
+		return nil
 	})
 	if err != nil {
 		log.Print("cloud usage write failed")
 		return
 	}
+	existing := updatedDoc.CloudUsage
 	// Mirror live cloud usage to usage.json (0600) only when tc.json succeeds.
 	if err := store.DumpJSON(filepath.Join(s.opts.DataDir, "usage.json"), existing); err != nil {
 		log.Print("cloud usage mirror write failed")
@@ -725,10 +768,30 @@ func (s *Scheduler) RunUsageRefreshOnce(ctx context.Context) {
 
 	localPrepaidManaged := s.sampleLocalTelemetry(ctx, nodes, true, true)
 	threshold := s.quotaThreshold()
-	if err := core.RecordHostTraffic(s.opts.DataDir, nodes, usageEntries, now); err != nil {
-		log.Print("traffic history write failed")
+	if latestDoc, lerr := s.fleetState.LoadAll(); lerr == nil {
+		updatedDoc = latestDoc
 	}
-	stats := core.TrafficStats(s.opts.DataDir, nodes, existing, threshold, now)
+	billingDoc := core.BillingDoc{Version: 1, Hosts: make(map[string]core.HostBillingRule, len(updatedDoc.Hosts))}
+	telDoc := core.TelemetryDoc{Version: 1, Hosts: make(map[string]core.HostTelemetry, len(updatedDoc.Hosts))}
+	for k, entry := range updatedDoc.Hosts {
+		if entry.Billing != nil {
+			billingDoc.Hosts[k] = *entry.Billing
+		}
+		if entry.Telemetry != nil {
+			telDoc.Hosts[k] = *entry.Telemetry
+		}
+	}
+	agentTokensDoc, _ := s.agentTokens.LoadAll()
+	fleet := core.BuildFleetMeterSnapshot(core.FleetMeterInput{
+		Now:            now,
+		Nodes:          nodes,
+		BillingDoc:     billingDoc,
+		TelDoc:         telDoc,
+		Usage:          existing,
+		AgentTokensDoc: agentTokensDoc,
+		Threshold:      threshold,
+	})
+	stats := core.TrafficStatsWithHistory(s.opts.DataDir, fleet, existing, updatedDoc.TrafficHistory, threshold, now)
 	if err := store.DumpJSON(filepath.Join(s.opts.DataDir, "traffic_stats.json"), stats); err != nil {
 		log.Print("traffic summary write failed")
 	}

@@ -157,3 +157,55 @@ func TestWithFileLockNoHashCollisionDeadlockAndZeroLeak(t *testing.T) {
 		t.Fatalf("expected 0 leaked path mutex entries, got %d", remaining)
 	}
 }
+
+func TestPBT_P9_ConcurrentNestedLocksNoDeadlockAndZeroLeak(t *testing.T) {
+	dir := t.TempDir()
+	paths := make([]string, 16)
+	for i := range paths {
+		paths[i] = filepath.Join(dir, fmt.Sprintf("p_%02d.json", i))
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var wg sync.WaitGroup
+		for g := 0; g < 16; g++ {
+			wg.Add(1)
+			go func(id int) {
+				defer wg.Done()
+				for step := 0; step < 30; step++ {
+					i1 := (id + step*3) % len(paths)
+					i2 := (id + step*7 + 1) % len(paths)
+					if i1 > i2 {
+						i1, i2 = i2, i1
+					}
+					if i1 == i2 {
+						i2 = (i1 + 1) % len(paths)
+						if i1 > i2 {
+							i1, i2 = i2, i1
+						}
+					}
+					_ = WithFileLock(paths[i1], func(_ string) error {
+						return WithFileLock(paths[i2], func(_ string) error {
+							return nil
+						})
+					})
+				}
+			}(g)
+		}
+		wg.Wait()
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("deadlock in concurrent ordered nested WithFileLock")
+	}
+
+	pathMuGuard.Lock()
+	remaining := len(pathMutexes)
+	pathMuGuard.Unlock()
+	if remaining != 0 {
+		t.Fatalf("expected 0 leaked path mutex entries, got %d", remaining)
+	}
+}

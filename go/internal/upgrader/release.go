@@ -244,7 +244,7 @@ func buildRecoveryUnitText(recoveryBin, webDir, dataDir string) (svc, tmr string
 		"[Unit]\nDescription=OwnLine Upgrade Recovery\n[Service]\nType=oneshot\nExecStart=%s upgrade --recover --web-dir %s --data-dir %s\n",
 		recoveryBin, webDir, dataDir,
 	)
-	tmr = "[Unit]\nDescription=OwnLine 20s Upgrade Recovery Timer\n[Timer]\nOnActiveSec=20s\nAccuracySec=1s\nUnit=ownline-upgrade-recovery.service\n"
+	tmr = "[Unit]\nDescription=OwnLine 60s Upgrade Recovery Timer\n[Timer]\nOnActiveSec=60s\nAccuracySec=1s\nUnit=ownline-upgrade-recovery.service\n"
 	return svc, tmr
 }
 
@@ -567,90 +567,117 @@ func UpgradeRelease(ctx context.Context, opts UpgradeOptions) (UpgradeResult, er
 		}
 	}
 
-	hadPrev := false
-	if existing, err := os.ReadFile(liveBin); err == nil && len(existing) > 0 {
-		if err := store.AtomicWriteFile(prevBin, existing, 0o755); err != nil {
-			return UpgradeResult{}, err
-		}
-		hadPrev = true
-	}
-	if hasWebStage {
-		_ = backupStaticWebFiles(opts.WebDir, webBackupDir)
-	}
-
-	h := sha256.Sum256(binBytes)
-	releaseID := hex.EncodeToString(h[:])
-	stampPath := filepath.Join(opts.WebDir, ".release.json")
-	oldStamp, _ := os.ReadFile(stampPath)
-
-	_ = store.DumpJSON(opts.JournalPath, map[string]any{
-		"target_version": target,
-		"release_id":     releaseID,
-		"web_dir":        opts.WebDir,
-		"had_prev":       hadPrev,
-		"has_web_prev":   hasWebStage,
-		"ts":             time.Now().UTC().Format(time.RFC3339),
-	})
-
-	if !opts.SkipRecoveryArm {
-		// Point recovery timer at the known-good previous binary (.ownlined.prev) whenever available.
-		recoveryBin := liveBin
-		if hadPrev {
-			recoveryBin = prevBin
-		}
-		armRecoveryTimer(ctx, opts.Runner, recoveryBin, opts.WebDir, opts.DataDir)
-	}
-
-	if err := os.Rename(nextBin, liveBin); err != nil {
-		return UpgradeResult{}, err
-	}
-	if hasWebStage {
-		_ = copyDirTree(webStageDir, opts.WebDir)
-		pruneStaleHashedAssets(webStageDir, opts.WebDir)
-	}
-	_ = store.DumpJSON(stampPath, map[string]any{
-		"version":    target,
-		"release_id": releaseID,
-		"asset":      assetName,
-		"sha256":     expectedSHA,
-	})
-
-	_, restartErr := opts.Runner(ctx, "systemctl", "restart", "admin.service")
-	probeFn := opts.ProbeFn
-	if probeFn == nil {
-		probeFn = defaultProbeRuntime
-	}
-	if restartErr != nil || !probeFn(ctx, target, releaseID) {
-		if hadPrev {
-			_ = os.Rename(prevBin, liveBin)
-			if len(oldStamp) > 0 {
-				_ = store.AtomicWriteFile(stampPath, oldStamp, 0o644)
+	var res UpgradeResult
+	var swapErr error
+	lockErr := store.WithFileLock(opts.JournalPath, func(absJournal string) error {
+		hadPrev := false
+		if existing, err := os.ReadFile(liveBin); err == nil && len(existing) > 0 {
+			if err := store.AtomicWriteFile(prevBin, existing, 0o755); err != nil {
+				return err
 			}
+			hadPrev = true
 		}
 		if hasWebStage {
-			restoreStaticWebFiles(webBackupDir, opts.WebDir)
+			_ = backupStaticWebFiles(opts.WebDir, webBackupDir)
 		}
-		if hadPrev || hasWebStage {
-			_, _ = opts.Runner(ctx, "systemctl", "restart", "admin.service")
+
+		h := sha256.Sum256(binBytes)
+		releaseID := hex.EncodeToString(h[:])
+		stampPath := filepath.Join(opts.WebDir, ".release.json")
+		oldStamp, _ := os.ReadFile(stampPath)
+
+		journalDoc := map[string]any{
+			"target_version": target,
+			"release_id":     releaseID,
+			"web_dir":        opts.WebDir,
+			"had_prev":       hadPrev,
+			"has_web_prev":   hasWebStage,
+			"old_stamp":      string(oldStamp),
+			"ts":             time.Now().UTC().Format(time.RFC3339),
 		}
+		if err := store.WriteJSONLocked(absJournal, journalDoc); err != nil {
+			return err
+		}
+
+		if !opts.SkipRecoveryArm {
+			// Point recovery timer at the known-good previous binary (.ownlined.prev) whenever available.
+			recoveryBin := liveBin
+			if hadPrev {
+				recoveryBin = prevBin
+			}
+			armRecoveryTimer(ctx, opts.Runner, recoveryBin, opts.WebDir, opts.DataDir)
+		}
+
+		if err := os.Rename(nextBin, liveBin); err != nil {
+			if !opts.SkipRecoveryArm {
+				disarmRecoveryTimer(ctx, opts.Runner)
+			}
+			_ = store.RemoveFileLocked(absJournal)
+			if hasWebStage {
+				_ = os.RemoveAll(webBackupDir)
+			}
+			return err
+		}
+		if hasWebStage {
+			_ = copyDirTree(webStageDir, opts.WebDir)
+			pruneStaleHashedAssets(webStageDir, opts.WebDir)
+		}
+		_ = store.DumpJSON(stampPath, map[string]any{
+			"version":    target,
+			"release_id": releaseID,
+			"asset":      assetName,
+			"sha256":     expectedSHA,
+		})
+
+		restartCtx, cancelRestart := context.WithTimeout(ctx, 25*time.Second)
+		_, restartErr := opts.Runner(restartCtx, "systemctl", "restart", "admin.service")
+		cancelRestart()
+		probeFn := opts.ProbeFn
+		if probeFn == nil {
+			probeFn = defaultProbeRuntime
+		}
+		if restartErr != nil || !probeFn(ctx, target, releaseID) {
+			if hadPrev {
+				_ = os.Rename(prevBin, liveBin)
+				if len(oldStamp) > 0 {
+					_ = store.AtomicWriteFile(stampPath, oldStamp, 0o644)
+				} else {
+					_ = os.Remove(stampPath)
+				}
+			}
+			if hasWebStage {
+				restoreStaticWebFiles(webBackupDir, opts.WebDir)
+			}
+			if hadPrev || hasWebStage {
+				_, _ = opts.Runner(ctx, "systemctl", "restart", "admin.service")
+			}
+			if !opts.SkipRecoveryArm {
+				disarmRecoveryTimer(ctx, opts.Runner)
+			}
+			_ = store.RemoveFileLocked(absJournal)
+			res = UpgradeResult{OK: false, Status: "rolled_back", Version: target, ReleaseID: releaseID, Recovered: hadPrev, Asset: assetName}
+			ev.Log(core.EventLevelWarn, core.EventSrcControl, "upgrade_rolled_back", "", fmt.Sprintf("target=%s recovered=%t", target, hadPrev))
+			writeUpgradeStatus(opts.StatusFile, map[string]any{"ok": false, "status": "rolled_back", "recovered": hadPrev, "target_version": target})
+			swapErr = errors.New("runtime probe failed after upgrade; rolled back to previous binary")
+			return nil
+		}
+
 		if !opts.SkipRecoveryArm {
 			disarmRecoveryTimer(ctx, opts.Runner)
 		}
-		_ = os.Remove(opts.JournalPath)
-		res := UpgradeResult{OK: false, Status: "rolled_back", Version: target, ReleaseID: releaseID, Recovered: hadPrev, Asset: assetName}
-		ev.Log(core.EventLevelWarn, core.EventSrcControl, "upgrade_rolled_back", "", fmt.Sprintf("target=%s recovered=%t", target, hadPrev))
-		writeUpgradeStatus(opts.StatusFile, map[string]any{"ok": false, "status": "rolled_back", "recovered": hadPrev, "target_version": target})
-		return res, errors.New("runtime probe failed after upgrade; rolled back to previous binary")
+		_ = os.RemoveAll(webBackupDir)
+		_ = store.RemoveFileLocked(absJournal)
+		res = UpgradeResult{OK: true, Status: "succeeded", Version: target, ReleaseID: releaseID, Recovered: false, Asset: assetName}
+		ev.Log(core.EventLevelInfo, core.EventSrcControl, "upgrade_succeeded", "", fmt.Sprintf("version=%s asset=%s", target, assetName))
+		writeUpgradeStatus(opts.StatusFile, map[string]any{"ok": true, "status": "succeeded", "recovered": false, "version": target, "release_id": releaseID})
+		return nil
+	})
+	if lockErr != nil {
+		return UpgradeResult{}, lockErr
 	}
-
-	if !opts.SkipRecoveryArm {
-		disarmRecoveryTimer(ctx, opts.Runner)
+	if swapErr != nil {
+		return res, swapErr
 	}
-	_ = os.RemoveAll(webBackupDir)
-	_ = os.Remove(opts.JournalPath)
-	res := UpgradeResult{OK: true, Status: "succeeded", Version: target, ReleaseID: releaseID, Recovered: false, Asset: assetName}
-	ev.Log(core.EventLevelInfo, core.EventSrcControl, "upgrade_succeeded", "", fmt.Sprintf("version=%s asset=%s", target, assetName))
-	writeUpgradeStatus(opts.StatusFile, map[string]any{"ok": true, "status": "succeeded", "recovered": false, "version": target, "release_id": releaseID})
 	return res, nil
 }
 
@@ -658,34 +685,57 @@ func UpgradeRelease(ctx context.Context, opts UpgradeOptions) (UpgradeResult, er
 func RecoverRelease(ctx context.Context, opts UpgradeOptions) (UpgradeResult, error) {
 	opts.defaults()
 	ev := core.NewEventLogger(opts.DataDir)
-	journal, err := store.LoadJSON(opts.JournalPath, map[string]any{})
-	if err != nil || len(journal) == 0 {
-		return UpgradeResult{OK: true, Status: "no_journal"}, nil
+	var res UpgradeResult
+	var recErr error
+	lockErr := store.WithFileLock(opts.JournalPath, func(absJournal string) error {
+		journal, exists, err := store.ReadJSONExistingLocked(absJournal, map[string]any{})
+		if err != nil || !exists || len(journal) == 0 {
+			res = UpgradeResult{OK: true, Status: "no_journal"}
+			return nil
+		}
+		target, _ := journal["target_version"].(string)
+		releaseID, _ := journal["release_id"].(string)
+		probeFn := opts.ProbeFn
+		if probeFn == nil {
+			probeFn = defaultProbeRuntime
+		}
+		if probeFn(ctx, target, releaseID) {
+			_ = os.RemoveAll(filepath.Join(opts.WebDir, ".web-prev"))
+			_ = store.RemoveFileLocked(absJournal)
+			res = UpgradeResult{OK: true, Status: "healthy", Version: target, ReleaseID: releaseID}
+			return nil
+		}
+		liveBin := filepath.Join(opts.WebDir, "ownlined")
+		prevBin := filepath.Join(opts.WebDir, ".ownlined.prev")
+		if _, err := os.Stat(prevBin); err != nil {
+			res = UpgradeResult{OK: false, Status: "missing_backup"}
+			recErr = err
+			return nil
+		}
+		if err := os.Rename(prevBin, liveBin); err != nil {
+			res = UpgradeResult{OK: false, Status: "rollback_failed"}
+			recErr = err
+			return nil
+		}
+		stampPath := filepath.Join(opts.WebDir, ".release.json")
+		if oldStamp, ok := journal["old_stamp"].(string); ok {
+			if oldStamp != "" {
+				_ = store.AtomicWriteFile(stampPath, []byte(oldStamp), 0o644)
+			} else {
+				_ = os.Remove(stampPath)
+			}
+		}
+		restoreStaticWebFiles(filepath.Join(opts.WebDir, ".web-prev"), opts.WebDir)
+		_, _ = opts.Runner(ctx, "systemctl", "restart", "admin.service")
+		_ = store.RemoveFileLocked(absJournal)
+		ev.Log(core.EventLevelWarn, core.EventSrcControl, "upgrade_recovered", "", fmt.Sprintf("target=%s rolled_back_to_prev=true", target))
+		res = UpgradeResult{OK: true, Status: "recovered", Version: target, ReleaseID: releaseID, Recovered: true}
+		return nil
+	})
+	if lockErr != nil {
+		return UpgradeResult{OK: false, Status: "lock_failed"}, lockErr
 	}
-	target, _ := journal["target_version"].(string)
-	releaseID, _ := journal["release_id"].(string)
-	probeFn := opts.ProbeFn
-	if probeFn == nil {
-		probeFn = defaultProbeRuntime
-	}
-	if probeFn(ctx, target, releaseID) {
-		_ = os.RemoveAll(filepath.Join(opts.WebDir, ".web-prev"))
-		_ = os.Remove(opts.JournalPath)
-		return UpgradeResult{OK: true, Status: "healthy", Version: target, ReleaseID: releaseID}, nil
-	}
-	liveBin := filepath.Join(opts.WebDir, "ownlined")
-	prevBin := filepath.Join(opts.WebDir, ".ownlined.prev")
-	if _, err := os.Stat(prevBin); err != nil {
-		return UpgradeResult{OK: false, Status: "missing_backup"}, err
-	}
-	if err := os.Rename(prevBin, liveBin); err != nil {
-		return UpgradeResult{OK: false, Status: "rollback_failed"}, err
-	}
-	restoreStaticWebFiles(filepath.Join(opts.WebDir, ".web-prev"), opts.WebDir)
-	_, _ = opts.Runner(ctx, "systemctl", "restart", "admin.service")
-	_ = os.Remove(opts.JournalPath)
-	ev.Log(core.EventLevelWarn, core.EventSrcControl, "upgrade_recovered", "", fmt.Sprintf("target=%s rolled_back_to_prev=true", target))
-	return UpgradeResult{OK: true, Status: "recovered", Version: target, ReleaseID: releaseID, Recovered: true}, nil
+	return res, recErr
 }
 
 // SyncEmbeddedWeb atomically synchronizes embedded static web/ assets from payloadTarGz into webDir

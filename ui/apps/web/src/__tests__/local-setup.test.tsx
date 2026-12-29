@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/preact";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { hasSSHPrivateKeyHeader } from "@ownline/core-sdk";
+import { hasSSHPrivateKeyHeader } from "../sdk";
 import { LocalSetupApp } from "../pages/LocalSetupApp";
 
 afterEach(() => {

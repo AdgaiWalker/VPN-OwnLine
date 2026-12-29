@@ -294,8 +294,8 @@ func TestUpgradeReleaseWebBundleSyncAndRollbackAndRecoveryTimer(t *testing.T) {
 	if !strings.Contains(svc, "ExecStart=/opt/web/.ownlined.prev upgrade --recover --web-dir /opt/web --data-dir /opt/web-data") {
 		t.Fatalf("recovery service must execute .ownlined.prev: %s", svc)
 	}
-	if !strings.Contains(tmr, "OnActiveSec=20s") {
-		t.Fatalf("recovery timer missing 20s timeout: %s", tmr)
+	if !strings.Contains(tmr, "OnActiveSec=60s") {
+		t.Fatalf("recovery timer missing 60s timeout: %s", tmr)
 	}
 
 	newBin := []byte("#!/bin/sh\necho '{\"ok\":true,\"version\":\"v1.0.3\"}'\n")

@@ -158,7 +158,7 @@ export interface OwnlineEvent {
 }
 
 export interface Transport {
-  readonly mode: "wails" | "http";
+  readonly mode: "http";
   getBootstrap(): Promise<BootstrapPayload>;
   getNodes(): Promise<NodeRecord[]>;
   getStatus(): Promise<StatusSnapshot>;

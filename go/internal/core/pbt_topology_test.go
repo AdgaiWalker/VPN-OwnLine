@@ -18,6 +18,7 @@ import (
 //  4. Lossless Node.Extra round-trip preservation
 //  5. Snapshot rollback invariance
 func TestPBT_F2_StatefulTopologyInvariants(t *testing.T) {
+	t.Parallel()
 	rng := rand.New(rand.NewSource(20261225))
 	nm := NewNodeManager(t.TempDir())
 

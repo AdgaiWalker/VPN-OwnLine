@@ -333,6 +333,7 @@ func assertCheckpointClean(t *testing.T, dir, jobID string, extraCanaries ...str
 }
 
 func TestPBTNodeAddStateMachine(t *testing.T) {
+	t.Parallel()
 	const trials = 140
 	rng := rand.New(rand.NewPCG(0x4E0DEADD, 0xA9E1706))
 

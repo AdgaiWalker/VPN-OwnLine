@@ -9,7 +9,6 @@ node_modules/
 dist/
 go/bin/
 ui/apps/*/dist/
-ui/packages/*/dist/
 __pycache__/
 *.pyc
 

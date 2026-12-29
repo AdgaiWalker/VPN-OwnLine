@@ -220,20 +220,22 @@ func (a *Agent) sampleIntoState(st *PersistedState) (rxDelta, txDelta int64, boo
 	return rxDelta, txDelta, bootID, uptimeSec
 }
 
-func (a *Agent) checkOfflineGuard(ctx context.Context, st *PersistedState, rxDelta, txDelta int64) bool {
+func (a *Agent) checkOfflineGuard(ctx context.Context, st *PersistedState, rxDelta, txDelta int64) (bool, error) {
 	if st.LocalGuard == nil || !st.LocalGuard.Enabled || st.LocalGuard.RemainingAllowanceBytes < 0 {
-		return false
+		return false, nil
 	}
 	st.OfflineRxBytes = core.SaturatingAdd(st.OfflineRxBytes, rxDelta)
 	st.OfflineTxBytes = core.SaturatingAdd(st.OfflineTxBytes, txDelta)
 	used := core.ComputeDirectionalBytes(st.LocalGuard.Direction, st.OfflineRxBytes, st.OfflineTxBytes)
 	if used >= st.LocalGuard.RemainingAllowanceBytes {
 		if !a.Service.IsPaused() {
-			_ = a.Service.SetPaused(ctx, true, "offline_local_guard")
+			if err := a.Service.SetPaused(ctx, true, "offline_local_guard"); err != nil {
+				return false, err
+			}
 		}
-		return true
+		return true, nil
 	}
-	return false
+	return false, nil
 }
 
 func sanitizeAgentError(err error) string {
@@ -278,8 +280,12 @@ func (a *Agent) TickOnce(ctx context.Context) TickResult {
 
 	resp, herr := a.postHeartbeat(ctx, reqBody)
 	if herr != nil {
-		tripped := a.checkOfflineGuard(ctx, &st, rxDelta, txDelta)
-		st.LastError = sanitizeAgentError(herr)
+		tripped, guardErr := a.checkOfflineGuard(ctx, &st, rxDelta, txDelta)
+		combinedErr := herr
+		if guardErr != nil {
+			combinedErr = errors.Join(herr, fmt.Errorf("offline guard pause failed: %w", guardErr))
+		}
+		st.LastError = sanitizeAgentError(combinedErr)
 		if tripped {
 			st.OfflineGuardTripped = true
 		}
@@ -290,14 +296,18 @@ func (a *Agent) TickOnce(ctx context.Context) TickResult {
 			PendingRxBytes:   st.PendingRxBytes,
 			PendingTxBytes:   st.PendingTxBytes,
 			LocalGuard:       st.LocalGuard,
-			Error:            herr.Error(),
+			Error:            combinedErr.Error(),
 		}
 	}
 
 	// Master acknowledged current seq: clear pending spool and refresh local guard.
+	// If local state was lost and reset behind master's LastSeq (Deduped && AckedSeq > NextSeq),
+	// advance NextSeq to catch up while preserving newly sampled PendingRx/Tx bytes for the next tick.
 	if resp.AckedSeq >= st.NextSeq {
-		st.PendingRxBytes = 0
-		st.PendingTxBytes = 0
+		if !(resp.Deduped && resp.AckedSeq > st.NextSeq) {
+			st.PendingRxBytes = 0
+			st.PendingTxBytes = 0
+		}
 		st.OfflineRxBytes = 0
 		st.OfflineTxBytes = 0
 		st.LastError = ""
@@ -312,14 +322,29 @@ func (a *Agent) TickOnce(ctx context.Context) TickResult {
 		a.Config.HeartbeatIntervalSec = resp.HeartbeatSec
 	}
 
+	var svcErr error
 	switch resp.DesiredService {
 	case ServiceStatePaused:
 		if !a.Service.IsPaused() || a.Service.IsActive(ctx) {
-			_ = a.Service.SetPaused(ctx, true, resp.PauseReason)
+			svcErr = a.Service.SetPaused(ctx, true, resp.PauseReason)
 		}
 	case ServiceStateRunning:
 		if a.Service.IsPaused() {
-			_ = a.Service.SetPaused(ctx, false, "")
+			svcErr = a.Service.SetPaused(ctx, false, "")
+		}
+	}
+	if svcErr != nil {
+		st.LastError = sanitizeAgentError(svcErr)
+		_ = SaveState(a.Config.StatePath, st)
+		return TickResult{
+			OK:             false,
+			AckedSeq:       resp.AckedSeq,
+			Deduped:        resp.Deduped,
+			DesiredService: resp.DesiredService,
+			PendingRxBytes: st.PendingRxBytes,
+			PendingTxBytes: st.PendingTxBytes,
+			LocalGuard:     st.LocalGuard,
+			Error:          svcErr.Error(),
 		}
 	}
 

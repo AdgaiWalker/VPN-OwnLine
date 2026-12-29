@@ -8,10 +8,161 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
 )
+
+type cachedFleetDoc struct {
+	meta store.FileMeta
+	doc  FleetStateDoc
+}
+
+var (
+	fleetCacheMu sync.RWMutex
+	fleetCache   = make(map[string]cachedFleetDoc)
+)
+
+func fleetCacheKey(path string) string {
+	if abs, err := filepath.Abs(path); err == nil {
+		return abs
+	}
+	return path
+}
+
+func cloneAnyMap(src map[string]any) map[string]any {
+	if src == nil {
+		return nil
+	}
+	dst := make(map[string]any, len(src))
+	for k, v := range src {
+		dst[k] = cloneAnyValue(v)
+	}
+	return dst
+}
+
+func cloneAnyValue(v any) any {
+	switch tv := v.(type) {
+	case map[string]any:
+		return cloneAnyMap(tv)
+	case []any:
+		cp := make([]any, len(tv))
+		for i := range tv {
+			cp[i] = cloneAnyValue(tv[i])
+		}
+		return cp
+	default:
+		return v
+	}
+}
+
+func cloneTrafficHistory(src TrafficHistoryDoc) TrafficHistoryDoc {
+	var out TrafficHistoryDoc
+	if src.Days != nil {
+		out.Days = make(map[string]float64, len(src.Days))
+		for k, v := range src.Days {
+			out.Days[k] = v
+		}
+	}
+	if src.Hosts != nil {
+		out.Hosts = make(map[string]map[string]BillingSample, len(src.Hosts))
+		for d, hosts := range src.Hosts {
+			inner := make(map[string]BillingSample, len(hosts))
+			for h, s := range hosts {
+				inner[h] = s
+			}
+			out.Hosts[d] = inner
+		}
+	}
+	if src.Partial != nil {
+		out.Partial = make(map[string]bool, len(src.Partial))
+		for k, v := range src.Partial {
+			out.Partial[k] = v
+		}
+	}
+	return out
+}
+
+func cloneFleetStateDoc(src FleetStateDoc) FleetStateDoc {
+	out := FleetStateDoc{
+		Version:        src.Version,
+		Hosts:          make(map[string]FleetStateHost, len(src.Hosts)),
+		QuotaState:     normalizeQuotaState(src.QuotaState),
+		CloudUsage:     cloneAnyMap(src.CloudUsage),
+		TrafficHistory: cloneTrafficHistory(src.TrafficHistory),
+	}
+	for k, entry := range src.Hosts {
+		var cp FleetStateHost
+		if entry.Billing != nil {
+			b := copyBillingRule(*entry.Billing)
+			cp.Billing = &b
+		}
+		if entry.Telemetry != nil {
+			t := copyHostTelemetry(*entry.Telemetry)
+			cp.Telemetry = &t
+		}
+		out.Hosts[k] = cp
+	}
+	if src.Migration != nil {
+		m := FleetStateMigrationMeta{
+			SchemaVersion: src.Migration.SchemaVersion,
+			MigratedAt:    src.Migration.MigratedAt,
+		}
+		if src.Migration.Sources != nil {
+			m.Sources = make(map[string]string, len(src.Migration.Sources))
+			for k, v := range src.Migration.Sources {
+				m.Sources[k] = v
+			}
+		}
+		out.Migration = &m
+	}
+	return out
+}
+
+func storeFleetCache(path string, meta store.FileMeta, doc FleetStateDoc) {
+	if !store.RawCacheSupported() {
+		return
+	}
+	if !meta.Exists {
+		invalidateFleetCache(path)
+		return
+	}
+	key := fleetCacheKey(path)
+	cp := cloneFleetStateDoc(doc)
+	fleetCacheMu.Lock()
+	if len(fleetCache) >= 64 {
+		clear(fleetCache)
+	}
+	fleetCache[key] = cachedFleetDoc{meta: meta, doc: cp}
+	fleetCacheMu.Unlock()
+}
+
+func loadFleetCache(path string) (FleetStateDoc, bool) {
+	if !store.RawCacheSupported() {
+		return emptyFleetStateDoc(), false
+	}
+	meta := store.StatMeta(path)
+	if !meta.Exists {
+		invalidateFleetCache(path)
+		return emptyFleetStateDoc(), false
+	}
+	key := fleetCacheKey(path)
+	fleetCacheMu.RLock()
+	cached, ok := fleetCache[key]
+	fleetCacheMu.RUnlock()
+	if !ok || cached.meta != meta {
+		return emptyFleetStateDoc(), false
+	}
+	return cloneFleetStateDoc(cached.doc), true
+}
+
+func invalidateFleetCache(path string) {
+	key := fleetCacheKey(path)
+	fleetCacheMu.Lock()
+	delete(fleetCache, key)
+	fleetCacheMu.Unlock()
+}
 
 const FleetStateSchemaVersion = 1
 
@@ -221,6 +372,11 @@ func quotaStateHasHost(qs FleetQuotaState, host string) bool {
 		}
 	}
 	return false
+}
+
+// SyncHostQuotaState atomically adds or removes host in a FleetQuotaState struct.
+func SyncHostQuotaState(qs *FleetQuotaState, host string, shouldPause bool, reason string) bool {
+	return syncHostQuotaStateInDoc(qs, host, shouldPause, reason)
 }
 
 func syncHostQuotaStateInDoc(qs *FleetQuotaState, host string, shouldPause bool, reason string) bool {
@@ -572,6 +728,7 @@ func (s *FleetStateStore) ensureMigratedAndLoad() (FleetStateDoc, error) {
 			if werr := store.WriteJSONLocked(abs, migrated); werr != nil {
 				return werr
 			}
+			storeFleetCache(abs, store.StatMeta(abs), migrated)
 		}
 		out = migrated
 		return nil
@@ -596,9 +753,13 @@ func (s *FleetStateStore) EnsureMigrated() error {
 	return err
 }
 
-// LoadAll returns the fleet state using the lock-free rawCache fast path when
-// fleet_state.json exists, or double-checked locking with auto-migration when absent.
+// LoadAll returns the fleet state using a StatMeta-validated decoded snapshot cache
+// when fleet_state.json exists, or double-checked locking with auto-migration when absent.
 func (s *FleetStateStore) LoadAll() (FleetStateDoc, error) {
+	if cached, hit := loadFleetCache(s.path); hit {
+		return cached, nil
+	}
+	meta := store.StatMeta(s.path)
 	doc, exists, err := store.LoadJSONExisting(s.path, FleetStateDoc{})
 	if err != nil {
 		return emptyFleetStateDoc(), err
@@ -607,8 +768,12 @@ func (s *FleetStateStore) LoadAll() (FleetStateDoc, error) {
 		if nerr := normalizeFleetState(&doc, time.Now().UTC(), false, false); nerr != nil {
 			return emptyFleetStateDoc(), nerr
 		}
+		if afterMeta := store.StatMeta(s.path); afterMeta.Exists && afterMeta == meta {
+			storeFleetCache(s.path, afterMeta, doc)
+		}
 		return doc, nil
 	}
+	invalidateFleetCache(s.path)
 	return s.ensureMigratedAndLoad()
 }
 
@@ -640,7 +805,8 @@ func (s *FleetStateStore) Update(fn func(*FleetStateDoc) error) (FleetStateDoc, 
 		if err := store.WriteJSONLocked(abs, cur); err != nil {
 			return err
 		}
-		out = cur
+		storeFleetCache(abs, store.StatMeta(abs), cur)
+		out = cloneFleetStateDoc(cur)
 		return nil
 	})
 	if err != nil {
@@ -658,12 +824,16 @@ func (s *FleetStateStore) ReplaceAll(doc FleetStateDoc, now time.Time) (FleetSta
 		return emptyFleetStateDoc(), err
 	}
 	err := store.WithFileLock(s.path, func(abs string) error {
-		return store.WriteJSONLocked(abs, doc)
+		if err := store.WriteJSONLocked(abs, doc); err != nil {
+			return err
+		}
+		storeFleetCache(abs, store.StatMeta(abs), doc)
+		return nil
 	})
 	if err != nil {
 		return emptyFleetStateDoc(), err
 	}
-	return doc, nil
+	return cloneFleetStateDoc(doc), nil
 }
 
 func (s *FleetStateStore) GetQuotaState() (FleetQuotaState, error) {
@@ -713,6 +883,7 @@ func (s *FleetStateStore) UpdateQuotaState(fn func(*FleetQuotaState) error) (Fle
 		if err := store.WriteJSONLocked(abs, cur); err != nil {
 			return err
 		}
+		storeFleetCache(abs, store.StatMeta(abs), cur)
 		out = cloneQuotaStateForMutate(cur.QuotaState)
 		return nil
 	})
@@ -996,10 +1167,231 @@ func (s *FleetStateStore) ExportLegacyFiles(archiveFleetState bool) error {
 			return err
 		}
 		if archived {
+			invalidateFleetCache(s.path)
 			return s.writeLegacySnapshot(latest)
 		}
 		return nil
 	})
+}
+
+func settleHostPendingIfPresent(doc *FleetStateDoc, key string, now time.Time) bool {
+	entry, ok := doc.Hosts[key]
+	if !ok || entry.Telemetry == nil || entry.Telemetry.PendingSettlement == nil {
+		return false
+	}
+	tel := copyHostTelemetry(*entry.Telemetry)
+	ps := *tel.PendingSettlement
+	if entry.Billing != nil {
+		rule := normalizeBillingRule(copyBillingRule(*entry.Billing))
+		settleRuleClosedCycle(&rule, ps.CycleID, ps.ClosedCycleCost, now)
+		entry.Billing = &rule
+	}
+	tel.PendingSettlement = nil
+	entry.Telemetry = &tel
+	doc.Hosts[key] = entry
+	return true
+}
+
+func evalAndSyncEntry(doc *FleetStateDoc, key, host string, entry FleetStateHost, resetHysteresis bool) (HostBillingRule, BillingStatus, bool) {
+	rule := DefaultBillingRule()
+	if entry.Billing != nil {
+		rule = normalizeBillingRule(copyBillingRule(*entry.Billing))
+	}
+	var tel HostTelemetry
+	if entry.Telemetry != nil {
+		tel = copyHostTelemetry(*entry.Telemetry)
+	} else {
+		tel.Host = strings.TrimSpace(host)
+	}
+	prevTripped := false
+	if !resetHysteresis {
+		prevTripped = tel.BreakerState == "tripped" || tel.QuotaPaused
+	}
+	eval := EvaluateBilling(rule, tel.CycleRxBytes, tel.CycleTxBytes, prevTripped, tel.ManualPaused)
+	tel.BreakerState = eval.State
+	tel.BreakerReason = eval.Reason
+	entry.Telemetry = &tel
+	doc.Hosts[key] = entry
+	quotaChanged := syncHostQuotaStateInDoc(&doc.QuotaState, host, eval.ShouldPause, eval.Reason)
+	return rule, eval, quotaChanged
+}
+
+// UpsertBillingRuleTransaction atomically settles any pending rollover, applies
+// optional cloud-usage auto-anchoring, preserves calibration/topups/SettledCycleID,
+// re-anchors prepaid spend on rate/direction change against locked telemetry,
+// evaluates the breaker, and syncs quota_state in a single fsync.
+func (s *FleetStateStore) UpsertBillingRuleTransaction(host string, rule HostBillingRule, autoAnchorFromUsage bool, now time.Time) (HostBillingRule, BillingStatus, bool, error) {
+	host = strings.TrimSpace(host)
+	key := billingHostKey(host)
+	if key == "" {
+		return HostBillingRule{}, BillingStatus{}, false, ErrBillingHostMissing
+	}
+	norm := normalizeBillingRule(copyBillingRule(rule))
+	if err := ValidateBillingRule(norm); err != nil {
+		return HostBillingRule{}, BillingStatus{}, false, err
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	var (
+		saved        HostBillingRule
+		eval         BillingStatus
+		quotaChanged bool
+	)
+	_, err := s.Update(func(doc *FleetStateDoc) error {
+		settled := settleHostPendingIfPresent(doc, key, now)
+		entry := doc.Hosts[key]
+		ts := now.UTC().Format(time.RFC3339)
+		var cycleRx, cycleTx int64
+		if entry.Telemetry != nil {
+			cycleRx = entry.Telemetry.CycleRxBytes
+			cycleTx = entry.Telemetry.CycleTxBytes
+		}
+		if entry.Billing == nil && autoAnchorFromUsage && norm.Calibration == (TrafficCalibration{}) && doc.CloudUsage != nil {
+			row, ok := doc.CloudUsage[host].(map[string]any)
+			if !ok {
+				if r, ok2 := doc.CloudUsage[key].(map[string]any); ok2 {
+					row = r
+				}
+			}
+			if row != nil {
+				uVal, uOK := row["used"].(float64)
+				tVal, tOK := row["total"].(float64)
+				if uOK && tOK &&
+					!math.IsNaN(uVal) && !math.IsInf(uVal, 0) && uVal > 0 &&
+					!math.IsNaN(tVal) && !math.IsInf(tVal, 0) && tVal > 0 {
+					norm.Calibration = AutoAnchorCalibrationFromUsage(norm, cycleRx, cycleTx, uVal, now)
+				}
+			}
+		}
+		cp := copyBillingRule(applyBillingRuleUpsert(entry.Billing, norm, cycleRx, cycleTx, ts))
+		entry.Billing = &cp
+		doc.Hosts[key] = entry
+		saved = copyBillingRule(cp)
+		_, eval, quotaChanged = evalAndSyncEntry(doc, key, host, entry, settled)
+		return nil
+	})
+	if err != nil {
+		return HostBillingRule{}, BillingStatus{}, false, err
+	}
+	return saved, eval, quotaChanged, nil
+}
+
+// CalibrateBillingTransaction atomically calibrates traffic offsets and/or prepaid
+// balance against locked telemetry (preserving SettledCycleID), evaluates the
+// breaker, and syncs quota_state in a single fsync.
+func (s *FleetStateStore) CalibrateBillingTransaction(host string, targetRx, targetTx, targetTotal *int64, actualBalance *float64, note string, now time.Time) (HostBillingRule, BillingStatus, bool, error) {
+	host = strings.TrimSpace(host)
+	key := billingHostKey(host)
+	if key == "" {
+		return HostBillingRule{}, BillingStatus{}, false, ErrBillingHostMissing
+	}
+	hasTraffic := targetRx != nil || targetTx != nil || targetTotal != nil
+	hasBalance := actualBalance != nil
+	if !hasTraffic && !hasBalance {
+		return HostBillingRule{}, BillingStatus{}, false, fmt.Errorf("%w: calibration target required", ErrInvalidBillingRule)
+	}
+	if (targetRx != nil && *targetRx < 0) || (targetTx != nil && *targetTx < 0) || (targetTotal != nil && *targetTotal < 0) {
+		return HostBillingRule{}, BillingStatus{}, false, fmt.Errorf("%w: calibration targets must be non-negative", ErrInvalidBillingRule)
+	}
+	if hasBalance && !isFinite(*actualBalance) {
+		return HostBillingRule{}, BillingStatus{}, false, fmt.Errorf("%w: invalid balance calibration values", ErrInvalidBillingRule)
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	var (
+		saved        HostBillingRule
+		eval         BillingStatus
+		quotaChanged bool
+	)
+	_, err := s.Update(func(doc *FleetStateDoc) error {
+		settled := settleHostPendingIfPresent(doc, key, now)
+		entry := doc.Hosts[key]
+		var cycleRx, cycleTx int64
+		if entry.Telemetry != nil {
+			cycleRx = entry.Telemetry.CycleRxBytes
+			cycleTx = entry.Telemetry.CycleTxBytes
+		}
+		var rule HostBillingRule
+		if entry.Billing != nil {
+			rule = copyBillingRule(*entry.Billing)
+		} else {
+			rule = DefaultBillingRule()
+			if hasBalance && !hasTraffic {
+				rule.Mode = BillingModePrepaid
+			}
+		}
+		ts := now.UTC().Format(time.RFC3339)
+		if hasTraffic {
+			applyTrafficCalibration(&rule, targetRx, targetTx, targetTotal, cycleRx, cycleTx, note, ts)
+		}
+		if hasBalance {
+			curEval := EvaluateBilling(rule, cycleRx, cycleTx, false, false)
+			applyBalanceCalibration(&rule, *actualBalance, curEval.CycleCost, note, ts)
+		}
+		cp := copyBillingRule(rule)
+		entry.Billing = &cp
+		doc.Hosts[key] = entry
+		saved = copyBillingRule(cp)
+		_, eval, quotaChanged = evalAndSyncEntry(doc, key, host, entry, settled)
+		return nil
+	})
+	if err != nil {
+		return HostBillingRule{}, BillingStatus{}, false, err
+	}
+	return saved, eval, quotaChanged, nil
+}
+
+// TopupBillingTransaction atomically settles any pending rollover, re-anchors the
+// prepaid balance against locked telemetry before crediting amount, appends the
+// topup record, evaluates the breaker, and syncs quota_state in a single fsync.
+func (s *FleetStateStore) TopupBillingTransaction(host string, amount float64, note string, now time.Time) (HostBillingRule, BillingStatus, bool, error) {
+	host = strings.TrimSpace(host)
+	key := billingHostKey(host)
+	if key == "" {
+		return HostBillingRule{}, BillingStatus{}, false, ErrBillingHostMissing
+	}
+	if !isFinite(amount) || amount <= 0 {
+		return HostBillingRule{}, BillingStatus{}, false, fmt.Errorf("%w: topup amount must be > 0", ErrInvalidBillingRule)
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	var (
+		saved        HostBillingRule
+		eval         BillingStatus
+		quotaChanged bool
+	)
+	_, err := s.Update(func(doc *FleetStateDoc) error {
+		settled := settleHostPendingIfPresent(doc, key, now)
+		entry := doc.Hosts[key]
+		var cycleRx, cycleTx int64
+		if entry.Telemetry != nil {
+			cycleRx = entry.Telemetry.CycleRxBytes
+			cycleTx = entry.Telemetry.CycleTxBytes
+		}
+		var rule HostBillingRule
+		if entry.Billing != nil {
+			rule = copyBillingRule(*entry.Billing)
+		} else {
+			rule = DefaultBillingRule()
+			rule.Mode = BillingModePrepaid
+		}
+		curEval := EvaluateBilling(rule, cycleRx, cycleTx, false, false)
+		ts := now.UTC().Format(time.RFC3339)
+		applyTopupAnchored(&rule, amount, curEval.CycleCost, note, ts)
+		cp := copyBillingRule(rule)
+		entry.Billing = &cp
+		doc.Hosts[key] = entry
+		saved = copyBillingRule(cp)
+		_, eval, quotaChanged = evalAndSyncEntry(doc, key, host, entry, settled)
+		return nil
+	})
+	if err != nil {
+		return HostBillingRule{}, BillingStatus{}, false, err
+	}
+	return saved, eval, quotaChanged, nil
 }
 
 func isFiniteCostDelta(v float64) float64 {

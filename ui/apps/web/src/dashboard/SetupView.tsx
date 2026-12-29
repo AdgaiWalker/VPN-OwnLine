@@ -1,6 +1,6 @@
 import { useState } from "preact/hooks";
-import { Icon, SecretInput, useAsyncAction } from "@ownline/ui-kit";
-import { parseServerInput } from "@ownline/core-sdk";
+import { Icon, SecretInput, useAsyncAction } from "../kit";
+import { parseServerInput } from "../sdk";
 import { copyText, dashboardApi } from "./api";
 import { activeModal, notify, refreshBootstrap, scene, trackInstallJob } from "./state";
 

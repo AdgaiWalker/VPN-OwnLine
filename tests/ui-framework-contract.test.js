@@ -25,8 +25,6 @@ test('ui monorepo workspace manifests and Preact apps are valid', () => {
   const manifests = [
     'ui/package.json',
     'ui/tsconfig.base.json',
-    'ui/packages/core-sdk/package.json',
-    'ui/packages/ui-kit/package.json',
     'ui/apps/web/package.json',
   ];
   for (const rel of manifests) {
@@ -39,35 +37,35 @@ test('ui monorepo workspace manifests and Preact apps are valid', () => {
   assert.equal(Boolean(webPkg.dependencies.react), false, 'web app must not carry React 19 alongside Preact');
 });
 
-test('ui core-sdk errors.json, password-policy.json, and onboarding.json stay synced with contracts/', () => {
+test('ui sdk errors.json, password-policy.json, and onboarding.json stay synced with contracts/', () => {
   const src = fs.readFileSync(path.join(ROOT, 'contracts/errors.json'), 'utf8');
-  const mirror = readUi('packages/core-sdk/src/generated/errors.json');
-  assert.equal(mirror, src, 'ui core-sdk errors.json must match contracts/errors.json');
+  const mirror = readUi('apps/web/src/sdk/generated/errors.json');
+  assert.equal(mirror, src, 'ui sdk errors.json must match contracts/errors.json');
 
   const pwPolicySrc = fs.readFileSync(path.join(ROOT, 'contracts/password-policy.json'), 'utf8');
-  const pwPolicyMirror = readUi('packages/core-sdk/src/generated/password-policy.json');
-  assert.equal(pwPolicyMirror, pwPolicySrc, 'ui core-sdk password-policy.json must match contracts/password-policy.json');
+  const pwPolicyMirror = readUi('apps/web/src/sdk/generated/password-policy.json');
+  assert.equal(pwPolicyMirror, pwPolicySrc, 'ui sdk password-policy.json must match contracts/password-policy.json');
   const parsedPolicy = JSON.parse(pwPolicySrc);
   assert.equal(parsedPolicy.min_length, 6, 'password-policy min_length must be 6');
 
   const onbSrc = fs.readFileSync(path.join(ROOT, 'contracts/onboarding.json'), 'utf8');
-  const onbMirror = readUi('packages/core-sdk/src/generated/onboarding.json');
-  assert.equal(onbMirror, onbSrc, 'ui core-sdk onboarding.json must match contracts/onboarding.json');
+  const onbMirror = readUi('apps/web/src/sdk/generated/onboarding.json');
+  assert.equal(onbMirror, onbSrc, 'ui sdk onboarding.json must match contracts/onboarding.json');
 });
 
-test('ui core-sdk exports password validator and Transport methods with valid /api routes', () => {
-  const indexSrc = readUi('packages/core-sdk/src/index.ts');
-  assert.match(indexSrc, /export \* from "\.\/password"/, 'core-sdk must export password module');
+test('ui sdk exports password validator and Transport methods with valid /api routes', () => {
+  const indexSrc = readUi('apps/web/src/sdk/index.ts');
+  assert.match(indexSrc, /export \* from "\.\/password"/, 'sdk must export password module');
 
-  const pwSrc = readUi('packages/core-sdk/src/password.ts');
+  const pwSrc = readUi('apps/web/src/sdk/password.ts');
   assert.match(pwSrc, /from\s+["']\.\/generated\/password-policy\.json["']/, 'password.ts must load SSOT password-policy.json');
   assert.match(pwSrc, /export const MIN_PASSWORD_LENGTH\b/, 'missing MIN_PASSWORD_LENGTH');
   assert.match(pwSrc, /export function validatePasswordStrength\b/, 'missing validatePasswordStrength');
   assert.match(pwSrc, /ERR_WEAK_PASSWORD/, 'password validator must reference ERR_WEAK_PASSWORD');
   assert.equal(pwSrc.includes('Math.random'), false, 'password.ts must never fall back to Math.random()');
 
-  const transportSrc = readUi('packages/core-sdk/src/transport.ts');
-  for (const sym of ['HttpTransport', 'WailsTransport', 'probePorts', 'getStatus', 'getQuotaGuard']) {
+  const transportSrc = readUi('apps/web/src/sdk/transport.ts');
+  for (const sym of ['HttpTransport', 'probePorts', 'getStatus', 'getQuotaGuard']) {
     assert.ok(transportSrc.includes(sym), `transport.ts missing ${sym}`);
   }
 
@@ -103,10 +101,10 @@ test('ui core-sdk exports password validator and Transport methods with valid /a
   }
 });
 
-test('ui-kit exports required accessible primitives and dark/reduced-motion tokens', () => {
-  const kitIndex = readUi('packages/ui-kit/src/index.ts');
+test('ui kit exports required accessible primitives and dark/reduced-motion tokens', () => {
+  const kitIndex = readUi('apps/web/src/kit/index.ts');
   for (const name of ['BrandMark', 'Icon', 'SecretInput', 'useAsyncAction', 'useImeGuardEffect']) {
-    assert.ok(kitIndex.includes(name), `ui-kit index.ts must export ${name}`);
+    assert.ok(kitIndex.includes(name), `kit index.ts must export ${name}`);
   }
 
   const tokensCss = readUi('apps/web/src/styles/tokens-base.css');

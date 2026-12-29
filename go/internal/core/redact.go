@@ -15,7 +15,7 @@ var redactRules = []struct {
 	{regexp.MustCompile(`(?i)\b(?:vless|vmess|ss|ssr|trojan|hysteria2|socks5h?)://[^\s"']+`), "[REDACTED]"},
 	{regexp.MustCompile(`(/s/)[A-Za-z0-9_%-]{8,}`), "${1}[REDACTED]"},
 	{regexp.MustCompile(`(/join/(?:attach/|attach-binary/)?)[0-9a-fA-F]{16,}`), "${1}[REDACTED]"},
-	{regexp.MustCompile(`(?i)((?:\\?["'])?\b(?:password|passwd|passphrase|secret_key|secret_id|secretkey|secretid|secret|private_key|temp_password|sub_token|agent_token|token)\b(?:\\?["'])?\s*[=:]\s*)(?:\\?["'])?([^\s,;'"}\]]{1,256})(?:\\?["'])?`), "${1}[REDACTED]"},
+	{regexp.MustCompile(`(?i)((?:\\?["'])?(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret_key|secret_id|secretkey|secretid|secret|private_key|temp_password|sub_token|agent_token|token)\b(?:\\?["'])?\s*[=:]\s*)(?:\\?["'])?([^\s,;'"}\]]{1,256})(?:\\?["'])?`), "${1}[REDACTED]"},
 }
 
 // RedactText removes credentials, tokens, private keys, join/attach tokens, and proxy URIs from text.

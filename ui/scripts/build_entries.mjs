@@ -132,7 +132,7 @@ async function prerenderAll() {
     },
   });
   try {
-    const iconMod = await server.ssrLoadModule("/../../packages/ui-kit/src/components/IconSprite.ts");
+    const iconMod = await server.ssrLoadModule("/src/kit/components/IconSprite.ts");
     const renderIconSpriteHtml = iconMod.renderIconSpriteHtml;
     const map = new Map();
     for (const spec of [...CADDY_ENTRIES, ...EMBED_ENTRIES]) {
@@ -334,7 +334,7 @@ async function buildSingleEntry(spec, prerendered) {
 async function buildBackupCryptoGlobal() {
   const tmpDir = path.join(WEB_APP_ROOT, ".tmp-build-backup-crypto");
   fs.rmSync(tmpDir, { recursive: true, force: true });
-  const entry = path.join(UI_ROOT, "packages", "core-sdk", "src", "domain", "backup-crypto.ts");
+  const entry = path.join(WEB_APP_ROOT, "src", "sdk", "domain", "backup-crypto.ts");
 
   await build({
     root: WEB_APP_ROOT,

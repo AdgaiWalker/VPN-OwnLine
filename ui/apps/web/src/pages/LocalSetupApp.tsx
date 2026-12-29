@@ -9,9 +9,9 @@ import {
   parseSSHAddressSpec,
   parseServerBundle,
   requestJson,
-} from "@ownline/core-sdk";
-import { ai_prompts, tencent_cam_note } from "@ownline/core-sdk/src/generated/onboarding.json";
-import { BrandMark, Icon, SecretInput, useAsyncAction, useImeGuardEffect } from "@ownline/ui-kit";
+} from "../sdk";
+import { ai_prompts, tencent_cam_note } from "../sdk/generated/onboarding.json";
+import { BrandMark, Icon, SecretInput, useAsyncAction, useImeGuardEffect } from "../kit";
 import {
   ConfirmationPanel,
   FingerprintPanel,

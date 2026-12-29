@@ -491,10 +491,21 @@ func (s *Server) handlePostRestore(w http.ResponseWriter, r *http.Request, body 
 			break
 		}
 	}
+	prevHasLocalEnabled := false
+	for _, n := range prevNodes {
+		if n.Local && n.Enabled {
+			prevHasLocalEnabled = true
+			break
+		}
+	}
 	rollbackNodesAndConfig := func() {
 		_ = tx.SaveAll(prevNodes)
 		if hasLocalEnabled && !nodesUnchanged {
-			_ = s.applyLocalSingBoxConfig(r.Context())
+			if prevHasLocalEnabled {
+				_ = s.applyLocalSingBoxConfig(r.Context())
+			} else {
+				_ = stopSingBoxFn(r.Context(), s.dataDir)
+			}
 		}
 		if hasToken && hadPrevToken {
 			_, _ = s.settings.SetSubToken(prevToken)
@@ -523,11 +534,7 @@ func (s *Server) handlePostRestore(w http.ResponseWriter, r *http.Request, body 
 		rollbackFleet := func() {
 			if !hadFleetFile {
 				_ = store.WithFileLock(s.fleetState.Path(), func(abs string) error {
-					err := os.Remove(abs)
-					if os.IsNotExist(err) {
-						return nil
-					}
-					return err
+					return store.RemoveFileLocked(abs)
 				})
 			} else if hasPrevFleetRaw {
 				_ = store.WithFileLock(s.fleetState.Path(), func(abs string) error {
