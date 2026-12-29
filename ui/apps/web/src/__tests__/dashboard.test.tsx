@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/preact";
+import { hydrate } from "preact";
 import { saveSwrSnapshot } from "@ownline/core-sdk";
 import type { BootstrapPayload } from "@ownline/core-sdk";
+import { Topbar } from "../dashboard/Topbar";
 import { DashboardApp } from "../pages/DashboardApp";
 import {
   installTask,
@@ -619,5 +621,68 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     expect(remoteDrawer.textContent).not.toContain("开启 WARP");
     expect(remoteDrawer.textContent).not.toContain("中转路由");
     expect(remoteDrawer.textContent).toContain("计费设置");
+  });
+
+  it("hydrates SSR Topbar without stale hidden attribute and attaches native popover", async () => {
+    const proto = HTMLElement.prototype as unknown as Record<string, unknown>;
+    const origShow = proto.showPopover;
+    const origHide = proto.hidePopover;
+    const hadShow = Object.prototype.hasOwnProperty.call(proto, "showPopover");
+    const hadHide = Object.prototype.hasOwnProperty.call(proto, "hidePopover");
+    proto.showPopover = () => {};
+    proto.hidePopover = () => {};
+
+    const root = document.createElement("div");
+    root.innerHTML =
+      '<header class="topbar">' +
+      '<a class="brand" href="#" aria-label="长青"><span class="brand-title">长青</span></a>' +
+      '<div class="topbar-actions">' +
+      '<button class="pill-preview" id="status-pill" type="button"><span id="status-dot" class="status-dot"></span><span id="status-text">连接中...</span></button>' +
+      '<div class="topbar-more-wrap">' +
+      '<button class="topbar-more-btn" id="btn-topbar-more" type="button" aria-label="更多选项" aria-controls="topbar-more-menu" aria-expanded="false" title="设置、反馈与仓库"></button>' +
+      '<div id="topbar-more-menu" class="topbar-more-menu" data-ux-single-stroke="true" hidden>' +
+      '<button class="topbar-menu-item" id="btn-footer-settings" type="button">偏好设置与更新</button>' +
+      '<button class="topbar-menu-item" id="btn-footer-feedback" type="button">反馈与诊断</button>' +
+      '<hr class="topbar-menu-sep" aria-hidden="true" />' +
+      '<a class="topbar-menu-item" id="btn-topbar-github" href="https://github.com/AdgaiWalker/VPN-OwnLine" target="_blank" rel="noopener noreferrer">GitHub 开源仓库</a>' +
+      '<a class="topbar-menu-item" id="btn-topbar-author" href="https://www.iwalk.pro/" target="_blank" rel="noopener noreferrer">Walker · iwalk.pro</a>' +
+      '<a class="topbar-menu-item" id="btn-topbar-goodloop" href="https://goodloop.si/" target="_blank" rel="noopener noreferrer">Goodloop · goodloop.si</a>' +
+      "</div></div>" +
+      '<button class="user-pill-btn" id="btn-open-account" type="button"><span class="user-avatar" id="topbar-user-avatar">A</span><span id="topbar-user-name">admin</span></button>' +
+      "</div></header>";
+    document.body.appendChild(root);
+
+    try {
+      expect(root.querySelector("#topbar-more-menu")?.hasAttribute("hidden")).toBe(true);
+      expect(root.querySelector("#topbar-more-menu")?.getAttribute("popover")).toBeNull();
+
+      hydrate(<Topbar />, root);
+
+      await waitFor(() => {
+        const menu = root.querySelector("#topbar-more-menu")!;
+        const btn = root.querySelector("#btn-topbar-more")!;
+        expect(menu.getAttribute("popover")).toBe("auto");
+        expect(menu.hasAttribute("hidden")).toBe(false);
+        expect(btn.getAttribute("popovertarget")).toBe("topbar-more-menu");
+      });
+
+      const menu = root.querySelector("#topbar-more-menu")!;
+      const btn = root.querySelector("#btn-topbar-more")!;
+      const openEvt = new Event("toggle");
+      Object.defineProperty(openEvt, "newState", { value: "open" });
+      menu.dispatchEvent(openEvt);
+      await waitFor(() => expect(btn.getAttribute("aria-expanded")).toBe("true"));
+
+      const closeEvt = new Event("toggle");
+      Object.defineProperty(closeEvt, "newState", { value: "closed" });
+      menu.dispatchEvent(closeEvt);
+      await waitFor(() => expect(btn.getAttribute("aria-expanded")).toBe("false"));
+    } finally {
+      root.remove();
+      if (hadShow) proto.showPopover = origShow;
+      else delete proto.showPopover;
+      if (hadHide) proto.hidePopover = origHide;
+      else delete proto.hidePopover;
+    }
   });
 });

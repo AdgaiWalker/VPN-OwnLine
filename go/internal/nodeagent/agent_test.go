@@ -263,7 +263,7 @@ func TestAgentCarriesAndClearsLastErrorAndOfflineGuardTripped(t *testing.T) {
 			StatePath:            statePath,
 			HeartbeatIntervalSec: 60,
 		},
-		Version:    "v1.5.4",
+		Version:    "v1.5.5",
 		Sampler:    sampler,
 		Service:    svc,
 		HTTPClient: srv.Client(),

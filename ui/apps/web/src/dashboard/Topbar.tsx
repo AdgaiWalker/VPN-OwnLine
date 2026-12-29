@@ -23,7 +23,7 @@ export function Topbar() {
   const u = typeof user.value === "string" && user.value ? user.value : "admin";
   const initial = u.slice(0, 1).toUpperCase();
   const brand = translate("app_title", "zh");
-  const supportsPopover = hasNativePopover();
+  const [supportsPopover, setSupportsPopover] = useState(false);
 
   const wrapRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -32,8 +32,26 @@ export function Topbar() {
   const [fallbackAnchored, setFallbackAnchored] = useState(false);
 
   useEffect(() => {
+    if (hasNativePopover()) setSupportsPopover(true);
+  }, []);
+
+  useEffect(() => {
     const menu = menuRef.current;
     if (!supportsPopover || !menu) return;
+    menu.removeAttribute("hidden");
+    if (!menu.hasAttribute("popover")) menu.setAttribute("popover", "auto");
+    const onBeforeToggle = (e: Event) => {
+      const nextOpen = (e as Event & { newState?: string }).newState === "open";
+      if (nextOpen && !hasAnchorPositioning() && triggerRef.current) {
+        const rect = triggerRef.current.getBoundingClientRect();
+        const top = Math.min(window.innerHeight - 260, Math.max(8, rect.bottom + 6));
+        const right = Math.max(8, window.innerWidth - rect.right);
+        menu.style.top = `${Math.round(top)}px`;
+        menu.style.right = `${Math.round(right)}px`;
+        menu.style.left = "auto";
+        setFallbackAnchored(true);
+      }
+    };
     const onToggle = (e: Event) => {
       const nextOpen = (e as Event & { newState?: string }).newState === "open";
       setMenuOpen(nextOpen);
@@ -44,8 +62,10 @@ export function Topbar() {
         setFallbackAnchored(false);
       }
     };
+    menu.addEventListener("beforetoggle", onBeforeToggle);
     menu.addEventListener("toggle", onToggle);
     return () => {
+      menu.removeEventListener("beforetoggle", onBeforeToggle);
       menu.removeEventListener("toggle", onToggle);
     };
   }, [supportsPopover]);
@@ -84,36 +104,6 @@ export function Topbar() {
       }
     }
     setMenuOpen(false);
-  };
-
-  const toggleMenu = () => {
-    const menu = menuRef.current as (HTMLDivElement & { showPopover?: () => void; hidePopover?: () => void }) | null;
-    if (supportsPopover && menu) {
-      try {
-        if (menu.matches(":popover-open")) {
-          menu.hidePopover?.();
-          return;
-        }
-      } catch {
-        // proceed to open
-      }
-      if (!hasAnchorPositioning() && triggerRef.current) {
-        const rect = triggerRef.current.getBoundingClientRect();
-        const top = Math.min(window.innerHeight - 260, Math.max(8, rect.bottom + 6));
-        const right = Math.max(8, window.innerWidth - rect.right);
-        menu.style.top = `${Math.round(top)}px`;
-        menu.style.right = `${Math.round(right)}px`;
-        menu.style.left = "auto";
-        setFallbackAnchored(true);
-      }
-      try {
-        menu.showPopover?.();
-        return;
-      } catch {
-        // fall back to state toggle
-      }
-    }
-    setMenuOpen((v) => !v);
   };
 
   return (
@@ -156,7 +146,9 @@ export function Topbar() {
               aria-controls="topbar-more-menu"
               aria-expanded={menuOpen}
               title="设置、反馈与仓库"
-              onClick={toggleMenu}
+              {...(supportsPopover
+                ? ({ popovertarget: "topbar-more-menu" } as Record<string, unknown>)
+                : { onClick: () => setMenuOpen((v) => !v) })}
             >
               <Icon name="more-horizontal" size={16} />
               {hasUpdate.value && <span id="settings-update-dot" class="update-dot" />}
