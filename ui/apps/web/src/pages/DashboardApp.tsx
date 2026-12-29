@@ -100,7 +100,7 @@ export function DashboardApp() {
           </a>
         </nav>
         <span class="mono" id="footer-version-tag">
-          {settings.value.version || "v1.5.7"}
+          {settings.value.version || "v1.5.8"}
         </span>
       </footer>
       {Modals && <Modals />}

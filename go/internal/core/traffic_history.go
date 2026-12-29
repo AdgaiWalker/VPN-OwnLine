@@ -84,7 +84,7 @@ func (doc *TrafficHistoryDoc) prune(now time.Time) {
 func RecordHostTraffic(dir string, nodes []Node, entries map[string]map[string]any, now time.Time) error {
 	now = normalizeUTCTime(now)
 	samples := map[string]BillingSample{}
-	partial := false
+	missingCloudHosts := map[string]bool{}
 	for _, n := range nodes {
 		if n.Host == "" {
 			continue
@@ -93,7 +93,7 @@ func RecordHostTraffic(dir string, nodes []Node, entries map[string]map[string]a
 		used, ok := row["used"].(float64)
 		if !ok || !validUsage(used) {
 			if n.QuotaControlManaged || n.Local {
-				partial = true
+				missingCloudHosts[n.Host] = true
 			}
 			continue
 		}
@@ -112,10 +112,20 @@ func RecordHostTraffic(dir string, nodes []Node, entries map[string]map[string]a
 		if doc.Partial == nil {
 			doc.Partial = map[string]bool{}
 		}
+		partial := false
+		for host := range missingCloudHosts {
+			if prev, exists := doc.Hosts[day][host]; !exists || !isTelemetrySample(prev) {
+				partial = true
+			}
+		}
 		for host, prev := range doc.Hosts[day] {
 			if cur, ok := samples[host]; !ok {
 				samples[host] = prev
-				partial = true
+				// Telemetry hosts (agent / local_nic) are metered by byte-delta heartbeats,
+				// not cloud API snapshots — preserving them is NOT a partial cloud refresh.
+				if !isTelemetrySample(prev) {
+					partial = true
+				}
 			} else if isTelemetrySample(prev) {
 				// Preserve accumulated telemetry deltas when a cloud snapshot updates the same host.
 				cur.RxBytes = prev.RxBytes
@@ -129,6 +139,40 @@ func RecordHostTraffic(dir string, nodes []Node, entries map[string]map[string]a
 		}
 		doc.Hosts[day] = samples
 		doc.Partial[day] = partial
+		// Self-heal yesterday's partial flag if it was poisoned by older versions
+		// treating preserved telemetry hosts as missing cloud samples.
+		if !partial {
+			prevDay := now.AddDate(0, 0, -1).Format(time.DateOnly)
+			if doc.Partial[prevDay] {
+				if prevHosts := doc.Hosts[prevDay]; len(prevHosts) > 0 {
+					prevHasTel := false
+					prevLegacy := 0
+					for _, s := range prevHosts {
+						if isTelemetrySample(s) {
+							prevHasTel = true
+						} else {
+							prevLegacy++
+						}
+					}
+					todayLegacy := 0
+					allMatched := true
+					for host, cur := range samples {
+						if isTelemetrySample(cur) {
+							continue
+						}
+						todayLegacy++
+						old, ok := prevHosts[host]
+						if !ok || isTelemetrySample(old) || !validUsage(old.Used) {
+							allMatched = false
+							break
+						}
+					}
+					if prevHasTel && todayLegacy > 0 && prevLegacy == todayLegacy && allMatched {
+						doc.Partial[prevDay] = false
+					}
+				}
+			}
+		}
 		doc.prune(now)
 		return nil
 	})

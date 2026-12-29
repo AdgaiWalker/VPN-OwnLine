@@ -109,4 +109,21 @@ describe("账期和每日观测", () => {
     expect(container.querySelector(".heat-level-0")).toBeNull();
     expect(container.querySelector(".heat-missing")).toBeTruthy();
   });
+
+  it("renders positive-GB partial days in color instead of hiding them as empty baselines", () => {
+    loading.value = false;
+    quota.value = { ok: true, guards: [{ name: "local", ip: "local", used_gb: 14.5, total_gb: 512, status: "normal" }] };
+    traffic.value = {
+      as_of: "2026-12-29",
+      daily: [
+        { date: "2026-12-19", gb: 0, baseline: true },
+        { date: "2026-12-29", gb: 1.11, baseline: true, source: "mixed" },
+      ],
+    };
+    const { container } = render(<QuotaBanner />);
+    expect(container.querySelector(".heat-pending")).toBeTruthy();
+    expect(container.querySelector(".heat-level-4")).toBeTruthy();
+    expect(container.textContent).toContain("今日 1.11 GB（部分时段）");
+    expect(container.textContent).not.toContain("已记录起始读数");
+  });
 });

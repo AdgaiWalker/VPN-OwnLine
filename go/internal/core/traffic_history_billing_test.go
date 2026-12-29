@@ -172,3 +172,109 @@ func TestTrafficStatsMultiHostTelemetryAndCloudHybrid(t *testing.T) {
 		t.Fatalf("unexpected role breakdown: %+v", roles)
 	}
 }
+
+func TestRecordHostTrafficMixedAgentOrderingAndPoisonedPartialSelfHeal(t *testing.T) {
+	dir := t.TempDir()
+	day1 := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	day2 := time.Date(2026, 12, 29, 4, 0, 0, 0, time.UTC)
+	cloudHost := "198.51.100.10"
+	agentHost := "203.0.113.20"
+	nodes := []Node{
+		{Name: "sv", Host: cloudHost, Role: "exit", Type: "vless", Local: true, Enabled: true},
+		{Name: "or", Host: agentHost, Role: "exit", Type: "vless", Enabled: true},
+	}
+
+	// Production order on Day 1: agent writes telemetry BEFORE Tencent Cloud snapshot runs.
+	if err := RecordTelemetryDaily(dir, agentHost, 9*BytesPerGiB, 9*BytesPerGiB, 9*BytesPerGiB, 0, "USD", "agent", day1); err != nil {
+		t.Fatalf("day1 agent telemetry: %v", err)
+	}
+	if err := RecordHostTraffic(dir, nodes, map[string]map[string]any{
+		cloudHost: {"used": 3.98, "start": "2026-12-01"},
+	}, day1.Add(time.Minute)); err != nil {
+		t.Fatalf("day1 cloud snapshot: %v", err)
+	}
+	// Production order on Day 2: agent writes 1.11 GiB BEFORE Tencent Cloud snapshot runs.
+	day2Bytes := int64(math.Round(1.11 * float64(BytesPerGiB)))
+	if err := RecordTelemetryDaily(dir, agentHost, day2Bytes, day2Bytes, day2Bytes, 0, "USD", "agent", day2); err != nil {
+		t.Fatalf("day2 agent telemetry: %v", err)
+	}
+	if err := RecordHostTraffic(dir, nodes, map[string]map[string]any{
+		cloudHost: {"used": 3.98, "start": "2026-12-01"},
+	}, day2.Add(time.Minute)); err != nil {
+		t.Fatalf("day2 cloud snapshot: %v", err)
+	}
+
+	state, err := NewFleetStateStore(dir).LoadAll()
+	if err != nil {
+		t.Fatalf("LoadAll: %v", err)
+	}
+	if state.TrafficHistory.Partial["2026-12-28"] || state.TrafficHistory.Partial["2026-12-29"] {
+		t.Fatalf("preserving agent telemetry host must never mark cloud days partial: %+v", state.TrafficHistory.Partial)
+	}
+
+	daily := LoadTrafficDaily(dir, day2.Add(time.Minute), 30)
+	if len(daily) != 2 {
+		t.Fatalf("expected 2 daily entries, got %+v", daily)
+	}
+	if daily[1].Date != "2026-12-29" || daily[1].Baseline || daily[1].GB != 1.11 || daily[1].Source != "mixed" {
+		t.Fatalf("expected non-baseline mixed day2 with 1.11 GB, got %+v", daily[1])
+	}
+	usage := map[string]any{
+		"_ts":     day2.Add(time.Minute).Format(time.RFC3339),
+		cloudHost: map[string]any{"used": 3.98, "total": 512.0, "start": "2026-12-01", "_ts": day2.Add(time.Minute).Format(time.RFC3339)},
+	}
+	stats := TrafficStats(dir, nodes, usage, 85, day2.Add(time.Minute))
+	tot := stats["total"].(map[string]any)
+	if tot["today_gb"] != 1.11 {
+		t.Fatalf("expected today_gb=1.11, got %v", tot["today_gb"])
+	}
+
+	// Simulate pre-v1.5.8 poisoned Partial["2026-12-28"]=true and confirm RecordHostTraffic self-heals it.
+	if _, err := NewFleetStateStore(dir).Update(func(doc *FleetStateDoc) error {
+		doc.TrafficHistory.Partial["2026-12-28"] = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if before := LoadTrafficDaily(dir, day2.Add(2*time.Minute), 30); !before[1].Baseline {
+		t.Fatalf("expected poisoned partial to trigger baseline before self-heal: %+v", before[1])
+	}
+	if err := RecordHostTraffic(dir, nodes, map[string]map[string]any{
+		cloudHost: {"used": 3.98, "start": "2026-12-01"},
+	}, day2.Add(2*time.Minute)); err != nil {
+		t.Fatalf("self-heal cloud refresh: %v", err)
+	}
+	healedState, _ := NewFleetStateStore(dir).LoadAll()
+	if healedState.TrafficHistory.Partial["2026-12-28"] {
+		t.Fatalf("expected poisoned yesterday partial flag to self-heal, got %+v", healedState.TrafficHistory.Partial)
+	}
+	if after := LoadTrafficDaily(dir, day2.Add(2*time.Minute), 30); after[1].Baseline || after[1].GB != 1.11 {
+		t.Fatalf("expected day2 healed to non-baseline 1.11 GB, got %+v", after[1])
+	}
+
+	// Negative guard: genuine missing cloud host on Day 1 must NOT be self-healed.
+	dir2 := t.TempDir()
+	cloudHostB := "198.51.100.11"
+	twoCloudNodes := []Node{
+		{Name: "sv", Host: cloudHost, Role: "exit", Type: "vless", Local: true, Enabled: true},
+		{Name: "sg", Host: cloudHostB, Role: "exit", Type: "vless", QuotaControlManaged: true, Enabled: true},
+		{Name: "or", Host: agentHost, Role: "exit", Type: "vless", Enabled: true},
+	}
+	_ = RecordTelemetryDaily(dir2, agentHost, BytesPerGiB, BytesPerGiB, BytesPerGiB, 0, "USD", "agent", day1)
+	_ = RecordHostTraffic(dir2, twoCloudNodes, map[string]map[string]any{
+		cloudHost: {"used": 3.98, "start": "2026-12-01"},
+	}, day1.Add(time.Minute))
+	_ = RecordTelemetryDaily(dir2, agentHost, day2Bytes, day2Bytes, day2Bytes, 0, "USD", "agent", day2)
+	_ = RecordHostTraffic(dir2, twoCloudNodes, map[string]map[string]any{
+		cloudHost:  {"used": 3.98, "start": "2026-12-01"},
+		cloudHostB: {"used": 10.0, "start": "2026-12-01"},
+	}, day2.Add(time.Minute))
+	s2, _ := NewFleetStateStore(dir2).LoadAll()
+	if !s2.TrafficHistory.Partial["2026-12-28"] {
+		t.Fatalf("genuine missing cloud host on day1 must keep Partial[day1]=true: %+v", s2.TrafficHistory.Partial)
+	}
+	d2 := LoadTrafficDaily(dir2, day2.Add(time.Minute), 30)
+	if !d2[1].Baseline {
+		t.Fatalf("day2 after genuine missing cloud host must remain baseline: %+v", d2[1])
+	}
+}

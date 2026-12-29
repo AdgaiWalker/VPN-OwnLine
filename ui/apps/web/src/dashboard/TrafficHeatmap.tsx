@@ -138,7 +138,7 @@ export function TrafficHeatmap({ daily, asOf }: { daily?: unknown; asOf?: unknow
         const y = d * STEP;
         const shape = `M${x} ${y}h${CELL}v${CELL}h-${CELL}z`;
         if (cell.coverage === "missing") missing.push(shape);
-        else if (cell.coverage === "partial" && !cell.estimate) pending.push(shape);
+        else if (cell.coverage === "partial" && !cell.estimate && cell.gb <= 0) pending.push(shape);
         else levelBuckets[cell.level].push(shape);
       }
     }
@@ -190,7 +190,7 @@ export function TrafficHeatmap({ daily, asOf }: { daily?: unknown; asOf?: unknow
 
   function cellValue(cell: HeatCell) {
     if (cell.coverage === "missing") return "无记录";
-    if (cell.coverage === "partial" && !cell.estimate) return "已记录起始读数";
+    if (cell.coverage === "partial" && !cell.estimate && cell.gb <= 0) return "已记录起始读数";
     const amount = cell.gb > 0 && cell.gb < 0.01 ? "<0.01" : cell.gb.toFixed(2);
     return `${cell.estimate ? "约 " : ""}${amount} GB${cell.coverage === "partial" ? "（部分时段）" : ""}`;
   }
@@ -200,7 +200,9 @@ export function TrafficHeatmap({ daily, asOf }: { daily?: unknown; asOf?: unknow
       ? `今日${cellValue(model.todayCell)}`
       : model.hasHistory
         ? `日均 ${model.average.toFixed(1)} GB`
-        : model.todayCell.coverage === "partial" ? "已记录起始读数" : "等待首次采样";
+        : model.todayCell.coverage === "partial"
+          ? (model.todayCell.gb > 0 ? `今日 ${cellValue(model.todayCell)}` : "已记录起始读数")
+          : "等待首次采样";
   const note = model.estimateCount > 0
     ? `含 ${model.estimateCount} 天本机出站估算，云账单优先`
     : model.hasHistory ? `已记录 ${model.recordedDays} 天` : "每日用量从首次采样开始记录，账期累计无法还原往日明细。";
