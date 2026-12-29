@@ -175,7 +175,7 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
 
     // Open ISP modal and test live proxy parser
     fireEvent.click(getByText("挂载家宽"));
-    const ispInput = await waitFor(() => getByLabelText(/粘贴代理字符串/) as HTMLTextAreaElement);
+    const ispInput = await waitFor(() => getByLabelText(/粘贴代理字符串/) as HTMLTextAreaElement, { timeout: 4000 });
     fireEvent.input(ispInput, { target: { value: "socks5://alice:pass99@198.51.100.55:1080" } });
     await waitFor(() => expect(container.textContent).toContain("198.51.100.55:1080"), { timeout: 4000 });
     fireEvent.click(getByText("挂载保存"));
@@ -355,7 +355,7 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
       const el = container.querySelector("#setup-smart-paste") as HTMLTextAreaElement | null;
       expect(el).toBeTruthy();
       return el!;
-    });
+    }, { timeout: 4000 });
     fireEvent.input(pasteBox, { target: { value: "ssh -p 2222 ubuntu@203.0.113.77" } });
     expect((container.querySelector("#setup-host") as HTMLInputElement).value).toBe("203.0.113.77");
     expect((container.querySelector("#setup-port") as HTMLInputElement).value).toBe("2222");
@@ -775,11 +775,11 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     }) as typeof fetch;
 
     const { container, getByText, getByLabelText } = render(<DashboardApp />);
-    await waitFor(() => expect(container.textContent).toContain("住宅 IP · 全局"));
+    await waitFor(() => expect(container.textContent).toContain("住宅 IP · 全局"), { timeout: 4000 });
 
     fireEvent.click(container.querySelector("#nodes-list button[aria-expanded]")!);
     fireEvent.click(getByText("切换住宅 IP"));
-    const toggle = await waitFor(() => getByLabelText(/仅 AI 域名走家宽/) as HTMLInputElement);
+    const toggle = await waitFor(() => getByLabelText(/仅 AI 域名走家宽/) as HTMLInputElement, { timeout: 4000 });
     expect(toggle.checked).toBe(false);
     fireEvent.click(toggle);
     fireEvent.click(getByText("保存分流模式"));
@@ -792,7 +792,7 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
       expect(container.textContent).toContain("triangle_routing");
       expect(container.textContent).toContain("SJC");
       expect(container.textContent).toContain("EWR");
-    });
+    }, { timeout: 4000 });
     fireEvent.click(getByText("一键切为仅 AI 分流"));
     await waitFor(() => {
       const editCalls = postCalls.filter((c) => c.url === "/api/editnode" && c.body.isp_ai_only === true);

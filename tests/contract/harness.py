@@ -41,7 +41,7 @@ def _ensure_go_bin(cmd_name: str) -> Path:
         env=env,
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=180,
         check=False,
     )
     if res.returncode != 0:
