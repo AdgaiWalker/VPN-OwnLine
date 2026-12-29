@@ -8,9 +8,9 @@ import {
   parseServerBundle,
   parseWebshareProxy,
   requestJson,
-} from "@ownline/core-sdk";
-import { webshare_isp } from "@ownline/core-sdk/src/generated/onboarding.json";
-import { BrandMark, Icon, SecretInput, useAsyncAction, useImeGuardEffect } from "@ownline/ui-kit";
+} from "../sdk";
+import { webshare_isp } from "../sdk/generated/onboarding.json";
+import { BrandMark, Icon, SecretInput, useAsyncAction, useImeGuardEffect } from "../kit";
 
 type VaultSlot = "ssh" | "tencent_api" | "webshare_isp" | "panel_auth";
 interface VaultSummary {

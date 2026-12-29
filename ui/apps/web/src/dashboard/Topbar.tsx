@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { BrandMark, Icon } from "@ownline/ui-kit";
-import { translate } from "@ownline/core-sdk";
+import { BrandMark, Icon } from "../kit";
+import { translate } from "../sdk";
 import { activeModal, hasUpdate, healthSummary, opsOpen, scene, user } from "./state";
 
 function isWeChatBrowser(): boolean {

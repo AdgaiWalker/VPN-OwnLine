@@ -6,13 +6,13 @@ import {
   groupServers,
   loadSwrSnapshot,
   saveSwrSnapshot,
-} from "@ownline/core-sdk";
+} from "../sdk";
 import type {
   NodeRecord,
   NodeStatusEntry,
   QuotaGuardSummary,
   SettingsSummary,
-} from "@ownline/core-sdk";
+} from "../sdk";
 import { dashboardApi } from "./api";
 import type { BillingHostEntry, BillingPayload, BootstrapWithBilling } from "./api";
 

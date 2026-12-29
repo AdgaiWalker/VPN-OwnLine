@@ -1,5 +1,5 @@
-import { Icon } from "@ownline/ui-kit";
-import { getQuotaThreshold } from "@ownline/core-sdk";
+import { Icon } from "../kit";
+import { getQuotaThreshold } from "../sdk";
 import type { BillingHostEntry, MeterKind } from "./api";
 import { activeModal, billing, loading, quota, serverViews, settings, traffic } from "./state";
 import { TrafficHeatmap } from "./TrafficHeatmap";

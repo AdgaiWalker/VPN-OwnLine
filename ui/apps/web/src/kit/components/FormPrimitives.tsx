@@ -1,6 +1,6 @@
 import type { RefObject } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { createImeGuard } from "@ownline/core-sdk";
+import { createImeGuard } from "../../sdk";
 import { Icon } from "./Icon";
 
 export function SecretInput({

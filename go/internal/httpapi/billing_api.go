@@ -112,6 +112,7 @@ func (s *Server) buildBillingPayload(now time.Time) (map[string]any, error) {
 	if snap.telErr == nil && s.replayPendingBillingSettlements(&snap) {
 		if fleetDoc, ferr := s.fleetState.LoadAll(); ferr == nil {
 			snap.billingDoc, snap.telDoc, snap.qState, snap.usage = splitFleetStateDoc(fleetDoc)
+			snap.trafficHistory = fleetDoc.TrafficHistory
 			snap.billingErr, snap.telErr, snap.qStateErr, snap.usageErr = nil, nil, nil, nil
 		}
 		snap.fleetReady = false
@@ -128,112 +129,19 @@ func (s *Server) handleGetBilling(w http.ResponseWriter) {
 	writeJSON(w, http.StatusOK, payload)
 }
 
-func syncQuotaStateInSlice(st *core.FleetQuotaState, host string, shouldPause bool, reason string) bool {
-	host = strings.TrimSpace(host)
-	if host == "" {
-		return false
+func (s *Server) logBillingQuotaSideEffects(host string, eval core.BillingStatus, quotaChanged bool) {
+	if !quotaChanged {
+		return
 	}
-	if st.Reasons == nil {
-		st.Reasons = map[string]string{}
+	if !eval.ShouldPause {
+		s.clearHostStaleProbeFailure(host, true)
 	}
-	var changed bool
-	idx := -1
-	for i, ip := range st.Stopped {
-		if strings.EqualFold(strings.TrimSpace(ip), host) {
-			idx = i
-			break
-		}
-	}
-	if shouldPause {
-		if idx < 0 {
-			st.Stopped = append(st.Stopped, host)
-			changed = true
-		}
-		if reason != "" {
-			var existing string
-			var foundExact bool
-			for k, v := range st.Reasons {
-				if strings.EqualFold(strings.TrimSpace(k), host) {
-					if k == host {
-						existing = v
-						foundExact = true
-					} else {
-						delete(st.Reasons, k)
-						changed = true
-					}
-				}
-			}
-			if !foundExact || existing != reason {
-				st.Reasons[host] = reason
-				changed = true
-			}
-		}
+	s.invalidateSubCache()
+	if eval.ShouldPause {
+		s.events.Log(core.EventLevelWarn, core.EventSrcGuard, "breaker_tripped", host, fmt.Sprintf("reason=%s billed=%.2fGB state=%s", eval.Reason, eval.BilledGB, eval.State))
 	} else {
-		if idx >= 0 {
-			filtered := make([]string, 0, len(st.Stopped))
-			for _, ip := range st.Stopped {
-				if strings.EqualFold(strings.TrimSpace(ip), host) {
-					changed = true
-					continue
-				}
-				filtered = append(filtered, ip)
-			}
-			st.Stopped = filtered
-		}
-		for k := range st.Reasons {
-			if strings.EqualFold(strings.TrimSpace(k), host) {
-				delete(st.Reasons, k)
-				changed = true
-			}
-		}
+		s.events.Log(core.EventLevelInfo, core.EventSrcGuard, "breaker_recovered", host, fmt.Sprintf("billed=%.2fGB state=%s", eval.BilledGB, eval.State))
 	}
-	return changed
-}
-
-func (s *Server) evaluateAndSyncBillingHost(host string) (core.HostBillingRule, guard.BillingStatus, error) {
-	key := strings.ToLower(strings.TrimSpace(host))
-	var (
-		rule         core.HostBillingRule
-		eval         guard.BillingStatus
-		quotaChanged bool
-	)
-	_, err := s.fleetState.Update(func(doc *core.FleetStateDoc) error {
-		entry := doc.Hosts[key]
-		if entry.Billing != nil {
-			rule = *entry.Billing
-		} else {
-			rule = core.DefaultBillingRule()
-		}
-		var tel core.HostTelemetry
-		if entry.Telemetry != nil {
-			tel = *entry.Telemetry
-		} else {
-			tel.Host = strings.TrimSpace(host)
-		}
-		prevTripped := tel.BreakerState == "tripped" || tel.QuotaPaused
-		eval = guard.EvaluateBilling(rule, tel.CycleRxBytes, tel.CycleTxBytes, prevTripped, tel.ManualPaused)
-		tel.BreakerState = eval.State
-		tel.BreakerReason = eval.Reason
-		entry.Telemetry = &tel
-		doc.Hosts[key] = entry
-		quotaChanged = syncQuotaStateInSlice(&doc.QuotaState, host, eval.ShouldPause, eval.Reason)
-		return nil
-	})
-	if err != nil {
-		return core.HostBillingRule{}, guard.BillingStatus{}, err
-	}
-	if quotaChanged {
-		if !eval.ShouldPause {
-			s.clearHostStaleProbeFailure(host)
-		}
-		s.invalidateSubCache()
-		if eval.ShouldPause {
-			s.events.Log(core.EventLevelWarn, core.EventSrcGuard, "breaker_tripped", host, fmt.Sprintf("reason=%s billed=%.2fGB state=%s", eval.Reason, eval.BilledGB, eval.State))
-		} else {
-			s.events.Log(core.EventLevelInfo, core.EventSrcGuard, "breaker_recovered", host, fmt.Sprintf("billed=%.2fGB state=%s", eval.BilledGB, eval.State))
-		}
-	}
-	return rule, eval, nil
 }
 
 func (s *Server) handlePostBillingRule(w http.ResponseWriter, body map[string]any) {
@@ -257,32 +165,8 @@ func (s *Server) handlePostBillingRule(w http.ResponseWriter, body map[string]an
 		return
 	}
 	now := time.Now().UTC()
-	tel, _, _ := s.telemetry.GetHost(host)
-	// When transitioning a host for the first time from provider_meter (cloud
-	// usage.json scalar) to an explicit billing.json rule without caller-supplied
-	// calibration and without a registered agent token, auto-anchor from a valid
-	// positive usage.json row regardless of 30m staleness so consumed cycle
-	// traffic matches BuildFleetMeterSnapshot and the UI prompt.
-	if _, existed, _ := s.billing.GetHost(host); !existed && rule.Calibration == (core.TrafficCalibration{}) && !s.agentTokens.HasToken(host) {
-		usageMap, _ := s.fleetState.GetUsage()
-		row, ok := usageMap[host].(map[string]any)
-		if !ok {
-			normKey := strings.ToLower(strings.TrimSpace(host))
-			if r, ok2 := usageMap[normKey].(map[string]any); ok2 {
-				row = r
-			}
-		}
-		if row != nil {
-			uVal, uOK := row["used"].(float64)
-			tVal, tOK := row["total"].(float64)
-			if uOK && tOK &&
-				!math.IsNaN(uVal) && !math.IsInf(uVal, 0) && uVal > 0 &&
-				!math.IsNaN(tVal) && !math.IsInf(tVal, 0) && tVal > 0 {
-				rule.Calibration = core.AutoAnchorCalibrationFromUsage(rule, tel.CycleRxBytes, tel.CycleTxBytes, uVal, now)
-			}
-		}
-	}
-	saved, err := s.billing.UpsertRuleAnchored(host, rule, tel.CycleRxBytes, tel.CycleTxBytes, now)
+	autoAnchor := !s.agentTokens.HasToken(host)
+	saved, eval, quotaChanged, err := s.fleetState.UpsertBillingRuleTransaction(host, rule, autoAnchor, now)
 	if err != nil {
 		if errors.Is(err, core.ErrInvalidBillingRule) || errors.Is(err, core.ErrBillingHostMissing) {
 			writeErr(w, http.StatusBadRequest, err.Error())
@@ -291,11 +175,7 @@ func (s *Server) handlePostBillingRule(w http.ResponseWriter, body map[string]an
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	_, eval, err := s.evaluateAndSyncBillingHost(host)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
+	s.logBillingQuotaSideEffects(host, eval, quotaChanged)
 	s.events.Log(core.EventLevelInfo, core.EventSrcControl, "billing_rule_saved", host,
 		fmt.Sprintf("mode=%s direction=%s auto_pause=%t state=%s", saved.Mode, saved.Direction, saved.AutoPause, eval.State))
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -326,7 +206,6 @@ func (s *Server) handlePostBillingCalibrate(w http.ResponseWriter, body map[stri
 	}
 	note := stringField(body, "note")
 	now := time.Now().UTC()
-	tel, _, _ := s.telemetry.GetHost(host)
 
 	rxGB, hasRx := floatPtrFromBody(body, "target_rx_gb")
 	txGB, hasTx := floatPtrFromBody(body, "target_tx_gb")
@@ -341,43 +220,30 @@ func (s *Server) handlePostBillingCalibrate(w http.ResponseWriter, body map[stri
 		return
 	}
 
-	var saved core.HostBillingRule
-	var err error
-	if hasRx || hasTx || hasTot {
-		var pRx, pTx, pTot *int64
-		if rxGB != nil {
-			v := int64(math.Round(*rxGB * float64(core.BytesPerGiB)))
-			pRx = &v
-		}
-		if txGB != nil {
-			v := int64(math.Round(*txGB * float64(core.BytesPerGiB)))
-			pTx = &v
-		}
-		if totGB != nil {
-			v := int64(math.Round(*totGB * float64(core.BytesPerGiB)))
-			pTot = &v
-		}
-		saved, err = s.billing.CalibrateTraffic(host, pRx, pTx, pTot, tel.CycleRxBytes, tel.CycleTxBytes, note, now)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err.Error())
-			return
-		}
+	var pRx, pTx, pTot *int64
+	if rxGB != nil {
+		v := int64(math.Round(*rxGB * float64(core.BytesPerGiB)))
+		pRx = &v
 	}
-	if hasBal && bal != nil {
-		curRule, _, _ := s.billing.GetHost(host)
-		curEval := guard.EvaluateBilling(curRule, tel.CycleRxBytes, tel.CycleTxBytes, false, false)
-		saved, err = s.billing.CalibrateBalance(host, *bal, curEval.CycleCost, note, now)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err.Error())
-			return
-		}
+	if txGB != nil {
+		v := int64(math.Round(*txGB * float64(core.BytesPerGiB)))
+		pTx = &v
+	}
+	if totGB != nil {
+		v := int64(math.Round(*totGB * float64(core.BytesPerGiB)))
+		pTot = &v
 	}
 
-	_, eval, err := s.evaluateAndSyncBillingHost(host)
+	saved, eval, quotaChanged, err := s.fleetState.CalibrateBillingTransaction(host, pRx, pTx, pTot, bal, note, now)
 	if err != nil {
+		if errors.Is(err, core.ErrInvalidBillingRule) || errors.Is(err, core.ErrBillingHostMissing) {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.logBillingQuotaSideEffects(host, eval, quotaChanged)
 	s.events.Log(core.EventLevelInfo, core.EventSrcControl, "billing_calibrated", host,
 		fmt.Sprintf("rx=%.2fGB tx=%.2fGB billed=%.2fGB state=%s", eval.EffectiveRxGB, eval.EffectiveTxGB, eval.BilledGB, eval.State))
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -399,19 +265,16 @@ func (s *Server) handlePostBillingTopup(w http.ResponseWriter, body map[string]a
 		writeErr(w, http.StatusBadRequest, "amount must be a positive number")
 		return
 	}
-	curRule, _, _ := s.billing.GetHost(host)
-	tel, _, _ := s.telemetry.GetHost(host)
-	curEval := guard.EvaluateBilling(curRule, tel.CycleRxBytes, tel.CycleTxBytes, false, false)
-	saved, err := s.billing.RecordTopupAnchored(host, *amt, curEval.CycleCost, stringField(body, "note"), time.Now().UTC())
+	saved, eval, quotaChanged, err := s.fleetState.TopupBillingTransaction(host, *amt, stringField(body, "note"), time.Now().UTC())
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	_, eval, err := s.evaluateAndSyncBillingHost(host)
-	if err != nil {
+		if errors.Is(err, core.ErrInvalidBillingRule) || errors.Is(err, core.ErrBillingHostMissing) {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.logBillingQuotaSideEffects(host, eval, quotaChanged)
 	s.events.Log(core.EventLevelInfo, core.EventSrcControl, "billing_topup", host,
 		fmt.Sprintf("amount=%.2f currency=%s remaining=%.2f state=%s", *amt, eval.Currency, eval.RemainingBalance, eval.State))
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -456,23 +319,13 @@ func (s *Server) handlePostBillingResume(w http.ResponseWriter, body map[string]
 		tel.BreakerReason = eval.Reason
 		entry.Telemetry = &tel
 		doc.Hosts[key] = entry
-		quotaChanged = syncQuotaStateInSlice(&doc.QuotaState, host, eval.ShouldPause, eval.Reason)
+		quotaChanged = core.SyncHostQuotaState(&doc.QuotaState, host, eval.ShouldPause, eval.Reason)
 		return nil
 	}); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if quotaChanged {
-		if !eval.ShouldPause {
-			s.clearHostStaleProbeFailure(host)
-		}
-		s.invalidateSubCache()
-		if eval.ShouldPause {
-			s.events.Log(core.EventLevelWarn, core.EventSrcGuard, "breaker_tripped", host, fmt.Sprintf("reason=%s billed=%.2fGB state=%s", eval.Reason, eval.BilledGB, eval.State))
-		} else {
-			s.events.Log(core.EventLevelInfo, core.EventSrcGuard, "breaker_recovered", host, fmt.Sprintf("billed=%.2fGB state=%s", eval.BilledGB, eval.State))
-		}
-	}
+	s.logBillingQuotaSideEffects(host, eval, quotaChanged)
 	s.events.Log(core.EventLevelInfo, core.EventSrcControl, "billing_pause_changed", host,
 		fmt.Sprintf("manual_paused=%t state=%s reason=%s", manualPaused, eval.State, eval.Reason))
 	writeJSON(w, http.StatusOK, map[string]any{

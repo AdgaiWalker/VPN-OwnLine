@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { requestJson } from "@ownline/core-sdk";
+import { requestJson } from "../sdk";
 import { enabledNodes } from "./state";
 
 interface DeviceStatus {

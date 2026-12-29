@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/preact";
-import { Modals } from "../dashboard/Modals";
+import { inferFormLimit, inferFormMode, Modals } from "../dashboard/Modals";
+import { TrafficHeatmap } from "../dashboard/TrafficHeatmap";
 import { activeModal, billing, resetDashboardState } from "../dashboard/state";
 import type { BillingMode, BillingPayload, HostBillingRule } from "../dashboard/api";
 
@@ -328,5 +329,75 @@ describe("BillingModal auto_pause state-transition PBT (bd84943)", () => {
     await harness.setAutoPauseCheckbox(reopened, true);
     const savedOn = await harness.saveRule(reopened, "package");
     expect(savedOn.auto_pause).toBe(true);
+  });
+});
+
+describe("P13 & P14 UI property tests", () => {
+  it("P13: inferFormMode/inferFormLimit mirror provider_meter package defaults and preserve configured rules", () => {
+    const rng = mulberry32(2026122913);
+    for (let iter = 0; iter < 80; iter++) {
+      const configured = rng() > 0.5;
+      const limitGB = rng() > 0.25 ? Math.floor(rng() * 1000) + 1 : 0;
+      const ruleMode = pick(rng, ALL_MODES);
+      const statusMode = pick(rng, ALL_MODES);
+      const ruleLimit = configured && ruleMode === "package" ? Math.floor(rng() * 500) + 10 : 0;
+
+      const entry = {
+        host: HOST,
+        name: NODE_NAME,
+        role: "exit",
+        local: false,
+        rule_configured: configured,
+        agent_registered: false,
+        agent_online: false,
+        singbox_active: true,
+        quota_paused: false,
+        manual_paused: false,
+        data_source: "provider",
+        rule: { ...makeBaseRule(ruleMode, true, iter), package_limit_gb: ruleLimit },
+        status: {
+          ...makeBillingFixture(makeBaseRule(ruleMode, true, iter)).hosts[HOST].status,
+          mode: statusMode,
+          limit_gb: limitGB,
+        },
+      };
+
+      const gotMode = inferFormMode(entry);
+      const gotLimit = inferFormLimit(entry);
+      if (configured) {
+        expect(gotMode).toBe(ruleMode);
+        expect(gotLimit).toBe(ruleLimit > 0 ? String(ruleLimit) : "");
+      } else if (statusMode === "package" && limitGB > 0) {
+        expect(gotMode).toBe("package");
+        expect(gotLimit).toBe(String(limitGB));
+      } else {
+        expect(gotMode).toBe(ruleMode);
+      }
+    }
+  });
+
+  it("P14: TrafficHeatmap never renders hollow pending cell when gb > 0", () => {
+    const rng = mulberry32(2026122914);
+    for (let iter = 0; iter < 25; iter++) {
+      const daily = Array.from({ length: 14 }, (_, idx) => {
+        const day = String(idx + 1).padStart(2, "0");
+        const gb = rng() > 0.4 ? Math.round(rng() * 500) / 100 : 0;
+        const partial = rng() > 0.4;
+        const estimate = rng() > 0.6;
+        return { date: `2026-12-${day}`, gb, partial, estimate };
+      });
+      const { container, unmount } = render(<TrafficHeatmap daily={daily} asOf="2026-12-14T12:00:00Z" />);
+      const pendingCells = container.querySelectorAll(".hm-cell.pending");
+      pendingCells.forEach((cell) => {
+        const title = cell.getAttribute("title") || cell.getAttribute("aria-label") || "";
+        const match = title.match(/2026-12-(\d{2})/);
+        if (match) {
+          const item = daily.find((d) => d.date === `2026-12-${match[1]}`);
+          expect(item?.gb ?? 0, `pending cell rendered for positive GB: ${title}`).toBeLessThanOrEqual(0);
+          expect(item?.estimate ?? false, `pending cell rendered for estimate day: ${title}`).toBe(false);
+        }
+      });
+      unmount();
+    }
   });
 });

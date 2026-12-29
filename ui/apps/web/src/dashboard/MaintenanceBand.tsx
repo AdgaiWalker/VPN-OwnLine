@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { Icon } from "@ownline/ui-kit";
-import { getQuotaThreshold, redactLog } from "@ownline/core-sdk";
-import { custom_domain, ios_apple_id } from "@ownline/core-sdk/src/generated/onboarding.json";
+import { Icon } from "../kit";
+import { getQuotaThreshold, redactLog } from "../sdk";
+import { custom_domain, ios_apple_id } from "../sdk/generated/onboarding.json";
 import { copyText, dashboardApi } from "./api";
 import {
   activeModal,

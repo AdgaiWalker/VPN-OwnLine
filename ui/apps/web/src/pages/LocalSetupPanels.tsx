@@ -1,7 +1,7 @@
 import { useState } from "preact/hooks";
-import { copyText } from "@ownline/core-sdk";
-import { vps_options } from "@ownline/core-sdk/src/generated/onboarding.json";
-import { Icon } from "@ownline/ui-kit";
+import { copyText } from "../sdk";
+import { vps_options } from "../sdk/generated/onboarding.json";
+import { Icon } from "../kit";
 
 interface JobStage {
   label: string;

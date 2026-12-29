@@ -348,6 +348,95 @@ func (s *BillingStore) UpsertRule(host string, rule HostBillingRule, now time.Ti
 	return saved, err
 }
 
+func applyBillingRuleUpsert(prev *HostBillingRule, norm HostBillingRule, cycleRxBytes, cycleTxBytes int64, ts string) HostBillingRule {
+	if prev != nil {
+		p := *prev
+		if norm.Calibration == (TrafficCalibration{}) {
+			norm.Calibration = p.Calibration
+		}
+		if len(norm.Topups) == 0 && len(p.Topups) > 0 {
+			norm.Topups = copyBillingRule(p).Topups
+		}
+		if p.Mode == BillingModePrepaid && norm.Mode == BillingModePrepaid {
+			prevNorm := normalizeBillingRule(p)
+			rateOrDirChanged := norm.UnitPricePerGB != prevNorm.UnitPricePerGB ||
+				norm.FreeTierGB != prevNorm.FreeTierGB ||
+				norm.Direction != prevNorm.Direction
+			amountUnchanged := norm.BalanceAnchor == (BalanceAnchor{}) || norm.BalanceAnchor.Amount == p.BalanceAnchor.Amount
+			if amountUnchanged && rateOrDirChanged {
+				oldCost := ComputePrepaidCycleCost(prevNorm, cycleRxBytes, cycleTxBytes)
+				remainingBefore := p.BalanceAnchor.Amount - (oldCost - p.BalanceAnchor.CostAtAnchor)
+				newCost := ComputePrepaidCycleCost(norm, cycleRxBytes, cycleTxBytes)
+				norm.BalanceAnchor = BalanceAnchor{
+					Amount:         round4(remainingBefore),
+					CostAtAnchor:   round4(newCost),
+					UpdatedAt:      ts,
+					SettledCycleID: p.BalanceAnchor.SettledCycleID,
+				}
+			} else if !rateOrDirChanged && (norm.BalanceAnchor == (BalanceAnchor{}) ||
+				(norm.BalanceAnchor.Amount == p.BalanceAnchor.Amount && norm.BalanceAnchor.CostAtAnchor == 0 && p.BalanceAnchor.CostAtAnchor != 0)) {
+				norm.BalanceAnchor = p.BalanceAnchor
+			} else {
+				norm.BalanceAnchor.SettledCycleID = p.BalanceAnchor.SettledCycleID
+			}
+		}
+	}
+	norm.UpdatedAt = ts
+	return norm
+}
+
+func applyTopupAnchored(rule *HostBillingRule, amount, currentCycleCost float64, note, ts string) {
+	remainingBefore := rule.BalanceAnchor.Amount - (currentCycleCost - rule.BalanceAnchor.CostAtAnchor)
+	rule.BalanceAnchor = BalanceAnchor{
+		Amount:         round4(remainingBefore + amount),
+		CostAtAnchor:   round4(currentCycleCost),
+		UpdatedAt:      ts,
+		SettledCycleID: rule.BalanceAnchor.SettledCycleID,
+	}
+	rule.Topups = append(rule.Topups, TopupRecord{
+		At:     ts,
+		Amount: round4(amount),
+		Note:   strings.TrimSpace(note),
+	})
+	if len(rule.Topups) > MaxTopupHistory {
+		rule.Topups = rule.Topups[len(rule.Topups)-MaxTopupHistory:]
+	}
+	rule.UpdatedAt = ts
+}
+
+func applyTrafficCalibration(rule *HostBillingRule, targetRx, targetTx, targetTotal *int64, rawCycleRx, rawCycleTx int64, note, ts string) {
+	beforeRx := EffectiveBytes(rawCycleRx, rule.Calibration.OffsetRxBytes)
+	beforeTx := EffectiveBytes(rawCycleTx, rule.Calibration.OffsetTxBytes)
+	if targetTotal != nil {
+		rx, tx := SplitTargetTotal(*targetTotal, beforeRx, beforeTx)
+		rule.Calibration.OffsetRxBytes = rx - rawCycleRx
+		rule.Calibration.OffsetTxBytes = tx - rawCycleTx
+	} else {
+		if targetRx != nil {
+			rule.Calibration.OffsetRxBytes = *targetRx - rawCycleRx
+		}
+		if targetTx != nil {
+			rule.Calibration.OffsetTxBytes = *targetTx - rawCycleTx
+		}
+	}
+	rule.Calibration.UpdatedAt = ts
+	rule.Calibration.Note = strings.TrimSpace(note)
+	rule.UpdatedAt = ts
+}
+
+func applyBalanceCalibration(rule *HostBillingRule, actualBalance, currentCycleCost float64, note, ts string) {
+	rule.BalanceAnchor = BalanceAnchor{
+		Amount:         round4(actualBalance),
+		CostAtAnchor:   round4(currentCycleCost),
+		UpdatedAt:      ts,
+		SettledCycleID: rule.BalanceAnchor.SettledCycleID,
+	}
+	if strings.TrimSpace(note) != "" {
+		rule.Calibration.Note = strings.TrimSpace(note)
+	}
+	rule.UpdatedAt = ts
+}
+
 // UpsertRuleAnchored validates and saves a host's billing configuration while
 // preserving calibration offsets, topup history, and SettledCycleID. When a
 // prepaid host changes unit price, free tier, or billing direction without
@@ -369,40 +458,7 @@ func (s *BillingStore) UpsertRuleAnchored(host string, rule HostBillingRule, cyc
 	_, err := s.fleet.Update(func(cur *FleetStateDoc) error {
 		entry := cur.Hosts[key]
 		ts := now.UTC().Format(time.RFC3339)
-		if entry.Billing != nil {
-			prev := *entry.Billing
-			if norm.Calibration == (TrafficCalibration{}) {
-				norm.Calibration = prev.Calibration
-			}
-			if len(norm.Topups) == 0 && len(prev.Topups) > 0 {
-				norm.Topups = copyBillingRule(prev).Topups
-			}
-			if prev.Mode == BillingModePrepaid && norm.Mode == BillingModePrepaid {
-				prevNorm := normalizeBillingRule(prev)
-				rateOrDirChanged := norm.UnitPricePerGB != prevNorm.UnitPricePerGB ||
-					norm.FreeTierGB != prevNorm.FreeTierGB ||
-					norm.Direction != prevNorm.Direction
-				amountUnchanged := norm.BalanceAnchor == (BalanceAnchor{}) || norm.BalanceAnchor.Amount == prev.BalanceAnchor.Amount
-				if amountUnchanged && rateOrDirChanged {
-					oldCost := ComputePrepaidCycleCost(prevNorm, cycleRxBytes, cycleTxBytes)
-					remainingBefore := prev.BalanceAnchor.Amount - (oldCost - prev.BalanceAnchor.CostAtAnchor)
-					newCost := ComputePrepaidCycleCost(norm, cycleRxBytes, cycleTxBytes)
-					norm.BalanceAnchor = BalanceAnchor{
-						Amount:         round4(remainingBefore),
-						CostAtAnchor:   round4(newCost),
-						UpdatedAt:      ts,
-						SettledCycleID: prev.BalanceAnchor.SettledCycleID,
-					}
-				} else if !rateOrDirChanged && (norm.BalanceAnchor == (BalanceAnchor{}) ||
-					(norm.BalanceAnchor.Amount == prev.BalanceAnchor.Amount && norm.BalanceAnchor.CostAtAnchor == 0 && prev.BalanceAnchor.CostAtAnchor != 0)) {
-					norm.BalanceAnchor = prev.BalanceAnchor
-				} else {
-					norm.BalanceAnchor.SettledCycleID = prev.BalanceAnchor.SettledCycleID
-				}
-			}
-		}
-		norm.UpdatedAt = ts
-		cp := copyBillingRule(norm)
+		cp := copyBillingRule(applyBillingRuleUpsert(entry.Billing, norm, cycleRxBytes, cycleTxBytes, ts))
 		entry.Billing = &cp
 		cur.Hosts[key] = entry
 		saved = copyBillingRule(cp)
@@ -481,22 +537,7 @@ func (s *BillingStore) RecordTopupAnchored(host string, amount, currentCycleCost
 			rule.Mode = BillingModePrepaid
 		}
 		ts := now.UTC().Format(time.RFC3339)
-		remainingBefore := rule.BalanceAnchor.Amount - (currentCycleCost - rule.BalanceAnchor.CostAtAnchor)
-		rule.BalanceAnchor = BalanceAnchor{
-			Amount:         round4(remainingBefore + amount),
-			CostAtAnchor:   round4(currentCycleCost),
-			UpdatedAt:      ts,
-			SettledCycleID: rule.BalanceAnchor.SettledCycleID,
-		}
-		rule.Topups = append(rule.Topups, TopupRecord{
-			At:     ts,
-			Amount: round4(amount),
-			Note:   strings.TrimSpace(note),
-		})
-		if len(rule.Topups) > MaxTopupHistory {
-			rule.Topups = rule.Topups[len(rule.Topups)-MaxTopupHistory:]
-		}
-		rule.UpdatedAt = ts
+		applyTopupAnchored(&rule, amount, currentCycleCost, note, ts)
 		cp := copyBillingRule(rule)
 		entry.Billing = &cp
 		cur.Hosts[key] = entry
@@ -531,24 +572,8 @@ func (s *BillingStore) CalibrateTraffic(host string, targetRx, targetTx, targetT
 		} else {
 			rule = DefaultBillingRule()
 		}
-		beforeRx := EffectiveBytes(rawCycleRx, rule.Calibration.OffsetRxBytes)
-		beforeTx := EffectiveBytes(rawCycleTx, rule.Calibration.OffsetTxBytes)
-		if targetTotal != nil {
-			rx, tx := SplitTargetTotal(*targetTotal, beforeRx, beforeTx)
-			rule.Calibration.OffsetRxBytes = rx - rawCycleRx
-			rule.Calibration.OffsetTxBytes = tx - rawCycleTx
-		} else {
-			if targetRx != nil {
-				rule.Calibration.OffsetRxBytes = *targetRx - rawCycleRx
-			}
-			if targetTx != nil {
-				rule.Calibration.OffsetTxBytes = *targetTx - rawCycleTx
-			}
-		}
 		ts := now.UTC().Format(time.RFC3339)
-		rule.Calibration.UpdatedAt = ts
-		rule.Calibration.Note = strings.TrimSpace(note)
-		rule.UpdatedAt = ts
+		applyTrafficCalibration(&rule, targetRx, targetTx, targetTotal, rawCycleRx, rawCycleTx, note, ts)
 		cp := copyBillingRule(rule)
 		entry.Billing = &cp
 		cur.Hosts[key] = entry
@@ -581,15 +606,7 @@ func (s *BillingStore) CalibrateBalance(host string, actualBalance, currentCycle
 			rule.Mode = BillingModePrepaid
 		}
 		ts := now.UTC().Format(time.RFC3339)
-		rule.BalanceAnchor = BalanceAnchor{
-			Amount:       math.Round(actualBalance*10000) / 10000,
-			CostAtAnchor: math.Round(currentCycleCost*10000) / 10000,
-			UpdatedAt:    ts,
-		}
-		if strings.TrimSpace(note) != "" {
-			rule.Calibration.Note = strings.TrimSpace(note)
-		}
-		rule.UpdatedAt = ts
+		applyBalanceCalibration(&rule, actualBalance, currentCycleCost, note, ts)
 		cp := copyBillingRule(rule)
 		entry.Billing = &cp
 		cur.Hosts[key] = entry

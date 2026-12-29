@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"os/user"
@@ -18,14 +19,22 @@ import (
 )
 
 var (
-	validUsernameRe  = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
-	validDomainRe    = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$`)
-	caddyBasicAuthRe = regexp.MustCompile(`(?s)(basic_auth\s*\{[^}]*?)([A-Za-z0-9_.-]{1,64})\s+(\$2[aby]\$\d+\$[./A-Za-z0-9]{53})`)
-	caddySiteRe      = regexp.MustCompile(`(?m)^https://([^\s:{]+)(:\d+)?\s*\{`)
-	caddyTLSIntRe    = regexp.MustCompile(`(?m)^[ \t]*tls\s+internal[ \t]*\r?\n`)
+	validUsernameRe      = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+	validDomainRe        = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$`)
+	caddyManagedMarkerRe = regexp.MustCompile(`(?m)^# ownline-managed-password-v1\r?$`)
+	caddyBasicAuthRe     = regexp.MustCompile(`(?s)(basic_auth\s*\{[^}]*?)([A-Za-z0-9_.-]{1,64})\s+(\$2[aby]\$\d+\$[./A-Za-z0-9]{53})`)
+	caddySiteRe          = regexp.MustCompile(`(?m)^https://(\[[^\]]+\]|[^\s:{]+)(:\d+)?\s*\{`)
+	caddyTLSIntRe        = regexp.MustCompile(`(?m)^[ \t]*tls\s+internal[ \t]*\r?\n`)
 
-	bcryptCost    = 14
-	reloadCaddyFn = defaultReloadCaddy
+	bcryptCost       = 14
+	reloadCaddyFn    = defaultReloadCaddy
+	chownCaddyFileFn = func(path string) error {
+		chownRootGroup(path, "caddy")
+		return nil
+	}
+	bcryptGenerateFn = func(pw []byte, cost int) ([]byte, error) {
+		return bcrypt.GenerateFromPassword(pw, cost)
+	}
 )
 
 func defaultReloadCaddy(ctx context.Context, dataDir string) error {
@@ -93,15 +102,13 @@ func validateAndReloadCaddy(ctx context.Context, dataDir, caddyPath string, desi
 			return fmt.Errorf("caddy validate failed: %s", strings.TrimSpace(string(out)))
 		}
 	}
-	if err := store.AtomicWriteFile(caddyPath, desired, 0o640); err != nil {
+	if err := store.AtomicWriteFileWithPrepare(caddyPath, desired, 0o640, chownCaddyFileFn); err != nil {
 		return err
 	}
-	chownRootGroup(caddyPath, "caddy")
 
 	if err := reloadCaddyFn(ctx, dataDir); err != nil {
 		if hadPrev {
-			_ = store.AtomicWriteFile(caddyPath, prevBytes, 0o640)
-			chownRootGroup(caddyPath, "caddy")
+			_ = store.AtomicWriteFileWithPrepare(caddyPath, prevBytes, 0o640, chownCaddyFileFn)
 			_ = reloadCaddyFn(ctx, dataDir)
 		}
 		return fmt.Errorf("caddy reload failed (rolled back): %w", err)
@@ -110,36 +117,64 @@ func validateAndReloadCaddy(ctx context.Context, dataDir, caddyPath string, desi
 }
 
 func updateCaddyCredentials(ctx context.Context, dataDir, caddyPath, currentPass, newPass, newUser string) (string, error) {
-	var targetUser string
-	err := store.WithFileLock(caddyPath, func(lockedPath string) error {
+	var curHash string
+	if err := store.WithFileLock(caddyPath, func(lockedPath string) error {
 		raw, err := os.ReadFile(lockedPath)
 		if err != nil {
 			return err
 		}
 		cfg := string(raw)
-		if !strings.Contains(cfg, "# ownline-managed-password-v1\n") {
+		if !caddyManagedMarkerRe.MatchString(cfg) {
 			return fmt.Errorf("unmanaged caddyfile")
 		}
-		_, curUser, curHash, ok := inspectCaddyCredentials(cfg)
+		var ok bool
+		_, _, curHash, ok = inspectCaddyCredentials(cfg)
 		if !ok {
 			return fmt.Errorf("missing basic_auth block")
 		}
-		if err := bcrypt.CompareHashAndPassword([]byte(curHash), []byte(currentPass)); err != nil {
-			return fmt.Errorf("invalid current password")
-		}
-		targetUser = curUser
-		if strings.TrimSpace(newUser) != "" {
-			targetUser = strings.TrimSpace(newUser)
-		}
-		pwToHash := currentPass
-		if newPass != "" {
-			pwToHash = newPass
-		}
-		hashed, err := bcrypt.GenerateFromPassword([]byte(pwToHash), bcryptCost)
+		return nil
+	}); err != nil {
+		return "", err
+	}
+
+	// Perform slow bcrypt verification and hashing outside the Caddyfile lock so
+	// concurrent domain/certificate operations are never blocked.
+	if err := bcrypt.CompareHashAndPassword([]byte(curHash), []byte(currentPass)); err != nil {
+		return "", fmt.Errorf("invalid current password")
+	}
+	pwToHash := currentPass
+	if newPass != "" {
+		pwToHash = newPass
+	}
+	hashed, err := bcryptGenerateFn([]byte(pwToHash), bcryptCost)
+	if err != nil {
+		return "", err
+	}
+	hashLiteral := string(hashed)
+
+	var targetUser string
+	err = store.WithFileLock(caddyPath, func(lockedPath string) error {
+		raw, err := os.ReadFile(lockedPath)
 		if err != nil {
 			return err
 		}
-		hashLiteral := string(hashed)
+		cfg := string(raw)
+		if !caddyManagedMarkerRe.MatchString(cfg) {
+			return fmt.Errorf("unmanaged caddyfile")
+		}
+		_, latestUser, latestHash, ok := inspectCaddyCredentials(cfg)
+		if !ok {
+			return fmt.Errorf("missing basic_auth block")
+		}
+		if latestHash != curHash {
+			if err := bcrypt.CompareHashAndPassword([]byte(latestHash), []byte(currentPass)); err != nil {
+				return fmt.Errorf("invalid current password")
+			}
+		}
+		targetUser = latestUser
+		if strings.TrimSpace(newUser) != "" {
+			targetUser = strings.TrimSpace(newUser)
+		}
 		// Use ReplaceAllStringFunc so '$' characters in the bcrypt hash are NEVER expanded as regex group refs.
 		updated := caddyBasicAuthRe.ReplaceAllStringFunc(cfg, func(match string) string {
 			sub := caddyBasicAuthRe.FindStringSubmatch(match)
@@ -156,18 +191,78 @@ func updateCaddyCredentials(ctx context.Context, dataDir, caddyPath, currentPass
 	return targetUser, nil
 }
 
+func parseDomainOrIP(raw string) (host string, isIP bool, ok bool) {
+	dom := strings.TrimSpace(raw)
+	low := strings.ToLower(dom)
+	if strings.HasPrefix(low, "https://") {
+		dom = dom[len("https://"):]
+	} else if strings.HasPrefix(low, "http://") {
+		dom = dom[len("http://"):]
+	}
+	if idx := strings.IndexAny(dom, "/?#"); idx >= 0 {
+		dom = dom[:idx]
+	}
+	dom = strings.TrimSpace(dom)
+	if dom == "" {
+		return "", false, false
+	}
+	if strings.HasPrefix(dom, "[") {
+		if h, _, err := net.SplitHostPort(dom); err == nil {
+			dom = h
+		} else if strings.HasSuffix(dom, "]") {
+			dom = dom[1 : len(dom)-1]
+		} else {
+			return "", false, false
+		}
+		if ip := net.ParseIP(dom); ip != nil {
+			return ip.String(), true, true
+		}
+		return "", false, false
+	}
+	if ip := net.ParseIP(dom); ip != nil {
+		return ip.String(), true, true
+	}
+	if h, _, err := net.SplitHostPort(dom); err == nil {
+		dom = h
+	}
+	dom = strings.ToLower(strings.TrimRight(strings.TrimSpace(dom), "."))
+	if ip := net.ParseIP(dom); ip != nil {
+		return ip.String(), true, true
+	}
+	if validDomainRe.MatchString(dom) {
+		return dom, false, true
+	}
+	return "", false, false
+}
+
+func formatCaddySiteHost(domain string) string {
+	d := strings.TrimSpace(domain)
+	if strings.HasPrefix(d, "[") && strings.HasSuffix(d, "]") {
+		return d
+	}
+	if ip := net.ParseIP(d); ip != nil && ip.To4() == nil {
+		return "[" + ip.String() + "]"
+	}
+	return d
+}
+
 func rewriteCaddyDomain(raw, domain string, forceTLSInternal bool) string {
+	siteHost := formatCaddySiteHost(domain)
+	eol := "\n"
+	if strings.Contains(raw, "\r\n") {
+		eol = "\r\n"
+	}
 	updated := caddySiteRe.ReplaceAllStringFunc(raw, func(match string) string {
 		sub := caddySiteRe.FindStringSubmatch(match)
 		if len(sub) != 3 {
 			return match
 		}
-		return "https://" + domain + sub[2] + " {"
+		return "https://" + siteHost + sub[2] + " {"
 	})
 	if forceTLSInternal {
 		if !caddyTLSIntRe.MatchString(updated) {
 			updated = caddySiteRe.ReplaceAllStringFunc(updated, func(match string) string {
-				return match + "\n\ttls internal"
+				return match + eol + "\ttls internal"
 			})
 		}
 	} else {
@@ -182,6 +277,7 @@ func RenderCanonicalCaddyfile(domain, passHash, setupJob string, tlsInternal boo
 	if tlsInternal {
 		tlsLine = "\ttls internal\n"
 	}
+	siteHost := formatCaddySiteHost(domain)
 	return fmt.Sprintf(`# ownline-setup-job:%s
 # ownline-managed-password-v1
 {
@@ -249,7 +345,7 @@ func RenderCanonicalCaddyfile(domain, passHash, setupJob string, tlsInternal boo
 		respond 404
 	}
 
-	@pubjson path /status.json /servers.json /usage.json /quota.json
+	@pubjson path /status.json /servers.json /usage.json /quota.json /traffic_stats.json
 	handle @pubjson {
 		basic_auth {
 			admin %s
@@ -287,5 +383,5 @@ func RenderCanonicalCaddyfile(domain, passHash, setupJob string, tlsInternal boo
 https://%s:8443 {
 %s	import app
 }
-`, setupJob, passHash, passHash, passHash, passHash, passHash, passHash, domain, tlsLine)
+`, setupJob, passHash, passHash, passHash, passHash, passHash, passHash, siteHost, tlsLine)
 }

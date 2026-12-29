@@ -4,8 +4,6 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@ownline/core-sdk": "workspace:*",
-    "@ownline/ui-kit": "workspace:*",
     "@preact/signals": "^2.0.1",
     "preact": "^10.26.4"
   },

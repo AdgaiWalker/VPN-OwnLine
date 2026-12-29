@@ -149,7 +149,14 @@ func (s *Server) buildSubURL(hostHeader string) (domain, token, subURL string) {
 	domain, _ = settings["domain"].(string)
 	domain = strings.TrimSpace(domain)
 	if domain == "" {
-		domain = strings.Split(strings.TrimSpace(hostHeader), ":")[0]
+		rawHost := strings.TrimSpace(hostHeader)
+		if h, _, ok := parseDomainOrIP(rawHost); ok {
+			domain = h
+		} else if h, _, err := net.SplitHostPort(rawHost); err == nil && strings.TrimSpace(h) != "" {
+			domain = strings.TrimSpace(h)
+		} else {
+			domain = rawHost
+		}
 	}
 	if domain == "" {
 		domain = "localhost"
@@ -162,7 +169,7 @@ func (s *Server) buildSubURL(hostHeader string) (domain, token, subURL string) {
 	} else if strings.Contains(hostHeader, ":8443") || (domain != "localhost" && !strings.HasSuffix(hostHeader, ":443") && strings.Contains(domain, ".")) {
 		portSuffix = ":8443"
 	}
-	subURL = fmt.Sprintf("https://%s%s/s/%s", domain, portSuffix, token)
+	subURL = fmt.Sprintf("https://%s%s/s/%s", formatCaddySiteHost(domain), portSuffix, token)
 	return domain, token, subURL
 }
 
@@ -312,10 +319,32 @@ func (s *Server) invalidateSubCache() {
 	s.subCache = make(map[string][]byte)
 	s.subFastCache = make(map[subFastCacheKey]subFastCacheEntry)
 	s.subTokenCache = subTokenCacheEntry{}
+	s.deviceRoutesCache = deviceRoutesCacheEntry{}
 	s.subCacheMu.Unlock()
 	s.bootstrapCacheMu.Lock()
 	s.bootstrapCache = make(map[bootstrapCacheKey][]byte)
 	s.bootstrapCacheMu.Unlock()
+}
+
+func subscriptionRenderCacheKey(format, profile string, fastKey subFastCacheKey, nodes []core.Node) (string, error) {
+	if store.RawCacheSupported() {
+		var sb strings.Builder
+		sb.Grow(128 + len(nodes)*48)
+		fmt.Fprintf(&sb, "%s|%s|%d|%t|%d|%d|%d|%d|",
+			format, profile, fastKey.nodesEpoch,
+			fastKey.nodesMeta.Exists, fastKey.nodesMeta.Dev, fastKey.nodesMeta.Ino,
+			fastKey.nodesMeta.MtimeNS, fastKey.nodesMeta.Size)
+		for _, n := range nodes {
+			fmt.Fprintf(&sb, "%s\x00%s\x00%d\x00%s\x00%s\x00%t\x01",
+				n.Name, n.Host, n.Port, n.Type, n.Role, n.Enabled)
+		}
+		return sb.String(), nil
+	}
+	raw, err := json.Marshal(nodes)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s|%s|%x", format, profile, sha256.Sum256(raw)), nil
 }
 
 func (s *Server) handleGetSubscription(w http.ResponseWriter, r *http.Request) {
@@ -405,12 +434,11 @@ func (s *Server) handleGetSubscription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The eligible set can change without nodes.json changing, including on TTL expiry.
-	raw, err := json.Marshal(nodes)
+	cacheKey, err := subscriptionRenderCacheKey(format, profile, fastKey, nodes)
 	if err != nil {
 		writeErr(w, 500, "invalid subscription data")
 		return
 	}
-	cacheKey := fmt.Sprintf("%s|%s|%x", format, profile, sha256.Sum256(raw))
 
 	s.subCacheMu.RLock()
 	cached, hit := s.subCache[cacheKey]

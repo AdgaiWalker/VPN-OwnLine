@@ -488,7 +488,7 @@ func (s *Server) handlePostNodeAttachAgent(w http.ResponseWriter, r *http.Reques
 		resp["agent_registered"] = true
 	}
 	s.events.Log(core.EventLevelInfo, core.EventSrcAgent, "agent_attach_issued", target.Host,
-		fmt.Sprintf("node=%s direct_token=%t", target.Name, directToken))
+		fmt.Sprintf("node=%s issue_token=%t", target.Name, directToken))
 	writeJSON(w, http.StatusOK, resp)
 }
 

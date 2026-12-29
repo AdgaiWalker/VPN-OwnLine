@@ -67,18 +67,8 @@ func (s *Server) handlePostPasswordChange(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handlePostDomainChange(w http.ResponseWriter, r *http.Request, body map[string]any) {
-	dom := strings.ToLower(stringField(body, "domain"))
-	dom = strings.TrimPrefix(dom, "https://")
-	dom = strings.TrimPrefix(dom, "http://")
-	if idx := strings.IndexAny(dom, "/?#"); idx >= 0 {
-		dom = dom[:idx]
-	}
-	if idx := strings.IndexByte(dom, ':'); idx >= 0 && !strings.HasPrefix(dom, "[") {
-		dom = dom[:idx]
-	}
-	dom = strings.TrimRight(strings.TrimSpace(dom), ".")
-	isIPLiteral := net.ParseIP(dom) != nil
-	if !isIPLiteral && !validDomainRe.MatchString(dom) {
+	dom, isIPLiteral, ok := parseDomainOrIP(stringField(body, "domain"))
+	if !ok {
 		writeErr(w, http.StatusBadRequest, "invalid domain name")
 		return
 	}
@@ -406,6 +396,10 @@ func (s *Server) handlePostRestore(w http.ResponseWriter, r *http.Request, body 
 		}
 		restored = append(restored, n)
 	}
+	if err := core.ValidateNodeSet(restored); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	var restoredToken string
 	hasToken := false
 	if tokRaw, exists := body["sub_token"]; exists && tokRaw != nil && tokRaw != "" {
@@ -491,10 +485,21 @@ func (s *Server) handlePostRestore(w http.ResponseWriter, r *http.Request, body 
 			break
 		}
 	}
+	prevHasLocalEnabled := false
+	for _, n := range prevNodes {
+		if n.Local && n.Enabled {
+			prevHasLocalEnabled = true
+			break
+		}
+	}
 	rollbackNodesAndConfig := func() {
 		_ = tx.SaveAll(prevNodes)
 		if hasLocalEnabled && !nodesUnchanged {
-			_ = s.applyLocalSingBoxConfig(r.Context())
+			if prevHasLocalEnabled {
+				_ = s.applyLocalSingBoxConfig(r.Context())
+			} else {
+				_ = stopSingBoxFn(r.Context(), s.dataDir)
+			}
 		}
 		if hasToken && hadPrevToken {
 			_, _ = s.settings.SetSubToken(prevToken)
@@ -523,11 +528,7 @@ func (s *Server) handlePostRestore(w http.ResponseWriter, r *http.Request, body 
 		rollbackFleet := func() {
 			if !hadFleetFile {
 				_ = store.WithFileLock(s.fleetState.Path(), func(abs string) error {
-					err := os.Remove(abs)
-					if os.IsNotExist(err) {
-						return nil
-					}
-					return err
+					return store.RemoveFileLocked(abs)
 				})
 			} else if hasPrevFleetRaw {
 				_ = store.WithFileLock(s.fleetState.Path(), func(abs string) error {

@@ -1,6 +1,6 @@
 import { useState } from "preact/hooks";
-import { Icon } from "@ownline/ui-kit";
-import type { NodeRecord, ServerView } from "@ownline/core-sdk";
+import { Icon } from "../kit";
+import type { NodeRecord, ServerView } from "../sdk";
 import { dashboardApi } from "./api";
 import {
   activeModal,

@@ -31,10 +31,37 @@ var (
 	pathMuGuard sync.Mutex
 	pathMutexes = make(map[string]*refMutex)
 	pathEpochs  [lockShards]atomic.Uint64
-	rawCacheMu  sync.RWMutex
-	rawCache    = make(map[string]cachedRawEntry)
-	writeEpoch  atomic.Uint64
+	rawCacheMu       sync.RWMutex
+	rawCache         = make(map[string]cachedRawEntry)
+	writeEpoch       atomic.Uint64
+	skipFsyncForTest atomic.Bool
 )
+
+// RawCacheSupported reports whether the current OS exposes reliable file identity
+// stamps (dev, ino, mtime_ns, size) for StatMeta-validated in-memory caches.
+func RawCacheSupported() bool {
+	return rawCacheSupported
+}
+
+// isGoTestBinary detects `go test` executables without importing "testing" into
+// production binaries (which would register global -test.* flags and bloat deps).
+func isGoTestBinary() bool {
+	if len(os.Args) == 0 {
+		return false
+	}
+	base := strings.ToLower(filepath.Base(os.Args[0]))
+	return strings.HasSuffix(base, ".test") || strings.HasSuffix(base, ".test.exe")
+}
+
+// SetSkipFsyncForTest disables tmp.Sync() during unit/property tests to avoid
+// APFS fsync amplification while leaving store's own durability tests untouched.
+// It is a hard no-op outside `go test`.
+func SetSkipFsyncForTest(skip bool) {
+	if !isGoTestBinary() {
+		return
+	}
+	skipFsyncForTest.Store(skip)
+}
 
 // WriteEpoch returns a monotonic counter incremented on every in-process store write.
 func WriteEpoch() uint64 {
@@ -171,8 +198,18 @@ func WithFileLock(path string, fn func(abs string) error) error {
 	return withLock(path, fn)
 }
 
+// ErrNoChange signals UpdateJSON to skip writing to disk when mutate made no edits.
+var ErrNoChange = errors.New("store: no change")
+
 // AtomicWriteFile writes raw bytes atomically via temp file + fsync + rename with the requested permissions.
 func AtomicWriteFile(path string, data []byte, perm os.FileMode) error {
+	return AtomicWriteFileWithPrepare(path, data, perm, nil)
+}
+
+// AtomicWriteFileWithPrepare writes raw bytes atomically via temp file + fsync + chmod +
+// optional prepare(tmpPath) hook strictly before rename. If prepare fails, the temp file is
+// removed and the target path remains untouched.
+func AtomicWriteFileWithPrepare(path string, data []byte, perm os.FileMode, prepare func(tmpPath string) error) error {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return err
@@ -195,15 +232,22 @@ func AtomicWriteFile(path string, data []byte, perm os.FileMode) error {
 		_ = tmp.Close()
 		return err
 	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
+	if !skipFsyncForTest.Load() {
+		if err := tmp.Sync(); err != nil {
+			_ = tmp.Close()
+			return err
+		}
 	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
 	if err := os.Chmod(tmpName, perm); err != nil {
 		return err
+	}
+	if prepare != nil {
+		if err := prepare(tmpName); err != nil {
+			return err
+		}
 	}
 	if err := os.Rename(tmpName, abs); err != nil {
 		return err
@@ -254,9 +298,11 @@ func writeAtomic(abs string, value any) error {
 		_ = tmp.Close()
 		return err
 	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
+	if !skipFsyncForTest.Load() {
+		if err := tmp.Sync(); err != nil {
+			_ = tmp.Close()
+			return err
+		}
 	}
 	if err := tmp.Close(); err != nil {
 		return err
@@ -345,6 +391,19 @@ func RenameFileLocked(absOld, newPath string) error {
 	return nil
 }
 
+// RemoveFileLocked removes abs while the caller holds WithFileLock on abs,
+// ignoring non-existence, invalidating rawCache, and advancing path epochs.
+func RemoveFileLocked(abs string) error {
+	err := os.Remove(abs)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	invalidateRawCache(abs)
+	pathEpochs[pathShard(abs)].Add(1)
+	writeEpoch.Add(1)
+	return nil
+}
+
 // readJSON runs under the caller's file lock. Only absence permits initialization.
 func readJSON[T any](path string, fallback T) (T, error) {
 	raw, err := os.ReadFile(path)
@@ -415,6 +474,10 @@ func UpdateJSON[T any](path string, fallback T, mutate func(cur T) (T, error)) (
 			return err
 		}
 		next, err := mutate(cur)
+		if errors.Is(err, ErrNoChange) {
+			updated = next
+			return nil
+		}
 		if err != nil {
 			return err
 		}

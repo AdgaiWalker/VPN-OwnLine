@@ -10,23 +10,6 @@ import type {
   Transport,
 } from "./types";
 
-interface WailsBridge {
-  go?: {
-    main?: {
-      App?: {
-        ParsePaste?: (raw: string) => Promise<ParsedServerInput>;
-        ProbePorts?: (host: string, sshPort: number) => Promise<PortProbeResult[]>;
-        GetStatus?: () => Promise<StatusSnapshot>;
-        GetNodes?: () => Promise<NodeRecord[]>;
-        GetQuotaGuard?: () => Promise<QuotaGuardSummary>;
-      };
-    };
-  };
-  runtime?: {
-    EventsOn?: (name: string, cb: (data: Record<string, unknown>) => void) => () => void;
-  };
-}
-
 function defaultPortProbePlan(sshPort = 22): PortProbeResult[] {
   const safeSsh = sshPort >= 1 && sshPort <= 65535 ? sshPort : 22;
   return [
@@ -170,30 +153,6 @@ export class HttpTransport implements Transport {
   }
 }
 
-export class WailsTransport implements Transport {
-  readonly mode = "wails" as const;
-  constructor(private readonly bridge: WailsBridge) {}
-
-  async getBootstrap(): Promise<BootstrapPayload> {
-    const [nodes, status, quota] = await Promise.all([this.getNodes(), this.getStatus(), this.getQuotaGuard()]);
-    return { ok: true, nodes, status, quota };
-  }
-  getNodes = async () => (await this.bridge.go?.main?.App?.GetNodes?.()) ?? [];
-  getStatus = async () => (await this.bridge.go?.main?.App?.GetStatus?.()) ?? { ok: true, service_active: false };
-  getQuotaGuard = async () => (await this.bridge.go?.main?.App?.GetQuotaGuard?.()) ?? { ok: false, usage_fresh: false, guards: [] };
-  probePorts = async (host: string, sshPort = 22) => (await this.bridge.go?.main?.App?.ProbePorts?.(host, sshPort)) ?? defaultPortProbePlan(sshPort);
-  parsePaste = async (raw: string) => (await this.bridge.go?.main?.App?.ParsePaste?.(raw)) ?? parseServerInput(raw);
-  subscribeEvents(onEvent: (ev: OwnlineEvent) => void): () => void {
-    return this.bridge.runtime?.EventsOn?.("ownline:event", (data) => onEvent({ type: String(data.type || "event"), payload: data })) || (() => {});
-  }
-}
-
 export function createTransport(): Transport {
-  if (typeof window !== "undefined") {
-    const w = window as unknown as WailsBridge;
-    if (w.go?.main?.App) {
-      return new WailsTransport(w);
-    }
-  }
   return new HttpTransport();
 }

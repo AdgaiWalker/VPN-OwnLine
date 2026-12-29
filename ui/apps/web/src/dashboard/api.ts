@@ -1,5 +1,5 @@
-import { copyText, parseJsonResponse, requestJson } from "@ownline/core-sdk";
-import type { BootstrapPayload, LogEntry, NodeRecord, QuotaGuardSummary, SettingsSummary, StatusSnapshot } from "@ownline/core-sdk";
+import { copyText, parseJsonResponse, requestJson } from "../sdk";
+import type { BootstrapPayload, LogEntry, NodeRecord, QuotaGuardSummary, SettingsSummary, StatusSnapshot } from "../sdk";
 
 export { copyText };
 

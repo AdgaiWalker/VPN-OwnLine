@@ -1,7 +1,7 @@
 import type { JSX } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { detectLang, isValidUsername, requestJson, translate, validatePasswordStrength } from "@ownline/core-sdk";
-import { BrandMark, Icon, SecretInput, useAsyncAction } from "@ownline/ui-kit";
+import { detectLang, isValidUsername, requestJson, translate, validatePasswordStrength } from "../sdk";
+import { BrandMark, Icon, SecretInput, useAsyncAction } from "../kit";
 
 const COPY = {
   en: {

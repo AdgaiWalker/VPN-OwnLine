@@ -99,6 +99,16 @@ func (s *Server) handleGetSnapshotJSON(w http.ResponseWriter, filename string) {
 		writeErr(w, http.StatusServiceUnavailable, "snapshot invalid")
 		return
 	}
+	if filename == "status.json" {
+		if m, ok := check.(map[string]any); ok {
+			if _, hasInternal := m["_cleared"]; hasInternal {
+				delete(m, "_cleared")
+				if scrubbed, merr := json.Marshal(m); merr == nil {
+					raw = scrubbed
+				}
+			}
+		}
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	setSecurityHeaders(w)
 	w.WriteHeader(http.StatusOK)
@@ -122,6 +132,7 @@ type requestSnapshot struct {
 	billingErr     error
 	telDoc         core.TelemetryDoc
 	telErr         error
+	trafficHistory core.TrafficHistoryDoc
 	agentTokensDoc core.AgentTokenDoc
 	hostPaused     bool
 	fleetReady     bool
@@ -217,12 +228,90 @@ func (s *Server) loadRequestSnapshot(now time.Time) requestSnapshot {
 		billingErr:     fleetErr,
 		telDoc:         telDoc,
 		telErr:         fleetErr,
+		trafficHistory: fleetDoc.TrafficHistory,
 		agentTokensDoc: agentTokensDoc,
 		hostPaused:     guard.IsQuotaPaused(),
 	}
 }
 
-func (s *Server) buildNodesEnrichedFrom(snap requestSnapshot) ([]map[string]any, error) {
+type nodeAdvice struct {
+	Level   string `json:"level"`
+	Actions []any  `json:"actions"`
+}
+
+type nodeLifecycle struct {
+	State          string `json:"state"`
+	InSubscription bool   `json:"in_subscription"`
+	ExpireAt       string `json:"expire_at,omitempty"`
+}
+
+type nodeCapability struct {
+	Managed      bool   `json:"managed"`
+	Local        bool   `json:"local"`
+	Controllable bool   `json:"controllable"`
+	Mode         string `json:"mode,omitempty"`
+}
+
+type enrichedNode struct {
+	node       core.Node
+	ipHealth   map[string]any
+	resetDay   any
+	advice     nodeAdvice
+	lifecycle  nodeLifecycle
+	capability nodeCapability
+}
+
+// MarshalJSON emits the core.Node fields (excluding control_secret) together with
+// the derived enrichment fields without an intermediate map[string]any unmarshal.
+func (e enrichedNode) MarshalJSON() ([]byte, error) {
+	n := e.node
+	n.ControlSecret = ""
+	if e.resetDay != nil {
+		n.ResetDay = e.resetDay
+	}
+	base, err := json.Marshal(n)
+	if err != nil {
+		return nil, err
+	}
+	if len(base) < 2 || base[len(base)-1] != '}' {
+		return base, nil
+	}
+	var buf bytes.Buffer
+	buf.Grow(len(base) + 256)
+	buf.Write(base[:len(base)-1])
+	appendField := func(key string, val any) error {
+		encoded, merr := json.Marshal(val)
+		if merr != nil {
+			return merr
+		}
+		if buf.Len() > 1 {
+			buf.WriteByte(',')
+		}
+		buf.WriteByte('"')
+		buf.WriteString(key)
+		buf.WriteString(`":`)
+		buf.Write(encoded)
+		return nil
+	}
+	if e.ipHealth != nil {
+		if err := appendField("iphealth", e.ipHealth); err != nil {
+			return nil, err
+		}
+	}
+	if err := appendField("advice", e.advice); err != nil {
+		return nil, err
+	}
+	if err := appendField("lifecycle", e.lifecycle); err != nil {
+		return nil, err
+	}
+	if err := appendField("capability", e.capability); err != nil {
+		return nil, err
+	}
+	buf.WriteByte('}')
+	return buf.Bytes(), nil
+}
+
+func (s *Server) buildNodesEnrichedFrom(snap requestSnapshot) ([]enrichedNode, error) {
 	if snap.nodesErr != nil {
 		return nil, snap.nodesErr
 	}
@@ -239,25 +328,18 @@ func (s *Server) buildNodesEnrichedFrom(snap requestSnapshot) ([]map[string]any,
 	for _, n := range eligible {
 		visible[n.Name] = true
 	}
-	out := make([]map[string]any, 0, len(nodes))
+	out := make([]enrichedNode, 0, len(nodes))
 	for _, n := range nodes {
-		raw, err := json.Marshal(n)
-		if err != nil {
-			continue
+		var ipInfo map[string]any
+		if info, ok := ipHealthMap[n.ExitIP].(map[string]any); ok && n.ExitIP != "" {
+			ipInfo = info
+		} else if info, ok := ipHealthMap[n.Host].(map[string]any); ok {
+			ipInfo = info
 		}
-		var m map[string]any
-		if err := json.Unmarshal(raw, &m); err != nil {
-			continue
-		}
-		delete(m, "control_secret")
-		if ipInfo, ok := ipHealthMap[n.ExitIP].(map[string]any); ok && n.ExitIP != "" {
-			m["iphealth"] = ipInfo
-		} else if ipInfo, ok := ipHealthMap[n.Host].(map[string]any); ok {
-			m["iphealth"] = ipInfo
-		}
-		if m["reset_day"] == nil {
+		resetDay := n.ResetDay
+		if resetDay == nil {
 			if u, ok := usageMap[n.Host].(map[string]any); ok && u["reset_day"] != nil {
-				m["reset_day"] = u["reset_day"]
+				resetDay = u["reset_day"]
 			}
 		}
 		st, _ := statusMap[n.Name].(map[string]any)
@@ -271,38 +353,43 @@ func (s *Server) buildNodesEnrichedFrom(snap requestSnapshot) ([]map[string]any,
 		if !stOK || (n.Health != "" && n.Health != "ok" && n.Health != "unknown") {
 			level = "warn"
 		}
-		m["advice"] = map[string]any{"level": level, "actions": []any{}}
 		lcState := "active"
 		if n.CleanupPending {
 			lcState = "cleanup_pending"
 		} else if !n.Enabled {
 			lcState = "disabled"
 		}
-		lcObj := map[string]any{"state": lcState, "in_subscription": visible[n.Name]}
-		if n.ExpireAt != "" {
-			lcObj["expire_at"] = n.ExpireAt
-		}
-		m["lifecycle"] = lcObj
 		isReverseJoin := n.Source == "reverse_join"
 		isWindowsFrozen := strings.EqualFold(n.OS, "windows") || n.SSHUser == "Administrator"
 		controllable := n.Source != "external" && !isReverseJoin && !isWindowsFrozen && !n.CleanupPending
-		capObj := map[string]any{
-			"managed":      n.Source != "external",
-			"local":        n.Local,
-			"controllable": controllable,
-		}
+		capMode := ""
 		if isReverseJoin {
-			capObj["mode"] = "reverse_join"
+			capMode = "reverse_join"
 		} else if isWindowsFrozen {
-			capObj["mode"] = "windows_frozen"
+			capMode = "windows_frozen"
 		}
-		m["capability"] = capObj
-		out = append(out, m)
+		out = append(out, enrichedNode{
+			node:     n,
+			ipHealth: ipInfo,
+			resetDay: resetDay,
+			advice:   nodeAdvice{Level: level, Actions: []any{}},
+			lifecycle: nodeLifecycle{
+				State:          lcState,
+				InSubscription: visible[n.Name],
+				ExpireAt:       n.ExpireAt,
+			},
+			capability: nodeCapability{
+				Managed:      n.Source != "external",
+				Local:        n.Local,
+				Controllable: controllable,
+				Mode:         capMode,
+			},
+		})
 	}
 	return out, nil
 }
 
-func (s *Server) buildNodesEnriched() ([]map[string]any, error) {
+func (s *Server) buildNodesEnriched() ([]enrichedNode, error) {
 	return s.buildNodesEnrichedFrom(s.loadRequestSnapshot(time.Now().UTC()))
 }
 
@@ -354,6 +441,7 @@ func (s *Server) handleGetBootstrap(w http.ResponseWriter, r *http.Request) {
 	if snap.telErr == nil && s.replayPendingBillingSettlements(&snap) {
 		if fleetDoc, ferr := s.fleetState.LoadAll(); ferr == nil {
 			snap.billingDoc, snap.telDoc, snap.qState, snap.usage = splitFleetStateDoc(fleetDoc)
+			snap.trafficHistory = fleetDoc.TrafficHistory
 			snap.billingErr, snap.telErr, snap.qStateErr, snap.usageErr = nil, nil, nil, nil
 		}
 		snap.fleetReady = false
@@ -369,6 +457,15 @@ func (s *Server) handleGetBootstrap(w http.ResponseWriter, r *http.Request) {
 	statusMap := snap.status
 	if snap.statusErr != nil || statusMap == nil {
 		statusMap = map[string]any{"_unavailable": true}
+	} else if _, hasInternal := statusMap["_cleared"]; hasInternal {
+		cleaned := make(map[string]any, len(statusMap))
+		for k, v := range statusMap {
+			if k == "_cleared" {
+				continue
+			}
+			cleaned[k] = v
+		}
+		statusMap = cleaned
 	}
 	billingPayload, billingErr := s.buildBillingPayloadFrom(snap)
 	if billingErr != nil || billingPayload == nil {
@@ -418,7 +515,7 @@ func (s *Server) handleGetBootstrap(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) computeTrafficStatsFrom(snap requestSnapshot) map[string]any {
-	stats := core.TrafficStatsWithSnapshot(s.dataDir, snap.fleetMeter(), snap.usage, snap.threshold, snap.now)
+	stats := core.TrafficStatsWithHistory(s.dataDir, snap.fleetMeter(), snap.usage, snap.trafficHistory, snap.threshold, snap.now)
 	if snap.usageErr != nil || snap.nodesErr != nil {
 		stats["ok"] = false
 		stats["partial"] = true
@@ -556,18 +653,31 @@ func (s *Server) handleGetLogs(w http.ResponseWriter, r *http.Request) {
 		srcFilter = "ALL"
 	}
 	activePath := filepath.Join(s.dataDir, "events.log")
-	logs, err := readTailMatchingLogs(activePath, limit, levelFilter, srcFilter)
+	var (
+		logs []map[string]any
+		err  error
+	)
+	_ = store.WithFileLock(activePath, func(abs string) error {
+		logs, err = readTailMatchingLogs(abs, limit, levelFilter, srcFilter)
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if logs == nil {
+			logs = []map[string]any{}
+		}
+		if len(logs) < limit {
+			if older, oerr := readTailMatchingLogs(abs+".1", limit-len(logs), levelFilter, srcFilter); oerr == nil && len(older) > 0 {
+				logs = append(older, logs...)
+			}
+		}
+		return nil
+	})
 	if err != nil && !os.IsNotExist(err) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "logs": []any{}})
 		return
 	}
 	if logs == nil {
 		logs = []map[string]any{}
-	}
-	if len(logs) < limit {
-		if older, oerr := readTailMatchingLogs(activePath+".1", limit-len(logs), levelFilter, srcFilter); oerr == nil && len(older) > 0 {
-			logs = append(older, logs...)
-		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "logs": logs})
 }

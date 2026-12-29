@@ -85,6 +85,7 @@ func TestFleetMeterProductionGoodloopScenario(t *testing.T) {
 }
 
 func TestPBT_I21_FleetMeterClassificationInvariants(t *testing.T) {
+	t.Parallel()
 	rng := rand.New(rand.NewSource(2121))
 	now := time.Date(2026, 12, 27, 4, 0, 0, 0, time.UTC)
 
@@ -217,6 +218,7 @@ func TestPBT_I21_FleetMeterClassificationInvariants(t *testing.T) {
 }
 
 func TestPBT_I23_AutoAnchorCalibrationAllDirections(t *testing.T) {
+	t.Parallel()
 	rng := rand.New(rand.NewSource(2323))
 	dirs := []string{DirectionTxOnly, DirectionRxOnly, DirectionRxPlusTx, DirectionMaxRxTx, DirectionMinRxTx}
 	now := time.Date(2026, 12, 27, 4, 0, 0, 0, time.UTC)

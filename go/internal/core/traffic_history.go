@@ -79,10 +79,7 @@ func (doc *TrafficHistoryDoc) prune(now time.Time) {
 	}
 }
 
-// RecordHostTraffic is called only by the sampler. Missing observations never
-// overwrite a previous reading with zero, even during a partial cloud refresh.
-func RecordHostTraffic(dir string, nodes []Node, entries map[string]map[string]any, now time.Time) error {
-	now = normalizeUTCTime(now)
+func collectCloudHostSamples(nodes []Node, entries map[string]map[string]any) (map[string]BillingSample, map[string]bool) {
 	samples := map[string]BillingSample{}
 	missingCloudHosts := map[string]bool{}
 	for _, n := range nodes {
@@ -100,80 +97,105 @@ func RecordHostTraffic(dir string, nodes []Node, entries map[string]map[string]a
 		start, _ := row["start"].(string)
 		samples[n.Host] = BillingSample{Used: roundGB(used), Start: start}
 	}
-	if dir == "" || len(samples) == 0 {
+	return samples, missingCloudHosts
+}
+
+// ApplyHostTrafficToDoc records cloud traffic snapshots into doc without performing
+// I/O. Missing observations never overwrite a previous reading with zero.
+// Returns true when doc was mutated.
+func ApplyHostTrafficToDoc(doc *TrafficHistoryDoc, nodes []Node, entries map[string]map[string]any, now time.Time) bool {
+	if doc == nil {
+		return false
+	}
+	samples, missingCloudHosts := collectCloudHostSamples(nodes, entries)
+	if len(samples) == 0 {
+		return false
+	}
+	now = normalizeUTCTime(now)
+	day := now.Format(time.DateOnly)
+	if doc.Hosts == nil {
+		doc.Hosts = map[string]map[string]BillingSample{}
+	}
+	if doc.Partial == nil {
+		doc.Partial = map[string]bool{}
+	}
+	partial := false
+	for host := range missingCloudHosts {
+		if prev, exists := doc.Hosts[day][host]; !exists || !isTelemetrySample(prev) {
+			partial = true
+		}
+	}
+	for host, prev := range doc.Hosts[day] {
+		if cur, ok := samples[host]; !ok {
+			samples[host] = prev
+			// Telemetry hosts (agent / local_nic) are metered by byte-delta heartbeats,
+			// not cloud API snapshots — preserving them is NOT a partial cloud refresh.
+			if !isTelemetrySample(prev) {
+				partial = true
+			}
+		} else if isTelemetrySample(prev) {
+			// Preserve accumulated telemetry deltas when a cloud snapshot updates the same host.
+			cur.RxBytes = prev.RxBytes
+			cur.TxBytes = prev.TxBytes
+			cur.BilledBytes = prev.BilledBytes
+			cur.Cost = prev.Cost
+			cur.Currency = prev.Currency
+			cur.Source = prev.Source
+			samples[host] = cur
+		}
+	}
+	doc.Hosts[day] = samples
+	doc.Partial[day] = partial
+	// Self-heal yesterday's partial flag if it was poisoned by older versions
+	// treating preserved telemetry hosts as missing cloud samples.
+	if !partial {
+		prevDay := now.AddDate(0, 0, -1).Format(time.DateOnly)
+		if doc.Partial[prevDay] {
+			if prevHosts := doc.Hosts[prevDay]; len(prevHosts) > 0 {
+				prevHasTel := false
+				prevLegacy := 0
+				for _, s := range prevHosts {
+					if isTelemetrySample(s) {
+						prevHasTel = true
+					} else {
+						prevLegacy++
+					}
+				}
+				todayLegacy := 0
+				allMatched := true
+				for host, cur := range samples {
+					if isTelemetrySample(cur) {
+						continue
+					}
+					todayLegacy++
+					old, ok := prevHosts[host]
+					if !ok || isTelemetrySample(old) || !validUsage(old.Used) {
+						allMatched = false
+						break
+					}
+				}
+				if prevHasTel && todayLegacy > 0 && prevLegacy == todayLegacy && allMatched {
+					doc.Partial[prevDay] = false
+				}
+			}
+		}
+	}
+	doc.prune(now)
+	return true
+}
+
+// RecordHostTraffic is called only by the sampler. Missing observations never
+// overwrite a previous reading with zero, even during a partial cloud refresh.
+func RecordHostTraffic(dir string, nodes []Node, entries map[string]map[string]any, now time.Time) error {
+	if dir == "" {
+		return nil
+	}
+	samples, _ := collectCloudHostSamples(nodes, entries)
+	if len(samples) == 0 {
 		return nil
 	}
 	_, err := NewFleetStateStore(dir).Update(func(state *FleetStateDoc) error {
-		doc := &state.TrafficHistory
-		day := now.Format(time.DateOnly)
-		if doc.Hosts == nil {
-			doc.Hosts = map[string]map[string]BillingSample{}
-		}
-		if doc.Partial == nil {
-			doc.Partial = map[string]bool{}
-		}
-		partial := false
-		for host := range missingCloudHosts {
-			if prev, exists := doc.Hosts[day][host]; !exists || !isTelemetrySample(prev) {
-				partial = true
-			}
-		}
-		for host, prev := range doc.Hosts[day] {
-			if cur, ok := samples[host]; !ok {
-				samples[host] = prev
-				// Telemetry hosts (agent / local_nic) are metered by byte-delta heartbeats,
-				// not cloud API snapshots — preserving them is NOT a partial cloud refresh.
-				if !isTelemetrySample(prev) {
-					partial = true
-				}
-			} else if isTelemetrySample(prev) {
-				// Preserve accumulated telemetry deltas when a cloud snapshot updates the same host.
-				cur.RxBytes = prev.RxBytes
-				cur.TxBytes = prev.TxBytes
-				cur.BilledBytes = prev.BilledBytes
-				cur.Cost = prev.Cost
-				cur.Currency = prev.Currency
-				cur.Source = prev.Source
-				samples[host] = cur
-			}
-		}
-		doc.Hosts[day] = samples
-		doc.Partial[day] = partial
-		// Self-heal yesterday's partial flag if it was poisoned by older versions
-		// treating preserved telemetry hosts as missing cloud samples.
-		if !partial {
-			prevDay := now.AddDate(0, 0, -1).Format(time.DateOnly)
-			if doc.Partial[prevDay] {
-				if prevHosts := doc.Hosts[prevDay]; len(prevHosts) > 0 {
-					prevHasTel := false
-					prevLegacy := 0
-					for _, s := range prevHosts {
-						if isTelemetrySample(s) {
-							prevHasTel = true
-						} else {
-							prevLegacy++
-						}
-					}
-					todayLegacy := 0
-					allMatched := true
-					for host, cur := range samples {
-						if isTelemetrySample(cur) {
-							continue
-						}
-						todayLegacy++
-						old, ok := prevHosts[host]
-						if !ok || isTelemetrySample(old) || !validUsage(old.Used) {
-							allMatched = false
-							break
-						}
-					}
-					if prevHasTel && todayLegacy > 0 && prevLegacy == todayLegacy && allMatched {
-						doc.Partial[prevDay] = false
-					}
-				}
-			}
-		}
-		doc.prune(now)
+		ApplyHostTrafficToDoc(&state.TrafficHistory, nodes, entries, now)
 		return nil
 	})
 	return err
@@ -412,13 +434,23 @@ func TrafficStats(dir string, nodes []Node, usage map[string]any, threshold int,
 }
 
 // TrafficStatsWithSnapshot renders the /api/traffic/stats payload directly from a
-// precomputed FleetMeterSnapshot so callers like /api/bootstrap avoid duplicate disk reads.
+// precomputed FleetMeterSnapshot so callers avoid rebuilding fleet metering.
 func TrafficStatsWithSnapshot(dir string, fleet FleetMeterSnapshot, usage map[string]any, threshold int, now time.Time) map[string]any {
 	if now.IsZero() {
 		now = fleet.Now
 	}
 	now = normalizeUTCTime(now)
 	return trafficStatsWithSnapshot(dir, fleet, usage, threshold, now, LoadTrafficDaily(dir, now, 371))
+}
+
+// TrafficStatsWithHistory renders /api/traffic/stats from an already-loaded
+// FleetMeterSnapshot and TrafficHistoryDoc without reading fleet_state.json again.
+func TrafficStatsWithHistory(dir string, fleet FleetMeterSnapshot, usage map[string]any, history TrafficHistoryDoc, threshold int, now time.Time) map[string]any {
+	if now.IsZero() {
+		now = fleet.Now
+	}
+	now = normalizeUTCTime(now)
+	return trafficStatsWithSnapshot(dir, fleet, usage, threshold, now, loadTrafficDailyFromDoc(history, now, 371))
 }
 
 func trafficStatsWithSnapshot(dir string, fleet FleetMeterSnapshot, usage map[string]any, threshold int, now time.Time, daily []TrafficDaily) map[string]any {

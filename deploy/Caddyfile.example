@@ -42,7 +42,7 @@
 	}
 
 	# 面板前端直接 fetch 状态快照，由 ownlined 受控反代输出，Caddy 不直读 DATA 目录
-	@pubjson path /status.json /servers.json /usage.json /quota.json
+	@pubjson path /status.json /servers.json /usage.json /quota.json /traffic_stats.json
 	handle @pubjson {
 		basic_auth {
 			admin <BCRYPT_HASH_OF_YOUR_PASSWORD>

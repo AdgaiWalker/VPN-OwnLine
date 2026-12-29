@@ -1,5 +1,5 @@
 import { useEffect } from "preact/hooks";
-import { Icon } from "@ownline/ui-kit";
+import { Icon } from "../kit";
 import {
   activeModal,
   dismissInstallJob,

@@ -707,6 +707,8 @@ func (s *Server) handlePostNodeJoin(w http.ResponseWriter, r *http.Request, body
 		statusCode int
 		errBody    map[string]any
 		addErr     error
+		issueErr   error
+		agentToken string
 	)
 	lockErr := s.nodes.WithExclusive(func(tx *core.NodeManager) error {
 		existing, listErr := tx.List()
@@ -745,6 +747,16 @@ func (s *Server) handlePostNodeJoin(w http.ResponseWriter, r *http.Request, body
 			addErr = err
 			return nil
 		}
+		tok, ierr := s.agentTokens.Issue(entry.Host, time.Now().UTC())
+		if ierr != nil {
+			// Roll back persisted nodes and restore the one-time join token so the
+			// remote host can cleanly retry instead of stranding an orphan node.
+			_ = tx.SaveAll(existing)
+			s.joinTokens.Restore(consumedRec)
+			issueErr = ierr
+			return nil
+		}
+		agentToken = tok
 		return nil
 	})
 	if lockErr != nil {
@@ -759,8 +771,7 @@ func (s *Server) handlePostNodeJoin(w http.ResponseWriter, r *http.Request, body
 		mapNodeMgrErr(w, addErr)
 		return
 	}
-	agentToken, ierr := s.agentTokens.Issue(entry.Host, time.Now().UTC())
-	if ierr != nil {
+	if issueErr != nil {
 		writeErr(w, http.StatusInternalServerError, "failed issuing agent token")
 		return
 	}

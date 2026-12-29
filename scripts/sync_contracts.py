@@ -15,12 +15,12 @@ ERR_CODE_RE = re.compile(r"^ERR_[A-Z0-9_]+$")
 
 MIRRORS = (
     (CONTRACTS / "onboarding.json", ROOT / "go" / "internal" / "contracts" / "embedded" / "onboarding.json"),
-    (CONTRACTS / "onboarding.json", ROOT / "ui" / "packages" / "core-sdk" / "src" / "generated" / "onboarding.json"),
+    (CONTRACTS / "onboarding.json", ROOT / "ui" / "apps" / "web" / "src" / "sdk" / "generated" / "onboarding.json"),
     (CONTRACTS / "errors.json", ROOT / "go" / "internal" / "contracts" / "embedded" / "errors.json"),
-    (CONTRACTS / "errors.json", ROOT / "ui" / "packages" / "core-sdk" / "src" / "generated" / "errors.json"),
+    (CONTRACTS / "errors.json", ROOT / "ui" / "apps" / "web" / "src" / "sdk" / "generated" / "errors.json"),
     (CONTRACTS / "ai-domains.json", ROOT / "go" / "internal" / "contracts" / "embedded" / "ai-domains.json"),
     (CONTRACTS / "password-policy.json", ROOT / "go" / "internal" / "contracts" / "embedded" / "password-policy.json"),
-    (CONTRACTS / "password-policy.json", ROOT / "ui" / "packages" / "core-sdk" / "src" / "generated" / "password-policy.json"),
+    (CONTRACTS / "password-policy.json", ROOT / "ui" / "apps" / "web" / "src" / "sdk" / "generated" / "password-policy.json"),
     (CONTRACTS / "dependencies.json", ROOT / "go" / "internal" / "contracts" / "embedded" / "dependencies.json"),
 )
 SYNC_BLOCK_RE = re.compile(

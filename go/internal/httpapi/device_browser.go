@@ -169,15 +169,18 @@ func (s *Server) handleDeviceBrowser(w http.ResponseWriter, r *http.Request, pat
 			if !enabled {
 				return nil, errDeviceMissing
 			}
+			return all, store.ErrNoChange
 		case "/s/device/acknowledge":
 			// These attest only to manual confirmations, never observed OS state.
 			if !enabled || d.Fetched == 0 || body["confirm"] != true {
 				return nil, errDeviceMissing
 			}
+			changed := false
 			switch stringField(body, "step") {
 			case "import":
 				if d.Imported == 0 {
 					d.Imported = now
+					changed = true
 				}
 			case "permission":
 				if d.Imported == 0 {
@@ -185,6 +188,7 @@ func (s *Server) handleDeviceBrowser(w http.ResponseWriter, r *http.Request, pat
 				}
 				if d.Authorized == 0 {
 					d.Authorized = now
+					changed = true
 				}
 			case "tunnel":
 				if d.Authorized == 0 {
@@ -192,9 +196,13 @@ func (s *Server) handleDeviceBrowser(w http.ResponseWriter, r *http.Request, pat
 				}
 				if d.Acknowledged == 0 {
 					d.Acknowledged = now
+					changed = true
 				}
 			default:
 				return nil, errDeviceMissing
+			}
+			if !changed {
+				return all, store.ErrNoChange
 			}
 		case "/s/device/challenge":
 			// Subscription fetch plus a fresh browser exit match proves the setup

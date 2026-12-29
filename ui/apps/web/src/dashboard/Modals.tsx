@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { Icon, SecretInput, useAsyncAction } from "@ownline/ui-kit";
+import { Icon, SecretInput, useAsyncAction } from "../kit";
 import {
   decryptBackupPayload,
   encryptBackupPayload,
@@ -10,7 +10,7 @@ import {
   sanitizeAiPromptText,
   utf8ToBase64,
   validatePasswordStrength,
-} from "@ownline/core-sdk";
+} from "../sdk";
 import { copyText, dashboardApi } from "./api";
 import type { BillingCycleMode, BillingDirection, BillingMode, HostBillingRule } from "./api";
 import { Sheet } from "./Sheet";
@@ -541,13 +541,13 @@ type BillingEntryLike = ReturnType<typeof findBillingHost>;
 
 // Before a custom rule exists, mirror the provider package (e.g. a 512 GB cloud quota)
 // in the form so the defaults never contradict the status strip above it.
-function inferFormMode(entry: BillingEntryLike): BillingMode {
+export function inferFormMode(entry: BillingEntryLike): BillingMode {
   if (entry?.rule_configured) return entry.rule?.mode || "unlimited";
   if (entry?.status?.mode === "package" && Number(entry.status.limit_gb ?? 0) > 0) return "package";
   return entry?.rule?.mode || "unlimited";
 }
 
-function inferFormLimit(entry: BillingEntryLike): string {
+export function inferFormLimit(entry: BillingEntryLike): string {
   if (entry?.rule?.package_limit_gb) return String(entry.rule.package_limit_gb);
   if (!entry?.rule_configured && Number(entry?.status?.limit_gb ?? 0) > 0) return String(Number(entry!.status.limit_gb));
   return "";

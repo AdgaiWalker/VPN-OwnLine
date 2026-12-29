@@ -1,6 +1,6 @@
 import type { ComponentType } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { useImeGuardEffect } from "@ownline/ui-kit";
+import { useImeGuardEffect } from "../kit";
 import { Topbar } from "../dashboard/Topbar";
 import { HeroConnect } from "../dashboard/HeroConnect";
 import { QuotaBanner } from "../dashboard/QuotaBanner";

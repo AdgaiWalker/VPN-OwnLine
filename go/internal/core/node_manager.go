@@ -249,13 +249,114 @@ func (m *NodeManager) List() ([]Node, error) {
 	return store.LoadJSON(m.nodesPath, []Node{})
 }
 
+func sameNodeName(a, b string) bool {
+	return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
+}
+
+func sameNodeHost(a, b string) bool {
+	return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
+}
+
+// ValidateRelayTopology checks exit mode mutual exclusion, prevents relay-to-relay
+// targeting, and rejects relay cycles of any length (including length >= 2).
+func ValidateRelayTopology(nodes []Node) error {
+	byName := make(map[string]Node, len(nodes))
+	byHost := make(map[string][]Node, len(nodes))
+	for _, n := range nodes {
+		if err := n.ValidateExitMode(); err != nil {
+			return err
+		}
+		if nk := strings.ToLower(strings.TrimSpace(n.Name)); nk != "" {
+			byName[nk] = n
+		}
+		if hk := strings.ToLower(strings.TrimSpace(n.Host)); hk != "" {
+			byHost[hk] = append(byHost[hk], n)
+		}
+	}
+
+	edges := make(map[string][]string)
+	for _, n := range nodes {
+		if n.Landing == nil {
+			continue
+		}
+		uHost := strings.ToLower(strings.TrimSpace(n.Host))
+		targetHost := strings.ToLower(strings.TrimSpace(n.Landing.Host))
+		targetName := strings.ToLower(strings.TrimSpace(n.Landing.Name))
+		if targetHost == "" && targetName != "" {
+			if t, ok := byName[targetName]; ok {
+				targetHost = strings.ToLower(strings.TrimSpace(t.Host))
+			}
+		}
+		if targetHost != "" && targetHost == uHost {
+			return fmt.Errorf("%w: relay landing host cannot equal node host", ErrInvalidNode)
+		}
+		if targetName != "" {
+			if t, ok := byName[targetName]; ok && (strings.EqualFold(t.Role, "relay") || t.Landing != nil) {
+				return fmt.Errorf("%w: relay landing target cannot be another relay", ErrInvalidNode)
+			}
+		}
+		if targetHost != "" {
+			for _, t := range byHost[targetHost] {
+				if strings.EqualFold(t.Role, "relay") || t.Landing != nil {
+					return fmt.Errorf("%w: relay landing target cannot be another relay", ErrInvalidNode)
+				}
+			}
+			edges[uHost] = append(edges[uHost], targetHost)
+		}
+	}
+
+	// 3-color DFS: 0=unvisited, 1=visiting, 2=done.
+	state := make(map[string]uint8, len(edges))
+	var visit func(u string) bool
+	visit = func(u string) bool {
+		state[u] = 1
+		for _, v := range edges[u] {
+			switch state[v] {
+			case 1:
+				return true
+			case 0:
+				if visit(v) {
+					return true
+				}
+			}
+		}
+		state[u] = 2
+		return false
+	}
+	for u := range edges {
+		if state[u] == 0 && visit(u) {
+			return fmt.Errorf("%w: relay topology cycle detected", ErrInvalidNode)
+		}
+	}
+	return nil
+}
+
+// ValidateNodeSet validates required node fields, case-insensitive name uniqueness,
+// and acyclic relay topology across an entire candidate nodes slice.
+func ValidateNodeSet(nodes []Node) error {
+	seen := make(map[string]bool, len(nodes))
+	for _, n := range nodes {
+		name := strings.TrimSpace(n.Name)
+		host := strings.TrimSpace(n.Host)
+		if name == "" || host == "" {
+			return ErrInvalidNode
+		}
+		key := strings.ToLower(name)
+		if seen[key] {
+			return fmt.Errorf("%w: duplicate node name %q", ErrNodeExists, n.Name)
+		}
+		seen[key] = true
+	}
+	return ValidateRelayTopology(nodes)
+}
+
 func (m *NodeManager) Get(name string) (Node, bool, error) {
 	nodes, err := m.List()
 	if err != nil {
 		return Node{}, false, err
 	}
 	for _, n := range nodes {
-		if n.Name == name {
+		if sameNodeName(n.Name, name) {
 			return n, true, nil
 		}
 	}
@@ -276,6 +377,9 @@ func (m *NodeManager) WithExclusive(fn func(*NodeManager) error) error {
 func (m *NodeManager) SaveAll(nodes []Node) error {
 	if nodes == nil {
 		nodes = []Node{}
+	}
+	if err := ValidateNodeSet(nodes); err != nil {
+		return err
 	}
 	_, err := m.Update(func([]Node) ([]Node, error) { return nodes, nil })
 	return err
@@ -333,42 +437,54 @@ func (m *NodeManager) AddBatch(nodes []Node) error {
 			}
 			names[key] = true
 		}
-		return append(cur, nodes...), nil
+		next := append(append([]Node(nil), cur...), nodes...)
+		if err := ValidateRelayTopology(next); err != nil {
+			return cur, err
+		}
+		return next, nil
 	})
 	return err
 }
 
 func (m *NodeManager) Upsert(node Node) error {
-	if node.Name == "" || node.Host == "" {
+	if strings.TrimSpace(node.Name) == "" || strings.TrimSpace(node.Host) == "" {
 		return ErrInvalidNode
 	}
 	if err := node.ValidateExitMode(); err != nil {
 		return err
 	}
 	_, err := m.Update(func(cur []Node) ([]Node, error) {
-		for i := range cur {
-			if cur[i].Name == node.Name {
-				if len(node.Extra) == 0 && len(cur[i].Extra) > 0 {
-					node.Extra = cur[i].Extra
+		next := append([]Node(nil), cur...)
+		for i := range next {
+			if sameNodeName(next[i].Name, node.Name) {
+				if len(node.Extra) == 0 && len(next[i].Extra) > 0 {
+					node.Extra = next[i].Extra
 				}
-				cur[i] = node
-				return cur, nil
+				next[i] = node
+				if err := ValidateRelayTopology(next); err != nil {
+					return cur, err
+				}
+				return next, nil
 			}
 		}
-		return append(cur, node), nil
+		next = append(next, node)
+		if err := ValidateRelayTopology(next); err != nil {
+			return cur, err
+		}
+		return next, nil
 	})
 	return err
 }
 
 func (m *NodeManager) Edit(name string, mutate func(n *Node) error) (Node, error) {
-	if name == "" {
+	if strings.TrimSpace(name) == "" {
 		return Node{}, ErrInvalidNode
 	}
 	var updated Node
 	_, err := m.Update(func(cur []Node) ([]Node, error) {
 		idx := -1
 		for i := range cur {
-			if cur[i].Name == name {
+			if sameNodeName(cur[i].Name, name) {
 				idx = i
 				break
 			}
@@ -380,20 +496,24 @@ func (m *NodeManager) Edit(name string, mutate func(n *Node) error) (Node, error
 		if err := mutate(&candidate); err != nil {
 			return cur, err
 		}
-		if candidate.Name == "" || candidate.Host == "" {
+		if strings.TrimSpace(candidate.Name) == "" || strings.TrimSpace(candidate.Host) == "" {
 			return cur, ErrInvalidNode
 		}
 		if err := candidate.ValidateExitMode(); err != nil {
 			return cur, err
 		}
 		for i := range cur {
-			if i != idx && strings.EqualFold(strings.TrimSpace(cur[i].Name), strings.TrimSpace(candidate.Name)) {
+			if i != idx && sameNodeName(cur[i].Name, candidate.Name) {
 				return cur, ErrInvalidNode
 			}
 		}
-		cur[idx] = candidate
+		next := append([]Node(nil), cur...)
+		next[idx] = candidate
+		if err := ValidateRelayTopology(next); err != nil {
+			return cur, err
+		}
 		updated = candidate
-		return cur, nil
+		return next, nil
 	})
 	return updated, err
 }
@@ -402,14 +522,14 @@ func (m *NodeManager) Remove(name string, cleanupConfirmed bool) error {
 	if !cleanupConfirmed {
 		return ErrConfirmationRequired
 	}
-	if name == "" {
+	if strings.TrimSpace(name) == "" {
 		return ErrInvalidNode
 	}
 	found := false
 	_, err := m.Update(func(cur []Node) ([]Node, error) {
 		next := make([]Node, 0, len(cur))
 		for _, n := range cur {
-			if n.Name == name {
+			if sameNodeName(n.Name, name) {
 				found = true
 				continue
 			}
@@ -439,7 +559,7 @@ func (m *NodeManager) RemoveServer(name string, cleanupConfirmed bool) ([]string
 		targetHost := ""
 		found := false
 		for _, n := range cur {
-			if n.Name == name {
+			if sameNodeName(n.Name, name) {
 				targetHost = strings.TrimSpace(n.Host)
 				found = true
 				break
@@ -453,9 +573,9 @@ func (m *NodeManager) RemoveServer(name string, cleanupConfirmed bool) ([]string
 		next := make([]Node, 0, len(cur))
 		removed = removed[:0]
 		for _, n := range cur {
-			if n.Name == name || (targetHost != "" && strings.TrimSpace(n.Host) == targetHost) {
+			if sameNodeName(n.Name, name) || (targetHost != "" && sameNodeHost(n.Host, targetHost)) {
 				removed = append(removed, n.Name)
-				removedNames[n.Name] = true
+				removedNames[strings.ToLower(strings.TrimSpace(n.Name))] = true
 				if h := strings.ToLower(strings.TrimSpace(n.Host)); h != "" {
 					removedHosts[h] = true
 				}
@@ -470,7 +590,7 @@ func (m *NodeManager) RemoveServer(name string, cleanupConfirmed bool) ([]string
 			if lt == nil {
 				continue
 			}
-			if removedNames[lt.Name] || removedHosts[strings.ToLower(strings.TrimSpace(lt.Host))] {
+			if removedNames[strings.ToLower(strings.TrimSpace(lt.Name))] || removedHosts[strings.ToLower(strings.TrimSpace(lt.Host))] {
 				next[i].Landing = nil
 				next[i].LandingPolicy = nil
 			}
@@ -524,25 +644,25 @@ func (m *NodeManager) BindRelay(name, target, fallback string) (map[string]any, 
 		targetIdx := -1
 		fbIdx := -1
 		for i := range cur {
-			if (name != "" && cur[i].Name == name) || (name == "" && cur[i].Role == "relay") {
+			if (name != "" && sameNodeName(cur[i].Name, name)) || (name == "" && cur[i].Role == "relay") {
 				if relayIdx < 0 {
 					relayIdx = i
 				}
 			}
-			if cur[i].Name == target || (cur[i].Host == target && isExitCandidate(cur[i])) {
+			if sameNodeName(cur[i].Name, target) || (sameNodeHost(cur[i].Host, target) && isExitCandidate(cur[i])) {
 				targetIdx = i
 			}
-			if fallback != "" && (cur[i].Name == fallback || (cur[i].Host == fallback && isExitCandidate(cur[i]))) {
+			if fallback != "" && (sameNodeName(cur[i].Name, fallback) || (sameNodeHost(cur[i].Host, fallback) && isExitCandidate(cur[i]))) {
 				fbIdx = i
 			}
 		}
 		if relayIdx < 0 || targetIdx < 0 {
 			return cur, ErrNodeNotFound
 		}
-		if !cur[relayIdx].Enabled || !isExitCandidate(cur[targetIdx]) || cur[relayIdx].Host == cur[targetIdx].Host || cur[relayIdx].Type == "hysteria2" || cur[relayIdx].WARPEnabled || cur[relayIdx].ISP != nil {
+		if !cur[relayIdx].Enabled || !isExitCandidate(cur[targetIdx]) || sameNodeHost(cur[relayIdx].Host, cur[targetIdx].Host) || cur[relayIdx].Type == "hysteria2" || cur[relayIdx].WARPEnabled || cur[relayIdx].ISP != nil {
 			return cur, fmt.Errorf("%w: 请选择其他主机上已启用的 VLESS 出口，且先关闭冲突的出口配置", ErrInvalidNode)
 		}
-		if fallback != "" && (fbIdx < 0 || !isExitCandidate(cur[fbIdx]) || cur[fbIdx].Host == cur[targetIdx].Host || cur[fbIdx].Host == cur[relayIdx].Host) {
+		if fallback != "" && (fbIdx < 0 || !isExitCandidate(cur[fbIdx]) || sameNodeHost(cur[fbIdx].Host, cur[targetIdx].Host) || sameNodeHost(cur[fbIdx].Host, cur[relayIdx].Host)) {
 			return cur, ErrInvalidNode
 		}
 		lt := toLandingTarget(cur[targetIdx])
@@ -577,7 +697,7 @@ func (m *NodeManager) UnbindRelay(name string) (map[string]any, error) {
 	_, err := m.Update(func(cur []Node) ([]Node, error) {
 		relayIdx := -1
 		for i := range cur {
-			if (name != "" && cur[i].Name == name) || (name == "" && cur[i].Role == "relay") {
+			if (name != "" && sameNodeName(cur[i].Name, name)) || (name == "" && cur[i].Role == "relay") {
 				relayIdx = i
 				break
 			}
@@ -618,7 +738,7 @@ func (m *NodeManager) AutoPairRelayFor(name string) (map[string]any, error) {
 		}
 		if relayIdx < 0 || len(exits) == 0 {
 			out = map[string]any{"ok": true, "paired": false, "message": "no relay and exit pair available"}
-			return cur, nil
+			return cur, store.ErrNoChange
 		}
 		if !cur[relayIdx].Enabled || cur[relayIdx].ISP != nil || cur[relayIdx].WARPEnabled {
 			return cur, ErrInvalidNode
@@ -678,7 +798,7 @@ func (m *NodeManager) ToggleHY2(name, host string, enabled bool) (map[string]any
 	_, err := m.Update(func(cur []Node) ([]Node, error) {
 		idx := -1
 		for i := range cur {
-			if (name != "" && cur[i].Name == name) || (name == "" && host != "" && cur[i].Host == host && cur[i].Type != "hysteria2") {
+			if (name != "" && sameNodeName(cur[i].Name, name)) || (name == "" && host != "" && sameNodeHost(cur[i].Host, host) && cur[i].Type != "hysteria2") {
 				idx = i
 				break
 			}
@@ -690,7 +810,7 @@ func (m *NodeManager) ToggleHY2(name, host string, enabled bool) (map[string]any
 		hyName := cur[idx].Name + "-HY2"
 		foundHY := false
 		for i := range cur {
-			if cur[i].Name == hyName || (cur[i].Host == cur[idx].Host && cur[i].Type == "hysteria2") {
+			if sameNodeName(cur[i].Name, hyName) || (sameNodeHost(cur[i].Host, cur[idx].Host) && cur[i].Type == "hysteria2") {
 				cur[i].Enabled = enabled
 				foundHY = true
 			}
