@@ -180,7 +180,14 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     await waitFor(() => expect(container.textContent).toContain("198.51.100.55:1080"), { timeout: 4000 });
     fireEvent.click(getByText("挂载保存"));
     await waitFor(() => {
-      expect(postCalls.some((c) => c.url === "/api/editnode" && (c.body.isp as { server?: string })?.server === "198.51.100.55")).toBe(true);
+      expect(
+        postCalls.some(
+          (c) =>
+            c.url === "/api/editnode" &&
+            (c.body.isp as { server?: string; ai_only?: boolean })?.server === "198.51.100.55" &&
+            (c.body.isp as { server?: string; ai_only?: boolean })?.ai_only === true,
+        ),
+      ).toBe(true);
     });
 
     // Delete requires explicit confirmation dialog
@@ -703,5 +710,93 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
       if (hadHide) proto.hidePopover = origHide;
       else delete proto.hidePopover;
     }
+  });
+
+  it("supports in-place ISP ai_only toggle and 3-leg network diagnostics sheet", async () => {
+    const postCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const boot = {
+      ok: true,
+      user: "dora",
+      settings: { domain: "v.example.com", sub_token: "tok-1", version: "v1.5.9" },
+      nodes: [
+        {
+          name: "俄勒冈",
+          host: "136.67.3.190",
+          port: 443,
+          role: "exit",
+          type: "vless",
+          enabled: true,
+          isp: { type: "socks", server: "168.158.184.163", server_port: 6174, username: "alice", ai_only: false },
+        },
+      ],
+      status: { 俄勒冈: { ok: true, ms: 180 } },
+      quota: { ok: true, guards: [] },
+    };
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === "POST") {
+        const body = init.body ? JSON.parse(String(init.body)) : {};
+        postCalls.push({ url, body });
+        if (url === "/api/node/diagnose") {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              node: "俄勒冈",
+              host: "136.67.3.190",
+              probe_vantage: "master",
+              has_isp: true,
+              isp_ai_only: false,
+              isp_udp: false,
+              kernel_tuning: { congestion_control: "bbr", qdisc: "fq", rmem_max: 16777216, bbr_active: true },
+              node_tcp: { ok: true, host: "136.67.3.190", port: 443, samples: 3, min_ms: 170, avg_ms: 175, max_ms: 180 },
+              direct_egress: { ok: true, exit_ip: "136.67.3.190", colo: "SJC", cold_ttfb_ms: 350, warm_rtt_ms: 170, avg_mbps: 120, steady_mbps: 150, bytes: 4000000 },
+              isp_egress: { ok: true, exit_ip: "168.158.184.163", colo: "EWR", cold_ttfb_ms: 2200, warm_rtt_ms: 406, avg_mbps: 24, steady_mbps: 35, bytes: 4000000 },
+              verdict: {
+                code: "triangle_routing",
+                severity: "warn",
+                summary: "cross-region detour detected (SJC -> EWR, +236 ms RTT)",
+                warnings: ["Residential ISP backhaul exits in a different CDN PoP from the direct VPS path."],
+                recommendations: ["Switch ISP mode to AI-only split so general traffic uses direct VPS egress."],
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({ ok: true, config_sync: "applied_remote" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/api/billing")) {
+        return new Response(JSON.stringify({ ok: true, hosts: {} }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify(boot), { status: 200, headers: { "Content-Type": "application/json" } });
+    }) as typeof fetch;
+
+    const { container, getByText, getByLabelText } = render(<DashboardApp />);
+    await waitFor(() => expect(container.textContent).toContain("住宅 IP · 全局"));
+
+    fireEvent.click(container.querySelector("#nodes-list button[aria-expanded]")!);
+    fireEvent.click(getByText("切换住宅 IP"));
+    const toggle = await waitFor(() => getByLabelText(/仅 AI 域名走家宽/) as HTMLInputElement);
+    expect(toggle.checked).toBe(false);
+    fireEvent.click(toggle);
+    fireEvent.click(getByText("保存分流模式"));
+    await waitFor(() => {
+      expect(postCalls.some((c) => c.url === "/api/editnode" && c.body.isp_ai_only === true)).toBe(true);
+    });
+
+    fireEvent.click(getByText("链路诊断"));
+    await waitFor(() => {
+      expect(container.textContent).toContain("triangle_routing");
+      expect(container.textContent).toContain("SJC");
+      expect(container.textContent).toContain("EWR");
+    });
+    fireEvent.click(getByText("一键切为仅 AI 分流"));
+    await waitFor(() => {
+      const editCalls = postCalls.filter((c) => c.url === "/api/editnode" && c.body.isp_ai_only === true);
+      expect(editCalls.length).toBeGreaterThanOrEqual(2);
+    });
   });
 });

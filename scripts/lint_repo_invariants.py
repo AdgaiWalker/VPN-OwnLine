@@ -18,9 +18,9 @@ SKIP_DIRS = frozenset({
 })
 ALLOWED_ROOT_MDS = frozenset({"AGENTS.md", "README.md"})
 ALLOWED_EXACT_MDS = frozenset({"skills/ownline-local/SKILL.md"})
-ALLOWED_MD_PREFIXES = ("docs/", ".github/ISSUE_TEMPLATE/")
+ALLOWED_MD_PREFIXES = ("docs/", "research/", ".github/ISSUE_TEMPLATE/")
 FORBIDDEN_TRACKED_PREFIXES = (
-    ".ops-private/", ".backups-private/", "archive/", "research/",
+    ".ops-private/", ".backups-private/", "archive/",
     "prompt/", "docs/核心文档/", "docs/设计/", "docs/归档/",
 )
 _RE_CACHE: dict = {}

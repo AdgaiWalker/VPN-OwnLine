@@ -1179,6 +1179,18 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 				}
 			}
 		}
+		if rawAIOnly, exists := body["isp_ai_only"]; exists && !ispProvided {
+			aiOnly, ok := rawAIOnly.(bool)
+			if !ok || n.ISP == nil {
+				return core.ErrInvalidNode
+			}
+			n.ISP.AIOnly = aiOnly
+			ispProvided = true
+			runtimeAffected = true
+			ispCopy := *n.ISP
+			appliedISP = &ispCopy
+			appliedExitIP = n.ExitIP
+		}
 		if rawNK, exists := body["newkey"]; exists {
 			if nk, ok := rawNK.(bool); ok && nk {
 				runtimeAffected = true
@@ -1557,6 +1569,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		case "/node/check":
 			s.handlePostNodeCheck(w, r, body)
+			return
+		case "/node/diagnose":
+			s.handlePostNodeDiagnose(w, r, body)
 			return
 		case "/tencent/instances":
 			s.handlePostTencentInstances(w, r, body)

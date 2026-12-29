@@ -259,7 +259,7 @@ export function NodesSection() {
                         {n.warp_enabled && <span class="tag">WARP 配置</span>}
                         {s.isp?.server && (
                           <span class="tag ok" title={ipTitle || "已挂载静态住宅 IP 出口"}>
-                            住宅 IP
+                            {s.isp.ai_only ? "住宅 IP · 仅 AI" : "住宅 IP · 全局"}
                           </span>
                         )}
                         {n.landing?.host && (
@@ -357,6 +357,16 @@ export function NodesSection() {
                       <button class="btn tiny" type="button" disabled={isBusy} onClick={() => void checkNode(n)}>
                         <Icon name="activity" size={14} />
                         <span>节点体检</span>
+                      </button>
+                      <button
+                        class="btn tiny"
+                        type="button"
+                        onClick={() => {
+                          activeModal.value = { kind: "network-diag", nodeName: n.name };
+                        }}
+                      >
+                        <Icon name="gauge" size={14} />
+                        <span>链路诊断</span>
                       </button>
                       {(s.host || n.host) &&
                         bh &&
