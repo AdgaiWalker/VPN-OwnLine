@@ -134,6 +134,8 @@ type requestSnapshot struct {
 	telErr         error
 	trafficHistory core.TrafficHistoryDoc
 	agentTokensDoc core.AgentTokenDoc
+	remoteApply    map[string]remoteApplyRecord
+	remoteApplyErr error
 	hostPaused     bool
 	fleetReady     bool
 	fleet          core.FleetMeterSnapshot
@@ -211,6 +213,7 @@ func (s *Server) loadRequestSnapshot(now time.Time) requestSnapshot {
 	ipHealth, _ := store.LoadJSON(s.ipHealthPath, map[string]any{})
 	settings, _ := s.settings.LoadSettings()
 	agentTokensDoc, _ := s.agentTokens.LoadAll()
+	remoteApply, remoteApplyErr := s.loadRemoteApplyState()
 	return requestSnapshot{
 		now:            now,
 		nodes:          nodes,
@@ -230,6 +233,8 @@ func (s *Server) loadRequestSnapshot(now time.Time) requestSnapshot {
 		telErr:         fleetErr,
 		trafficHistory: fleetDoc.TrafficHistory,
 		agentTokensDoc: agentTokensDoc,
+		remoteApply:    remoteApply,
+		remoteApplyErr: remoteApplyErr,
 		hostPaused:     guard.IsQuotaPaused(),
 	}
 }
@@ -252,24 +257,127 @@ type nodeCapability struct {
 	Mode         string `json:"mode,omitempty"`
 }
 
-type enrichedNode struct {
-	node       core.Node
-	ipHealth   map[string]any
-	resetDay   any
-	advice     nodeAdvice
-	lifecycle  nodeLifecycle
-	capability nodeCapability
+type publicISPView struct {
+	Type       string `json:"type,omitempty"`
+	Server     string `json:"server,omitempty"`
+	ServerPort int    `json:"server_port,omitempty"`
+	UDP        bool   `json:"udp,omitempty"`
+	AIOnly     bool   `json:"ai_only,omitempty"`
 }
 
-// MarshalJSON emits the core.Node fields (excluding control_secret) together with
+type publicLandingView struct {
+	Name    string `json:"name,omitempty"`
+	Host    string `json:"host,omitempty"`
+	Port    int    `json:"port,omitempty"`
+	Country string `json:"country,omitempty"`
+}
+
+// publicNodeView is a strict allowlist projection for browser APIs.
+// It excludes all secrets, protocol credentials (UUID, PublicKey, PrivateKey,
+// ShortID, Password, ObfsPassword, ControlSecret), ISP usernames/passwords,
+// landing credentials, and unknown legacy Node.Extra fields.
+type publicNodeView struct {
+	Name                string             `json:"name"`
+	DisplayName         string             `json:"display_name,omitempty"`
+	Host                string             `json:"host"`
+	IP                  string             `json:"ip,omitempty"`
+	ExitIP              string             `json:"exit_ip,omitempty"`
+	Port                int                `json:"port"`
+	Role                string             `json:"role"`
+	Type                string             `json:"type,omitempty"`
+	ExitCountry         string             `json:"exit_country,omitempty"`
+	Country             string             `json:"country,omitempty"`
+	RegionType          string             `json:"region_type,omitempty"`
+	Health              string             `json:"health,omitempty"`
+	HealthDetail        string             `json:"health_detail,omitempty"`
+	Status              string             `json:"status,omitempty"`
+	Enabled             bool               `json:"enabled"`
+	CleanupPending      bool               `json:"cleanup_pending,omitempty"`
+	GroupID             string             `json:"group_id,omitempty"`
+	Local               bool               `json:"local,omitempty"`
+	OS                  string             `json:"os,omitempty"`
+	SSHUser             string             `json:"ssh_user,omitempty"`
+	SSHPort             int                `json:"ssh_port,omitempty"`
+	HY2Enabled          bool               `json:"hy2_enabled,omitempty"`
+	WARPEnabled         bool               `json:"warp_enabled,omitempty"`
+	ISP                 *publicISPView     `json:"isp,omitempty"`
+	Landing             *publicLandingView `json:"landing,omitempty"`
+	QuotaControlManaged bool               `json:"quota_control_managed,omitempty"`
+	Source              string             `json:"source,omitempty"`
+	JoinedAt            int64              `json:"joined_at,omitempty"`
+	ResetDay            any                `json:"reset_day,omitempty"`
+	ExpireAt            string             `json:"expire_at,omitempty"`
+}
+
+func toPublicNodeView(n core.Node) publicNodeView {
+	v := publicNodeView{
+		Name:                n.Name,
+		DisplayName:         n.DisplayName,
+		Host:                n.Host,
+		IP:                  n.IP,
+		ExitIP:              n.ExitIP,
+		Port:                n.Port,
+		Role:                n.Role,
+		Type:                n.Type,
+		ExitCountry:         n.ExitCountry,
+		Country:             n.Country,
+		RegionType:          n.RegionType,
+		Health:              n.Health,
+		HealthDetail:        n.HealthDetail,
+		Status:              n.Status,
+		Enabled:             n.Enabled,
+		CleanupPending:      n.CleanupPending,
+		GroupID:             n.GroupID,
+		Local:               n.Local,
+		OS:                  n.OS,
+		SSHUser:             n.SSHUser,
+		SSHPort:             n.SSHPort,
+		HY2Enabled:          n.HY2Enabled,
+		WARPEnabled:         n.WARPEnabled,
+		QuotaControlManaged: n.QuotaControlManaged,
+		Source:              n.Source,
+		JoinedAt:            n.JoinedAt,
+		ResetDay:            n.ResetDay,
+		ExpireAt:            n.ExpireAt,
+	}
+	if n.ISP != nil {
+		v.ISP = &publicISPView{
+			Type:       n.ISP.Type,
+			Server:     n.ISP.Server,
+			ServerPort: n.ISP.ServerPort,
+			UDP:        n.ISP.UDP,
+			AIOnly:     n.ISP.AIOnly,
+		}
+	}
+	if n.Landing != nil {
+		v.Landing = &publicLandingView{
+			Name:    n.Landing.Name,
+			Host:    n.Landing.Host,
+			Port:    n.Landing.Port,
+			Country: n.Landing.Country,
+		}
+	}
+	return v
+}
+
+type enrichedNode struct {
+	node        core.Node
+	ipHealth    map[string]any
+	resetDay    any
+	advice      nodeAdvice
+	lifecycle   nodeLifecycle
+	capability  nodeCapability
+	remoteApply *remoteApplyRecord
+}
+
+// MarshalJSON emits the strict allowlist publicNodeView fields together with
 // the derived enrichment fields without an intermediate map[string]any unmarshal.
 func (e enrichedNode) MarshalJSON() ([]byte, error) {
-	n := e.node
-	n.ControlSecret = ""
+	v := toPublicNodeView(e.node)
 	if e.resetDay != nil {
-		n.ResetDay = e.resetDay
+		v.ResetDay = e.resetDay
 	}
-	base, err := json.Marshal(n)
+	base, err := json.Marshal(v)
 	if err != nil {
 		return nil, err
 	}
@@ -306,6 +414,11 @@ func (e enrichedNode) MarshalJSON() ([]byte, error) {
 	}
 	if err := appendField("capability", e.capability); err != nil {
 		return nil, err
+	}
+	if e.remoteApply != nil {
+		if err := appendField("remote_apply", e.remoteApply); err != nil {
+			return nil, err
+		}
 	}
 	buf.WriteByte('}')
 	return buf.Bytes(), nil
@@ -368,6 +481,13 @@ func (s *Server) buildNodesEnrichedFrom(snap requestSnapshot) ([]enrichedNode, e
 		} else if isWindowsFrozen {
 			capMode = "windows_frozen"
 		}
+		var raPtr *remoteApplyRecord
+		if !n.Local && n.Source != "external" && snap.remoteApply != nil {
+			if rec, ok := snap.remoteApply[remoteHostKey(n.Host)]; ok {
+				recCopy := rec
+				raPtr = &recCopy
+			}
+		}
 		out = append(out, enrichedNode{
 			node:     n,
 			ipHealth: ipInfo,
@@ -384,6 +504,7 @@ func (s *Server) buildNodesEnrichedFrom(snap requestSnapshot) ([]enrichedNode, e
 				Controllable: controllable,
 				Mode:         capMode,
 			},
+			remoteApply: raPtr,
 		})
 	}
 	return out, nil
@@ -412,6 +533,7 @@ func (s *Server) bootstrapKey(r *http.Request, user string) bootstrapCacheKey {
 		quotaSettingsEpoch: store.PathEpoch(s.quotaSettingsPath),
 		fleetStateEpoch:    store.PathEpoch(s.fleetState.Path()),
 		agentTokensEpoch:   store.PathEpoch(s.agentTokens.Path()),
+		remoteApplyEpoch:   store.PathEpoch(s.remoteApplyStatePath()),
 		statusEpoch:        store.PathEpoch(s.statusPath),
 		dataDirMeta:        store.StatMeta(s.dataDir),
 		nodesMeta:          store.StatMeta(s.nodesPath),
@@ -420,6 +542,7 @@ func (s *Server) bootstrapKey(r *http.Request, user string) bootstrapCacheKey {
 		quotaPausedMeta:    store.StatMeta(guard.QuotaPausedPath),
 		fleetStateMeta:     store.StatMeta(s.fleetState.Path()),
 		agentTokensMeta:    store.StatMeta(s.agentTokens.Path()),
+		remoteApplyMeta:    store.StatMeta(s.remoteApplyStatePath()),
 		statusMeta:         store.StatMeta(s.statusPath),
 	}
 }
@@ -495,7 +618,7 @@ func (s *Server) handleGetBootstrap(w http.ResponseWriter, r *http.Request) {
 		"billing":           billingPayload,
 		"status":            statusMap,
 		"traffic":           s.computeTrafficStatsFrom(snap),
-		"remote_apply":      s.loadRemoteApplyState(),
+		"remote_apply":      s.loadRemoteApplyStateIgnoreErr(),
 	}
 	body, merr := json.Marshal(payload)
 	if merr != nil {

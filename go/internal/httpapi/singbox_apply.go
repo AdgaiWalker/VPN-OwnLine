@@ -302,19 +302,27 @@ func (s *Server) applyLocalSingBoxConfig(ctx context.Context) error {
 	if err := writeConfig(desiredBytes); err != nil {
 		return errors.Join(err, store.AtomicWriteFile(provPath, prevProv, 0o600))
 	}
+	recoverPrev := func(cause error, causeLabel string) error {
+		rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+		defer rbCancel()
+		// Restore live config first; only restore single-hash prevProv after live config is back.
+		// Otherwise keep dualManifest intact so provenance verification continues to match livePath.
+		if cfgErr := writeConfig(prevCfg); cfgErr != nil {
+			return fmt.Errorf("%w: %s and config restore failed: %v", errStateReconcileRequired, causeLabel, errors.Join(cause, cfgErr))
+		}
+		provErr := store.AtomicWriteFile(provPath, prevProv, 0o600)
+		restartErr := restartSingBoxFn(rbCtx, s.dataDir)
+		if rollback := errors.Join(provErr, restartErr); rollback != nil {
+			return fmt.Errorf("%w: %s and recovery failed: %v", errStateReconcileRequired, causeLabel, errors.Join(cause, rollback))
+		}
+		return fmt.Errorf("%s (rolled back): %w", causeLabel, cause)
+	}
 	if err := restartSingBoxFn(ctx, s.dataDir); err != nil {
-		rollback := errors.Join(writeConfig(prevCfg), store.AtomicWriteFile(provPath, prevProv, 0o600))
-		if rollback == nil {
-			rollback = restartSingBoxFn(ctx, s.dataDir)
-		}
-		if rollback != nil {
-			return fmt.Errorf("restart and recovery failed: %w", errors.Join(err, rollback))
-		}
-		return fmt.Errorf("sing-box restart failed (rolled back): %w", err)
+		return recoverPrev(err, "sing-box restart failed")
 	}
 	// Phase 3: commit clean single-hash manifest now that restart succeeded.
 	if err := store.AtomicWriteFile(provPath, append(finalManifest, '\n'), 0o600); err != nil {
-		return err
+		return recoverPrev(err, "manifest commit failed")
 	}
 	return nil
 }
@@ -345,8 +353,48 @@ func (s *Server) withNodeWrite(w http.ResponseWriter, fn func(*core.NodeManager)
 	}
 }
 
+func (s *Server) withNodeWriteCtx(w http.ResponseWriter, r *http.Request, fn func(*core.NodeManager)) {
+	if err := r.Context().Err(); err != nil {
+		return
+	}
+	waitCtx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	if s.nodeWriteSem != nil {
+		select {
+		case s.nodeWriteSem <- struct{}{}:
+			defer func() { <-s.nodeWriteSem }()
+		case <-waitCtx.Done():
+			if r.Context().Err() != nil {
+				return
+			}
+			writeErr(w, http.StatusServiceUnavailable, "another node operation is in progress")
+			return
+		}
+		if r.Context().Err() != nil {
+			return
+		}
+	}
+	err := s.nodes.WithExclusiveCtx(waitCtx, func(tx *core.NodeManager) error {
+		if r.Context().Err() != nil {
+			return r.Context().Err()
+		}
+		fn(tx)
+		return nil
+	})
+	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			writeErr(w, http.StatusServiceUnavailable, "another node operation is in progress")
+			return
+		}
+		writeErr(w, 500, "cannot lock node data")
+	}
+}
+
 func (s *Server) mutateAndSyncSingBox(w http.ResponseWriter, r *http.Request, name, host string, mutate func(*core.NodeManager) (map[string]any, error)) {
-	s.withNodeWrite(w, func(tx *core.NodeManager) {
+	s.withNodeWriteCtx(w, r, func(tx *core.NodeManager) {
 		prevNodes, readErr := tx.List()
 		if readErr != nil {
 			writeErr(w, 500, "cannot read nodes")

@@ -712,9 +712,19 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     }
   });
 
-  it("supports in-place ISP ai_only toggle and 3-leg network diagnostics sheet", async () => {
+  it("handles stateful ISP ai_only toggle, pending remote apply, abort-on-unmount diagnostics, and SWR secret scrubbing", async () => {
+    sessionStorage.setItem("ownline_swr_v1", JSON.stringify({ legacy: true }));
     const postCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
-    const boot = {
+    let diagSignal: AbortSignal | undefined;
+    let diagStarted = false;
+    const boot: {
+      ok: boolean;
+      user: string;
+      settings: Record<string, unknown>;
+      nodes: Array<Record<string, unknown>>;
+      status: Record<string, unknown>;
+      quota: Record<string, unknown>;
+    } = {
       ok: true,
       user: "dora",
       settings: { domain: "v.example.com", sub_token: "tok-1", version: "v1.5.10" },
@@ -726,7 +736,12 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
           role: "exit",
           type: "vless",
           enabled: true,
-          isp: { type: "socks", server: "168.158.184.163", server_port: 6174, username: "alice", ai_only: false },
+          uuid: "11111111-secret",
+          password: "must-not-be-cached",
+          legacy_extra: "drop-me",
+          landing: { host: "198.51.100.88", uuid: "landing-secret-uuid" },
+          isp: { type: "socks", server: "168.158.184.163", server_port: 6174, username: "alice", password: "isp-secret", ai_only: false },
+          remote_apply: { pending_apply: false, applied_mode: "global", desired_mode: "global" },
         },
       ],
       status: { 俄勒冈: { ok: true, ms: 180 } },
@@ -739,34 +754,52 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
         const body = init.body ? JSON.parse(String(init.body)) : {};
         postCalls.push({ url, body });
         if (url === "/api/node/diagnose") {
+          diagSignal = init.signal ?? undefined;
+          diagStarted = true;
+          const node = boot.nodes[0];
+          const isp = node.isp as { ai_only?: boolean };
+          const ra = node.remote_apply as { pending_apply?: boolean } | undefined;
           return new Response(
             JSON.stringify({
               ok: true,
               node: "俄勒冈",
+              node_type: "vless",
               host: "136.67.3.190",
               probe_vantage: "master",
+              remote_node: true,
+              pending_apply: Boolean(ra?.pending_apply),
+              scope_note: "All probes execute on the master host.",
               has_isp: true,
-              isp_ai_only: false,
+              isp_ai_only: Boolean(isp.ai_only),
               isp_udp: false,
-              kernel_tuning: { congestion_control: "bbr", qdisc: "fq", rmem_max: 16777216, bbr_active: true },
-              node_tcp: { ok: true, host: "136.67.3.190", port: 443, samples: 3, min_ms: 170, avg_ms: 175, max_ms: 180 },
-              direct_egress: { ok: true, exit_ip: "136.67.3.190", colo: "SJC", cold_ttfb_ms: 350, warm_rtt_ms: 170, avg_mbps: 120, steady_mbps: 150, bytes: 4000000 },
-              isp_egress: { ok: true, exit_ip: "168.158.184.163", colo: "EWR", cold_ttfb_ms: 2200, warm_rtt_ms: 406, avg_mbps: 24, steady_mbps: 35, bytes: 4000000 },
+              kernel_tuning: { congestion_control: "bbr", qdisc: "fq", rmem_max: 16777216, bbr_active: true, host_scope: "master", is_system_default: true },
+              node_tcp: { ok: true, host: "136.67.3.190", port: 443, samples: 3, attempted: 3, succeeded: 3, min_ms: 170, avg_ms: 175, max_ms: 180 },
+              direct_egress: { ok: true, vantage: "master", exit_ip: "43.153.56.137", colo: "SJC", cold_ttfb_ms: 150, warm_rtt_ms: 60, warm_ok: true, reused_conn: true, avg_mbps: 120, steady_mbps: 150, bytes: 4000000 },
+              isp_egress: { ok: true, vantage: "master", exit_ip: "168.158.184.163", colo: "EWR", cold_ttfb_ms: 2200, warm_rtt_ms: 406, warm_ok: true, reused_conn: true, avg_mbps: 24, steady_mbps: 35, bytes: 4000000 },
               verdict: {
-                code: "triangle_routing",
-                severity: "warn",
-                summary: "cross-region detour detected (SJC -> EWR, +236 ms RTT)",
-                warnings: ["Residential ISP backhaul exits in a different CDN PoP from the direct VPS path."],
-                recommendations: ["Switch ISP mode to AI-only split so general traffic uses direct VPS egress."],
+                code: "master_vantage_only",
+                severity: "ok",
+                summary: "probe ran from master host only; remote VPS egress and kernel were not measured",
               },
             }),
             { status: 200, headers: { "Content-Type": "application/json" } },
           );
         }
-        return new Response(JSON.stringify({ ok: true, config_sync: "applied_remote" }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
+        if (url === "/api/editnode") {
+          const isp = boot.nodes[0].isp as { ai_only?: boolean };
+          if (typeof body.isp_ai_only === "boolean") {
+            isp.ai_only = body.isp_ai_only;
+          }
+          if (body.retry_apply && body.ssh_private_key) {
+            boot.nodes[0].remote_apply = { pending_apply: false, applied_mode: "ai_only", desired_mode: "ai_only" };
+            return new Response(JSON.stringify({ ok: true, config_sync: "applied_remote" }), { status: 200, headers: { "Content-Type": "application/json" } });
+          }
+          boot.nodes[0].remote_apply = { pending_apply: true, pending_reason: "SSH 凭据不在内存中", applied_mode: "global", desired_mode: "ai_only" };
+          return new Response(JSON.stringify({ ok: true, config_sync: "remote_manual_required", config_sync_reason: "SSH 凭据不在内存中" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
       }
       if (url.includes("/api/billing")) {
         return new Response(JSON.stringify({ ok: true, hosts: {} }), { status: 200, headers: { "Content-Type": "application/json" } });
@@ -777,6 +810,16 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     const { container, getByText, getByLabelText } = render(<DashboardApp />);
     await waitFor(() => expect(container.textContent).toContain("住宅 IP · 全局"), { timeout: 4000 });
 
+    // Legacy SWR key removed and v2 cache scrubs credentials.
+    expect(sessionStorage.getItem("ownline_swr_v1")).toBeNull();
+    const cachedV2 = sessionStorage.getItem("ownline_swr_v2") || "";
+    expect(cachedV2).not.toContain("must-not-be-cached");
+    expect(cachedV2).not.toContain("isp-secret");
+    expect(cachedV2).not.toContain('"username":"alice"');
+    expect(cachedV2).not.toContain("11111111-secret");
+    expect(cachedV2).not.toContain("landing-secret-uuid");
+    expect(cachedV2).not.toContain("legacy_extra");
+
     fireEvent.click(container.querySelector("#nodes-list button[aria-expanded]")!);
     fireEvent.click(getByText("切换住宅 IP"));
     const toggle = await waitFor(() => getByLabelText(/仅 AI 域名走家宽/) as HTMLInputElement, { timeout: 4000 });
@@ -785,18 +828,141 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     fireEvent.click(getByText("保存分流模式"));
     await waitFor(() => {
       expect(postCalls.some((c) => c.url === "/api/editnode" && c.body.isp_ai_only === true)).toBe(true);
-    });
+      expect(container.textContent).toContain("配置待应用");
+    }, { timeout: 4000 });
 
+    // Open diagnostics: remote vantage warning and pending_apply retry button must appear.
     fireEvent.click(getByText("链路诊断"));
     await waitFor(() => {
-      expect(container.textContent).toContain("triangle_routing");
-      expect(container.textContent).toContain("SJC");
-      expect(container.textContent).toContain("EWR");
+      expect(diagStarted).toBe(true);
+      expect(container.textContent).toContain("master_vantage_only");
+      expect(container.textContent).toContain("远端节点提示");
+      expect(container.textContent).toContain("重试应用仅 AI 分流");
     }, { timeout: 4000 });
-    fireEvent.click(getByText("一键切为仅 AI 分流"));
-    await waitFor(() => {
-      const editCalls = postCalls.filter((c) => c.url === "/api/editnode" && c.body.isp_ai_only === true);
-      expect(editCalls.length).toBeGreaterThanOrEqual(2);
-    });
+
+    // Closing diagnostics aborts in-flight controller.
+    const activeSig = diagSignal;
+    fireEvent.click(getByText("关闭"));
+    expect(activeSig?.aborted).toBe(true);
+  });
+
+  it("aborts in-flight diagnostics request on unmount and preserves reopened confirm/ISP modals", async () => {
+    let resolveEdit!: (r: Response) => void;
+    let resolveDiag!: (r: Response) => void;
+    let diagSignal: AbortSignal | undefined;
+    let bootstrapCount = 0;
+    let resolvePostEditBoot!: (r: Response) => void;
+    const boot = {
+      ok: true,
+      user: "dora",
+      settings: { domain: "v.example.com", sub_token: "tok-1", version: "v1.5.10" },
+      nodes: [
+        { name: "node-a", host: "198.51.100.1", port: 443, role: "exit", type: "vless", enabled: true, isp: { type: "socks", server: "198.51.100.90", server_port: 1080, ai_only: false } },
+        { name: "node-b", host: "198.51.100.2", port: 443, role: "exit", type: "vless", enabled: true, isp: { type: "socks", server: "198.51.100.91", server_port: 1080, ai_only: false } },
+      ],
+      status: {},
+      quota: { ok: true, guards: [] },
+    };
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === "POST" && url === "/api/editnode") {
+        return new Promise<Response>((resolve) => {
+          resolveEdit = resolve;
+        });
+      }
+      if (init?.method === "POST" && url === "/api/node/diagnose") {
+        diagSignal = init.signal ?? undefined;
+        return new Promise<Response>((resolve) => {
+          resolveDiag = resolve;
+        });
+      }
+      if (url.includes("/api/bootstrap")) {
+        bootstrapCount += 1;
+        if (bootstrapCount === 2) {
+          return new Promise<Response>((resolve) => {
+            resolvePostEditBoot = resolve;
+          });
+        }
+        return new Response(JSON.stringify(boot), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (url.includes("/api/billing")) {
+        return new Response(JSON.stringify({ ok: true, hosts: {} }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify(boot), { status: 200, headers: { "Content-Type": "application/json" } });
+    }) as typeof fetch;
+
+    const { container, getByText, getByLabelText } = render(<DashboardApp />);
+    await waitFor(() => expect(container.textContent).toContain("node-a"), { timeout: 4000 });
+
+    // 1. In-flight diagnostics must be aborted BEFORE response arrives.
+    const expandBtns = container.querySelectorAll("#nodes-list button[aria-expanded]");
+    fireEvent.click(expandBtns[0]);
+    fireEvent.click(getByText("链路诊断"));
+    await waitFor(() => expect(diagSignal).toBeDefined(), { timeout: 4000 });
+    expect(diagSignal?.aborted).toBe(false);
+    fireEvent.click(getByText("关闭"));
+    expect(diagSignal?.aborted).toBe(true);
+    resolveDiag(new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } }));
+
+    // 2. Late async callback from node A must not close a reopened ISP modal for node B.
+    fireEvent.click(getByText("切换住宅 IP"));
+    const toggleA = await waitFor(() => getByLabelText(/仅 AI 域名走家宽/) as HTMLInputElement, { timeout: 4000 });
+    fireEvent.click(toggleA);
+    fireEvent.click(getByText("保存分流模式"));
+    await waitFor(() => expect(resolveEdit).toBeTypeOf("function"), { timeout: 4000 });
+
+    fireEvent.click(getByText("取消"));
+    fireEvent.click(container.querySelectorAll("#nodes-list button[aria-expanded]")[1]);
+    fireEvent.click(getByText("切换住宅 IP"));
+    await waitFor(() => expect(container.querySelector("#isp-dialog-title")?.textContent).toContain("node-b"), { timeout: 4000 });
+
+    resolveEdit(new Response(JSON.stringify({ ok: true, config_sync: "applied_remote" }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    await waitFor(() => expect(resolvePostEditBoot).toBeTypeOf("function"), { timeout: 4000 });
+    resolvePostEditBoot(new Response(JSON.stringify(boot), { status: 200, headers: { "Content-Type": "application/json" } }));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(container.querySelector("#isp-dialog-title")?.textContent).toContain("node-b");
+  });
+
+  it("does not let a cancelled confirm dialog close a newly opened dialog when its callback finishes", async () => {
+    let resolveConfirm!: () => void;
+    const boot = {
+      ok: true,
+      user: "dora",
+      settings: { domain: "v.example.com", sub_token: "tok-1", version: "v1.5.10" },
+      nodes: [{ name: "node-a", host: "198.51.100.1", port: 443, role: "exit", type: "vless", enabled: true }],
+      status: {},
+      quota: { ok: true, guards: [] },
+    };
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/billing")) {
+        return new Response(JSON.stringify({ ok: true, hosts: {} }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify(boot), { status: 200, headers: { "Content-Type": "application/json" } });
+    }) as typeof fetch;
+
+    const { activeModal } = await import("../dashboard/state");
+    const { container, getByText } = render(<DashboardApp />);
+    await waitFor(() => expect(container.textContent).toContain("node-a"), { timeout: 4000 });
+
+    activeModal.value = {
+      kind: "confirm",
+      title: "旧确认",
+      message: "test",
+      confirmLabel: "执行旧操作",
+      onConfirm: () => new Promise<void>((resolve) => { resolveConfirm = resolve; }),
+    };
+    const btn = await waitFor(() => getByText("执行旧操作"), { timeout: 4000 });
+    fireEvent.click(btn);
+    await waitFor(() => expect(resolveConfirm).toBeTypeOf("function"), { timeout: 4000 });
+
+    // User cancels/reopens another modal while the first confirm action is still running.
+    activeModal.value = { kind: "settings" };
+    await waitFor(() => expect(container.querySelector("#settings-dialog")).toBeTruthy(), { timeout: 4000 });
+    resolveConfirm();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(container.querySelector("#settings-dialog")).toBeTruthy();
   });
 });

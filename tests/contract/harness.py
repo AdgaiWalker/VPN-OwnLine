@@ -103,7 +103,7 @@ class ControlPlaneProcess:
             raise ValueError(f"unsupported control-plane target {self.target!r}; control plane is pure Go since W3")
         self.data_dir.mkdir(parents=True, exist_ok=True)
         env = dict(os.environ, LADDER_DATA=str(self.data_dir))
-        cmd = [str(_ensure_go_bin("ownlined")), "--listen", f"127.0.0.1:{self.port}", "--data-dir", str(self.data_dir), "--no-scheduler"]
+        cmd = [str(_ensure_go_bin("ownlined")), "--listen", f"127.0.0.1:{self.port}", "--data-dir", str(self.data_dir), "--web-dir", str(self.data_dir / "_web"), "--no-scheduler"]
         self._proc = subprocess.Popen(cmd, cwd=str(ROOT), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         deadline = time.monotonic() + self.startup_timeout
         while time.monotonic() < deadline:

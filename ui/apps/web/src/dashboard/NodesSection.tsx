@@ -258,8 +258,13 @@ export function NodesSection() {
                         ))}
                         {n.warp_enabled && <span class="tag">WARP 配置</span>}
                         {s.isp?.server && (
-                          <span class="tag ok" title={ipTitle || "已挂载静态住宅 IP 出口"}>
-                            {s.isp.ai_only ? "住宅 IP · 仅 AI" : "住宅 IP · 全局"}
+                          <span class={`tag ${n.remote_apply?.pending_apply ? "warn" : "ok"}`} title={ipTitle || "已挂载静态住宅 IP 出口"}>
+                            {s.isp.ai_only ? "住宅 IP · 仅 AI" : "住宅 IP · 全局"}{n.remote_apply?.pending_apply ? "（待应用）" : ""}
+                          </span>
+                        )}
+                        {n.remote_apply?.pending_apply && (
+                          <span class="tag warn" title={n.remote_apply.pending_reason || "远端配置尚未应用生效"}>
+                            配置待应用
                           </span>
                         )}
                         {n.landing?.host && (

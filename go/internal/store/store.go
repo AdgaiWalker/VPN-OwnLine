@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -194,8 +195,98 @@ func isSensitive(path string) bool {
 }
 
 // WithFileLock executes fn under both an in-process mutex and a cross-process flock on path+".lock".
+func lockPathCtx(ctx context.Context, absPath string) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	key := canonicalLockKey(absPath)
+	pathMuGuard.Lock()
+	rm := pathMutexes[key]
+	if rm == nil {
+		rm = &refMutex{}
+		pathMutexes[key] = rm
+	}
+	rm.refs++
+	pathMuGuard.Unlock()
+
+	releaseRef := func() {
+		pathMuGuard.Lock()
+		rm.refs--
+		if rm.refs == 0 {
+			delete(pathMutexes, key)
+		}
+		pathMuGuard.Unlock()
+	}
+
+	var stateMu sync.Mutex
+	cancelled := false
+	acquired := make(chan struct{})
+	go func() {
+		rm.mu.Lock()
+		stateMu.Lock()
+		if cancelled {
+			stateMu.Unlock()
+			rm.mu.Unlock()
+			releaseRef()
+			return
+		}
+		stateMu.Unlock()
+		close(acquired)
+	}()
+	select {
+	case <-acquired:
+		if err := ctx.Err(); err != nil {
+			rm.mu.Unlock()
+			releaseRef()
+			return nil, err
+		}
+		return func() {
+			rm.mu.Unlock()
+			releaseRef()
+		}, nil
+	case <-ctx.Done():
+		stateMu.Lock()
+		cancelled = true
+		stateMu.Unlock()
+		select {
+		case <-acquired:
+			rm.mu.Unlock()
+			releaseRef()
+		default:
+		}
+		return nil, ctx.Err()
+	}
+}
+
 func WithFileLock(path string, fn func(abs string) error) error {
 	return withLock(path, fn)
+}
+
+func WithFileLockCtx(ctx context.Context, path string, fn func(abs string) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+		return err
+	}
+	unlockMem, err := lockPathCtx(ctx, abs)
+	if err != nil {
+		return err
+	}
+	defer unlockMem()
+	unlock, err := lockFileCtx(ctx, abs)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return fn(abs)
 }
 
 // ErrNoChange signals UpdateJSON to skip writing to disk when mutate made no edits.

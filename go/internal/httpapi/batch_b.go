@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/provenance"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/sshkit"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
 )
@@ -201,12 +202,81 @@ func (s *Server) handlePostReconcileApply(w http.ResponseWriter, r *http.Request
 		dryRun = v
 	}
 	if !n.Local {
+		oneTime := parseOneTimeSSHCred(body, n)
+		cred, hasCred := s.resolveRemoteCred(n.Host, oneTime)
+		if !hasCred {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":      true,
+				"name":    n.Name,
+				"dry_run": dryRun,
+				"status":  "remote_manual_required",
+				"detail":  "remote node reconcile requires SSH credentials",
+			})
+			return
+		}
+		live, rerr := remoteReadSingBoxConfigFn(r.Context(), cred.Target, cred.Creds)
+		if rerr != nil {
+			var p *sshkit.Problem
+			if errors.As(rerr, &p) && (p.Code == "HOST_KEY_CONFIRMATION" || p.Code == "HOST_KEY_CHANGED") {
+				writeJSON(w, http.StatusConflict, map[string]any{
+					"ok":            false,
+					"code":          p.Code,
+					"error":         p.Message,
+					"fingerprint":   p.Fingerprint,
+					"host_key_type": p.HostKeyType,
+				})
+				return
+			}
+			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "name": n.Name, "status": "error", "error": rerr.Error()})
+			return
+		}
+		rendered, _, renErr := s.renderRemoteHostConfig(s.nodes, n.Host, live)
+		if renErr != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "name": n.Name, "status": "error", "error": renErr.Error()})
+			return
+		}
+		liveSHA := provenance.ComputeConfigSHA256(live)
+		wantSHA := provenance.ComputeConfigSHA256(rendered)
+		if liveSHA == wantSHA {
+			if err := s.recordRemoteApply(n.Host, liveSHA, n.ExitIP, false, remoteApplyModeForISP(n.ISP)); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "name": n.Name, "status": "error", "error": err.Error()})
+				return
+			}
+			s.invalidateSubCache()
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":         true,
+				"name":       n.Name,
+				"dry_run":    dryRun,
+				"status":     "in_sync",
+				"diff_count": 0,
+			})
+			return
+		}
+		if dryRun {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":         true,
+				"name":       n.Name,
+				"dry_run":    true,
+				"status":     "drifted",
+				"diff_count": 1,
+			})
+			return
+		}
+		if _, aerr := s.applyRemoteHostConfig(r.Context(), s.nodes, n, oneTime); aerr != nil {
+			st := "rolled_back"
+			if errors.Is(aerr, errStateReconcileRequired) {
+				st = "reconcile_required"
+			}
+			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "name": n.Name, "status": st, "error": aerr.Error()})
+			return
+		}
+		s.invalidateSubCache()
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":      true,
-			"name":    n.Name,
-			"dry_run": dryRun,
-			"status":  "remote_manual_required",
-			"detail":  "remote node reconcile requires interactive SSH session",
+			"ok":         true,
+			"name":       n.Name,
+			"dry_run":    false,
+			"status":     "converged",
+			"diff_count": 1,
 		})
 		return
 	}
@@ -227,7 +297,11 @@ func (s *Server) handlePostReconcileApply(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err := s.applyLocalSingBoxConfig(r.Context()); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "name": n.Name, "status": "rolled_back", "error": err.Error()})
+		errStatus := "rolled_back"
+		if errors.Is(err, errStateReconcileRequired) {
+			errStatus = "reconcile_required"
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "name": n.Name, "status": errStatus, "error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

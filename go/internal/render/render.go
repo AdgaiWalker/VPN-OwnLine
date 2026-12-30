@@ -653,7 +653,7 @@ func RenderClashYAML(nodes []core.Node) ([]byte, error) {
 			}
 		} else {
 			udpStr := "true"
-			if !ispAllowsUDP(n.ISP) {
+			if n.ISP != nil && !n.ISP.AIOnly && !ispAllowsUDP(n.ISP) {
 				udpStr = "false"
 			}
 			lines = append(lines,

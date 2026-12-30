@@ -304,12 +304,14 @@ func (s *Server) buildSubFastCacheKey(format, profile string) subFastCacheKey {
 		quotaSettingsEpoch: store.PathEpoch(s.quotaSettingsPath),
 		fleetStateEpoch:    store.PathEpoch(s.fleetState.Path()),
 		agentTokensEpoch:   store.PathEpoch(s.agentTokens.Path()),
+		remoteApplyEpoch:   store.PathEpoch(s.remoteApplyStatePath()),
 		statusEpoch:        store.PathEpoch(s.statusPath),
 		nodesMeta:          store.StatMeta(s.nodesPath),
 		quotaSettingsMeta:  store.StatMeta(s.quotaSettingsPath),
 		quotaPausedMeta:    store.StatMeta(guard.QuotaPausedPath),
 		fleetStateMeta:     store.StatMeta(s.fleetState.Path()),
 		agentTokensMeta:    store.StatMeta(s.agentTokens.Path()),
+		remoteApplyMeta:    store.StatMeta(s.remoteApplyStatePath()),
 		statusMeta:         store.StatMeta(s.statusPath),
 	}
 }
@@ -330,10 +332,12 @@ func subscriptionRenderCacheKey(format, profile string, fastKey subFastCacheKey,
 	if store.RawCacheSupported() {
 		var sb strings.Builder
 		sb.Grow(128 + len(nodes)*48)
-		fmt.Fprintf(&sb, "%s|%s|%d|%t|%d|%d|%d|%d|",
+		fmt.Fprintf(&sb, "%s|%s|%d|%t|%d|%d|%d|%d|%d|%t|%d|%d|",
 			format, profile, fastKey.nodesEpoch,
 			fastKey.nodesMeta.Exists, fastKey.nodesMeta.Dev, fastKey.nodesMeta.Ino,
-			fastKey.nodesMeta.MtimeNS, fastKey.nodesMeta.Size)
+			fastKey.nodesMeta.MtimeNS, fastKey.nodesMeta.Size,
+			fastKey.remoteApplyEpoch, fastKey.remoteApplyMeta.Exists,
+			fastKey.remoteApplyMeta.MtimeNS, fastKey.remoteApplyMeta.Size)
 		for _, n := range nodes {
 			fmt.Fprintf(&sb, "%s\x00%s\x00%d\x00%s\x00%s\x00%t\x01",
 				n.Name, n.Host, n.Port, n.Type, n.Role, n.Enabled)
@@ -454,8 +458,9 @@ func (s *Server) handleGetSubscription(w http.ResponseWriter, r *http.Request) {
 		if hit {
 			body = cached
 		} else {
+			clashNodes := applyPendingRemoteModeForSub(nodes, s.loadRemoteApplyStateIgnoreErr())
 			var err error
-			body, err = render.RenderClashYAML(nodes)
+			body, err = render.RenderClashYAML(clashNodes)
 			if err != nil {
 				writeErr(w, http.StatusInternalServerError, err.Error())
 				return

@@ -1,6 +1,7 @@
 import type { BootstrapPayload } from "../types";
 
-const SWR_STORAGE_KEY = "ownline_swr_v1";
+const LEGACY_SWR_STORAGE_KEY = "ownline_swr_v1";
+const SWR_STORAGE_KEY = "ownline_swr_v2";
 const SWR_MAX_AGE_MS = 10 * 60 * 1000;
 
 interface SwrSnapshot {
@@ -31,13 +32,45 @@ export function extractUsername(raw: BootstrapPayload["user"]): string | undefin
   return undefined;
 }
 
+function sanitizePublicNodeForSwr(raw: BootstrapPayload["nodes"][number]): BootstrapPayload["nodes"][number] {
+  const n = raw as unknown as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  const allowedKeys = [
+    "name", "display_name", "host", "ip", "exit_ip", "exit_country", "group_id",
+    "local", "port", "role", "type", "country", "source", "os", "ssh_user", "ssh_port",
+    "health", "health_detail", "enabled", "hy2_enabled", "warp_enabled", "cleanup_pending",
+    "expire_at", "used_gb", "total_gb", "percent", "quota_status", "quota_control_managed",
+    "reset_day", "capability", "lifecycle", "iphealth", "remote_apply",
+  ];
+  for (const k of allowedKeys) {
+    if (n[k] !== undefined) out[k] = n[k];
+  }
+  if (n.isp && typeof n.isp === "object") {
+    const isp = n.isp as Record<string, unknown>;
+    const cleanIsp: Record<string, unknown> = {};
+    for (const k of ["type", "server", "server_port", "udp", "ai_only"]) {
+      if (isp[k] !== undefined) cleanIsp[k] = isp[k];
+    }
+    out.isp = cleanIsp;
+  }
+  if (n.landing && typeof n.landing === "object") {
+    const ld = n.landing as Record<string, unknown>;
+    const cleanLd: Record<string, unknown> = {};
+    for (const k of ["name", "host", "port", "country"]) {
+      if (ld[k] !== undefined) cleanLd[k] = ld[k];
+    }
+    out.landing = cleanLd;
+  }
+  return out as unknown as BootstrapPayload["nodes"][number];
+}
+
 export function sanitizeSwrSnapshot(payload: BootstrapPayload, nowMs: number = Date.now()): SwrSnapshot {
   const s = payload.settings || {};
   return {
     ts: nowMs,
     user: extractUsername(payload.user),
     password_required: Boolean(payload.password_required),
-    nodes: Array.isArray(payload.nodes) ? payload.nodes : [],
+    nodes: Array.isArray(payload.nodes) ? payload.nodes.map(sanitizePublicNodeForSwr) : [],
     status: payload.status || {},
     quota: payload.quota || { ok: false, guards: [] },
     traffic: payload.traffic,
@@ -56,12 +89,13 @@ export function sanitizeSwrSnapshot(payload: BootstrapPayload, nowMs: number = D
 
 export function saveSwrSnapshot(
   payload: BootstrapPayload,
-  storage?: Pick<Storage, "setItem"> | null,
+  storage?: Pick<Storage, "setItem" | "removeItem"> | null,
   nowMs: number = Date.now(),
 ): boolean {
   const store = storage ?? (typeof sessionStorage !== "undefined" ? sessionStorage : null);
   if (!store) return false;
   try {
+    store.removeItem?.(LEGACY_SWR_STORAGE_KEY);
     const clean = sanitizeSwrSnapshot(payload, nowMs);
     store.setItem(SWR_STORAGE_KEY, JSON.stringify(clean));
     return true;
@@ -77,12 +111,16 @@ export function loadSwrSnapshot(
   const store = storage ?? (typeof sessionStorage !== "undefined" ? sessionStorage : null);
   if (!store) return null;
   try {
+    store.removeItem?.(LEGACY_SWR_STORAGE_KEY);
     const raw = store.getItem(SWR_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as SwrSnapshot;
     if (!parsed || typeof parsed.ts !== "number" || nowMs - parsed.ts > SWR_MAX_AGE_MS) {
       store.removeItem?.(SWR_STORAGE_KEY);
       return null;
+    }
+    if (Array.isArray(parsed.nodes)) {
+      parsed.nodes = parsed.nodes.map(sanitizePublicNodeForSwr);
     }
     return parsed;
   } catch {

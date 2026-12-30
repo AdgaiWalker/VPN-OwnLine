@@ -341,4 +341,16 @@ func TestDirectRulesCoverResidentialISPIngressAndVerifiedExit(t *testing.T) {
 	if !strings.Contains(text, "IP-CIDR,168.158.185.30/32,DIRECT,no-resolve") {
 		t.Fatalf("verified exit IP must remain direct:\n%s", text)
 	}
+	if !strings.Contains(text, "udp: false") {
+		t.Fatalf("global ISP without UDP must keep udp: false:\n%s", text)
+	}
+
+	nodes[0].ISP.AIOnly = true
+	clashAIOnly, err := RenderClashYAML(nodes)
+	if err != nil {
+		t.Fatalf("RenderClashYAML ai_only failed: %v", err)
+	}
+	if !strings.Contains(string(clashAIOnly), "udp: true") {
+		t.Fatalf("ai_only ISP must allow udp: true for general Clash VLESS traffic:\n%s", string(clashAIOnly))
+	}
 }
