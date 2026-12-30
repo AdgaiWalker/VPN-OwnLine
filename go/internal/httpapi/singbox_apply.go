@@ -302,19 +302,24 @@ func (s *Server) applyLocalSingBoxConfig(ctx context.Context) error {
 	if err := writeConfig(desiredBytes); err != nil {
 		return errors.Join(err, store.AtomicWriteFile(provPath, prevProv, 0o600))
 	}
-	if err := restartSingBoxFn(ctx, s.dataDir); err != nil {
+	recoverPrev := func(cause error, causeLabel string) error {
+		rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+		defer rbCancel()
 		rollback := errors.Join(writeConfig(prevCfg), store.AtomicWriteFile(provPath, prevProv, 0o600))
 		if rollback == nil {
-			rollback = restartSingBoxFn(ctx, s.dataDir)
+			rollback = restartSingBoxFn(rbCtx, s.dataDir)
 		}
 		if rollback != nil {
-			return fmt.Errorf("restart and recovery failed: %w", errors.Join(err, rollback))
+			return fmt.Errorf("%s and recovery failed: %w", causeLabel, errors.Join(cause, rollback))
 		}
-		return fmt.Errorf("sing-box restart failed (rolled back): %w", err)
+		return fmt.Errorf("%s (rolled back): %w", causeLabel, cause)
+	}
+	if err := restartSingBoxFn(ctx, s.dataDir); err != nil {
+		return recoverPrev(err, "sing-box restart failed")
 	}
 	// Phase 3: commit clean single-hash manifest now that restart succeeded.
 	if err := store.AtomicWriteFile(provPath, append(finalManifest, '\n'), 0o600); err != nil {
-		return err
+		return recoverPrev(err, "manifest commit failed")
 	}
 	return nil
 }
@@ -345,8 +350,27 @@ func (s *Server) withNodeWrite(w http.ResponseWriter, fn func(*core.NodeManager)
 	}
 }
 
+func (s *Server) withNodeWriteCtx(w http.ResponseWriter, r *http.Request, fn func(*core.NodeManager)) {
+	if s.nodeWriteSem == nil {
+		s.withNodeWrite(w, fn)
+		return
+	}
+	timer := time.NewTimer(15 * time.Second)
+	defer timer.Stop()
+	select {
+	case s.nodeWriteSem <- struct{}{}:
+		defer func() { <-s.nodeWriteSem }()
+	case <-r.Context().Done():
+		return
+	case <-timer.C:
+		writeErr(w, http.StatusServiceUnavailable, "another node operation is in progress")
+		return
+	}
+	s.withNodeWrite(w, fn)
+}
+
 func (s *Server) mutateAndSyncSingBox(w http.ResponseWriter, r *http.Request, name, host string, mutate func(*core.NodeManager) (map[string]any, error)) {
-	s.withNodeWrite(w, func(tx *core.NodeManager) {
+	s.withNodeWriteCtx(w, r, func(tx *core.NodeManager) {
 		prevNodes, readErr := tx.List()
 		if readErr != nil {
 			writeErr(w, 500, "cannot read nodes")

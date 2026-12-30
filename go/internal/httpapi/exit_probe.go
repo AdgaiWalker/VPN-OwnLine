@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -57,7 +58,20 @@ func probeISPExitIPDetailed(ctx context.Context, isp *core.ISPConfig) (string, [
 }
 
 func redactProbeDiag(s string, isp *core.ISPConfig) string {
-	for _, secret := range []string{isp.Password, isp.Username} {
+	if isp == nil {
+		return s
+	}
+	candidates := []string{isp.Password, isp.Username}
+	if isp.Password != "" {
+		candidates = append(candidates, url.QueryEscape(isp.Password), url.PathEscape(isp.Password))
+	}
+	if isp.Username != "" {
+		candidates = append(candidates, url.QueryEscape(isp.Username), url.PathEscape(isp.Username))
+	}
+	if isp.Username != "" || isp.Password != "" {
+		candidates = append(candidates, base64.StdEncoding.EncodeToString([]byte(isp.Username+":"+isp.Password)))
+	}
+	for _, secret := range candidates {
 		if secret != "" {
 			s = strings.ReplaceAll(s, secret, "***")
 		}
@@ -82,20 +96,28 @@ func probeISPExitIPOnce(ctx context.Context, isp *core.ISPConfig, target string)
 			pu.User = url.UserPassword(isp.Username, isp.Password)
 		}
 		tr = &http.Transport{
-			Proxy:             http.ProxyURL(pu),
-			DialContext:       dialer.DialContext,
-			DisableKeepAlives: true,
+			Proxy:                  http.ProxyURL(pu),
+			DialContext:            dialer.DialContext,
+			DisableKeepAlives:      true,
+			MaxResponseHeaderBytes: 64 << 10,
 		}
 	} else {
 		tr = &http.Transport{
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 				return socks5DialContext(ctx, proxyAddr, isp.Username, isp.Password, addr)
 			},
-			DisableKeepAlives: true,
+			DisableKeepAlives:      true,
+			MaxResponseHeaderBytes: 64 << 10,
 		}
 	}
 	defer tr.CloseIdleConnections()
-	client := &http.Client{Transport: tr, Timeout: 3200 * time.Millisecond}
+	client := &http.Client{
+		Transport: tr,
+		Timeout:   3200 * time.Millisecond,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return "", fmt.Errorf("build request: %w", err)
@@ -120,18 +142,32 @@ func probeISPExitIPOnce(ctx context.Context, isp *core.ISPConfig, target string)
 	return ip, nil
 }
 
-// socks5DialContext performs a minimal RFC 1928 CONNECT handshake (optional RFC 1929 user/pass auth).
+// socks5DialContext performs a minimal RFC 1928 CONNECT handshake (optional RFC 1929 user/pass auth)
+// with an unconditional handshake deadline and cancellation hook so silent proxies cannot leak sockets.
 func socks5DialContext(ctx context.Context, proxyAddr, user, pass, target string) (net.Conn, error) {
-	d := &net.Dialer{}
-	conn, err := d.DialContext(ctx, "tcp", proxyAddr)
+	return socks5DialWithDialer(ctx, (&net.Dialer{Timeout: 6 * time.Second}).DialContext, proxyAddr, user, pass, target)
+}
+
+func socks5DialWithDialer(ctx context.Context, dialFn func(context.Context, string, string) (net.Conn, error), proxyAddr, user, pass, target string) (net.Conn, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	dl := time.Now().Add(8 * time.Second)
+	if ctxDL, ok := ctx.Deadline(); ok && ctxDL.Before(dl) {
+		dl = ctxDL
+	}
+	conn, err := dialFn(ctx, "tcp", proxyAddr)
 	if err != nil {
 		return nil, err
 	}
-	if dl, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(dl)
-	}
+	_ = conn.SetDeadline(dl)
+	stopCancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	failed := func(err error) (net.Conn, error) {
+		stopCancel()
 		_ = conn.Close()
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, cerr
+		}
 		return nil, err
 	}
 
@@ -234,6 +270,13 @@ func socks5DialContext(ctx context.Context, proxyAddr, user, pass, target string
 	// bound address + 2-byte bound port
 	if _, err := io.ReadFull(conn, make([]byte, skip+2)); err != nil {
 		return failed(err)
+	}
+	if !stopCancel() {
+		_ = conn.Close()
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, cerr
+		}
+		return nil, context.Canceled
 	}
 	_ = conn.SetDeadline(time.Time{})
 	return conn, nil

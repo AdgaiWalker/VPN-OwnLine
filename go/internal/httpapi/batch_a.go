@@ -134,6 +134,7 @@ type requestSnapshot struct {
 	telErr         error
 	trafficHistory core.TrafficHistoryDoc
 	agentTokensDoc core.AgentTokenDoc
+	remoteApply    map[string]remoteApplyRecord
 	hostPaused     bool
 	fleetReady     bool
 	fleet          core.FleetMeterSnapshot
@@ -211,6 +212,7 @@ func (s *Server) loadRequestSnapshot(now time.Time) requestSnapshot {
 	ipHealth, _ := store.LoadJSON(s.ipHealthPath, map[string]any{})
 	settings, _ := s.settings.LoadSettings()
 	agentTokensDoc, _ := s.agentTokens.LoadAll()
+	remoteApply := s.loadRemoteApplyState()
 	return requestSnapshot{
 		now:            now,
 		nodes:          nodes,
@@ -230,6 +232,7 @@ func (s *Server) loadRequestSnapshot(now time.Time) requestSnapshot {
 		telErr:         fleetErr,
 		trafficHistory: fleetDoc.TrafficHistory,
 		agentTokensDoc: agentTokensDoc,
+		remoteApply:    remoteApply,
 		hostPaused:     guard.IsQuotaPaused(),
 	}
 }
@@ -252,20 +255,36 @@ type nodeCapability struct {
 	Mode         string `json:"mode,omitempty"`
 }
 
-type enrichedNode struct {
-	node       core.Node
-	ipHealth   map[string]any
-	resetDay   any
-	advice     nodeAdvice
-	lifecycle  nodeLifecycle
-	capability nodeCapability
+// sanitizePublicNode strips server-side secrets and proxy credentials before
+// returning node records to browser APIs.
+func sanitizePublicNode(n core.Node) core.Node {
+	n.ControlSecret = ""
+	n.PrivateKey = ""
+	n.Password = ""
+	n.ObfsPassword = ""
+	if n.ISP != nil {
+		ispCopy := *n.ISP
+		ispCopy.Username = ""
+		ispCopy.Password = ""
+		n.ISP = &ispCopy
+	}
+	return n
 }
 
-// MarshalJSON emits the core.Node fields (excluding control_secret) together with
+type enrichedNode struct {
+	node        core.Node
+	ipHealth    map[string]any
+	resetDay    any
+	advice      nodeAdvice
+	lifecycle   nodeLifecycle
+	capability  nodeCapability
+	remoteApply *remoteApplyRecord
+}
+
+// MarshalJSON emits the sanitized public core.Node fields together with
 // the derived enrichment fields without an intermediate map[string]any unmarshal.
 func (e enrichedNode) MarshalJSON() ([]byte, error) {
-	n := e.node
-	n.ControlSecret = ""
+	n := sanitizePublicNode(e.node)
 	if e.resetDay != nil {
 		n.ResetDay = e.resetDay
 	}
@@ -306,6 +325,11 @@ func (e enrichedNode) MarshalJSON() ([]byte, error) {
 	}
 	if err := appendField("capability", e.capability); err != nil {
 		return nil, err
+	}
+	if e.remoteApply != nil {
+		if err := appendField("remote_apply", e.remoteApply); err != nil {
+			return nil, err
+		}
 	}
 	buf.WriteByte('}')
 	return buf.Bytes(), nil
@@ -368,6 +392,13 @@ func (s *Server) buildNodesEnrichedFrom(snap requestSnapshot) ([]enrichedNode, e
 		} else if isWindowsFrozen {
 			capMode = "windows_frozen"
 		}
+		var raPtr *remoteApplyRecord
+		if !n.Local && n.Source != "external" && snap.remoteApply != nil {
+			if rec, ok := snap.remoteApply[remoteHostKey(n.Host)]; ok {
+				recCopy := rec
+				raPtr = &recCopy
+			}
+		}
 		out = append(out, enrichedNode{
 			node:     n,
 			ipHealth: ipInfo,
@@ -384,6 +415,7 @@ func (s *Server) buildNodesEnrichedFrom(snap requestSnapshot) ([]enrichedNode, e
 				Controllable: controllable,
 				Mode:         capMode,
 			},
+			remoteApply: raPtr,
 		})
 	}
 	return out, nil
@@ -412,6 +444,7 @@ func (s *Server) bootstrapKey(r *http.Request, user string) bootstrapCacheKey {
 		quotaSettingsEpoch: store.PathEpoch(s.quotaSettingsPath),
 		fleetStateEpoch:    store.PathEpoch(s.fleetState.Path()),
 		agentTokensEpoch:   store.PathEpoch(s.agentTokens.Path()),
+		remoteApplyEpoch:   store.PathEpoch(s.remoteApplyStatePath()),
 		statusEpoch:        store.PathEpoch(s.statusPath),
 		dataDirMeta:        store.StatMeta(s.dataDir),
 		nodesMeta:          store.StatMeta(s.nodesPath),
@@ -420,6 +453,7 @@ func (s *Server) bootstrapKey(r *http.Request, user string) bootstrapCacheKey {
 		quotaPausedMeta:    store.StatMeta(guard.QuotaPausedPath),
 		fleetStateMeta:     store.StatMeta(s.fleetState.Path()),
 		agentTokensMeta:    store.StatMeta(s.agentTokens.Path()),
+		remoteApplyMeta:    store.StatMeta(s.remoteApplyStatePath()),
 		statusMeta:         store.StatMeta(s.statusPath),
 	}
 }

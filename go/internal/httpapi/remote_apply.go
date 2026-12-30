@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net"
 	"path/filepath"
 	"strings"
 	"time"
@@ -33,10 +34,24 @@ type remoteSSHCred struct {
 }
 
 type remoteApplyRecord struct {
-	AppliedAt      string `json:"applied_at"`
-	ConfigSHA256   string `json:"config_sha256"`
+	AppliedAt      string `json:"applied_at,omitempty"`
+	ConfigSHA256   string `json:"config_sha256,omitempty"`
 	EgressIP       string `json:"egress_ip,omitempty"`
 	EgressVerified bool   `json:"egress_verified"`
+	PendingApply   bool   `json:"pending_apply,omitempty"`
+	PendingReason  string `json:"pending_reason,omitempty"`
+	DesiredMode    string `json:"desired_mode,omitempty"`
+	AppliedMode    string `json:"applied_mode,omitempty"`
+}
+
+func remoteApplyModeForISP(isp *core.ISPConfig) string {
+	if isp == nil || strings.TrimSpace(isp.Server) == "" {
+		return "direct"
+	}
+	if isp.AIOnly {
+		return "ai_only"
+	}
+	return "global"
 }
 
 func (s *Server) remoteApplyStatePath() string {
@@ -51,7 +66,7 @@ func (s *Server) loadRemoteApplyState() map[string]remoteApplyRecord {
 	return state
 }
 
-func (s *Server) recordRemoteApply(host, sha, egressIP string) {
+func (s *Server) recordRemoteApply(host, sha, egressIP, mode string) {
 	_, _ = store.UpdateJSON(s.remoteApplyStatePath(), map[string]remoteApplyRecord{}, func(cur map[string]remoteApplyRecord) (map[string]remoteApplyRecord, error) {
 		if cur == nil {
 			cur = map[string]remoteApplyRecord{}
@@ -61,7 +76,26 @@ func (s *Server) recordRemoteApply(host, sha, egressIP string) {
 			ConfigSHA256:   sha,
 			EgressIP:       egressIP,
 			EgressVerified: egressIP != "",
+			PendingApply:   false,
+			PendingReason:  "",
+			DesiredMode:    mode,
+			AppliedMode:    mode,
 		}
+		return cur, nil
+	})
+}
+
+func (s *Server) recordRemotePending(host, desiredMode, reason string) {
+	_, _ = store.UpdateJSON(s.remoteApplyStatePath(), map[string]remoteApplyRecord{}, func(cur map[string]remoteApplyRecord) (map[string]remoteApplyRecord, error) {
+		if cur == nil {
+			cur = map[string]remoteApplyRecord{}
+		}
+		key := remoteHostKey(host)
+		rec := cur[key]
+		rec.PendingApply = true
+		rec.PendingReason = reason
+		rec.DesiredMode = desiredMode
+		cur[key] = rec
 		return cur, nil
 	})
 }
@@ -164,7 +198,7 @@ func buildRemoteApplyScript(cfg, manifest []byte) string {
 	manCmd := ""
 	if len(manifest) > 0 {
 		manB64 := base64.StdEncoding.EncodeToString(manifest)
-		manCmd = fmt.Sprintf("printf '%%s' '%s' | base64 -d > \"$prov_tmp\" && chmod 600 \"$prov_tmp\" && mv -f \"$prov_tmp\" \"$prov\"\n", manB64)
+		manCmd = fmt.Sprintf("if ! (printf '%%s' '%s' | base64 -d > \"$prov_tmp\" && chmod 600 \"$prov_tmp\" && mv -f \"$prov_tmp\" \"$prov\"); then\n  rollback_all\n  exit 1\nfi\n", manB64)
 	}
 	return fmt.Sprintf(`set -eu
 exec 9>/run/ownline-service.lock 2>/dev/null || true
@@ -314,22 +348,26 @@ func (s *Server) applyRemoteHostConfig(ctx context.Context, tx *core.NodeManager
 		if vErr := remoteVerifyEgressFn(ctx, cred.Target, cred.Creds, *probeNode, expectedIP); vErr != nil {
 			prevManifest := provenance.SignProvenance(host, provenance.ComputeConfigSHA256(live), secret, time.Now().Unix(), "ownlined")
 			prevMB, _ := json.Marshal(prevManifest)
-			rollbackErr := remoteWriteSingBoxConfigFn(ctx, cred.Target, cred.Creds, live, prevMB)
+			rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			rollbackErr := remoteWriteSingBoxConfigFn(rbCtx, cred.Target, cred.Creds, live, prevMB)
+			rbCancel()
 			if rollbackErr != nil {
 				return true, fmt.Errorf("egress verification failed: %v; rollback also failed: %v", vErr, rollbackErr)
 			}
 			return true, fmt.Errorf("egress verification failed (rolled back): %w", vErr)
 		}
 	}
-	s.recordRemoteApply(host, provenance.ComputeConfigSHA256(rendered), expectedIP)
+	s.recordRemoteApply(host, provenance.ComputeConfigSHA256(rendered), expectedIP, remoteApplyModeForISP(updated.ISP))
 	return true, nil
 }
 
 // verifyRemoteEgress starts a short-lived local sing-box client on the node
-// using its freshly-applied VLESS inbound, sends one request through the
-// actual proxy path, and asserts that the observed exit IP is the expected
-// residential IP. This closes the gap between "port reachable" and "egress
-// really works".
+// using its freshly-applied VLESS inbound, sends probe requests through the
+// actual proxy path, and asserts behavior matches the configured ISP mode:
+//   - global residential mode: api.ipify.org must exit via expectedIP;
+//   - ai_only split mode: api.ipify.org must return a valid direct IP (not
+//     expectedIP when the node host is a distinct IP), and an AI domain must
+//     yield an HTTP response (100..499) through isp-out.
 func verifyRemoteEgress(ctx context.Context, target sshkit.Target, creds sshkit.Credentials, n core.Node, expectedIP string) error {
 	if strings.TrimSpace(n.UUID) == "" || strings.TrimSpace(n.PublicKey) == "" || n.Port <= 0 {
 		return fmt.Errorf("node has no usable VLESS parameters for egress probe")
@@ -356,6 +394,14 @@ func verifyRemoteEgress(ctx context.Context, target sshkit.Target, creds sshkit.
 		return err
 	}
 	probeB64 := base64.StdEncoding.EncodeToString(probeJSON)
+	aiOnly := n.ISP != nil && n.ISP.AIOnly
+	checkTail := fmt.Sprintf(`    echo "$got"
+    exit 0`)
+	if aiOnly {
+		checkTail = fmt.Sprintf(`    ai_code=$(curl -sS --max-time 8 -o /dev/null -w '%%{http_code}' --socks5-hostname 127.0.0.1:%d https://api.openai.com 2>/dev/null || echo "000")
+    echo "direct=$got ai_code=$ai_code"
+    exit 0`, listenPort)
+	}
 	script := fmt.Sprintf(`set -eu
 cfg=$(mktemp /tmp/ownline-egress.XXXXXX.json)
 log=/tmp/ownline-egress.$$.log
@@ -367,8 +413,7 @@ trap 'kill "$pid" 2>/dev/null || true; rm -f "$cfg" "$log"' EXIT
 i=0
 while [ "$i" -lt 25 ]; do
   if got=$(curl -fsS --max-time 8 --socks5-hostname 127.0.0.1:%d https://api.ipify.org 2>/dev/null); then
-    echo "$got"
-    exit 0
+%s
   fi
   kill -0 "$pid" 2>/dev/null || { cat "$log" >&2; exit 1; }
   i=$((i+1))
@@ -376,7 +421,7 @@ while [ "$i" -lt 25 ]; do
 done
 cat "$log" >&2
 exit 1
-`, probeB64, listenPort)
+`, probeB64, listenPort, checkTail)
 	cli, err := sshkit.DialSSH(ctx, target, creds)
 	if err != nil {
 		return err
@@ -393,9 +438,32 @@ exit 1
 		}
 		return fmt.Errorf("egress probe failed: exit=%d %s", res.ExitCode, detail)
 	}
-	got := strings.TrimSpace(res.Stdout)
-	if got != strings.TrimSpace(expectedIP) {
-		return fmt.Errorf("egress IP mismatch: got %q want %q", got, expectedIP)
+	out := strings.TrimSpace(res.Stdout)
+	if aiOnly {
+		var directIP string
+		aiCode := 0
+		for _, tok := range strings.Fields(out) {
+			if strings.HasPrefix(tok, "direct=") {
+				directIP = strings.TrimPrefix(tok, "direct=")
+			} else if strings.HasPrefix(tok, "ai_code=") {
+				_, _ = fmt.Sscanf(strings.TrimPrefix(tok, "ai_code="), "%d", &aiCode)
+			}
+		}
+		if net.ParseIP(directIP) == nil {
+			return fmt.Errorf("ai_only direct egress probe returned invalid IP %q", directIP)
+		}
+		exp := strings.TrimSpace(expectedIP)
+		hostIP := net.ParseIP(strings.TrimSpace(n.Host))
+		if exp != "" && hostIP != nil && hostIP.String() != exp && directIP == exp {
+			return fmt.Errorf("ai_only direct path still exited via residential IP %q", directIP)
+		}
+		if aiCode < 100 || aiCode >= 500 {
+			return fmt.Errorf("ai_only ISP probe failed: ai_code=%d", aiCode)
+		}
+		return nil
+	}
+	if out != strings.TrimSpace(expectedIP) {
+		return fmt.Errorf("egress IP mismatch: got %q want %q", out, expectedIP)
 	}
 	return nil
 }

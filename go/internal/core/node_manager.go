@@ -812,11 +812,23 @@ func (m *NodeManager) ToggleHY2(name, host string, enabled bool) (map[string]any
 		for i := range cur {
 			if sameNodeName(cur[i].Name, hyName) || (sameNodeHost(cur[i].Host, cur[idx].Host) && cur[i].Type == "hysteria2") {
 				cur[i].Enabled = enabled
+				if enabled && cur[i].ISP == nil && cur[idx].ISP != nil {
+					ispCopy := *cur[idx].ISP
+					cur[i].ISP = &ispCopy
+					if cur[i].ExitIP == "" {
+						cur[i].ExitIP = cur[idx].ExitIP
+					}
+				}
 				foundHY = true
 			}
 		}
 		if enabled && !foundHY {
 			base := cur[idx]
+			var ispCopy *ISPConfig
+			if base.ISP != nil {
+				c := *base.ISP
+				ispCopy = &c
+			}
 			pwBuf := make([]byte, 12)
 			obfsBuf := make([]byte, 12)
 			_, _ = rand.Read(pwBuf)
@@ -836,6 +848,7 @@ func (m *NodeManager) ToggleHY2(name, host string, enabled bool) (map[string]any
 				ProvenanceID:        base.ProvenanceID,
 				Password:            hex.EncodeToString(pwBuf),
 				ObfsPassword:        hex.EncodeToString(obfsBuf),
+				ISP:                 ispCopy,
 				QuotaControlManaged: base.QuotaControlManaged,
 			})
 		}

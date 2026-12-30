@@ -69,6 +69,7 @@ type bootstrapCacheKey struct {
 	quotaSettingsEpoch uint64
 	fleetStateEpoch    uint64
 	agentTokensEpoch   uint64
+	remoteApplyEpoch   uint64
 	statusEpoch        uint64
 	dataDirMeta        store.FileMeta
 	nodesMeta          store.FileMeta
@@ -77,6 +78,7 @@ type bootstrapCacheKey struct {
 	quotaPausedMeta    store.FileMeta
 	fleetStateMeta     store.FileMeta
 	agentTokensMeta    store.FileMeta
+	remoteApplyMeta    store.FileMeta
 	statusMeta         store.FileMeta
 }
 
@@ -178,6 +180,10 @@ type Server struct {
 	jobs             map[string]*nodeJob
 	remoteSSHMu      sync.Mutex
 	remoteSSH        map[string]remoteSSHCred
+	nodeWriteSem     chan struct{}
+	diagSem          chan struct{}
+	diagMu           sync.Mutex
+	diagLastRun      map[string]time.Time
 }
 
 func NewServer(dataDir string) *Server {
@@ -209,6 +215,9 @@ func NewServer(dataDir string) *Server {
 		attachTokens:   newAttachTokenStore(),
 		tickets:        make(map[string]checkedTicket),
 		jobs:           make(map[string]*nodeJob),
+		nodeWriteSem:   make(chan struct{}, 1),
+		diagSem:        make(chan struct{}, 2),
+		diagLastRun:    make(map[string]time.Time),
 	}
 }
 
@@ -1002,6 +1011,23 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 	}
 	ispProvided := false
 	runtimeAffected := false
+	retryApply, _ := body["retry_apply"].(bool)
+	oneTimeSSHPass, _ := body["ssh_password"].(string)
+	oneTimeSSHKey, _ := body["ssh_private_key"].(string)
+	oneTimeSSHPassphrase, _ := body["ssh_passphrase"].(string)
+	hasOneTimeSSH := oneTimeSSHPass != "" || strings.TrimSpace(oneTimeSSHKey) != ""
+	var siblingISP *core.ISPConfig
+	var siblingExitIP string
+	if targetNode, found, _ := tx.Get(name); found && targetNode.ISP == nil && targetNode.Host != "" {
+		for _, cand := range prevNodes {
+			if cand.Source != "external" && strings.EqualFold(strings.TrimSpace(cand.Host), strings.TrimSpace(targetNode.Host)) && cand.ISP != nil && strings.TrimSpace(cand.ISP.Server) != "" {
+				c := *cand.ISP
+				siblingISP = &c
+				siblingExitIP = cand.ExitIP
+				break
+			}
+		}
+	}
 	var appliedISP *core.ISPConfig
 	var appliedExitIP string
 	updated, err := tx.Edit(name, func(n *core.Node) error {
@@ -1181,12 +1207,24 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 		}
 		if rawAIOnly, exists := body["isp_ai_only"]; exists && !ispProvided {
 			aiOnly, ok := rawAIOnly.(bool)
-			if !ok || n.ISP == nil {
+			if !ok {
 				return core.ErrInvalidNode
 			}
-			n.ISP.AIOnly = aiOnly
+			if n.ISP == nil && siblingISP != nil {
+				c := *siblingISP
+				n.ISP = &c
+				if n.ExitIP == "" {
+					n.ExitIP = siblingExitIP
+				}
+			}
+			if n.ISP == nil {
+				return core.ErrInvalidNode
+			}
+			if n.ISP.AIOnly != aiOnly {
+				n.ISP.AIOnly = aiOnly
+				runtimeAffected = true
+			}
 			ispProvided = true
-			runtimeAffected = true
 			ispCopy := *n.ISP
 			appliedISP = &ispCopy
 			appliedExitIP = n.ExitIP
@@ -1264,14 +1302,18 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 						}
 						changedSibling = true
 					}
-					if appliedISP != nil {
-						ispCopy := *appliedISP
-						all[i].ISP = &ispCopy
-					} else {
-						all[i].ISP = nil
+					sameISP := (all[i].ISP == nil && appliedISP == nil) ||
+						(all[i].ISP != nil && appliedISP != nil && *all[i].ISP == *appliedISP)
+					if !sameISP || all[i].ExitIP != appliedExitIP {
+						if appliedISP != nil {
+							ispCopy := *appliedISP
+							all[i].ISP = &ispCopy
+						} else {
+							all[i].ISP = nil
+						}
+						all[i].ExitIP = appliedExitIP
+						changedSibling = true
 					}
-					all[i].ExitIP = appliedExitIP
-					changedSibling = true
 				}
 			}
 			if changedSibling {
@@ -1280,15 +1322,56 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 					writeErr(w, http.StatusInternalServerError, serr.Error())
 					return
 				}
+				runtimeAffected = true
 			}
 		}
 	}
-	resp := map[string]any{"ok": true, "node": updated}
+	// If the caller supplied one-time SSH credentials for an existing remote
+	// node, keep them in memory for this apply cycle only (never persisted).
+	if hasOneTimeSSH && !updated.Local && updated.Source != "external" && strings.TrimSpace(updated.Host) != "" {
+		sshUser := stringField(body, "ssh_user")
+		if sshUser == "" {
+			sshUser = updated.SSHUser
+		}
+		if sshUser == "" {
+			sshUser = "root"
+		}
+		sshPort, pok := intFromAny(body["ssh_port"], updated.SSHPort)
+		if !pok || sshPort < 1 || sshPort > 65535 {
+			sshPort = 22
+		}
+		s.rememberRemoteSSHCred(updated.Host, sshkit.Target{
+			Host:    updated.Host,
+			Address: updated.Host,
+			Port:    sshPort,
+			Username: sshUser,
+		}, sshkit.Credentials{
+			Password:   oneTimeSSHPass,
+			PrivateKey: oneTimeSSHKey,
+			Passphrase: oneTimeSSHPassphrase,
+		})
+	}
+	if !runtimeAffected && (retryApply || (hasOneTimeSSH && !updated.Local && updated.Source != "external")) {
+		runtimeAffected = true
+	}
+	if !runtimeAffected && ispProvided && !updated.Local && updated.Source != "external" {
+		if rec, ok := s.loadRemoteApplyState()[remoteHostKey(updated.Host)]; ok && rec.PendingApply {
+			if _, hasCred := s.remoteSSHCredFor(updated.Host); hasCred {
+				runtimeAffected = true
+			}
+		}
+	}
+	resp := map[string]any{"ok": true, "node": sanitizePublicNode(updated)}
 	syncState := "unchanged"
 	if runtimeAffected {
 		if updated.Local {
 			if aerr := s.applyLocalSingBoxConfig(r.Context()); aerr != nil {
-				_ = tx.SaveAll(prevNodes)
+				rbErr := tx.SaveAll(prevNodes)
+				if rbErr != nil {
+					s.events.Log(core.EventLevelError, core.EventSrcControl, "node_edit_reconcile_required", updated.Host, fmt.Sprintf("name=%s err=%s rollback_err=%s", updated.Name, aerr.Error(), rbErr.Error()))
+					writeCodeErr(w, http.StatusInternalServerError, "state_reconcile_required", "sing-box apply failed and nodes.json rollback failed: "+aerr.Error())
+					return
+				}
 				s.events.Log(core.EventLevelError, core.EventSrcControl, "node_edit_failed", updated.Host, fmt.Sprintf("name=%s rolled_back=true err=%s", updated.Name, aerr.Error()))
 				writeErr(w, http.StatusInternalServerError, "sing-box apply failed (nodes.json rolled back): "+aerr.Error())
 				return
@@ -1298,7 +1381,12 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 		} else {
 			applied, aerr := s.applyRemoteHostConfig(r.Context(), tx, updated)
 			if aerr != nil {
-				_ = tx.SaveAll(prevNodes)
+				rbErr := tx.SaveAll(prevNodes)
+				if rbErr != nil {
+					s.events.Log(core.EventLevelError, core.EventSrcControl, "node_edit_reconcile_required", updated.Host, fmt.Sprintf("name=%s err=%s rollback_err=%s", updated.Name, aerr.Error(), rbErr.Error()))
+					writeCodeErr(w, http.StatusBadGateway, "state_reconcile_required", "remote sing-box apply failed and nodes.json rollback failed: "+aerr.Error())
+					return
+				}
 				s.events.Log(core.EventLevelError, core.EventSrcControl, "node_edit_failed", updated.Host, fmt.Sprintf("name=%s rolled_back=true err=%s", updated.Name, aerr.Error()))
 				writeErr(w, http.StatusBadGateway, "remote sing-box apply failed (nodes.json rolled back): "+aerr.Error())
 				return
@@ -1308,10 +1396,14 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 				resp["config_sync"] = syncState
 			} else {
 				syncState = "remote_manual_required"
+				reason := "该远程节点的 SSH 凭据已不在当前进程内存中；请在下方提供一次性 SSH 凭据立即应用，或登录远端手动应用配置。"
+				s.recordRemotePending(updated.Host, remoteApplyModeForISP(updated.ISP), reason)
 				resp["config_sync"] = syncState
-				resp["config_sync_reason"] = "该远程节点的 SSH 凭据已不在当前进程内存中；请重新连接 SSH 或手动应用配置。"
+				resp["config_sync_reason"] = reason
 			}
 		}
+	} else {
+		resp["config_sync"] = syncState
 	}
 	s.invalidateSubCache()
 	s.events.Log(core.EventLevelInfo, core.EventSrcControl, "node_edited", updated.Host, fmt.Sprintf("name=%s enabled=%t isp=%t config_sync=%s", updated.Name, updated.Enabled, updated.ISP != nil, syncState))
@@ -1546,10 +1638,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.handlePostNodeAttachAgent(w, r, body)
 			return
 		case "/reconcile/apply":
-			s.withNodeWrite(w, func(*core.NodeManager) { s.handlePostReconcileApply(w, r, body) })
+			s.withNodeWriteCtx(w, r, func(*core.NodeManager) { s.handlePostReconcileApply(w, r, body) })
 			return
 		case "/restore":
-			s.withNodeWrite(w, func(tx *core.NodeManager) { s.handlePostRestore(w, r, body, tx) })
+			s.withNodeWriteCtx(w, r, func(tx *core.NodeManager) { s.handlePostRestore(w, r, body, tx) })
 			return
 		case "/render":
 			s.invalidateSubCache()
@@ -1664,13 +1756,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				writeCodeErr(w, http.StatusConflict, "CONFIRMATION_REQUIRED", "removing a node requires cleanup_confirmed=true")
 				return
 			}
-			s.withNodeWrite(w, func(tx *core.NodeManager) { s.handlePostRemoveNode(w, r, body, tx) })
+			s.withNodeWriteCtx(w, r, func(tx *core.NodeManager) { s.handlePostRemoveNode(w, r, body, tx) })
 			return
 		case "/addnode":
 			s.handlePostAddNode(w, r, body)
 			return
 		case "/editnode":
-			s.withNodeWrite(w, func(tx *core.NodeManager) { s.handlePostEditNode(w, r, body, tx) })
+			s.withNodeWriteCtx(w, r, func(tx *core.NodeManager) { s.handlePostEditNode(w, r, body, tx) })
 			return
 		case "/feedback":
 			s.handlePostFeedback(w, body)

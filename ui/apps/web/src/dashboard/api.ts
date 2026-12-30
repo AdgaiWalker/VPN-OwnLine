@@ -55,8 +55,12 @@ export interface HostBillingRule {
 export interface NetworkDiagResult {
   ok: boolean;
   node: string;
+  node_type?: string;
   host: string;
   probe_vantage: string;
+  remote_node?: boolean;
+  pending_apply?: boolean;
+  scope_note?: string;
   has_isp: boolean;
   isp_ai_only: boolean;
   isp_udp: boolean;
@@ -65,41 +69,59 @@ export interface NetworkDiagResult {
     qdisc?: string;
     rmem_max?: number;
     bbr_active: boolean;
+    host_scope?: string;
+    is_system_default?: boolean;
   };
   node_tcp: {
     ok: boolean;
     host: string;
     port: number;
     samples: number;
+    attempted?: number;
+    succeeded?: number;
+    protocol_note?: string;
     min_ms: number;
     avg_ms: number;
     max_ms: number;
+    timed_out?: boolean;
     error?: string;
   };
   direct_egress: {
     ok: boolean;
+    vantage?: string;
     exit_ip?: string;
     colo?: string;
     http_status?: number;
     rate_limited?: boolean;
     cold_ttfb_ms: number;
     warm_rtt_ms: number;
+    warm_attempted?: boolean;
+    warm_ok?: boolean;
+    reused_conn?: boolean;
     avg_mbps: number;
     steady_mbps: number;
     bytes: number;
+    expected_bytes?: number;
+    timed_out?: boolean;
     error?: string;
   };
   isp_egress?: {
     ok: boolean;
+    vantage?: string;
     exit_ip?: string;
     colo?: string;
     http_status?: number;
     rate_limited?: boolean;
     cold_ttfb_ms: number;
     warm_rtt_ms: number;
+    warm_attempted?: boolean;
+    warm_ok?: boolean;
+    reused_conn?: boolean;
     avg_mbps: number;
     steady_mbps: number;
     bytes: number;
+    expected_bytes?: number;
+    timed_out?: boolean;
     error?: string;
   };
   verdict: {
@@ -272,8 +294,8 @@ export const dashboardApi = {
     post<{ ok?: boolean; status?: Record<string, unknown>; results?: Record<string, number | null>; exit_ip_updated?: boolean }>("/api/ping", {}),
   postRotate: () => post<{ ok?: boolean; url?: string; message?: string }>("/api/rotate", {}),
   postNodeCheck: (body: Record<string, unknown>) => post<ApiOk>("/api/node/check", body),
-  postNodeDiagnose: (name: string, download_mb = 4) =>
-    post<NetworkDiagResult>("/api/node/diagnose", { name, download_mb }),
+  postNodeDiagnose: (name: string, download_mb = 4, signal?: AbortSignal) =>
+    requestJson<NetworkDiagResult>("/api/node/diagnose", { method: "POST", body: { name, download_mb }, signal }),
   postAddNode: (body: Record<string, unknown>) => post<ApiOk>("/api/addnode", body),
   postEditNode: (body: Record<string, unknown>) => post<ApiOk>("/api/editnode", body),
   postRemoveNode: (name: string, cleanup_confirmed: boolean) => post<ApiOk>("/api/removenode", { name, cleanup_confirmed }),

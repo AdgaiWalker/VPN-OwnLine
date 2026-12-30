@@ -74,6 +74,16 @@ export interface NodeRecord {
   capability?: { managed?: boolean; local?: boolean; mode?: string; controllable?: boolean } | null;
   lifecycle?: { state?: string; badge_text?: string; days_left?: number; expire_at?: string };
   isp?: { type?: string; server: string; server_port?: number; username?: string; udp?: boolean; ai_only?: boolean } | null;
+  remote_apply?: {
+    applied_at?: string;
+    config_sha256?: string;
+    egress_ip?: string;
+    egress_verified?: boolean;
+    pending_apply?: boolean;
+    pending_reason?: string;
+    desired_mode?: string;
+    applied_mode?: string;
+  } | null;
   iphealth?: NodeIpHealth | null;
 }
 

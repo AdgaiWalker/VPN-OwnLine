@@ -160,4 +160,69 @@ func TestPostEditNodeRemoteWithoutCredentialStaysManual(t *testing.T) {
 	if out["config_sync_reason"] == nil {
 		t.Fatalf("manual fallback needs a reason for the UI")
 	}
+	state := srv.loadRemoteApplyState()
+	if rec, ok := state["198.51.100.10"]; !ok || !rec.PendingApply || rec.DesiredMode != "global" {
+		t.Fatalf("expected persisted pending_apply=true, got %+v", state)
+	}
+
+	// Supplying one-time SSH credentials applies pending change and clears pending_apply.
+	origRead, origWrite, origVerify := remoteReadSingBoxConfigFn, remoteWriteSingBoxConfigFn, remoteVerifyEgressFn
+	t.Cleanup(func() { remoteReadSingBoxConfigFn, remoteWriteSingBoxConfigFn, remoteVerifyEgressFn = origRead, origWrite, origVerify })
+	live := []byte(`{"inbounds":[{"type":"vless","tls":{"reality":{"private_key":"cGFzc3dvcmQtc2VjcmV0LWtleS0xMjM0NTY3ODkwMTI"}}}]}`)
+	var appliedCfg []byte
+	var verifySawAIOnly bool
+	remoteReadSingBoxConfigFn = func(context.Context, sshkit.Target, sshkit.Credentials) ([]byte, error) { return live, nil }
+	remoteWriteSingBoxConfigFn = func(_ context.Context, _ sshkit.Target, _ sshkit.Credentials, cfg, _ []byte) error {
+		appliedCfg = append([]byte(nil), cfg...)
+		return nil
+	}
+	remoteVerifyEgressFn = func(_ context.Context, _ sshkit.Target, _ sshkit.Credentials, n core.Node, _ string) error {
+		verifySawAIOnly = n.ISP != nil && n.ISP.AIOnly
+		return nil
+	}
+	code2, out2 := postJSON(srv, "/api/editnode", `{"name":"oregon","isp_ai_only":true,"ssh_user":"ubuntu","ssh_private_key":"test-only-key"}`)
+	if code2 != http.StatusOK || out2["config_sync"] != "applied_remote" {
+		t.Fatalf("expected one-time SSH apply to succeed, got %d %+v", code2, out2)
+	}
+	if !verifySawAIOnly || !strings.Contains(string(appliedCfg), `"type": "direct"`) || !strings.Contains(string(appliedCfg), `"exit-dns"`) {
+		t.Fatalf("expected AI-only remote config and AI-only verify flag, verify=%t cfg=%s", verifySawAIOnly, string(appliedCfg))
+	}
+	state2 := srv.loadRemoteApplyState()
+	if rec := state2["198.51.100.10"]; rec.PendingApply || rec.AppliedMode != "ai_only" {
+		t.Fatalf("expected pending cleared and applied_mode=ai_only, got %+v", rec)
+	}
+}
+
+func TestRemoteApplyScriptManifestRollbackAndIndependentRollbackCtx(t *testing.T) {
+	script := buildRemoteApplyScript([]byte(`{}`), []byte(`{"node_id":"x"}`))
+	if !strings.Contains(script, "if ! (printf") || strings.Count(script, "rollback_all") < 4 {
+		t.Fatalf("remote apply script must roll back on manifest write failure:\n%s", script)
+	}
+
+	origRead, origWrite, origVerify, origProbe := remoteReadSingBoxConfigFn, remoteWriteSingBoxConfigFn, remoteVerifyEgressFn, exitProbeFn
+	t.Cleanup(func() {
+		remoteReadSingBoxConfigFn, remoteWriteSingBoxConfigFn, remoteVerifyEgressFn, exitProbeFn = origRead, origWrite, origVerify, origProbe
+	})
+	srv := newRemoteApplyTestServer(t)
+	srv.rememberRemoteSSHCred("198.51.100.10", sshkit.Target{Host: "198.51.100.10", Port: 22, Username: "ubuntu"}, sshkit.Credentials{PrivateKey: "test-only"})
+	live := []byte(`{"inbounds":[{"type":"vless","tls":{"reality":{"private_key":"cGFzc3dvcmQtc2VjcmV0LWtleS0xMjM0NTY3ODkwMTI"}}}]}`)
+	remoteReadSingBoxConfigFn = func(context.Context, sshkit.Target, sshkit.Credentials) ([]byte, error) { return live, nil }
+	var rollbackCtxErr error
+	writeIdx := 0
+	remoteWriteSingBoxConfigFn = func(ctx context.Context, _ sshkit.Target, _ sshkit.Credentials, _ []byte, _ []byte) error {
+		writeIdx++
+		if writeIdx == 2 {
+			rollbackCtxErr = ctx.Err()
+		}
+		return nil
+	}
+	remoteVerifyEgressFn = func(context.Context, sshkit.Target, sshkit.Credentials, core.Node, string) error {
+		return context.DeadlineExceeded
+	}
+	exitProbeFn = func(context.Context, *core.ISPConfig) (string, []string) { return "203.0.113.50", []string{"ok"} }
+
+	code, _ := postJSON(srv, "/api/editnode", `{"name":"oregon","isp":{"type":"socks","server":"203.0.113.50","server_port":6174}}`)
+	if code != http.StatusBadGateway || writeIdx != 2 || rollbackCtxErr != nil {
+		t.Fatalf("expected rollback with fresh context, code=%d writes=%d rbCtxErr=%v", code, writeIdx, rollbackCtxErr)
+	}
 }

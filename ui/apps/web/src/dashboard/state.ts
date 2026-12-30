@@ -59,24 +59,27 @@ export function hydrateFromSwr(): boolean {
 
 let inFlightRefresh: Promise<void> | null = null;
 let refreshEpoch = 0;
-export async function refreshBootstrap(): Promise<void> {
-  if (inFlightRefresh) return inFlightRefresh;
+let bootstrapReqSeq = 0;
+export async function refreshBootstrap(force = false): Promise<void> {
+  if (!force && inFlightRefresh) return inFlightRefresh;
   const epoch = refreshEpoch;
-  inFlightRefresh = (async () => {
+  const seq = ++bootstrapReqSeq;
+  const p = (async () => {
     try {
       const data = await dashboardApi.getBootstrap();
-      if (epoch !== refreshEpoch) return;
+      if (epoch !== refreshEpoch || seq !== bootstrapReqSeq) return;
       applyBootstrap(data);
       saveSwrSnapshot(data);
     } catch (err) {
-      if (epoch !== refreshEpoch) return;
+      if (epoch !== refreshEpoch || seq !== bootstrapReqSeq) return;
       loadError.value = err instanceof Error ? err.message : String(err);
       loading.value = false;
     } finally {
-      if (epoch === refreshEpoch) inFlightRefresh = null;
+      if (epoch === refreshEpoch && seq === bootstrapReqSeq) inFlightRefresh = null;
     }
   })();
-  return inFlightRefresh;
+  inFlightRefresh = p;
+  return p;
 }
 
 export function isNetworkFailure(err: unknown): boolean {
@@ -94,7 +97,7 @@ export async function waitForConfirmed(predicate: () => boolean, timeoutMs = 900
   while (Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 700));
     if (epoch !== refreshEpoch) return false;
-    await refreshBootstrap();
+    await refreshBootstrap(true);
     if (epoch !== refreshEpoch) return false;
     if (predicate()) return true;
   }
@@ -292,7 +295,7 @@ export function trackInstallJob(jobId: string, title: string, isNodeJob = true) 
       if (done) {
         if (jobTimer) clearInterval(jobTimer);
         jobTimer = null;
-        await refreshBootstrap();
+        await refreshBootstrap(true);
       }
     } catch {
       // retry on next tick
@@ -310,6 +313,7 @@ export function dismissInstallJob() {
 
 export function resetDashboardState() {
   refreshEpoch += 1;
+  bootstrapReqSeq += 1;
   inFlightRefresh = null;
   lastPingAt = 0;
   if (toastTimer) clearTimeout(toastTimer);

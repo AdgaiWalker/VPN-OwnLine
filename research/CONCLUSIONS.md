@@ -40,7 +40,7 @@ For a chain of `Client -> Local Proxy -> VPS (Oregon) -> Residential/ISP Proxy (
 - Cloudflare PoP (`speed.cloudflare.com/cdn-cgi/trace`): **`colo=EWR` (Newark, NJ — US East Coast)**.
 - Direct local TCP handshake latency to `43.153.56.137`, `136.67.3.190`, and `168.158.184.163` returned `~0.14-0.52 ms` (local TUN/virtual interface interception), so true end-to-end RTT was isolated via warm HTTP keep-alive requests inside the proxy tunnel.
 
-**Key structural proof**: Even though the VPS is in **Oregon (US West)** and the IP geo-label is **Mesa, AZ (US Southwest)**, Cloudflare serves egress traffic from **`EWR` (Newark, NJ — US East)**. Because both `ipinfo.io` and `speed.cloudflare.com` (non-AI domains) exited through `168.158.184.163`, Oregon is currently running **Global Fail-Closed ISP mode (`ai_only = false`)**, sending all everyday traffic through the Webshare cross-US backhaul.
+**Hypothesis (unverified from a single vantage)**: Even though the VPS is in **Oregon (US West)** and the IP geo-label is **Mesa, AZ (US Southwest)**, Cloudflare returned **`colo=EWR` (Newark, NJ — US East)** while both `ipinfo.io` and `speed.cloudflare.com` exited through `168.158.184.163` via `127.0.0.1:1082`. This observation is consistent with global fail-closed ISP mode (`ai_only = false`) routing traffic through an east-coast exit PoP, though active client selection and live server-side config must be verified independently on the VPS.
 
 ### 3.2 Measured Benchmark Evidence (`2026-12-29`, via `127.0.0.1:1082`)
 
@@ -61,27 +61,30 @@ For a chain of `Client -> Local Proxy -> VPS (Oregon) -> Residential/ISP Proxy (
 | 8-stream Parallel (`speed.cloudflare.com`) | `8 x 15 MB` (`120 MB`) | - | - | `2.61 s` | `0.00 Mbps` | - | Immediate drop/throttle right after 100 MB burst |
 | 8-stream Small Probe (`speed.cloudflare.com`) | `8 x 100 KB` | - | - | `2.83-2.96 s` | - | - | All 8 returned `HTTP 200` (payload burst limit) |
 
-### 3.3 Root Cause Verdict
+### 3.3 Working Hypotheses (Pending Same-Vantage Verification)
 
-The Oregon VPS NIC is **not** hard-capped at `10-20 Mbps`. Evidence: 4 parallel streams through the full chain reached **`~80 Mbps` steady-state** (`65.7 Mbps` wall-clock including cold start). Instead, the perceived "throttling" is caused by four compounding factors in the **Oregon -> Webshare** leg:
+Observed 4-stream parallel scaling through the full chain reached **`~80 Mbps` post-TTFB average** (`65.7 Mbps` wall-clock including cold start), which suggests the path is **not** hard-capped at `10-20 Mbps` at the time of testing. The perceived slowness is hypothesized to stem from four compounding factors (to be confirmed with same-vantage direct vs ISP A/B measurements on the Oregon VPS itself):
 
-1. **Global Fail-Closed ISP (`ai_only = false`) + Cross-US Triangle Routing**: All traffic takes `Client -> Oregon -> Webshare backhaul -> EWR (US East) -> Target`. Hetzner Ashburn (US East) beating Hetzner Hillsboro (Oregon) directly confirms cross-US hair-pinning.
-2. **High RTT (`~406 ms`) & Cold-Start Amplification (`2.2-5.7 s`)**: Every new connection pays DoH over `isp-out`, SOCKS5 setup, and TLS over `~406 ms` RTT, severely dragging down short transfers, browsing, and GitHub redirects while capping single-flow TCP ramp-up.
-3. **UDP / HTTP/3 Rejection**: In `go/internal/render/render.go`, when `isp.UDP` is `false`, outbound UDP is rejected, disabling HTTP/3 (QUIC) and forcing browsers onto TCP+TLS head-of-line blocking over the `406 ms` path.
-4. **Webshare Shared IP Burst Throttling & Reputation (`HTTP 429`)**: Immediately after a `100 MB` 4-stream download, an 8-stream `15 MB` burst dropped to `0 B`, while Hetzner rate-limited 2/4 streams with `HTTP 429` due to shared egress IP reputation.
+1. **Global Fail-Closed ISP (`ai_only = false`) + Cross-US Path Divergence**: General traffic exiting via `EWR` instead of a US West PoP adds latency. Hetzner Ashburn outperforming Hetzner Hillsboro is consistent with cross-US hair-pinning, but does not independently expose Webshare's internal backhaul topology.
+2. **High End-to-End RTT (`~406 ms` via local proxy) & Cold-Start Tax (`2.2-5.7 s`)**: New connections through the chain pay proxy setup, DNS (when uncached/un-prefetched), and TLS handshakes over higher RTT, dragging down short transfers and single-flow TCP ramp-up.
+3. **UDP / HTTP/3 Rejection**: In `go/internal/render/render.go`, when `isp.UDP` is `false` in global mode, outbound UDP is rejected, preventing HTTP/3 (QUIC) on general traffic.
+4. **Possible Burst Throttling & Rate Limiting (`HTTP 429`)**: An 8-stream `15 MB` burst dropping to `0 B` after a `100 MB` download and 2/4 Hetzner streams returning `HTTP 429` are consistent with burst throttling or shared-IP rate limiting, though CDN/target policies cannot be isolated from a single sample.
 
 ---
 
 ## 4. Prioritized Action Roadmap for OwnLine
 
-### P0 — Immediate (Already Implemented in OwnLine)
-1. **Switch Oregon ISP mode to `AIOnly: true`** (`go/internal/render/render.go`): Only AI domains traverse Webshare (`isp-out`); general web, GitHub, video, and CDN traffic exit directly from Oregon (`direct`). Expected impact: cut warm RTT from `~406 ms` to normal CN-US direct (`~160-200 ms`), cut cold TTFB ~`3-4x`, restore HTTP/3 (QUIC/UDP), and avoid Webshare FUP / `HTTP 429` on everyday downloads.
+### P0 — Immediate (Implemented in OwnLine; Live Verification Pending)
+1. **Switch Oregon ISP mode to `AIOnly: true`** (`go/internal/render/render.go`): Only AI domains (matched by domain/SNI; bare-IP flows fall through to `direct`) traverse Webshare (`isp-out`). Acceptance targets after live switch: lower warm RTT toward normal CN-US direct latency (target range `~160-200 ms`, to be measured), lower cold TTFB, verify HTTP/3 (UDP) recovery on non-AI Clash/sing-box traffic, and check whether `HTTP 429` drops.
 2. **Re-select Webshare egress only if global residential IP is required**: Pick a dedicated/static US West endpoint (CA/OR/WA) whose Cloudflare trace reports `colo=SJC`, `LAX`, or `SEA` rather than `EWR`.
 
-### P1 — Short-Term Engineering Improvements
-1. **3-Leg Automated Diagnostic (CLI / Panel)**: Add a read-only A/B benchmark separating: (a) `Client -> VPS` RTT/loss, (b) `VPS direct -> Target` speed/colo, and (c) `VPS -> ISP proxy -> Target` speed/colo/`HTTP 429` status. This instantly distinguishes VPS limits from ISP-proxy limits.
-2. **Remote Kernel Tuning Verification**: Verify `99-ownline-net.conf` (`fq` + `bbr` + `16 MB` buffers in `go/internal/sshkit/net_tuning.go`) is actually active on remote nodes (`sysctl net.ipv4.tcp_congestion_control net.core.default_qdisc`). Note: `net_tuning.go` currently applies silently on error (`|| true`).
-3. **Default ISP UX to `AIOnly` & Evaluate UDP Probe**: Default new residential ISP bindings to `AIOnly: true` in the UI with explicit latency tradeoff copy; optionally probe whether the configured SOCKS5 ISP supports `UDP ASSOCIATE` before disabling UDP unconditionally.
+### P1 — Diagnostic Scope & Engineering Roadmap
+1. **Diagnostic Status by Vantage (Current vs Planned)**:
+   - *Implemented (`POST /api/node/diagnose`)*: Master-side TCP reachability, direct/ISP HTTP egress probe (`colo`, cold TTFB, reused-connection TTFB, post-TTFB average Mbps), and executing-host kernel sysctl defaults. For remote nodes, this reflects the **master** vantage, not the remote VPS.
+   - *Planned*: Target-host remote agent probe executing direct/ISP A/B benchmarks and kernel checks on the remote VPS itself.
+   - *Planned*: Client-side probe measuring true `Client -> VPS` RTT and packet loss.
+2. **Remote Kernel Tuning Verification**: Verify `99-ownline-net.conf` (`fq` + `bbr` + `16 MB` buffers in `go/internal/sshkit/net_tuning.go`) is actually active on remote nodes (`sysctl net.ipv4.tcp_congestion_control net.core.default_qdisc`). Note: `net_tuning.go` currently applies silently on error (`|| true`), and `/proc/sys` reflects system defaults rather than per-socket congestion control.
+3. **Default ISP UX to `AIOnly` & Evaluate UDP Probe**: Default new residential ISP bindings to `AIOnly: true` in the UI with explicit latency and domain-matching tradeoff copy; optionally probe whether the configured SOCKS5 ISP supports `UDP ASSOCIATE` before disabling UDP unconditionally.
 4. **Tune Hysteria 2 `up_mbps` / `down_mbps`**: Current defaults in `go/internal/render/render.go` (`200/500 Mbps` server, `100/300 Mbps` Clash) should be matched closer to the measured real bottleneck to prevent Brutal from inducing bufferbloat or packet loss spikes.
 
 ### P2 — Medium-Term Transport Evolution

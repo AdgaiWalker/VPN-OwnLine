@@ -168,18 +168,36 @@ function RelayBody({ nodeName, onClose }: { nodeName: string; onClose: () => voi
 
 function IspBody({ nodeName, onClose }: { nodeName: string; onClose: () => void }) {
   const [raw, setRaw] = useState("");
+  const [sshUser, setSshUser] = useState("");
+  const [sshPort, setSshPort] = useState("");
+  const [sshPass, setSshPass] = useState("");
+  const [sshKey, setSshKey] = useState("");
   const { busy, run } = useAsyncAction();
   const curView = serverViews.value.find((s) => s.primary.name === nodeName);
-  const curIsp = curView?.isp || nodes.value.find((n) => n.name === nodeName)?.isp || null;
+  const curNode = curView?.primary || nodes.value.find((n) => n.name === nodeName);
+  const curIsp = curView?.isp || curNode?.isp || null;
+  const isRemote = Boolean(curNode && !curNode.local && curNode.source !== "external");
+  const pendingApply = Boolean(curNode?.remote_apply?.pending_apply);
   const [aiOnly, setAiOnly] = useState<boolean>(curIsp?.server ? Boolean(curIsp.ai_only) : true);
   const parsed = parseWebshareProxy(raw);
+
+  const attachOneTimeSSH = (body: Record<string, unknown>) => {
+    if (!isRemote || (!sshPass && !sshKey.trim())) return body;
+    const out: Record<string, unknown> = { ...body };
+    if (sshUser.trim()) out.ssh_user = sshUser.trim();
+    const p = Number(sshPort);
+    if (sshPort.trim() && Number.isInteger(p) && p >= 1 && p <= 65535) out.ssh_port = p;
+    if (sshPass) out.ssh_password = sshPass;
+    if (sshKey.trim()) out.ssh_private_key = sshKey.trim();
+    return out;
+  };
 
   const applyPayload = (body: Record<string, unknown>, okMsg: string, manualMsg: (r: Record<string, unknown>) => string, failPrefix: string, confirmFn: () => boolean) =>
     void run(async () => {
       try {
-        const res = await dashboardApi.postEditNode({ name: nodeName, ...body });
-        notify(syncApplied(res.config_sync) ? okMsg : manualMsg(res));
-        await refreshBootstrap();
+        const res = await dashboardApi.postEditNode(attachOneTimeSSH({ name: nodeName, ...body }));
+        notify(syncApplied(res.config_sync) || res.config_sync === "unchanged" ? okMsg : manualMsg(res));
+        await refreshBootstrap(true);
         onClose();
       } catch (err) {
         if (isNetworkFailure(err) && await waitForConfirmed(confirmFn)) {
@@ -207,11 +225,11 @@ function IspBody({ nodeName, onClose }: { nodeName: string; onClose: () => void 
   };
 
   const saveSplitMode = () => applyPayload(
-    { isp_ai_only: aiOnly },
+    pendingApply ? { isp_ai_only: aiOnly, retry_apply: true } : { isp_ai_only: aiOnly },
     `已将 ${nodeName} 切换为${aiOnly ? "仅 AI 走家宽" : "全局走家宽"}`,
     (res) => `已保存分流模式，但远端尚未应用：${String(res.config_sync_reason || "请登录该节点手动应用")}`,
     "保存分流失败",
-    () => Boolean(nodes.value.find((n) => n.name === nodeName)?.isp?.ai_only) === aiOnly,
+    () => Boolean(nodes.value.find((n) => n.name === nodeName)?.isp?.ai_only) === aiOnly && !nodes.value.find((n) => n.name === nodeName)?.remote_apply?.pending_apply,
   );
 
   const clearIsp = () => applyPayload(
@@ -222,18 +240,24 @@ function IspBody({ nodeName, onClose }: { nodeName: string; onClose: () => void 
     () => !nodes.value.find((n) => n.name === nodeName)?.isp,
   );
 
-  const splitDirty = Boolean(curIsp?.server) && !raw.trim() && aiOnly !== Boolean(curIsp?.ai_only);
+  const hasOneTimeSSH = Boolean(sshPass || sshKey.trim());
+  const canApplySplit = Boolean(curIsp?.server) && !raw.trim() && (aiOnly !== Boolean(curIsp?.ai_only) || pendingApply || hasOneTimeSSH);
 
   return (
     <form onSubmit={save}>
+      {pendingApply && (
+        <div class="card-subtle small text-warn" role="status" style="margin-bottom:10px">
+          配置待应用：{curNode?.remote_apply?.pending_reason || "期望模式已保存，但远端尚未应用生效。"}
+        </div>
+      )}
       {curIsp?.server && (
         <div class="card-subtle small mono" style="margin-bottom:10px">
           当前已挂载：{(curIsp.type || "socks").toUpperCase()} · {curIsp.server}
           {curIsp.server_port ? `:${curIsp.server_port}` : ""}
-          {curIsp.username ? ` · ${curIsp.username}` : ""} · {curIsp.ai_only ? "仅 AI" : "全局"}
+          {curIsp.username ? ` · ${curIsp.username}` : ""} · {curIsp.ai_only ? "仅 AI" : "全局"}{pendingApply ? "（待应用）" : ""}
         </div>
       )}
-      <label class="billing-toggle-row" for="isp-ai-only-toggle" style="margin-bottom:10px">
+      <label class="billing-toggle-row" for="isp-ai-only-toggle" style="margin-bottom:6px">
         <input
           id="isp-ai-only-toggle"
           type="checkbox"
@@ -242,15 +266,41 @@ function IspBody({ nodeName, onClose }: { nodeName: string; onClose: () => void 
         />
         <span>仅 AI 域名走家宽（推荐：日常流量直连 VPS，避免跨洲绕行与 429）</span>
       </label>
+      <div class="small muted" style="margin-bottom:10px">仅对带域名或 TLS SNI 的 AI 流量生效；纯 IP 直连默认走 VPS 直出。</div>
       <div class="field">
         <label for="isp-raw-input">粘贴代理字符串（支持 host:port:user:pass / socks5:// / curl）</label>
         <textarea id="isp-raw-input" rows={3} value={raw} placeholder="socks5://user:pass@198.51.100.10:1080" onInput={(e) => setRaw(e.currentTarget.value)} />
       </div>
       {parsed && <div class="card-subtle small mono">协议: {parsed.type} · 地址: {parsed.server}:{parsed.server_port}{parsed.username ? ` · 用户: ${parsed.username}` : ""} · 分流: {aiOnly ? "仅 AI" : "全局"}</div>}
+      {isRemote && (
+        <details class="card-subtle" style="margin-top:10px" open={pendingApply}>
+          <summary class="small" style="cursor:pointer;font-weight:500">可选：提供一次性 SSH 凭据立即远程应用（仅驻留内存，不落盘）</summary>
+          <div class="field-row" style="margin-top:8px">
+            <div class="field">
+              <label for="isp-ssh-user">SSH 用户</label>
+              <input id="isp-ssh-user" type="text" value={sshUser} placeholder="root / ubuntu" onInput={(e) => setSshUser(e.currentTarget.value)} />
+            </div>
+            <div class="field">
+              <label for="isp-ssh-port">SSH 端口</label>
+              <input id="isp-ssh-port" type="number" min={1} max={65535} value={sshPort} placeholder="22" onInput={(e) => setSshPort(e.currentTarget.value)} />
+            </div>
+          </div>
+          <div class="field">
+            <label for="isp-ssh-pass">SSH 密码</label>
+            <input id="isp-ssh-pass" type="password" value={sshPass} autoComplete="off" onInput={(e) => setSshPass(e.currentTarget.value)} />
+          </div>
+          <div class="field">
+            <label for="isp-ssh-key">或 SSH 私钥</label>
+            <textarea id="isp-ssh-key" rows={2} value={sshKey} autoComplete="off" placeholder="-----BEGIN ... PRIVATE KEY-----" onInput={(e) => setSshKey(e.currentTarget.value)} />
+          </div>
+        </details>
+      )}
       <div class="dialog-actions">
         <button class="btn tiny danger" type="button" disabled={busy} onClick={clearIsp}>清除家宽</button>
         {curIsp?.server && !raw.trim() && (
-          <button class="btn tiny primary" type="button" disabled={busy || !splitDirty} onClick={saveSplitMode}>保存分流模式</button>
+          <button class="btn tiny primary" type="button" disabled={busy || !canApplySplit} onClick={saveSplitMode}>
+            {pendingApply ? "应用分流模式" : "保存分流模式"}
+          </button>
         )}
         <button class="btn tiny" type="button" onClick={onClose}>取消</button>
         <button class="btn tiny primary" type="submit" disabled={busy || !parsed}>挂载保存</button>
@@ -264,50 +314,82 @@ function NetworkDiagBody({ nodeName, onClose }: { nodeName: string; onClose: () 
   const [errMsg, setErrMsg] = useState("");
   const [running, setRunning] = useState(true);
   const { busy, run } = useAsyncAction();
+  const abortRef = useRef<AbortController | null>(null);
+  const aliveRef = useRef(true);
 
   const runDiag = async () => {
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
     setRunning(true);
     setErrMsg("");
     try {
-      const data = await dashboardApi.postNodeDiagnose(nodeName, 4);
+      const data = await dashboardApi.postNodeDiagnose(nodeName, 4, ctrl.signal);
+      if (!aliveRef.current || ctrl.signal.aborted) return;
       setRes(data);
     } catch (err) {
+      if (!aliveRef.current || ctrl.signal.aborted) return;
       setErrMsg(`诊断失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
-      setRunning(false);
+      if (aliveRef.current && !ctrl.signal.aborted) setRunning(false);
     }
   };
 
   useEffect(() => {
+    aliveRef.current = true;
     void runDiag();
+    return () => {
+      aliveRef.current = false;
+      abortRef.current?.abort();
+    };
   }, [nodeName]);
 
   const switchAIOnly = () => void run(async () => {
     try {
-      const r = await dashboardApi.postEditNode({ name: nodeName, isp_ai_only: true });
-      notify(syncApplied(r.config_sync) ? `已将 ${nodeName} 切为仅 AI 走家宽` : "已保存仅 AI 分流，远端仍需手动应用");
-      await refreshBootstrap();
-      void runDiag();
+      const r = await dashboardApi.postEditNode({ name: nodeName, isp_ai_only: true, retry_apply: Boolean(res?.pending_apply) });
+      notify(syncApplied(r.config_sync) || r.config_sync === "unchanged" ? `已将 ${nodeName} 切为仅 AI 走家宽` : "已保存仅 AI 分流，远端仍需应用生效");
+      await refreshBootstrap(true);
+      if (aliveRef.current) void runDiag();
     } catch (err) {
+      if (isNetworkFailure(err) && await waitForConfirmed(() => Boolean(nodes.value.find((n) => n.name === nodeName)?.isp?.ai_only))) {
+        notify(`已将 ${nodeName} 切为仅 AI 走家宽（连接重建后已确认）`);
+        if (aliveRef.current) void runDiag();
+        return;
+      }
       notify(`切换失败：${err instanceof Error ? err.message : String(err)}`);
     }
   });
 
   const sevTag = res?.verdict.severity === "ok" ? "ok" : res?.verdict.severity === "bad" ? "bad" : "warn";
+  const tcpAttempted = res?.node_tcp.attempted ?? res?.node_tcp.samples ?? 0;
+  const tcpSucceeded = res?.node_tcp.succeeded ?? (res?.node_tcp.ok ? res.node_tcp.samples : 0);
+  const fmtWarm = (leg: { warm_ok?: boolean; warm_rtt_ms: number; reused_conn?: boolean }) =>
+    leg.warm_ok ? `复用连接 TTFB ${leg.warm_rtt_ms} ms${leg.reused_conn ? "" : " (未复用)"}` : "复用连接 TTFB 未测得";
 
   return (
     <div id="network-diag-panel">
       {running ? (
-        <div class="card-subtle small muted">正在执行三段式链路诊断（TCP / 直连出口 / 家宽出口）...</div>
+        <div class="card-subtle small muted">正在执行链路诊断（TCP / 直连出口 / 家宽出口）...</div>
       ) : errMsg ? (
         <div class="card-subtle small text-bad" role="status">{errMsg}</div>
       ) : res ? (
         <>
+          {res.remote_node && (
+            <div class="card-subtle small text-warn" role="status" style="margin-bottom:8px">
+              远端节点提示：当前直连/家宽/内核探测均由主控机发起，不包含远端 VPS 自身出口、内核或客户端链路。
+            </div>
+          )}
+          {res.pending_apply && (
+            <div class="card-subtle small text-warn" role="status" style="margin-bottom:8px">
+              配置待应用：期望分流模式已保存，但远端配置尚未确认生效。
+            </div>
+          )}
           <div class="card-subtle" style="margin-bottom:10px">
             <div class="banner-row">
               <strong>{res.verdict.summary}</strong>
               <span class={`tag ${sevTag}`}>{res.verdict.code}</span>
             </div>
+            {res.scope_note && <div class="small muted" style="margin-top:4px">{res.scope_note}</div>}
             {res.verdict.warnings?.map((w, i) => (
               <div key={i} class="small text-bad" style="margin-top:4px">{w}</div>
             ))}
@@ -316,21 +398,32 @@ function NetworkDiagBody({ nodeName, onClose }: { nodeName: string; onClose: () 
             ))}
           </div>
           <div class="card-subtle small mono" style="margin-bottom:8px">
-            <div><strong>节点 TCP</strong> ({res.node_tcp.host}:{res.node_tcp.port}): {res.node_tcp.ok ? `${res.node_tcp.avg_ms} ms (min ${res.node_tcp.min_ms} / max ${res.node_tcp.max_ms})` : res.node_tcp.error || "失败"}</div>
-            <div style="margin-top:4px"><strong>直连出口</strong> ({res.probe_vantage}): {res.direct_egress.ok ? `${res.direct_egress.colo || "-"} · 热 RTT ${res.direct_egress.warm_rtt_ms} ms · 冷 TTFB ${res.direct_egress.cold_ttfb_ms} ms · 稳态 ${res.direct_egress.steady_mbps} Mbps` : res.direct_egress.error || "失败"}</div>
+            <div>
+              <strong>节点 TCP</strong> ({res.node_tcp.host}:{res.node_tcp.port} · 成功 {tcpSucceeded}/{tcpAttempted}): {res.node_tcp.ok ? `${res.node_tcp.avg_ms} ms (min ${res.node_tcp.min_ms} / max ${res.node_tcp.max_ms})` : res.node_tcp.error || "失败"}
+              {res.node_tcp.protocol_note === "tcp_only_udp_quic_not_probed" ? " · 未测 UDP/QUIC" : ""}
+            </div>
+            <div style="margin-top:4px">
+              <strong>直连出口</strong> (执行机: {res.direct_egress.vantage || res.probe_vantage}): {res.direct_egress.ok ? `${res.direct_egress.colo || "-"} · ${fmtWarm(res.direct_egress)} · 冷 TTFB ${res.direct_egress.cold_ttfb_ms} ms · 首字节后均速 ${res.direct_egress.steady_mbps} Mbps` : res.direct_egress.timed_out ? "探测超时" : res.direct_egress.error || "失败"}
+            </div>
             {res.has_isp && res.isp_egress && (
-              <div style="margin-top:4px"><strong>家宽出口</strong> ({res.isp_ai_only ? "仅 AI" : "全局"}): {res.isp_egress.rate_limited ? "HTTP 429 限流" : res.isp_egress.ok ? `${res.isp_egress.colo || "-"} · 热 RTT ${res.isp_egress.warm_rtt_ms} ms · 冷 TTFB ${res.isp_egress.cold_ttfb_ms} ms · 稳态 ${res.isp_egress.steady_mbps} Mbps` : res.isp_egress.error || "失败"}</div>
+              <div style="margin-top:4px">
+                <strong>家宽出口</strong> (执行机: {res.isp_egress.vantage || res.probe_vantage} · {res.isp_ai_only ? "仅 AI" : "全局"}{res.pending_apply ? " · 待应用" : ""}): {res.isp_egress.rate_limited ? "HTTP 429 限流" : res.isp_egress.ok ? `${res.isp_egress.colo || "-"} · ${fmtWarm(res.isp_egress)} · 冷 TTFB ${res.isp_egress.cold_ttfb_ms} ms · 首字节后均速 ${res.isp_egress.steady_mbps} Mbps` : res.isp_egress.timed_out ? "探测超时" : res.isp_egress.error || "失败"}
+              </div>
             )}
             {res.kernel_tuning?.congestion_control && (
-              <div style="margin-top:4px"><strong>内核调优</strong>: {res.kernel_tuning.congestion_control} / {res.kernel_tuning.qdisc || "-"}</div>
+              <div style="margin-top:4px">
+                <strong>内核默认</strong> (执行机: {res.kernel_tuning.host_scope || res.probe_vantage} · 系统默认值): {res.kernel_tuning.congestion_control} / {res.kernel_tuning.qdisc || "-"}
+              </div>
             )}
           </div>
         </>
       ) : null}
       <div class="dialog-actions">
         <button class="btn tiny" type="button" disabled={running || busy} onClick={() => void runDiag()}>重新测速</button>
-        {res?.has_isp && !res.isp_ai_only && (
-          <button class="btn tiny primary" type="button" disabled={running || busy} onClick={switchAIOnly}>一键切为仅 AI 分流</button>
+        {res?.has_isp && (!res.isp_ai_only || res.pending_apply) && (
+          <button class="btn tiny primary" type="button" disabled={running || busy} onClick={switchAIOnly}>
+            {res.isp_ai_only && res.pending_apply ? "重试应用仅 AI 分流" : "一键切为仅 AI 分流"}
+          </button>
         )}
         <button class="btn tiny" type="button" onClick={onClose}>关闭</button>
       </div>
@@ -1313,8 +1406,8 @@ function LegacySubscription() {
 export function Modals() {
   const m = activeModal.value;
   const close = () => { activeModal.value = null; };
-  const closeKind = (kind: string) => {
-    if (activeModal.value?.kind === kind) activeModal.value = null;
+  const closeInstance = (expected: typeof m) => {
+    if (expected && activeModal.value === expected) activeModal.value = null;
   };
   const { busy, run } = useAsyncAction();
 
@@ -1325,9 +1418,9 @@ export function Modals() {
         {m?.kind === "qr" && <DevicePairing key={m.deviceId || "list"} initialId={m.deviceId} />}
         <LegacySubscription />
       </Sheet>
-      <Sheet id="relay-dialog" title={m?.kind === "relay" ? `中转路由 · ${m.nodeName}` : "中转路由"} icon="globe" open={m?.kind === "relay"} onClose={close}>{m?.kind === "relay" && <RelayBody nodeName={m.nodeName} onClose={() => closeKind("relay")} />}</Sheet>
-      <Sheet id="isp-dialog" title={m?.kind === "isp" ? `挂载家宽 · ${m.nodeName}` : "挂载家宽"} icon="home" open={m?.kind === "isp"} onClose={close}>{m?.kind === "isp" && <IspBody nodeName={m.nodeName} onClose={() => closeKind("isp")} />}</Sheet>
-      <Sheet id="network-diag-dialog" title={m?.kind === "network-diag" ? `链路诊断 · ${m.nodeName}` : "链路诊断"} icon="gauge" open={m?.kind === "network-diag"} onClose={close}>{m?.kind === "network-diag" && <NetworkDiagBody key={m.nodeName} nodeName={m.nodeName} onClose={() => closeKind("network-diag")} />}</Sheet>
+      <Sheet id="relay-dialog" title={m?.kind === "relay" ? `中转路由 · ${m.nodeName}` : "中转路由"} icon="globe" open={m?.kind === "relay"} onClose={close}>{m?.kind === "relay" && <RelayBody key={m.nodeName} nodeName={m.nodeName} onClose={() => closeInstance(m)} />}</Sheet>
+      <Sheet id="isp-dialog" title={m?.kind === "isp" ? `挂载家宽 · ${m.nodeName}` : "挂载家宽"} icon="home" open={m?.kind === "isp"} onClose={close}>{m?.kind === "isp" && <IspBody key={m.nodeName} nodeName={m.nodeName} onClose={() => closeInstance(m)} />}</Sheet>
+      <Sheet id="network-diag-dialog" title={m?.kind === "network-diag" ? `链路诊断 · ${m.nodeName}` : "链路诊断"} icon="gauge" open={m?.kind === "network-diag"} onClose={close}>{m?.kind === "network-diag" && <NetworkDiagBody key={m.nodeName} nodeName={m.nodeName} onClose={() => closeInstance(m)} />}</Sheet>
       <Sheet id="billing-dialog" title={m?.kind === "billing" ? `计费设置 · ${m.nodeName || m.host}` : "计费设置"} icon="gauge" open={m?.kind === "billing"} onClose={close}>{m?.kind === "billing" && <BillingBody key={m.host} host={m.host} nodeName={m.nodeName} onClose={close} />}</Sheet>
       <Sheet id="attach-agent-dialog" title={m?.kind === "attach-agent" ? `开启流量统计 · ${m.nodeName}` : "开启流量统计"} icon="activity" open={m?.kind === "attach-agent"} onClose={close}>{m?.kind === "attach-agent" && <AttachAgentBody key={m.host} host={m.host} nodeName={m.nodeName} onClose={close} />}</Sheet>
       <Sheet id="settings-dialog" title="偏好设置与更新" icon="settings" open={m?.kind === "settings"} onClose={close}><SettingsBody onClose={close} /></Sheet>
