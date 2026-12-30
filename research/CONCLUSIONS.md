@@ -44,9 +44,9 @@ For a chain of `Client -> Local Proxy -> VPS (Oregon) -> Residential/ISP Proxy (
 
 ### 3.2 Measured Benchmark Evidence (`2026-12-29`, via `127.0.0.1:1082`)
 
-| Test | Payload / Streams | Cold TLS | TTFB | Total Time | Avg Throughput | Post-TTFB Steady | Notes |
+| Test | Payload / Streams | Cold TLS | TTFB | Total Time | Avg Throughput | Post-TTFB Avg | Notes |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- |
-| Warm Keep-Alive 1-RTT (`speed.cloudflare.com`) | 4 sequential `1 B` reqs | `0 ms` (reused) | `400-417 ms` | `0.400-0.417 s` | - | - | Baseline end-to-end RTT ~`406 ms` |
+| Reused-conn 1-RTT (`speed.cloudflare.com`) | 4 sequential `1 B` reqs | `0 ms` (reused) | `400-417 ms` | `0.400-0.417 s` | - | - | Reused-conn HTTP TTFB ~`406 ms` via local proxy |
 | Cold HTTPS 1-RTT (`speed.cloudflare.com`) | `1 B` | `1.618 s` | `2.269 s` | `2.269 s` | - | - | `5.6x` warm RTT (DNS + SOCKS5 + TLS) |
 | Single-stream Download (`speed.cloudflare.com`) | `25 MB` | `1.810 s` | `2.545 s` | `8.286 s` | `24.1 Mbps` | `34.8 Mbps` | `3.02 MB/s` avg |
 | Single-stream Download (`speed.cloudflare.com`) | `50 MB` | `1.656 s` | `2.268 s` | `10.80 s` | `37.0 Mbps` | `46.9 Mbps` | Larger transfer amortizes cold start |
@@ -54,7 +54,7 @@ For a chain of `Client -> Local Proxy -> VPS (Oregon) -> Residential/ISP Proxy (
 | GitHub Release Download (with redirect) | `8.10 MB` | `3.959 s` | `5.676 s` | `9.184 s` | `7.1 Mbps` | `18.5 Mbps` | Redirect doubles cold handshake tax |
 | CacheFly US Single-stream | `20.97 MB` | `1.787 s` | `2.209 s` | `15.799 s` | `10.6 Mbps` | `12.3 Mbps` | Route-dependent single-flow limit |
 | Hetzner Ashburn, **US East** | `20.97 MB` | `2.008 s` | `2.788 s` | `7.073 s` | `23.7 Mbps` | `39.2 Mbps` | Faster than Oregon despite OR VPS |
-| Hetzner Hillsboro, **Oregon (US West)** | `20.97 MB` | `1.779 s` | `2.623 s` | `7.736 s` | `21.7 Mbps` | `32.8 Mbps` | Hair-pinning proof (`OR -> EWR -> OR`) |
+| Hetzner Hillsboro, **Oregon (US West)** | `20.97 MB` | `1.779 s` | `2.623 s` | `7.736 s` | `21.7 Mbps` | `32.8 Mbps` | Path divergence observation (slower than Ashburn) |
 | 4-stream Parallel (`speed.cloudflare.com`) | `4 x 25 MB` (`100 MB`) | `1.70-1.81 s` | `2.17-2.36 s` | `12.18 s` | `65.7 Mbps` | `~79.9 Mbps` | Scaling proves VPS is not capped at 20 Mbps |
 | 4-stream Parallel (`CacheFly`) | `4 x 10.5 MB` (`41.9 MB`) | - | `2.47-2.56 s` | `7.42 s` | `45.2 Mbps` | `~68.1 Mbps` | `11.3-12.3 Mbps` per stream |
 | 4-stream Parallel (`Hetzner Hillsboro OR`) | `4 x 10.5 MB` | - | `2.31-2.80 s` | `6.93 s` | `24.2 Mbps` | - | **2/4 streams returned `HTTP 429`** |

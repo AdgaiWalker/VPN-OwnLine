@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -86,9 +87,73 @@ func truncateProbeDiag(s string, max int) string {
 	return s[:max] + "..."
 }
 
+var specialReservedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("100.64.0.0/10"),   // RFC 6598 CGNAT / shared address space
+	netip.MustParsePrefix("198.18.0.0/15"),   // RFC 2544 benchmarking
+	netip.MustParsePrefix("240.0.0.0/4"),     // RFC 1112 reserved
+	netip.MustParsePrefix("100::/64"),        // RFC 6666 discard-only
+}
+
+func addrAllowedByPolicy(addr netip.Addr, allowPrivate bool) bool {
+	addr = addr.Unmap()
+	if !addr.IsValid() || addr.IsUnspecified() || addr.IsMulticast() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() {
+		return false
+	}
+	if !allowPrivate {
+		if addr.IsLoopback() || addr.IsPrivate() {
+			return false
+		}
+		for _, pfx := range specialReservedPrefixes {
+			if pfx.Contains(addr) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func dialWithPolicy(ctx context.Context, dialer *net.Dialer, network, addr string, allowPrivate bool) (net.Conn, error) {
+	host, portStr, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	if ip, perr := netip.ParseAddr(host); perr == nil {
+		if !addrAllowedByPolicy(ip, allowPrivate) {
+			return nil, fmt.Errorf("address %s blocked by dial policy", ip.String())
+		}
+		return dialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), portStr))
+	}
+	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if err != nil {
+		return nil, err
+	}
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("no IP addresses resolved for %s", host)
+	}
+	var allowed []netip.Addr
+	for _, ip := range ips {
+		if addrAllowedByPolicy(ip, allowPrivate) {
+			allowed = append(allowed, ip.Unmap())
+		}
+	}
+	if len(allowed) == 0 {
+		return nil, fmt.Errorf("resolved addresses for %s blocked by dial policy", host)
+	}
+	var lastErr error
+	for _, ip := range allowed {
+		conn, derr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), portStr))
+		if derr == nil {
+			return conn, nil
+		}
+		lastErr = derr
+	}
+	return nil, lastErr
+}
+
 func probeISPExitIPOnce(ctx context.Context, isp *core.ISPConfig, target string) (string, error) {
 	proxyAddr := net.JoinHostPort(strings.TrimSpace(isp.Server), strconv.Itoa(isp.ServerPort))
-	dialer := &net.Dialer{}
+	dialer := &net.Dialer{Timeout: 6 * time.Second}
+	allowPriv := diagAllowPrivateForTest
 	var tr *http.Transport
 	if strings.EqualFold(strings.TrimSpace(isp.Type), "http") {
 		pu := &url.URL{Scheme: "http", Host: proxyAddr}
@@ -96,15 +161,19 @@ func probeISPExitIPOnce(ctx context.Context, isp *core.ISPConfig, target string)
 			pu.User = url.UserPassword(isp.Username, isp.Password)
 		}
 		tr = &http.Transport{
-			Proxy:                  http.ProxyURL(pu),
-			DialContext:            dialer.DialContext,
+			Proxy: http.ProxyURL(pu),
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				return dialWithPolicy(ctx, dialer, network, addr, allowPriv)
+			},
 			DisableKeepAlives:      true,
 			MaxResponseHeaderBytes: 64 << 10,
 		}
 	} else {
 		tr = &http.Transport{
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				return socks5DialContext(ctx, proxyAddr, isp.Username, isp.Password, addr)
+				return socks5DialWithDialer(ctx, func(dctx context.Context, netw, paddr string) (net.Conn, error) {
+					return dialWithPolicy(dctx, dialer, netw, paddr, allowPriv)
+				}, proxyAddr, isp.Username, isp.Password, addr)
 			},
 			DisableKeepAlives:      true,
 			MaxResponseHeaderBytes: 64 << 10,

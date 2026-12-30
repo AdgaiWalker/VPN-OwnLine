@@ -57,23 +57,25 @@ export function hydrateFromSwr(): boolean {
   return true;
 }
 
-let inFlightRefresh: Promise<void> | null = null;
+let inFlightRefresh: Promise<BootstrapWithBilling | null> | null = null;
 let refreshEpoch = 0;
 let bootstrapReqSeq = 0;
-export async function refreshBootstrap(force = false): Promise<void> {
+export async function refreshBootstrap(force = false): Promise<BootstrapWithBilling | null> {
   if (!force && inFlightRefresh) return inFlightRefresh;
   const epoch = refreshEpoch;
   const seq = ++bootstrapReqSeq;
-  const p = (async () => {
+  const p = (async (): Promise<BootstrapWithBilling | null> => {
     try {
       const data = await dashboardApi.getBootstrap();
-      if (epoch !== refreshEpoch || seq !== bootstrapReqSeq) return;
+      if (epoch !== refreshEpoch || seq !== bootstrapReqSeq) return null;
       applyBootstrap(data);
       saveSwrSnapshot(data);
+      return data;
     } catch (err) {
-      if (epoch !== refreshEpoch || seq !== bootstrapReqSeq) return;
+      if (epoch !== refreshEpoch || seq !== bootstrapReqSeq) return null;
       loadError.value = err instanceof Error ? err.message : String(err);
       loading.value = false;
+      return null;
     } finally {
       if (epoch === refreshEpoch && seq === bootstrapReqSeq) inFlightRefresh = null;
     }
@@ -89,17 +91,21 @@ export function isNetworkFailure(err: unknown): boolean {
 
 // Changes that restart sing-box can drop the very connection that carries the
 // HTTP response, so the request rejects with a network error even though the
-// server already applied the change. Re-read server state for a while to
-// confirm what actually happened instead of reporting a false failure.
-export async function waitForConfirmed(predicate: () => boolean, timeoutMs = 9000): Promise<boolean> {
+// server already applied the change. Re-read fresh server snapshots for a while
+// and only evaluate predicate on a live successful snapshot.
+export async function waitForConfirmed(
+  predicate: (snap?: BootstrapWithBilling) => boolean,
+  timeoutMs = 9000,
+): Promise<boolean> {
   const epoch = refreshEpoch;
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 700));
     if (epoch !== refreshEpoch) return false;
-    await refreshBootstrap(true);
+    const snap = await refreshBootstrap(true);
     if (epoch !== refreshEpoch) return false;
-    if (predicate()) return true;
+    if (!snap) continue;
+    if (predicate(snap)) return true;
   }
   return false;
 }

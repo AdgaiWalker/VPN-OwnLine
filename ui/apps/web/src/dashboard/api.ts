@@ -77,6 +77,7 @@ export interface NetworkDiagResult {
     host: string;
     port: number;
     samples: number;
+    planned?: number;
     attempted?: number;
     succeeded?: number;
     protocol_note?: string;
@@ -89,6 +90,7 @@ export interface NetworkDiagResult {
   direct_egress: {
     ok: boolean;
     vantage?: string;
+    failure_stage?: string;
     exit_ip?: string;
     colo?: string;
     http_status?: number;
@@ -108,6 +110,7 @@ export interface NetworkDiagResult {
   isp_egress?: {
     ok: boolean;
     vantage?: string;
+    failure_stage?: string;
     exit_ip?: string;
     colo?: string;
     http_status?: number;

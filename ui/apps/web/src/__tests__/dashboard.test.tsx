@@ -736,7 +736,10 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
           role: "exit",
           type: "vless",
           enabled: true,
+          uuid: "11111111-secret",
           password: "must-not-be-cached",
+          legacy_extra: "drop-me",
+          landing: { host: "198.51.100.88", uuid: "landing-secret-uuid" },
           isp: { type: "socks", server: "168.158.184.163", server_port: 6174, username: "alice", password: "isp-secret", ai_only: false },
           remote_apply: { pending_apply: false, applied_mode: "global", desired_mode: "global" },
         },
@@ -813,6 +816,9 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     expect(cachedV2).not.toContain("must-not-be-cached");
     expect(cachedV2).not.toContain("isp-secret");
     expect(cachedV2).not.toContain('"username":"alice"');
+    expect(cachedV2).not.toContain("11111111-secret");
+    expect(cachedV2).not.toContain("landing-secret-uuid");
+    expect(cachedV2).not.toContain("legacy_extra");
 
     fireEvent.click(container.querySelector("#nodes-list button[aria-expanded]")!);
     fireEvent.click(getByText("切换住宅 IP"));
@@ -840,8 +846,12 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     expect(activeSig?.aborted).toBe(true);
   });
 
-  it("does not let a late async callback from node A close a reopened ISP modal for node B", async () => {
+  it("aborts in-flight diagnostics request on unmount and preserves reopened confirm/ISP modals", async () => {
     let resolveEdit!: (r: Response) => void;
+    let resolveDiag!: (r: Response) => void;
+    let diagSignal: AbortSignal | undefined;
+    let bootstrapCount = 0;
+    let resolvePostEditBoot!: (r: Response) => void;
     const boot = {
       ok: true,
       user: "dora",
@@ -860,6 +870,21 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
           resolveEdit = resolve;
         });
       }
+      if (init?.method === "POST" && url === "/api/node/diagnose") {
+        diagSignal = init.signal ?? undefined;
+        return new Promise<Response>((resolve) => {
+          resolveDiag = resolve;
+        });
+      }
+      if (url.includes("/api/bootstrap")) {
+        bootstrapCount += 1;
+        if (bootstrapCount === 2) {
+          return new Promise<Response>((resolve) => {
+            resolvePostEditBoot = resolve;
+          });
+        }
+        return new Response(JSON.stringify(boot), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
       if (url.includes("/api/billing")) {
         return new Response(JSON.stringify({ ok: true, hosts: {} }), { status: 200, headers: { "Content-Type": "application/json" } });
       }
@@ -869,22 +894,75 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     const { container, getByText, getByLabelText } = render(<DashboardApp />);
     await waitFor(() => expect(container.textContent).toContain("node-a"), { timeout: 4000 });
 
+    // 1. In-flight diagnostics must be aborted BEFORE response arrives.
     const expandBtns = container.querySelectorAll("#nodes-list button[aria-expanded]");
     fireEvent.click(expandBtns[0]);
+    fireEvent.click(getByText("链路诊断"));
+    await waitFor(() => expect(diagSignal).toBeDefined(), { timeout: 4000 });
+    expect(diagSignal?.aborted).toBe(false);
+    fireEvent.click(getByText("关闭"));
+    expect(diagSignal?.aborted).toBe(true);
+    resolveDiag(new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } }));
+
+    // 2. Late async callback from node A must not close a reopened ISP modal for node B.
     fireEvent.click(getByText("切换住宅 IP"));
     const toggleA = await waitFor(() => getByLabelText(/仅 AI 域名走家宽/) as HTMLInputElement, { timeout: 4000 });
     fireEvent.click(toggleA);
     fireEvent.click(getByText("保存分流模式"));
     await waitFor(() => expect(resolveEdit).toBeTypeOf("function"), { timeout: 4000 });
 
-    // Close node-a modal and open node-b modal before node-a edit resolves.
     fireEvent.click(getByText("取消"));
     fireEvent.click(container.querySelectorAll("#nodes-list button[aria-expanded]")[1]);
     fireEvent.click(getByText("切换住宅 IP"));
     await waitFor(() => expect(container.querySelector("#isp-dialog-title")?.textContent).toContain("node-b"), { timeout: 4000 });
 
     resolveEdit(new Response(JSON.stringify({ ok: true, config_sync: "applied_remote" }), { status: 200, headers: { "Content-Type": "application/json" } }));
-    await new Promise((r) => setTimeout(r, 80));
+    await waitFor(() => expect(resolvePostEditBoot).toBeTypeOf("function"), { timeout: 4000 });
+    resolvePostEditBoot(new Response(JSON.stringify(boot), { status: 200, headers: { "Content-Type": "application/json" } }));
+    await Promise.resolve();
+    await Promise.resolve();
     expect(container.querySelector("#isp-dialog-title")?.textContent).toContain("node-b");
+  });
+
+  it("does not let a cancelled confirm dialog close a newly opened dialog when its callback finishes", async () => {
+    let resolveConfirm!: () => void;
+    const boot = {
+      ok: true,
+      user: "dora",
+      settings: { domain: "v.example.com", sub_token: "tok-1", version: "v1.5.10" },
+      nodes: [{ name: "node-a", host: "198.51.100.1", port: 443, role: "exit", type: "vless", enabled: true }],
+      status: {},
+      quota: { ok: true, guards: [] },
+    };
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/billing")) {
+        return new Response(JSON.stringify({ ok: true, hosts: {} }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify(boot), { status: 200, headers: { "Content-Type": "application/json" } });
+    }) as typeof fetch;
+
+    const { activeModal } = await import("../dashboard/state");
+    const { container, getByText } = render(<DashboardApp />);
+    await waitFor(() => expect(container.textContent).toContain("node-a"), { timeout: 4000 });
+
+    activeModal.value = {
+      kind: "confirm",
+      title: "旧确认",
+      message: "test",
+      confirmLabel: "执行旧操作",
+      onConfirm: () => new Promise<void>((resolve) => { resolveConfirm = resolve; }),
+    };
+    const btn = await waitFor(() => getByText("执行旧操作"), { timeout: 4000 });
+    fireEvent.click(btn);
+    await waitFor(() => expect(resolveConfirm).toBeTypeOf("function"), { timeout: 4000 });
+
+    // User cancels/reopens another modal while the first confirm action is still running.
+    activeModal.value = { kind: "settings" };
+    await waitFor(() => expect(container.querySelector("#settings-dialog")).toBeTruthy(), { timeout: 4000 });
+    resolveConfirm();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(container.querySelector("#settings-dialog")).toBeTruthy();
   });
 });

@@ -121,7 +121,12 @@ func TestProbeISPExitIPThroughSOCKS5(t *testing.T) {
 	_, socksPort := startFakeSOCKS5(t, "user1", "pass1", echoURL.Host)
 
 	origEndpoints := exitProbeEndpoints
-	t.Cleanup(func() { exitProbeEndpoints = origEndpoints })
+	origAllowPriv := diagAllowPrivateForTest
+	t.Cleanup(func() {
+		exitProbeEndpoints = origEndpoints
+		diagAllowPrivateForTest = origAllowPriv
+	})
+	diagAllowPrivateForTest = true
 	exitProbeEndpoints = []string{echo.URL + "/ip"}
 
 	isp := &core.ISPConfig{Type: "socks", Server: "127.0.0.1", ServerPort: socksPort, Username: "user1", Password: "pass1"}
@@ -149,7 +154,12 @@ func TestProbeISPExitIPThroughHTTPProxy(t *testing.T) {
 	port, _ := strconv.Atoi(portStr)
 
 	origEndpoints := exitProbeEndpoints
-	t.Cleanup(func() { exitProbeEndpoints = origEndpoints })
+	origAllowPriv := diagAllowPrivateForTest
+	t.Cleanup(func() {
+		exitProbeEndpoints = origEndpoints
+		diagAllowPrivateForTest = origAllowPriv
+	})
+	diagAllowPrivateForTest = true
 	exitProbeEndpoints = []string{"http://ip-echo.invalid/ip"}
 
 	isp := &core.ISPConfig{Type: "http", Server: host, ServerPort: port}

@@ -172,16 +172,18 @@ function IspBody({ nodeName, onClose }: { nodeName: string; onClose: () => void 
   const [sshPort, setSshPort] = useState("");
   const [sshPass, setSshPass] = useState("");
   const [sshKey, setSshKey] = useState("");
+  const [hostKeyPrompt, setHostKeyPrompt] = useState<{ code: string; fingerprint: string; keyType: string; message: string; retry: (fp: string) => void } | null>(null);
   const { busy, run } = useAsyncAction();
   const curView = serverViews.value.find((s) => s.primary.name === nodeName);
   const curNode = curView?.primary || nodes.value.find((n) => n.name === nodeName);
   const curIsp = curView?.isp || curNode?.isp || null;
   const isRemote = Boolean(curNode && !curNode.local && curNode.source !== "external");
   const pendingApply = Boolean(curNode?.remote_apply?.pending_apply);
+  const prevAppliedKey = `${curNode?.remote_apply?.config_sha256 || ""}|${curNode?.remote_apply?.applied_at || ""}`;
   const [aiOnly, setAiOnly] = useState<boolean>(curIsp?.server ? Boolean(curIsp.ai_only) : true);
   const parsed = parseWebshareProxy(raw);
 
-  const attachOneTimeSSH = (body: Record<string, unknown>) => {
+  const attachOneTimeSSH = (body: Record<string, unknown>, confirmedFP?: string) => {
     if (!isRemote || (!sshPass && !sshKey.trim())) return body;
     const out: Record<string, unknown> = { ...body };
     if (sshUser.trim()) out.ssh_user = sshUser.trim();
@@ -189,18 +191,44 @@ function IspBody({ nodeName, onClose }: { nodeName: string; onClose: () => void 
     if (sshPort.trim() && Number.isInteger(p) && p >= 1 && p <= 65535) out.ssh_port = p;
     if (sshPass) out.ssh_password = sshPass;
     if (sshKey.trim()) out.ssh_private_key = sshKey.trim();
+    if (confirmedFP) out.ssh_fingerprint = confirmedFP;
     return out;
   };
 
-  const applyPayload = (body: Record<string, unknown>, okMsg: string, manualMsg: (r: Record<string, unknown>) => string, failPrefix: string, confirmFn: () => boolean) =>
+  const applyPayload = (
+    body: Record<string, unknown>,
+    okMsg: string,
+    manualMsg: (r: Record<string, unknown>) => string,
+    failPrefix: string,
+    confirmFn: (snapNodes: typeof nodes.value) => boolean,
+    confirmedFP?: string,
+  ) =>
     void run(async () => {
       try {
-        const res = await dashboardApi.postEditNode(attachOneTimeSSH({ name: nodeName, ...body }));
+        setHostKeyPrompt(null);
+        const res = await dashboardApi.postEditNode(attachOneTimeSSH({ name: nodeName, ...body }, confirmedFP));
         notify(syncApplied(res.config_sync) || res.config_sync === "unchanged" ? okMsg : manualMsg(res));
         await refreshBootstrap(true);
         onClose();
       } catch (err) {
-        if (isNetworkFailure(err) && await waitForConfirmed(confirmFn)) {
+        const errData = (err as { status?: number; data?: Record<string, unknown> })?.data;
+        const errStatus = (err as { status?: number })?.status;
+        if (
+          errStatus === 409 &&
+          errData &&
+          (errData.code === "HOST_KEY_CONFIRMATION" || errData.code === "HOST_KEY_CHANGED") &&
+          typeof errData.fingerprint === "string"
+        ) {
+          setHostKeyPrompt({
+            code: String(errData.code),
+            fingerprint: errData.fingerprint,
+            keyType: String(errData.host_key_type || "SSH"),
+            message: String(errData.error || "请确认服务器 SSH 指纹"),
+            retry: (fp: string) => applyPayload(body, okMsg, manualMsg, failPrefix, confirmFn, fp),
+          });
+          return;
+        }
+        if (isNetworkFailure(err) && await waitForConfirmed((snap) => confirmFn(snap?.nodes || []))) {
           notify(`${okMsg}（连接重建后已确认）`);
           onClose();
           return;
@@ -208,6 +236,14 @@ function IspBody({ nodeName, onClose }: { nodeName: string; onClose: () => void 
         notify(`${failPrefix}：${err instanceof Error ? err.message : String(err)}`);
       }
     });
+
+  const isAppliedFresh = (cur: typeof curNode) => {
+    if (!cur) return false;
+    if (cur.local) return true;
+    if (cur.remote_apply?.pending_apply) return false;
+    const curKey = `${cur.remote_apply?.config_sha256 || ""}|${cur.remote_apply?.applied_at || ""}`;
+    return Boolean(cur.remote_apply?.applied_at) && curKey !== prevAppliedKey;
+  };
 
   const save = (e: Event) => {
     e.preventDefault();
@@ -217,19 +253,29 @@ function IspBody({ nodeName, onClose }: { nodeName: string; onClose: () => void 
       `已为 ${nodeName} 切换并生效家宽出口`,
       (res) => `已保存 ${nodeName} 的家宽配置，但远端尚未应用：${String(res.config_sync_reason || "请登录该节点手动应用")}`,
       "保存失败",
-      () => {
-        const cur = nodes.value.find((n) => n.name === nodeName);
-        return Boolean(cur?.isp && cur.isp.server === parsed.server && (cur.isp.server_port || 0) === (parsed.server_port || 0));
+      (snapNodes) => {
+        const cur = snapNodes.find((n) => n.name === nodeName);
+        return Boolean(
+          cur?.isp &&
+            cur.isp.server === parsed.server &&
+            (cur.isp.server_port || 0) === (parsed.server_port || 0) &&
+            Boolean(cur.isp.ai_only) === aiOnly &&
+            isAppliedFresh(cur),
+        );
       },
     );
   };
 
-  const saveSplitMode = () => applyPayload(
+  const saveSplitMode = (confirmedFP?: string) => applyPayload(
     pendingApply ? { isp_ai_only: aiOnly, retry_apply: true } : { isp_ai_only: aiOnly },
     `已将 ${nodeName} 切换为${aiOnly ? "仅 AI 走家宽" : "全局走家宽"}`,
     (res) => `已保存分流模式，但远端尚未应用：${String(res.config_sync_reason || "请登录该节点手动应用")}`,
     "保存分流失败",
-    () => Boolean(nodes.value.find((n) => n.name === nodeName)?.isp?.ai_only) === aiOnly && !nodes.value.find((n) => n.name === nodeName)?.remote_apply?.pending_apply,
+    (snapNodes) => {
+      const cur = snapNodes.find((n) => n.name === nodeName);
+      return Boolean(cur?.isp && Boolean(cur.isp.ai_only) === aiOnly && isAppliedFresh(cur));
+    },
+    confirmedFP,
   );
 
   const clearIsp = () => applyPayload(
@@ -237,7 +283,10 @@ function IspBody({ nodeName, onClose }: { nodeName: string; onClose: () => void 
     `已移除 ${nodeName} 家宽挂载并重载生效`,
     () => `已移除 ${nodeName} 家宽挂载，但远端尚未应用`,
     "移除失败",
-    () => !nodes.value.find((n) => n.name === nodeName)?.isp,
+    (snapNodes) => {
+      const cur = snapNodes.find((n) => n.name === nodeName);
+      return Boolean(cur && !cur.isp && isAppliedFresh(cur));
+    },
   );
 
   const hasOneTimeSSH = Boolean(sshPass || sshKey.trim());
@@ -295,10 +344,20 @@ function IspBody({ nodeName, onClose }: { nodeName: string; onClose: () => void 
           </div>
         </details>
       )}
+      {hostKeyPrompt && (
+        <div class="card-subtle small text-warn" role="alert" style="margin-top:10px">
+          <div><strong>{hostKeyPrompt.message}</strong></div>
+          <div class="mono" style="margin-top:4px;overflow-wrap:anywhere">{hostKeyPrompt.keyType}: {hostKeyPrompt.fingerprint}</div>
+          <div class="dialog-actions" style="margin-top:8px">
+            <button class="btn tiny" type="button" onClick={() => setHostKeyPrompt(null)}>取消</button>
+            <button class="btn tiny primary" type="button" disabled={busy} onClick={() => hostKeyPrompt.retry(hostKeyPrompt.fingerprint)}>确认指纹并应用</button>
+          </div>
+        </div>
+      )}
       <div class="dialog-actions">
         <button class="btn tiny danger" type="button" disabled={busy} onClick={clearIsp}>清除家宽</button>
         {curIsp?.server && !raw.trim() && (
-          <button class="btn tiny primary" type="button" disabled={busy || !canApplySplit} onClick={saveSplitMode}>
+          <button class="btn tiny primary" type="button" disabled={busy || !canApplySplit} onClick={() => saveSplitMode()}>
             {pendingApply ? "应用分流模式" : "保存分流模式"}
           </button>
         )}
@@ -315,9 +374,18 @@ function NetworkDiagBody({ nodeName, onClose }: { nodeName: string; onClose: () 
   const [running, setRunning] = useState(true);
   const { busy, run } = useAsyncAction();
   const abortRef = useRef<AbortController | null>(null);
+  const retryTimerRef = useRef<number | null>(null);
   const aliveRef = useRef(true);
 
-  const runDiag = async () => {
+  const clearRetryTimer = () => {
+    if (retryTimerRef.current != null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+  };
+
+  const runDiag = async (allowAutoRetry = true) => {
+    clearRetryTimer();
     abortRef.current?.abort();
     const ctrl = new AbortController();
     abortRef.current = ctrl;
@@ -329,6 +397,15 @@ function NetworkDiagBody({ nodeName, onClose }: { nodeName: string; onClose: () 
       setRes(data);
     } catch (err) {
       if (!aliveRef.current || ctrl.signal.aborted) return;
+      const status = (err as { status?: number })?.status;
+      const retryMs = Number((err as { data?: { retry_after_ms?: number } })?.data?.retry_after_ms || 0);
+      if (allowAutoRetry && status === 429 && retryMs > 0) {
+        setErrMsg(`正在等待诊断冷却（${Math.ceil(retryMs / 1000)}s 后自动复测）...`);
+        retryTimerRef.current = window.setTimeout(() => {
+          if (aliveRef.current) void runDiag(false);
+        }, Math.min(retryMs + 50, 10000));
+        return;
+      }
       setErrMsg(`诊断失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       if (aliveRef.current && !ctrl.signal.aborted) setRunning(false);
@@ -340,20 +417,31 @@ function NetworkDiagBody({ nodeName, onClose }: { nodeName: string; onClose: () 
     void runDiag();
     return () => {
       aliveRef.current = false;
+      clearRetryTimer();
       abortRef.current?.abort();
     };
   }, [nodeName]);
 
   const switchAIOnly = () => void run(async () => {
+    const before = nodes.value.find((n) => n.name === nodeName);
+    const prevKey = `${before?.remote_apply?.config_sha256 || ""}|${before?.remote_apply?.applied_at || ""}`;
     try {
       const r = await dashboardApi.postEditNode({ name: nodeName, isp_ai_only: true, retry_apply: Boolean(res?.pending_apply) });
       notify(syncApplied(r.config_sync) || r.config_sync === "unchanged" ? `已将 ${nodeName} 切为仅 AI 走家宽` : "已保存仅 AI 分流，远端仍需应用生效");
       await refreshBootstrap(true);
-      if (aliveRef.current) void runDiag();
+      if (aliveRef.current) void runDiag(true);
     } catch (err) {
-      if (isNetworkFailure(err) && await waitForConfirmed(() => Boolean(nodes.value.find((n) => n.name === nodeName)?.isp?.ai_only))) {
+      const confirmed = isNetworkFailure(err) && await waitForConfirmed((snap) => {
+        const cur = snap?.nodes?.find((n) => n.name === nodeName);
+        if (!cur?.isp?.ai_only) return false;
+        if (cur.local) return true;
+        if (cur.remote_apply?.pending_apply) return false;
+        const curKey = `${cur.remote_apply?.config_sha256 || ""}|${cur.remote_apply?.applied_at || ""}`;
+        return Boolean(cur.remote_apply?.applied_at) && curKey !== prevKey;
+      });
+      if (confirmed) {
         notify(`已将 ${nodeName} 切为仅 AI 走家宽（连接重建后已确认）`);
-        if (aliveRef.current) void runDiag();
+        if (aliveRef.current) void runDiag(true);
         return;
       }
       notify(`切换失败：${err instanceof Error ? err.message : String(err)}`);
@@ -1421,20 +1509,20 @@ export function Modals() {
       <Sheet id="relay-dialog" title={m?.kind === "relay" ? `中转路由 · ${m.nodeName}` : "中转路由"} icon="globe" open={m?.kind === "relay"} onClose={close}>{m?.kind === "relay" && <RelayBody key={m.nodeName} nodeName={m.nodeName} onClose={() => closeInstance(m)} />}</Sheet>
       <Sheet id="isp-dialog" title={m?.kind === "isp" ? `挂载家宽 · ${m.nodeName}` : "挂载家宽"} icon="home" open={m?.kind === "isp"} onClose={close}>{m?.kind === "isp" && <IspBody key={m.nodeName} nodeName={m.nodeName} onClose={() => closeInstance(m)} />}</Sheet>
       <Sheet id="network-diag-dialog" title={m?.kind === "network-diag" ? `链路诊断 · ${m.nodeName}` : "链路诊断"} icon="gauge" open={m?.kind === "network-diag"} onClose={close}>{m?.kind === "network-diag" && <NetworkDiagBody key={m.nodeName} nodeName={m.nodeName} onClose={() => closeInstance(m)} />}</Sheet>
-      <Sheet id="billing-dialog" title={m?.kind === "billing" ? `计费设置 · ${m.nodeName || m.host}` : "计费设置"} icon="gauge" open={m?.kind === "billing"} onClose={close}>{m?.kind === "billing" && <BillingBody key={m.host} host={m.host} nodeName={m.nodeName} onClose={close} />}</Sheet>
-      <Sheet id="attach-agent-dialog" title={m?.kind === "attach-agent" ? `开启流量统计 · ${m.nodeName}` : "开启流量统计"} icon="activity" open={m?.kind === "attach-agent"} onClose={close}>{m?.kind === "attach-agent" && <AttachAgentBody key={m.host} host={m.host} nodeName={m.nodeName} onClose={close} />}</Sheet>
-      <Sheet id="settings-dialog" title="偏好设置与更新" icon="settings" open={m?.kind === "settings"} onClose={close}><SettingsBody onClose={close} /></Sheet>
-      <Sheet id="account-dialog" title="账户与安全" icon="lock" open={m?.kind === "account"} onClose={close}><AccountBody onClose={close} /></Sheet>
-      <Sheet id="backup-dialog" title={m?.kind === "backup" && m.mode === "import" ? "解密恢复备份" : "备份加密口令"} icon="hard-drive" open={m?.kind === "backup"} onClose={close}>{m?.kind === "backup" && <BackupBody mode={m.mode} fileText={m.fileText} onClose={close} />}</Sheet>
-      <Sheet id="feedback-dialog" title="反馈与诊断" icon="message-square" open={m?.kind === "feedback"} onClose={close}><FeedbackBody onClose={close} /></Sheet>
+      <Sheet id="billing-dialog" title={m?.kind === "billing" ? `计费设置 · ${m.nodeName || m.host}` : "计费设置"} icon="gauge" open={m?.kind === "billing"} onClose={close}>{m?.kind === "billing" && <BillingBody key={m.host} host={m.host} nodeName={m.nodeName} onClose={() => closeInstance(m)} />}</Sheet>
+      <Sheet id="attach-agent-dialog" title={m?.kind === "attach-agent" ? `开启流量统计 · ${m.nodeName}` : "开启流量统计"} icon="activity" open={m?.kind === "attach-agent"} onClose={close}>{m?.kind === "attach-agent" && <AttachAgentBody key={m.host} host={m.host} nodeName={m.nodeName} onClose={() => closeInstance(m)} />}</Sheet>
+      <Sheet id="settings-dialog" title="偏好设置与更新" icon="settings" open={m?.kind === "settings"} onClose={close}>{m?.kind === "settings" && <SettingsBody onClose={() => closeInstance(m)} />}</Sheet>
+      <Sheet id="account-dialog" title="账户与安全" icon="lock" open={m?.kind === "account"} onClose={close}>{m?.kind === "account" && <AccountBody onClose={() => closeInstance(m)} />}</Sheet>
+      <Sheet id="backup-dialog" title={m?.kind === "backup" && m.mode === "import" ? "解密恢复备份" : "备份加密口令"} icon="hard-drive" open={m?.kind === "backup"} onClose={close}>{m?.kind === "backup" && <BackupBody mode={m.mode} fileText={m.fileText} onClose={() => closeInstance(m)} />}</Sheet>
+      <Sheet id="feedback-dialog" title="反馈与诊断" icon="message-square" open={m?.kind === "feedback"} onClose={close}>{m?.kind === "feedback" && <FeedbackBody onClose={() => closeInstance(m)} />}</Sheet>
       <Sheet id="confirm-dialog" title={m?.kind === "confirm" ? m.title : "确认操作"} icon="alert" open={m?.kind === "confirm"} onClose={close}>
         {m?.kind === "confirm" && (
           <>
             <p class="small muted" style="margin:0;overflow-wrap:anywhere;white-space:pre-line">{m.message}</p>
             <div class="dialog-actions">
-              <button class="btn tiny" type="button" disabled={busy} onClick={close}>取消</button>
+              <button class="btn tiny" type="button" disabled={busy} onClick={() => closeInstance(m)}>取消</button>
               <button class={`btn tiny ${m.danger ? "danger" : "primary"}`} type="button" disabled={busy} onClick={() => void run(async () => {
-                try { await m.onConfirm(); } catch (err) { notify(`操作失败：${err instanceof Error ? err.message : String(err)}`); } finally { close(); }
+                try { await m.onConfirm(); } catch (err) { notify(`操作失败：${err instanceof Error ? err.message : String(err)}`); } finally { closeInstance(m); }
               })}>{busy ? "执行中..." : m.confirmLabel}</button>
             </div>
           </>

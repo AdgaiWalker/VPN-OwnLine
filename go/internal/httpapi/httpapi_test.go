@@ -136,8 +136,11 @@ func TestExpandedControlPlaneEndpoints(t *testing.T) {
 	var editResp map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &editResp)
 	nodeObj := editResp["node"].(map[string]any)
-	if int(nodeObj["port"].(float64)) != 8443 || nodeObj["sni"] != "cdn.example.com" {
+	if int(nodeObj["port"].(float64)) != 8443 {
 		t.Fatalf("unexpected edited node: %+v", nodeObj)
+	}
+	if storedEdit, _, _ := srv.nodes.Get("us-1"); storedEdit.SNI != "cdn.example.com" {
+		t.Fatalf("expected persisted sni cdn.example.com, got %q", storedEdit.SNI)
 	}
 
 	// POST /editnode persists expire_at/lifecycle, isp mount/unmount, and newkey rotation.
@@ -174,8 +177,15 @@ func TestExpandedControlPlaneEndpoints(t *testing.T) {
 	if ispOut == nil || ispOut["server"] != "198.51.100.10" || int(ispOut["server_port"].(float64)) != 8080 {
 		t.Fatalf("expected mounted isp in enriched node, got %+v", enrichedNodes[0])
 	}
-	if enrichedNodes[0]["uuid"] == "" || enrichedNodes[0]["sid"] == "" {
-		t.Fatalf("expected rotated uuid and sid in enriched node, got %+v", enrichedNodes[0])
+	if _, hasUUID := enrichedNodes[0]["uuid"]; hasUUID {
+		t.Fatalf("GET /api/nodes must not leak uuid in public projection: %+v", enrichedNodes[0])
+	}
+	if _, hasSID := enrichedNodes[0]["sid"]; hasSID {
+		t.Fatalf("GET /api/nodes must not leak sid in public projection: %+v", enrichedNodes[0])
+	}
+	stored, _, _ := srv.nodes.Get("us-1")
+	if stored.UUID == "" || stored.ShortID == "" {
+		t.Fatalf("expected rotated uuid and sid in stored node, got %+v", stored)
 	}
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/editnode", strings.NewReader(`{"name":"us-1","isp":null,"expire_at":""}`)))

@@ -305,12 +305,15 @@ func (s *Server) applyLocalSingBoxConfig(ctx context.Context) error {
 	recoverPrev := func(cause error, causeLabel string) error {
 		rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 		defer rbCancel()
-		rollback := errors.Join(writeConfig(prevCfg), store.AtomicWriteFile(provPath, prevProv, 0o600))
-		if rollback == nil {
-			rollback = restartSingBoxFn(rbCtx, s.dataDir)
+		// Restore live config first; only restore single-hash prevProv after live config is back.
+		// Otherwise keep dualManifest intact so provenance verification continues to match livePath.
+		if cfgErr := writeConfig(prevCfg); cfgErr != nil {
+			return fmt.Errorf("%w: %s and config restore failed: %v", errStateReconcileRequired, causeLabel, errors.Join(cause, cfgErr))
 		}
-		if rollback != nil {
-			return fmt.Errorf("%s and recovery failed: %w", causeLabel, errors.Join(cause, rollback))
+		provErr := store.AtomicWriteFile(provPath, prevProv, 0o600)
+		restartErr := restartSingBoxFn(rbCtx, s.dataDir)
+		if rollback := errors.Join(provErr, restartErr); rollback != nil {
+			return fmt.Errorf("%w: %s and recovery failed: %v", errStateReconcileRequired, causeLabel, errors.Join(cause, rollback))
 		}
 		return fmt.Errorf("%s (rolled back): %w", causeLabel, cause)
 	}
@@ -351,22 +354,43 @@ func (s *Server) withNodeWrite(w http.ResponseWriter, fn func(*core.NodeManager)
 }
 
 func (s *Server) withNodeWriteCtx(w http.ResponseWriter, r *http.Request, fn func(*core.NodeManager)) {
-	if s.nodeWriteSem == nil {
-		s.withNodeWrite(w, fn)
+	if err := r.Context().Err(); err != nil {
 		return
 	}
-	timer := time.NewTimer(15 * time.Second)
-	defer timer.Stop()
-	select {
-	case s.nodeWriteSem <- struct{}{}:
-		defer func() { <-s.nodeWriteSem }()
-	case <-r.Context().Done():
-		return
-	case <-timer.C:
-		writeErr(w, http.StatusServiceUnavailable, "another node operation is in progress")
-		return
+	waitCtx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	if s.nodeWriteSem != nil {
+		select {
+		case s.nodeWriteSem <- struct{}{}:
+			defer func() { <-s.nodeWriteSem }()
+		case <-waitCtx.Done():
+			if r.Context().Err() != nil {
+				return
+			}
+			writeErr(w, http.StatusServiceUnavailable, "another node operation is in progress")
+			return
+		}
+		if r.Context().Err() != nil {
+			return
+		}
 	}
-	s.withNodeWrite(w, fn)
+	err := s.nodes.WithExclusiveCtx(waitCtx, func(tx *core.NodeManager) error {
+		if r.Context().Err() != nil {
+			return r.Context().Err()
+		}
+		fn(tx)
+		return nil
+	})
+	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			writeErr(w, http.StatusServiceUnavailable, "another node operation is in progress")
+			return
+		}
+		writeErr(w, 500, "cannot lock node data")
+	}
 }
 
 func (s *Server) mutateAndSyncSingBox(w http.ResponseWriter, r *http.Request, name, host string, mutate func(*core.NodeManager) (map[string]any, error)) {

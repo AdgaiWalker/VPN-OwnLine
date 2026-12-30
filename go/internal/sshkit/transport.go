@@ -256,7 +256,20 @@ type RunResult struct {
 }
 
 func (c *Client) Run(ctx context.Context, cmd string, stdin []byte, onStdout func([]byte)) (RunResult, error) {
+	if err := ctx.Err(); err != nil {
+		return RunResult{ExitCode: -1}, err
+	}
+	stopSess := context.AfterFunc(ctx, func() { _ = c.conn.Close() })
 	sess, err := c.conn.NewSession()
+	if !stopSess() {
+		if sess != nil {
+			_ = sess.Close()
+		}
+		if cerr := ctx.Err(); cerr != nil {
+			return RunResult{ExitCode: -1}, cerr
+		}
+		return RunResult{ExitCode: -1}, context.Canceled
+	}
 	if err != nil {
 		return RunResult{}, err
 	}

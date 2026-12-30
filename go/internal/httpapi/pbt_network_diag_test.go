@@ -86,14 +86,14 @@ func TestEditNodeISPAIOnlyToggleAndSiblingSync(t *testing.T) {
 		t.Fatalf("expected same-value isp_ai_only to return unchanged, got %d %s", recSame.Code, recSame.Body.String())
 	}
 
-	// /api/nodes and /api/bootstrap public projections must strip all node and ISP credentials.
+	// /api/nodes and /api/bootstrap public projections must strip all node, ISP, protocol, and Extra secrets.
 	for _, path := range []string{"/api/nodes", "/api/bootstrap"} {
 		grec := httptest.NewRecorder()
 		s.ServeHTTP(grec, httptest.NewRequest(http.MethodGet, path, nil))
 		if grec.Code != http.StatusOK {
 			t.Fatalf("GET %s failed: %d", path, grec.Code)
 		}
-		for _, secret := range []string{"secret-isp-pw", "priv-secret-key", "hy2-secret-pw", "hy2-obfs-pw", `"username":"alice"`} {
+		for _, secret := range []string{"secret-isp-pw", "priv-secret-key", "hy2-secret-pw", "hy2-obfs-pw", `"username":"alice"`, `"uuid":`, `"pbk":`, `"sid":`} {
 			if strings.Contains(grec.Body.String(), secret) {
 				t.Fatalf("SECURITY VIOLATION: GET %s leaked %q", path, secret)
 			}
@@ -120,6 +120,23 @@ func TestToggleHY2InheritsHostISP(t *testing.T) {
 	}
 	if hy.ISP == nil || hy.ISP.Server != "203.0.113.77" || !hy.ISP.AIOnly || hy.ISP.Password != "p" || hy.ExitIP != "203.0.113.88" {
 		t.Fatalf("HY2 creation must inherit ISP and ExitIP, got isp=%+v exit_ip=%q", hy.ISP, hy.ExitIP)
+	}
+
+	// Re-enabling an existing stale -HY2 sibling must overwrite its old ISP and ExitIP.
+	if _, err := nm.Edit("or-vless-HY2", func(n *core.Node) error {
+		n.Enabled = false
+		n.ExitIP = "198.51.100.250"
+		n.ISP = &core.ISPConfig{Type: "socks", Server: "198.51.100.249", ServerPort: 9999, AIOnly: false}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := nm.ToggleHY2("or-vless", "198.51.100.60", true); err != nil {
+		t.Fatal(err)
+	}
+	hy2, _, _ := nm.Get("or-vless-HY2")
+	if hy2.ISP == nil || hy2.ISP.Server != "203.0.113.77" || !hy2.ISP.AIOnly || hy2.ExitIP != "203.0.113.88" {
+		t.Fatalf("re-enabling HY2 must overwrite stale ISP/ExitIP, got isp=%+v exit_ip=%q", hy2.ISP, hy2.ExitIP)
 	}
 }
 
@@ -211,8 +228,8 @@ func TestNodeDiagnoseTriangleRoutingRateLimitAndRedaction(t *testing.T) {
 	if !res.OK || res.RemoteNode || !res.HasISP || res.ISPAIOnly || res.DirectEgress.Colo != "SJC" || res.ISPEgress == nil || res.ISPEgress.Colo != "EWR" {
 		t.Fatalf("unexpected diagnose result: %+v", res)
 	}
-	if !res.DirectEgress.WarmOK || !res.ISPEgress.WarmOK || res.NodeTCP.Attempted != 3 || res.NodeTCP.Succeeded != 3 {
-		t.Fatalf("expected warm RTT and attempted/succeeded TCP counts: %+v", res)
+	if !res.DirectEgress.WarmOK || !res.ISPEgress.WarmOK || res.NodeTCP.Planned != 3 || res.NodeTCP.Attempted != 3 || res.NodeTCP.Succeeded != 3 {
+		t.Fatalf("expected warm RTT and planned/attempted/succeeded TCP counts: %+v", res)
 	}
 	if res.KernelTuning == nil || !res.KernelTuning.IsSystemDefault || res.KernelTuning.HostScope != "local" {
 		t.Fatalf("expected kernel tuning host scope metadata: %+v", res.KernelTuning)
@@ -245,7 +262,7 @@ func TestNodeDiagnoseTriangleRoutingRateLimitAndRedaction(t *testing.T) {
 }
 
 func TestDiagnoseLimitsDialPolicyAndRedaction(t *testing.T) {
-	// 1. Concurrency cap and host cooldown return 429.
+	// 1. Concurrency cap, same-host in-flight, and post-completion cooldown with retry_after_ms.
 	s := NewServer(t.TempDir())
 	if err := s.nodes.Add(core.Node{Name: "n1", Host: "198.51.100.1", Port: 443, Role: "exit", Type: "vless", Enabled: true}); err != nil {
 		t.Fatal(err)
@@ -261,24 +278,44 @@ func TestDiagnoseLimitsDialPolicyAndRedaction(t *testing.T) {
 	origCooldown := diagHostCooldown
 	t.Cleanup(func() { diagHostCooldown = origCooldown })
 	diagHostCooldown = 10 * time.Second
-	release, code, _ := s.acquireDiagSlot("198.51.100.1")
+	release, code, _, _ := s.acquireDiagSlot("198.51.100.1")
 	if code != 0 {
 		t.Fatalf("first slot acquire failed: %d", code)
 	}
+	// Same host cannot run concurrently even when a second global slot is free.
+	if _, inflightCode, retryMs, _ := s.acquireDiagSlot("198.51.100.1"); inflightCode != http.StatusTooManyRequests || retryMs <= 0 {
+		t.Fatalf("expected same-host in-flight 429 with retry_after_ms, got code=%d retry=%d", inflightCode, retryMs)
+	}
 	release()
-	if _, code2, _ := s.acquireDiagSlot("198.51.100.1"); code2 != http.StatusTooManyRequests {
-		t.Fatalf("expected cooldown 429 on second immediate acquire, got %d", code2)
+	if _, code2, retryMs2, _ := s.acquireDiagSlot("198.51.100.1"); code2 != http.StatusTooManyRequests || retryMs2 <= 0 {
+		t.Fatalf("expected post-completion cooldown 429 with retry_after_ms, got code=%d retry=%d", code2, retryMs2)
 	}
 
-	// 2. Dial policy blocks loopback, RFC1918 (when allowPrivate=false), and cloud metadata always.
+	// 2. Dial policy blocks loopback, RFC1918, CGNAT, reserved, and cloud metadata.
 	d := &net.Dialer{Timeout: time.Second}
-	for _, blocked := range []string{"127.0.0.1:80", "169.254.169.254:80", "10.0.0.1:80", "0.0.0.0:80"} {
+	for _, blocked := range []string{"127.0.0.1:80", "169.254.169.254:80", "10.0.0.1:80", "100.64.0.1:80", "198.18.0.1:80", "240.0.0.1:80", "0.0.0.0:80"} {
 		if _, err := dialWithPolicy(context.Background(), d, "tcp", blocked, false); err == nil {
 			t.Fatalf("expected dial policy to block %s", blocked)
 		}
 	}
 	if _, err := dialWithPolicy(context.Background(), d, "tcp", "169.254.169.254:80", true); err == nil {
 		t.Fatal("expected metadata link-local to be blocked even when allowPrivate=true")
+	}
+
+	// 3. probeTCPReachability counts only actual dial attempts when ctx is already cancelled.
+	cctx, ccancel := context.WithCancel(context.Background())
+	ccancel()
+	tleg := probeTCPReachability(cctx, "198.51.100.1", "vless", 443, 3)
+	if tleg.Planned != 3 || tleg.Attempted != 0 || tleg.Succeeded != 0 {
+		t.Fatalf("cancelled TCP probe must report planned=3 attempted=0 succeeded=0, got %+v", tleg)
+	}
+
+	// 4. probeISPExitIPOnce enforces dialWithPolicy (rejects loopback/CGNAT in production mode).
+	origAllowPriv := diagAllowPrivateForTest
+	t.Cleanup(func() { diagAllowPrivateForTest = origAllowPriv })
+	diagAllowPrivateForTest = false
+	if _, err := probeISPExitIPOnce(context.Background(), &core.ISPConfig{Type: "socks", Server: "100.64.0.1", ServerPort: 1080}, "https://api.ipify.org"); err == nil {
+		t.Fatal("expected probeISPExitIPOnce to reject CGNAT address under dial policy")
 	}
 
 	// 3. HTTP proxy error redaction returns fixed category and scrubs encoded/base64 credentials.
@@ -342,9 +379,14 @@ func TestClassifyNetworkDiagnosisTruthTable(t *testing.T) {
 			wantCode: "node_tcp_unreachable", wantSev: "bad",
 		},
 		{
-			name:     "tcp_unreachable_hy2",
-			res:      NetworkDiagResult{NodeType: "hysteria2", NodeTCP: TCPProbeLeg{OK: false}},
+			name:     "tcp_unreachable_hy2_outbound_ok",
+			res:      NetworkDiagResult{NodeType: "hysteria2", NodeTCP: TCPProbeLeg{OK: false}, DirectEgress: EgressProbeLeg{OK: true}},
 			wantCode: "hy2_udp_not_probed", wantSev: "warn",
+		},
+		{
+			name:     "tcp_unreachable_hy2_does_not_mask_direct_failure",
+			res:      NetworkDiagResult{NodeType: "hysteria2", NodeTCP: TCPProbeLeg{OK: false}, DirectEgress: EgressProbeLeg{OK: false}},
+			wantCode: "direct_egress_failed", wantSev: "bad",
 		},
 		{
 			name:     "remote_master_vantage_only",
@@ -352,8 +394,13 @@ func TestClassifyNetworkDiagnosisTruthTable(t *testing.T) {
 			wantCode: "master_vantage_only", wantSev: "ok",
 		},
 		{
+			name:     "remote_direct_timeout_not_masked_by_isp_ok",
+			res:      NetworkDiagResult{RemoteNode: true, HasISP: true, NodeTCP: TCPProbeLeg{OK: true}, DirectEgress: EgressProbeLeg{OK: false, TimedOut: true}, ISPEgress: &EgressProbeLeg{OK: true}},
+			wantCode: "probe_timeout", wantSev: "warn",
+		},
+		{
 			name:     "remote_isp_failed_from_master",
-			res:      NetworkDiagResult{RemoteNode: true, HasISP: true, NodeTCP: TCPProbeLeg{OK: true}, DirectEgress: EgressProbeLeg{OK: true}, ISPEgress: &EgressProbeLeg{OK: false, Error: "auth failed"}},
+			res:      NetworkDiagResult{RemoteNode: true, HasISP: true, NodeTCP: TCPProbeLeg{OK: true}, DirectEgress: EgressProbeLeg{OK: true}, ISPEgress: &EgressProbeLeg{OK: false, FailureStage: "proxy_dial", Error: "auth failed"}},
 			wantCode: "isp_probe_failed_from_master", wantSev: "warn",
 		},
 		{
@@ -362,14 +409,24 @@ func TestClassifyNetworkDiagnosisTruthTable(t *testing.T) {
 			wantCode: "direct_egress_failed", wantSev: "bad",
 		},
 		{
+			name:     "local_isp_download_failed",
+			res:      NetworkDiagResult{RemoteNode: false, HasISP: true, NodeTCP: TCPProbeLeg{OK: true}, DirectEgress: EgressProbeLeg{OK: true}, ISPEgress: &EgressProbeLeg{OK: false, FailureStage: "download", Error: "incomplete"}},
+			wantCode: "isp_download_failed", wantSev: "warn",
+		},
+		{
 			name:     "local_isp_timeout",
 			res:      NetworkDiagResult{RemoteNode: false, HasISP: true, NodeTCP: TCPProbeLeg{OK: true}, DirectEgress: EgressProbeLeg{OK: true}, ISPEgress: &EgressProbeLeg{OK: false, TimedOut: true}},
 			wantCode: "probe_timeout", wantSev: "warn",
 		},
 		{
-			name:     "local_triangle_routing_requires_warm_ok",
-			res:      NetworkDiagResult{RemoteNode: false, HasISP: true, NodeTCP: TCPProbeLeg{OK: true}, DirectEgress: EgressProbeLeg{OK: true, WarmOK: true, Colo: "SJC", WarmRTTMs: 120}, ISPEgress: &EgressProbeLeg{OK: true, WarmOK: true, Colo: "EWR", WarmRTTMs: 220}},
+			name:     "local_triangle_routing_requires_warm_ok_and_reused",
+			res:      NetworkDiagResult{RemoteNode: false, HasISP: true, NodeTCP: TCPProbeLeg{OK: true}, DirectEgress: EgressProbeLeg{OK: true, WarmOK: true, ReusedConn: true, Colo: "SJC", WarmRTTMs: 120}, ISPEgress: &EgressProbeLeg{OK: true, WarmOK: true, ReusedConn: true, Colo: "EWR", WarmRTTMs: 220}},
 			wantCode: "triangle_routing", wantSev: "warn",
+		},
+		{
+			name:     "local_no_triangle_when_not_reused",
+			res:      NetworkDiagResult{RemoteNode: false, HasISP: true, NodeTCP: TCPProbeLeg{OK: true}, DirectEgress: EgressProbeLeg{OK: true, WarmOK: true, ReusedConn: false, Colo: "SJC", WarmRTTMs: 120}, ISPEgress: &EgressProbeLeg{OK: true, WarmOK: true, ReusedConn: true, Colo: "EWR", WarmRTTMs: 220}},
+			wantCode: "healthy", wantSev: "ok",
 		},
 		{
 			name:     "local_no_triangle_when_warm_missing",
@@ -383,7 +440,7 @@ func TestClassifyNetworkDiagnosisTruthTable(t *testing.T) {
 		},
 		{
 			name:     "local_isp_high_latency",
-			res:      NetworkDiagResult{RemoteNode: false, HasISP: true, NodeTCP: TCPProbeLeg{OK: true}, DirectEgress: EgressProbeLeg{OK: true, WarmOK: true, Colo: "SJC", WarmRTTMs: 100}, ISPEgress: &EgressProbeLeg{OK: true, WarmOK: true, Colo: "SJC", WarmRTTMs: 200}},
+			res:      NetworkDiagResult{RemoteNode: false, HasISP: true, NodeTCP: TCPProbeLeg{OK: true}, DirectEgress: EgressProbeLeg{OK: true, WarmOK: true, ReusedConn: true, Colo: "SJC", WarmRTTMs: 100}, ISPEgress: &EgressProbeLeg{OK: true, WarmOK: true, ReusedConn: true, Colo: "SJC", WarmRTTMs: 200}},
 			wantCode: "isp_high_latency", wantSev: "warn",
 		},
 		{

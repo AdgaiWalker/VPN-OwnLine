@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
-	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -36,6 +35,7 @@ type TCPProbeLeg struct {
 	Host         string  `json:"host"`
 	Port         int     `json:"port"`
 	Samples      int     `json:"samples"`
+	Planned      int     `json:"planned"`
 	Attempted    int     `json:"attempted"`
 	Succeeded    int     `json:"succeeded"`
 	ProtocolNote string  `json:"protocol_note,omitempty"`
@@ -50,6 +50,7 @@ type TCPProbeLeg struct {
 type EgressProbeLeg struct {
 	OK            bool    `json:"ok"`
 	Vantage       string  `json:"vantage,omitempty"`
+	FailureStage  string  `json:"failure_stage,omitempty"`
 	ExitIP        string  `json:"exit_ip,omitempty"`
 	Colo          string  `json:"colo,omitempty"`
 	HTTPStatus    int     `json:"http_status,omitempty"`
@@ -157,55 +158,6 @@ func redactDiagErr(err error, isp *core.ISPConfig) string {
 	return truncateProbeDiag(s, 180)
 }
 
-func addrAllowedByPolicy(addr netip.Addr, allowPrivate bool) bool {
-	addr = addr.Unmap()
-	if !addr.IsValid() || addr.IsUnspecified() || addr.IsMulticast() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() {
-		return false
-	}
-	if !allowPrivate && (addr.IsLoopback() || addr.IsPrivate()) {
-		return false
-	}
-	return true
-}
-
-func dialWithPolicy(ctx context.Context, dialer *net.Dialer, network, addr string, allowPrivate bool) (net.Conn, error) {
-	host, portStr, err := net.SplitHostPort(addr)
-	if err != nil {
-		return nil, err
-	}
-	if ip, perr := netip.ParseAddr(host); perr == nil {
-		if !addrAllowedByPolicy(ip, allowPrivate) {
-			return nil, fmt.Errorf("address %s blocked by dial policy", ip.String())
-		}
-		return dialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), portStr))
-	}
-	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-	if err != nil {
-		return nil, err
-	}
-	if len(ips) == 0 {
-		return nil, fmt.Errorf("no IP addresses resolved for %s", host)
-	}
-	var allowed []netip.Addr
-	for _, ip := range ips {
-		if addrAllowedByPolicy(ip, allowPrivate) {
-			allowed = append(allowed, ip.Unmap())
-		}
-	}
-	if len(allowed) == 0 {
-		return nil, fmt.Errorf("resolved addresses for %s blocked by dial policy", host)
-	}
-	var lastErr error
-	for _, ip := range allowed {
-		conn, derr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), portStr))
-		if derr == nil {
-			return conn, nil
-		}
-		lastErr = derr
-	}
-	return nil, lastErr
-}
-
 func readLinuxKernelTuning() *KernelTuningInfo {
 	ccBytes, ccErr := os.ReadFile("/proc/sys/net/ipv4/tcp_congestion_control")
 	qBytes, qErr := os.ReadFile("/proc/sys/net/core/default_qdisc")
@@ -241,15 +193,16 @@ func parseCloudflareTrace(body string) (ip, colo string) {
 	return ip, colo
 }
 
-func probeTCPReachability(ctx context.Context, host, nodeType string, port, samples int) TCPProbeLeg {
-	if samples <= 0 {
-		samples = 3
+func probeTCPReachability(ctx context.Context, host, nodeType string, port, planned int) TCPProbeLeg {
+	if planned <= 0 {
+		planned = 3
 	}
 	leg := TCPProbeLeg{
 		Host:      host,
 		Port:      port,
 		Samples:   0,
-		Attempted: samples,
+		Planned:   planned,
+		Attempted: 0,
 		Succeeded: 0,
 	}
 	if strings.EqualFold(strings.TrimSpace(nodeType), "hysteria2") {
@@ -259,12 +212,13 @@ func probeTCPReachability(ctx context.Context, host, nodeType string, port, samp
 	var sum float64
 	okCount := 0
 	var lastErr string
-	for i := 0; i < samples; i++ {
+	for i := 0; i < planned; i++ {
 		if ctx.Err() != nil {
 			leg.TimedOut = errors.Is(ctx.Err(), context.DeadlineExceeded)
 			lastErr = truncateProbeDiag(ctx.Err().Error(), 160)
 			break
 		}
+		leg.Attempted++
 		d := &net.Dialer{Timeout: 3 * time.Second}
 		start := time.Now()
 		// Managed nodes may legally reside on private networks, while link-local/metadata remain blocked.
@@ -345,7 +299,7 @@ func fetchDiagTrace(ctx context.Context, client *http.Client) (ip, colo string, 
 	var firstByte time.Time
 	start := time.Now()
 	tctx := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-		GotConn: func(info httptrace.GotConnInfo) { reused = info.Reused },
+		GotConn:              func(info httptrace.GotConnInfo) { reused = info.Reused },
 		GotFirstResponseByte: func() { firstByte = time.Now() },
 	})
 	req, err := http.NewRequestWithContext(tctx, http.MethodGet, diagTraceURL, nil)
@@ -397,6 +351,11 @@ func probeEgressLeg(ctx context.Context, vantage string, isp *core.ISPConfig, do
 	}
 	if err != nil {
 		leg.TimedOut = isTimeoutErr(err)
+		if status > 0 {
+			leg.FailureStage = "trace"
+		} else {
+			leg.FailureStage = "proxy_dial"
+		}
 		leg.Error = redactDiagErr(err, isp)
 		return leg
 	}
@@ -405,9 +364,11 @@ func probeEgressLeg(ctx context.Context, vantage string, isp *core.ISPConfig, do
 
 	leg.WarmAttempted = true
 	if _, _, warmMs, wstatus, reused, werr := fetchDiagTrace(ctx, client); werr == nil && wstatus == http.StatusOK {
-		leg.WarmOK = true
 		leg.ReusedConn = reused
-		leg.WarmRTTMs = round1(warmMs)
+		if reused {
+			leg.WarmOK = true
+			leg.WarmRTTMs = round1(warmMs)
+		}
 	} else if wstatus == http.StatusTooManyRequests {
 		leg.RateLimited = true
 	}
@@ -420,6 +381,7 @@ func probeEgressLeg(ctx context.Context, vantage string, isp *core.ISPConfig, do
 	dlURL := diagDownloadBaseURL + strconv.FormatInt(downloadBytes, 10)
 	req, rerr := http.NewRequestWithContext(dctx, http.MethodGet, dlURL, nil)
 	if rerr != nil {
+		leg.FailureStage = "download"
 		leg.Error = redactDiagErr(rerr, isp)
 		return leg
 	}
@@ -427,6 +389,7 @@ func probeEgressLeg(ctx context.Context, vantage string, isp *core.ISPConfig, do
 	resp, derr := client.Do(req)
 	if derr != nil {
 		leg.TimedOut = isTimeoutErr(derr)
+		leg.FailureStage = "download"
 		leg.Error = redactDiagErr(derr, isp)
 		return leg
 	}
@@ -437,10 +400,12 @@ func probeEgressLeg(ctx context.Context, vantage string, isp *core.ISPConfig, do
 	leg.HTTPStatus = resp.StatusCode
 	if resp.StatusCode == http.StatusTooManyRequests {
 		leg.RateLimited = true
+		leg.FailureStage = "download"
 		leg.Error = "http 429 rate limited"
 		return leg
 	}
 	if resp.StatusCode != http.StatusOK {
+		leg.FailureStage = "download"
 		leg.Error = fmt.Sprintf("download http status %d", resp.StatusCode)
 		return leg
 	}
@@ -450,11 +415,12 @@ func probeEgressLeg(ctx context.Context, vantage string, isp *core.ISPConfig, do
 	leg.Bytes = n
 	if cerr != nil {
 		leg.TimedOut = isTimeoutErr(cerr)
+		leg.FailureStage = "download"
 		leg.Error = redactDiagErr(cerr, isp)
 		return leg
 	}
-	minAccepted := downloadBytes / 2
-	if n <= 0 || n < minAccepted {
+	if n < downloadBytes || n <= 0 {
+		leg.FailureStage = "download"
 		leg.Error = fmt.Sprintf("incomplete download (%d/%d bytes)", n, downloadBytes)
 		return leg
 	}
@@ -472,6 +438,7 @@ func probeEgressLeg(ctx context.Context, vantage string, isp *core.ISPConfig, do
 
 func classifyNetworkDiagnosis(res *NetworkDiagResult) NetworkDiagVerdict {
 	v := NetworkDiagVerdict{Code: "healthy", Severity: "ok", Summary: "observed legs completed without detected bottleneck"}
+	isHY2 := strings.EqualFold(strings.TrimSpace(res.NodeType), "hysteria2")
 	appendModeRecs := func() {
 		if res.PendingApply {
 			v.Recommendations = append(v.Recommendations, "Remote configuration has pending unapplied changes; supply one-time SSH credentials or apply manually before re-measuring.")
@@ -485,49 +452,56 @@ func classifyNetworkDiagnosis(res *NetworkDiagResult) NetworkDiagVerdict {
 	}
 
 	if !res.NodeTCP.OK {
-		if strings.EqualFold(strings.TrimSpace(res.NodeType), "hysteria2") {
-			v.Code, v.Severity = "hy2_udp_not_probed", "warn"
-			v.Summary = "Hysteria 2 uses UDP/QUIC; TCP probe did not reach the port"
-		} else {
+		if !isHY2 {
 			v.Code, v.Severity = "node_tcp_unreachable", "bad"
 			v.Summary = "node TCP port probe failed from probe vantage"
 			if res.NodeTCP.Error != "" {
 				v.Warnings = append(v.Warnings, res.NodeTCP.Error)
 			}
+			appendModeRecs()
+			return v
 		}
-		appendModeRecs()
-		return v
+		// For Hysteria 2, TCP failure is advisory only; still evaluate outbound egress legs below.
+		v.Warnings = append(v.Warnings, "Hysteria 2 uses UDP/QUIC; TCP probe did not reach the port.")
 	}
 
 	// For remote nodes, probes run on the master host and cannot speak for the remote VPS NIC, egress, or kernel.
 	if res.RemoteNode {
-		if res.HasISP && res.ISPEgress != nil {
-			isp := res.ISPEgress
-			switch {
-			case isp.RateLimited:
-				v.Code, v.Severity = "shared_ip_rate_limited", "warn"
-				v.Summary = "upstream returned HTTP 429 during ISP probe from master"
-				v.Warnings = append(v.Warnings, "Probe ran from master host; single HTTP 429 cannot isolate shared IP vs target policy.")
-			case isp.TimedOut:
-				v.Code, v.Severity = "probe_timeout", "warn"
-				v.Summary = "ISP probe from master timed out"
-			case !isp.OK:
-				v.Code, v.Severity = "isp_probe_failed_from_master", "warn"
-				v.Summary = "ISP probe failed from master (proxy may allowlist only the remote VPS IP)"
-				if isp.Error != "" {
-					v.Warnings = append(v.Warnings, isp.Error)
-				}
-			default:
-				v.Code, v.Severity = "master_vantage_only", "ok"
-				v.Summary = "probe ran from master host only; remote VPS egress and kernel were not measured"
-			}
-		} else if res.DirectEgress.TimedOut {
+		directFailed := res.DirectEgress.TimedOut || !res.DirectEgress.OK
+		ispFailed := res.HasISP && res.ISPEgress != nil && (res.ISPEgress.RateLimited || res.ISPEgress.TimedOut || !res.ISPEgress.OK)
+		switch {
+		case res.HasISP && res.ISPEgress != nil && res.ISPEgress.RateLimited:
+			v.Code, v.Severity = "shared_ip_rate_limited", "warn"
+			v.Summary = "upstream returned HTTP 429 during ISP probe from master"
+			v.Warnings = append(v.Warnings, "Probe ran from master host; single HTTP 429 cannot isolate shared IP vs target policy.")
+		case directFailed && res.DirectEgress.TimedOut:
 			v.Code, v.Severity = "probe_timeout", "warn"
 			v.Summary = "master direct probe timed out; remote VPS egress was not measured"
-		} else if !res.DirectEgress.OK {
+		case directFailed:
 			v.Code, v.Severity = "direct_egress_failed", "bad"
 			v.Summary = "direct egress probe failed from master vantage"
-		} else {
+			if res.DirectEgress.Error != "" {
+				v.Warnings = append(v.Warnings, res.DirectEgress.Error)
+			}
+		case ispFailed && res.ISPEgress.TimedOut:
+			v.Code, v.Severity = "probe_timeout", "warn"
+			v.Summary = "ISP probe from master timed out"
+		case ispFailed && res.ISPEgress.FailureStage == "download":
+			v.Code, v.Severity = "isp_download_failed", "warn"
+			v.Summary = "ISP trace succeeded from master, but download probe failed"
+			if res.ISPEgress.Error != "" {
+				v.Warnings = append(v.Warnings, res.ISPEgress.Error)
+			}
+		case ispFailed:
+			v.Code, v.Severity = "isp_probe_failed_from_master", "warn"
+			v.Summary = "ISP probe failed from master (proxy may allowlist only the remote VPS IP)"
+			if res.ISPEgress.Error != "" {
+				v.Warnings = append(v.Warnings, res.ISPEgress.Error)
+			}
+		case isHY2 && !res.NodeTCP.OK:
+			v.Code, v.Severity = "hy2_udp_not_probed", "warn"
+			v.Summary = "Hysteria 2 uses UDP/QUIC; master outbound probes succeeded"
+		default:
 			v.Code, v.Severity = "master_vantage_only", "ok"
 			v.Summary = "probe ran from master host only; remote VPS egress and kernel were not measured"
 		}
@@ -554,6 +528,7 @@ func classifyNetworkDiagnosis(res *NetworkDiagResult) NetworkDiagVerdict {
 	if res.HasISP && res.ISPEgress != nil {
 		isp := res.ISPEgress
 		dir := res.DirectEgress
+		bothWarmReused := dir.WarmOK && dir.ReusedConn && isp.WarmOK && isp.ReusedConn
 		switch {
 		case isp.RateLimited:
 			v.Code, v.Severity = "shared_ip_rate_limited", "warn"
@@ -565,63 +540,98 @@ func classifyNetworkDiagnosis(res *NetworkDiagResult) NetworkDiagVerdict {
 			if isp.Error != "" {
 				v.Warnings = append(v.Warnings, isp.Error)
 			}
+		case !isp.OK && isp.FailureStage == "download":
+			v.Code, v.Severity = "isp_download_failed", "warn"
+			v.Summary = "ISP trace succeeded, but download probe failed or was incomplete"
+			if isp.Error != "" {
+				v.Warnings = append(v.Warnings, isp.Error)
+			}
 		case !isp.OK:
 			v.Code, v.Severity = "isp_unreachable", "bad"
 			v.Summary = "residential ISP proxy leg failed during probe"
 			if isp.Error != "" {
 				v.Warnings = append(v.Warnings, isp.Error)
 			}
-		case dir.WarmOK && isp.WarmOK && dir.Colo != "" && isp.Colo != "" && dir.Colo != isp.Colo && (isp.WarmRTTMs-dir.WarmRTTMs) >= 50:
+		case bothWarmReused && dir.Colo != "" && isp.Colo != "" && dir.Colo != isp.Colo && (isp.WarmRTTMs-dir.WarmRTTMs) >= 50:
 			v.Code, v.Severity = "triangle_routing", "warn"
-			v.Summary = fmt.Sprintf("observed PoP and latency divergence (%s -> %s, +%.0f ms TTFB)", dir.Colo, isp.Colo, isp.WarmRTTMs-dir.WarmRTTMs)
-			v.Warnings = append(v.Warnings, "ISP leg exited at a different CDN PoP with higher warm TTFB than direct egress.")
+			v.Summary = fmt.Sprintf("observed PoP and latency divergence (%s -> %s, +%.0f ms reused TTFB)", dir.Colo, isp.Colo, isp.WarmRTTMs-dir.WarmRTTMs)
+			v.Warnings = append(v.Warnings, "ISP leg exited at a different CDN PoP with higher reused-connection TTFB than direct egress.")
 		case dir.SteadyMbps > 0 && isp.SteadyMbps > 0 && isp.SteadyMbps < dir.SteadyMbps*0.5:
 			v.Code, v.Severity = "isp_proxy_bottleneck", "warn"
 			v.Summary = fmt.Sprintf("ISP post-TTFB avg (%.1f Mbps) is under half of direct (%.1f Mbps)", isp.SteadyMbps, dir.SteadyMbps)
 			v.Warnings = append(v.Warnings, "Observed throughput difference lies on the ISP leg relative to direct egress from the same host.")
-		case dir.WarmOK && isp.WarmOK && (isp.WarmRTTMs-dir.WarmRTTMs) >= 80:
+		case bothWarmReused && (isp.WarmRTTMs-dir.WarmRTTMs) >= 80:
 			v.Code, v.Severity = "isp_high_latency", "warn"
-			v.Summary = fmt.Sprintf("ISP leg adds +%.0f ms warm TTFB over direct egress", isp.WarmRTTMs-dir.WarmRTTMs)
+			v.Summary = fmt.Sprintf("ISP leg adds +%.0f ms reused TTFB over direct egress", isp.WarmRTTMs-dir.WarmRTTMs)
 			v.Warnings = append(v.Warnings, "Higher RTT on the ISP path increases cold handshake and single-flow ramp-up time.")
 		}
 		appendModeRecs()
 	}
 
+	if v.Code == "healthy" && isHY2 && !res.NodeTCP.OK {
+		v.Code, v.Severity = "hy2_udp_not_probed", "warn"
+		v.Summary = "Hysteria 2 uses UDP/QUIC; outbound probes succeeded"
+	}
 	if res.KernelTuning != nil && res.KernelTuning.CongestionControl != "" && !res.KernelTuning.BBRActive {
 		v.Recommendations = append(v.Recommendations, fmt.Sprintf("Local default congestion control is %s; enable BBR + fq for high-RTT links.", res.KernelTuning.CongestionControl))
 	}
 	return v
 }
 
-func (s *Server) acquireDiagSlot(hostKey string) (release func(), status int, msg string) {
+func (s *Server) acquireDiagSlot(hostKey string) (release func(), status int, retryAfterMs int64, msg string) {
+	s.diagMu.Lock()
+	if s.diagInFlight == nil {
+		s.diagInFlight = make(map[string]bool)
+	}
+	if s.diagLastRun == nil {
+		s.diagLastRun = make(map[string]time.Time)
+	}
+	if s.diagInFlight[hostKey] {
+		s.diagMu.Unlock()
+		return nil, http.StatusTooManyRequests, 1000, "diagnostic already running for this host"
+	}
+	if diagHostCooldown > 0 {
+		if last, ok := s.diagLastRun[hostKey]; ok {
+			elapsed := time.Since(last)
+			if elapsed < diagHostCooldown {
+				rem := (diagHostCooldown - elapsed).Milliseconds()
+				if rem < 100 {
+					rem = 100
+				}
+				s.diagMu.Unlock()
+				return nil, http.StatusTooManyRequests, rem, "diagnostic cooldown active for this host; retry shortly"
+			}
+		}
+	}
 	if s.diagSem != nil {
 		select {
 		case s.diagSem <- struct{}{}:
 		default:
-			return nil, http.StatusTooManyRequests, "diagnostic capacity reached; retry shortly"
-		}
-	}
-	if diagHostCooldown > 0 {
-		now := time.Now()
-		s.diagMu.Lock()
-		if s.diagLastRun == nil {
-			s.diagLastRun = make(map[string]time.Time)
-		}
-		if last, ok := s.diagLastRun[hostKey]; ok && now.Sub(last) < diagHostCooldown {
 			s.diagMu.Unlock()
-			if s.diagSem != nil {
-				<-s.diagSem
-			}
-			return nil, http.StatusTooManyRequests, "diagnostic cooldown active for this host; retry shortly"
+			return nil, http.StatusTooManyRequests, 1000, "diagnostic capacity reached; retry shortly"
 		}
-		s.diagLastRun[hostKey] = now
-		s.diagMu.Unlock()
 	}
+	s.diagInFlight[hostKey] = true
+	s.diagMu.Unlock()
+
 	return func() {
+		s.diagMu.Lock()
+		delete(s.diagInFlight, hostKey)
+		if diagHostCooldown > 0 {
+			s.diagLastRun[hostKey] = time.Now()
+		}
+		s.diagMu.Unlock()
 		if s.diagSem != nil {
 			<-s.diagSem
 		}
-	}, 0, ""
+	}, 0, 0, ""
+}
+
+func (s *Server) clearDiagCooldown(host string) {
+	key := remoteHostKey(host)
+	s.diagMu.Lock()
+	delete(s.diagLastRun, key)
+	s.diagMu.Unlock()
 }
 
 func (s *Server) handlePostNodeDiagnose(w http.ResponseWriter, r *http.Request, body map[string]any) {
@@ -639,9 +649,9 @@ func (s *Server) handlePostNodeDiagnose(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	release, rlStatus, rlMsg := s.acquireDiagSlot(remoteHostKey(n.Host))
+	release, rlStatus, retryAfterMs, rlMsg := s.acquireDiagSlot(remoteHostKey(n.Host))
 	if rlStatus != 0 {
-		writeErr(w, rlStatus, rlMsg)
+		writeJSON(w, rlStatus, map[string]any{"ok": false, "error": rlMsg, "retry_after_ms": retryAfterMs})
 		return
 	}
 	defer release()
@@ -665,8 +675,10 @@ func (s *Server) handlePostNodeDiagnose(w http.ResponseWriter, r *http.Request, 
 
 	var pendingApply bool
 	if remoteNode && n.Source != "external" {
-		if rec, exists := s.loadRemoteApplyState()[remoteHostKey(n.Host)]; exists {
-			pendingApply = rec.PendingApply
+		if st, serr := s.loadRemoteApplyState(); serr == nil {
+			if rec, exists := st[remoteHostKey(n.Host)]; exists {
+				pendingApply = rec.PendingApply
+			}
 		}
 	}
 

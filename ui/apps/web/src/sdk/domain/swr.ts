@@ -33,18 +33,35 @@ export function extractUsername(raw: BootstrapPayload["user"]): string | undefin
 }
 
 function sanitizePublicNodeForSwr(raw: BootstrapPayload["nodes"][number]): BootstrapPayload["nodes"][number] {
-  const copy = { ...(raw as unknown as Record<string, unknown>) };
-  delete copy.password;
-  delete copy.obfs_password;
-  delete copy.private_key;
-  delete copy.control_secret;
-  if (copy.isp && typeof copy.isp === "object") {
-    const ispCopy = { ...(copy.isp as Record<string, unknown>) };
-    delete ispCopy.username;
-    delete ispCopy.password;
-    copy.isp = ispCopy;
+  const n = raw as unknown as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  const allowedKeys = [
+    "name", "display_name", "host", "ip", "exit_ip", "exit_country", "group_id",
+    "local", "port", "role", "type", "country", "source", "os", "ssh_user", "ssh_port",
+    "health", "health_detail", "enabled", "hy2_enabled", "warp_enabled", "cleanup_pending",
+    "expire_at", "used_gb", "total_gb", "percent", "quota_status", "quota_control_managed",
+    "reset_day", "capability", "lifecycle", "iphealth", "remote_apply",
+  ];
+  for (const k of allowedKeys) {
+    if (n[k] !== undefined) out[k] = n[k];
   }
-  return copy as unknown as BootstrapPayload["nodes"][number];
+  if (n.isp && typeof n.isp === "object") {
+    const isp = n.isp as Record<string, unknown>;
+    const cleanIsp: Record<string, unknown> = {};
+    for (const k of ["type", "server", "server_port", "udp", "ai_only"]) {
+      if (isp[k] !== undefined) cleanIsp[k] = isp[k];
+    }
+    out.isp = cleanIsp;
+  }
+  if (n.landing && typeof n.landing === "object") {
+    const ld = n.landing as Record<string, unknown>;
+    const cleanLd: Record<string, unknown> = {};
+    for (const k of ["name", "host", "port", "country"]) {
+      if (ld[k] !== undefined) cleanLd[k] = ld[k];
+    }
+    out.landing = cleanLd;
+  }
+  return out as unknown as BootstrapPayload["nodes"][number];
 }
 
 export function sanitizeSwrSnapshot(payload: BootstrapPayload, nowMs: number = Date.now()): SwrSnapshot {
