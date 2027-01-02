@@ -74,6 +74,12 @@ func TestRedactDiagDetailCoversAllNineSampleClasses(t *testing.T) {
 		"json_arr":       `{"password":["FAKE_ARR_1","FAKE_ARR_2"],"ok":true}`,
 		"json_nested":    `{"password":{"inner":"FAKE_NESTED"},"ok":true}`,
 		"json_escaped":   `{\"password\":\"FAKE_ESC\",\"ok\":true}`,
+		"emb_esc_arr":    `resp={\"password\":[\"FAKE_EA1\",\"FAKE_EA2\"],\"ok\":true} end`,
+		"emb_esc_quote":  `resp={\"password\":\"a\\\"bFAKE_EQ\",\"ok\":true} end`,
+		"emb_kv":         `resp={"msg":"password=FAKE_EKV","ok":true} end`,
+		"handle_key_str": `{"handles":{"vh_FAKE_HK_STR":true}}`,
+		"handle_key_map": map[string]any{"vh_FAKE_HK_MAP": true},
+		"big_int_json":   `{"id":9007199254740993,"password":"FAKE_BIGINT_PW"}`,
 		"bearer":         "Authorization: Bearer x",
 		"api_key":        "RAW_API_KEY_CANARY",
 		"sub-token":      "RAW_SUB_TOKEN_CANARY",
@@ -82,16 +88,36 @@ func TestRedactDiagDetailCoversAllNineSampleClasses(t *testing.T) {
 		"keep":           "https://panel.invalid/join/agent/heartbeat",
 	})
 	extraRaw, _ := json.Marshal(extra)
-	for _, needle := range []string{"FAKE_CANARY", "JSON_SECRET_CANARY", "FAKE_ARR_1", "FAKE_ARR_2", "FAKE_NESTED", "FAKE_ESC", "Bearer x", "RAW_API_KEY_CANARY", "RAW_SUB_TOKEN_CANARY", "/s/tok", "tok123"} {
+	for _, needle := range []string{"FAKE_CANARY", "JSON_SECRET_CANARY", "FAKE_ARR_1", "FAKE_ARR_2", "FAKE_NESTED", "FAKE_ESC", "FAKE_EA1", "FAKE_EA2", "FAKE_EQ", "FAKE_EKV", "FAKE_HK_STR", "FAKE_HK_MAP", "FAKE_BIGINT_PW", "Bearer x", "RAW_API_KEY_CANARY", "RAW_SUB_TOKEN_CANARY", "/s/tok", "tok123"} {
 		if strings.Contains(string(extraRaw), needle) {
 			t.Fatalf("RedactDiagDetail leaked %q: %s", needle, string(extraRaw))
 		}
+	}
+	if !strings.Contains(extra["big_int_json"].(string), "9007199254740993") {
+		t.Fatalf("64-bit integer precision lost in diag detail: %q", extra["big_int_json"])
 	}
 	for _, k := range []string{"json_str", "json_arr", "json_nested"} {
 		var parsedJSON map[string]any
 		if err := json.Unmarshal([]byte(extra[k].(string)), &parsedJSON); err != nil || parsedJSON["ok"] != true || parsedJSON["password"] != "[REDACTED]" {
 			t.Fatalf("expected valid redacted JSON string for %s preserving ok=true, got %q err=%v", k, extra[k], err)
 		}
+	}
+	for _, k := range []string{"emb_esc_arr", "emb_esc_quote"} {
+		val := extra[k].(string)
+		innerEsc := val[len("resp=") : len(val)-len(" end")]
+		var unesc2 string
+		if err := json.Unmarshal([]byte(`"`+innerEsc+`"`), &unesc2); err != nil {
+			t.Fatalf("expected valid embedded escaped JSON for %s, got %q err=%v", k, val, err)
+		}
+		var parsed2 map[string]any
+		if err := json.Unmarshal([]byte(unesc2), &parsed2); err != nil || parsed2["ok"] != true || parsed2["password"] != "[REDACTED]" {
+			t.Fatalf("expected valid inner embedded escaped JSON for %s, got %q err=%v", k, unesc2, err)
+		}
+	}
+	embKV := extra["emb_kv"].(string)
+	var parsedEmbKV map[string]any
+	if err := json.Unmarshal([]byte(embKV[len("resp="):len(embKV)-len(" end")]), &parsedEmbKV); err != nil || parsedEmbKV["ok"] != true {
+		t.Fatalf("expected valid embedded JSON preserving ok=true, got %q err=%v", embKV, err)
 	}
 	var unesc string
 	if err := json.Unmarshal([]byte(`"`+extra["json_escaped"].(string)+`"`), &unesc); err != nil {

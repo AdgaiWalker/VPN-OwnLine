@@ -27,7 +27,7 @@ func redactDiagValue(v any) any {
 				out[k] = "[REDACTED]"
 				continue
 			}
-			out[k] = redact.RedactText(sv)
+			out[redact.RedactText(k)] = redact.RedactText(sv)
 		}
 		return out
 	case []any:
@@ -59,7 +59,7 @@ func RedactDiagDetail(detail map[string]any) map[string]any {
 			out[k] = "[REDACTED]"
 			continue
 		}
-		out[k] = redactDiagValue(v)
+		out[redact.RedactText(k)] = redactDiagValue(v)
 	}
 	return out
 }

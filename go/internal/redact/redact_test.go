@@ -90,12 +90,21 @@ func TestRedactTextCoversAllSecretClasses(t *testing.T) {
 	if strings.Contains(embedded, "FAKE_FIRST") || strings.Contains(embedded, "FAKE_CANARY") || !strings.Contains(embedded, `"ok":true`) {
 		t.Fatalf("embedded JSON redaction failed: %q", embedded)
 	}
+	embeddedKV := RedactText(`resp={"msg":"password=FAKE_INNER","ok":true} end`)
+	if strings.Contains(embeddedKV, "FAKE_INNER") {
+		t.Fatalf("embedded JSON inner KV leaked: %q", embeddedKV)
+	}
+	var embeddedObj map[string]any
+	if err := json.Unmarshal([]byte(embeddedKV[len("resp="):len(embeddedKV)-len(" end")]), &embeddedObj); err != nil || embeddedObj["ok"] != true {
+		t.Fatalf("embedded JSON structure corrupted: %q err=%v", embeddedKV, err)
+	}
 	for _, esc := range []string{
 		`{\"password\":\"FAKE_CANARY\",\"ok\":true}`,
 		`{\"password\":[\"FAKE_FIRST\",\"FAKE_CANARY\"],\"ok\":true}`,
+		`{\"password\":\"a\\\"bFAKE_TAIL\",\"ok\":true}`,
 	} {
 		out := RedactText(esc)
-		if strings.Contains(out, "FAKE_FIRST") || strings.Contains(out, "FAKE_CANARY") {
+		if strings.Contains(out, "FAKE_FIRST") || strings.Contains(out, "FAKE_CANARY") || strings.Contains(out, "FAKE_TAIL") {
 			t.Fatalf("escaped JSON leaked canary: %q", out)
 		}
 		var unesc string
@@ -106,6 +115,34 @@ func TestRedactTextCoversAllSecretClasses(t *testing.T) {
 		if err := json.Unmarshal([]byte(unesc), &obj); err != nil || obj["ok"] != true || obj["password"] != "[REDACTED]" {
 			t.Fatalf("escaped JSON inner decode failed: %q err=%v obj=%+v", unesc, err, obj)
 		}
+		// Embedded escaped JSON inside prose.
+		prose := RedactText("resp=" + esc + " end")
+		if strings.Contains(prose, "FAKE_FIRST") || strings.Contains(prose, "FAKE_CANARY") || strings.Contains(prose, "FAKE_TAIL") {
+			t.Fatalf("embedded escaped JSON leaked canary: %q", prose)
+		}
+		innerEsc := prose[len("resp=") : len(prose)-len(" end")]
+		var unesc2 string
+		if err := json.Unmarshal([]byte(`"`+innerEsc+`"`), &unesc2); err != nil {
+			t.Fatalf("embedded escaped JSON not valid escaped string %q: %v", innerEsc, err)
+		}
+		var obj2 map[string]any
+		if err := json.Unmarshal([]byte(unesc2), &obj2); err != nil || obj2["ok"] != true || obj2["password"] != "[REDACTED]" {
+			t.Fatalf("embedded escaped JSON inner decode failed: %q err=%v obj=%+v", unesc2, err, obj2)
+		}
+	}
+	// Sensitive handle in JSON object key must be redacted.
+	handleKeyOut := RedactText(`{"handles":{"vh_FAKE_CANARY":true}}`)
+	if strings.Contains(handleKeyOut, "FAKE_CANARY") {
+		t.Fatalf("sensitive handle in JSON key leaked: %q", handleKeyOut)
+	}
+	var hkObj map[string]any
+	if err := json.Unmarshal([]byte(handleKeyOut), &hkObj); err != nil {
+		t.Fatalf("redacted handle key JSON invalid: %q err=%v", handleKeyOut, err)
+	}
+	// 64-bit integer precision must be preserved verbatim.
+	intOut := RedactText(`{"id":9007199254740993,"password":"FAKE_CANARY"}`)
+	if !strings.Contains(intOut, "9007199254740993") || strings.Contains(intOut, "FAKE_CANARY") {
+		t.Fatalf("64-bit integer precision lost or secret leaked: %q", intOut)
 	}
 }
 

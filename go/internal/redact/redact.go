@@ -2,6 +2,7 @@ package redact
 
 import (
 	"encoding/json"
+	"io"
 	"regexp"
 	"strings"
 )
@@ -26,8 +27,8 @@ var (
 		{regexp.MustCompile(`\b(?:vh|chk)_[A-Za-z0-9_-]+`), "[REDACTED]"},
 		// 1. Unescaped JSON double-quoted key-value (preserves valid JSON).
 		{regexp.MustCompile(`(?i)("(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)"\s*:\s*)(?:"[^"\\]*(?:\\.[^"\\]*)*"|[^,\s\}\]]+)`), `${1}"[REDACTED]"`},
-		// 2. Escaped JSON \"key\": value (terminates cleanly before ,\"ok\":true).
-		{regexp.MustCompile(`(?i)(\\"(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)\\"\s*:\s*)(?:\\"(?:[^"\\]|\\[^"])*\\"|[^,\s\}\]]+)`), `${1}\"[REDACTED]\"`},
+		// 2. Escaped JSON \"key\": value (terminates cleanly before ,\"ok\":true and handles \\\" inside values).
+		{regexp.MustCompile(`(?i)(\\"(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)\\"\s*:\s*)(?:\\"(?:[^"\\]|\\\\\\"|\\[^"])*\\"|[^,\s\}\]]+)`), `${1}\"[REDACTED]\"`},
 		// 3. Single-quoted dict key 'key': value (preserves valid Python/JS single-quoted literal).
 		{regexp.MustCompile(`(?i)('(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)'\s*:\s*)(?:'[^']*'[^\s,}\]]*|[^\s,}\]]+)`), `${1}'[REDACTED]'`},
 		// 4. General KV (= with optional quoted key, or unquoted key + :) — fail-closed tail consumption.
@@ -96,7 +97,8 @@ func redactJSONValue(v any, depth int) any {
 				out[k] = "[REDACTED]"
 				continue
 			}
-			out[k] = redactJSONValue(item, depth+1)
+			rk := redactRegexRules(k)
+			out[rk] = redactJSONValue(item, depth+1)
 		}
 		return out
 	case []any:
@@ -106,13 +108,7 @@ func redactJSONValue(v any, depth int) any {
 		}
 		return out
 	case string:
-		if r, ok := tryRedactJSONDepth(val, depth+1); ok {
-			return r
-		}
-		if r, ok := tryRedactEscapedJSONDepth(val, depth+1); ok {
-			return r
-		}
-		return redactRegexRules(redactEmbeddedJSONObjects(val, depth+1))
+		return redactTextDepth(val, depth+1)
 	default:
 		return v
 	}
@@ -126,8 +122,14 @@ func tryRedactJSONDepth(s string, depth int) (string, bool) {
 	if len(trimmed) < 2 || (trimmed[0] != '{' && trimmed[0] != '[') {
 		return "", false
 	}
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	dec.UseNumber()
 	var parsed any
-	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
+	if err := dec.Decode(&parsed); err != nil {
+		return "", false
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
 		return "", false
 	}
 	redacted := redactJSONValue(parsed, depth)
@@ -157,76 +159,119 @@ func tryRedactEscapedJSONDepth(s string, depth int) (string, bool) {
 	return string(encoded[1 : len(encoded)-1]), true
 }
 
-func redactEmbeddedJSONObjects(s string, depth int) string {
-	if depth > 4 || !strings.ContainsRune(s, '{') {
-		return s
-	}
-	var b strings.Builder
-	n := len(s)
-	for i := 0; i < n; {
-		if s[i] != '{' {
-			b.WriteByte(s[i])
-			i++
+func findBalancedJSONEnd(s string, start int) int {
+	braceDepth := 0
+	inStr := false
+	escaped := false
+	for j := start; j < len(s); j++ {
+		ch := s[j]
+		if inStr {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if ch == '\\' {
+				escaped = true
+			} else if ch == '"' {
+				inStr = false
+			}
 			continue
 		}
-		// Find balanced closing '}' honoring JSON strings and backslash escapes.
-		braceDepth := 0
-		inStr := false
-		escaped := false
-		end := -1
-		for j := i; j < n; j++ {
-			ch := s[j]
-			if inStr {
-				if escaped {
-					escaped = false
+		switch ch {
+		case '"':
+			inStr = true
+		case '{':
+			braceDepth++
+		case '}':
+			braceDepth--
+			if braceDepth == 0 {
+				return j + 1
+			}
+		}
+	}
+	return -1
+}
+
+func findBalancedEscapedJSONEnd(s string, start int) int {
+	if start >= len(s) || s[start] != '{' {
+		return -1
+	}
+	braceDepth := 0
+	inEscStr := false
+	for j := start; j < len(s); j++ {
+		ch := s[j]
+		if ch == '"' {
+			bs := 0
+			for k := j - 1; k >= start && s[k] == '\\'; k-- {
+				bs++
+			}
+			if bs%4 == 1 {
+				inEscStr = !inEscStr
+			}
+			continue
+		}
+		if inEscStr {
+			continue
+		}
+		if ch == '{' {
+			braceDepth++
+		} else if ch == '}' {
+			braceDepth--
+			if braceDepth == 0 {
+				return j + 1
+			}
+		}
+	}
+	return -1
+}
+
+func redactTextDepth(s string, depth int) string {
+	if depth > 4 {
+		return redactRegexRules(s)
+	}
+	if out, ok := tryRedactJSONDepth(s, depth); ok {
+		return out
+	}
+	if out, ok := tryRedactEscapedJSONDepth(s, depth); ok {
+		return out
+	}
+	if !strings.ContainsRune(s, '{') {
+		return redactRegexRules(s)
+	}
+	var b strings.Builder
+	proseStart := 0
+	n := len(s)
+	for i := 0; i < n; {
+		if s[i] == '{' {
+			if end := findBalancedJSONEnd(s, i); end != -1 {
+				if redacted, ok := tryRedactJSONDepth(s[i:end], depth+1); ok {
+					b.WriteString(redactRegexRules(s[proseStart:i]))
+					b.WriteString(redacted)
+					i = end
+					proseStart = end
 					continue
 				}
-				if ch == '\\' {
-					escaped = true
-				} else if ch == '"' {
-					inStr = false
-				}
-				continue
 			}
-			switch ch {
-			case '"':
-				inStr = true
-			case '{':
-				braceDepth++
-			case '}':
-				braceDepth--
-				if braceDepth == 0 {
-					end = j + 1
+			if end := findBalancedEscapedJSONEnd(s, i); end != -1 {
+				if redacted, ok := tryRedactEscapedJSONDepth(s[i:end], depth+1); ok {
+					b.WriteString(redactRegexRules(s[proseStart:i]))
+					b.WriteString(redacted)
+					i = end
+					proseStart = end
+					continue
 				}
 			}
-			if end != -1 {
-				break
-			}
 		}
-		if end != -1 {
-			cand := s[i:end]
-			if redacted, ok := tryRedactJSONDepth(cand, depth+1); ok {
-				b.WriteString(redacted)
-				i = end
-				continue
-			}
-		}
-		b.WriteByte(s[i])
 		i++
 	}
+	b.WriteString(redactRegexRules(s[proseStart:]))
 	return b.String()
 }
 
 // RedactText removes credentials, tokens, private keys, join/attach tokens,
 // vault/check handles, curl join commands, and proxy URIs from text.
 func RedactText(s string) string {
-	if out, ok := tryRedactJSONDepth(s, 0); ok {
-		return out
-	}
-	if out, ok := tryRedactEscapedJSONDepth(s, 0); ok {
-		return out
-	}
-	return redactRegexRules(redactEmbeddedJSONObjects(s, 0))
+	return redactTextDepth(s, 0)
 }
 
 // IsSecretKey reports whether a map/object key holds credential or secret material

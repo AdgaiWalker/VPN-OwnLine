@@ -999,7 +999,8 @@ func TestVerifyPIDOwnsEndpointsWildcardRejectsLoopbackOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	// PID 100 binds ONLY loopback 127.0.0.1 (0100007F) on TCP 443 & UDP 8443;
-	// PID 200 binds IPv6 wildcard :: on UDP 8443 (inode 2002).
+	// PID 200 binds IPv6 wildcard :: on UDP 8443 (inode 2002);
+	// PID 300 binds ONLY IPv6 loopback ::1 on UDP 8443 (inode 3002).
 	for name, target := range map[string]string{"0": "socket:[1001]", "1": "socket:[1002]"} {
 		if err := os.Symlink(target, filepath.Join(fdDir, name)); err != nil {
 			t.Fatal(err)
@@ -1010,6 +1011,13 @@ func TestVerifyPIDOwnsEndpointsWildcardRejectsLoopbackOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.Symlink("socket:[2002]", filepath.Join(fdDir2, "0")); err != nil {
+		t.Fatal(err)
+	}
+	fdDir3 := filepath.Join(procRoot, "300", "fd")
+	if err := os.MkdirAll(fdDir3, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("socket:[3002]", filepath.Join(fdDir3, "0")); err != nil {
 		t.Fatal(err)
 	}
 	tcpTable := strings.Join([]string{
@@ -1023,6 +1031,7 @@ func TestVerifyPIDOwnsEndpointsWildcardRejectsLoopbackOnly(t *testing.T) {
 	udp6Table := strings.Join([]string{
 		"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
 		"   0: 00000000000000000000000000000000:20FB 00000000000000000000000000000000:0000 07 00000000:00000000 00:00000000 00000000   998        0 2002 2 0 0",
+		"   1: 00000000000000000000000001000000:20FB 00000000000000000000000000000000:0000 07 00000000:00000000 00:00000000 00000000   998        0 3002 2 0 0",
 	}, "\n") + "\n"
 	for name, body := range map[string]string{"tcp": tcpTable, "udp": udpTable, "udp6": udp6Table} {
 		if err := os.WriteFile(filepath.Join(procRoot, "net", name), []byte(body), 0o600); err != nil {
@@ -1036,8 +1045,46 @@ func TestVerifyPIDOwnsEndpointsWildcardRejectsLoopbackOnly(t *testing.T) {
 	if err := verifyPIDOwnsEndpoints(procRoot, 100, []expectedEndpoint{{proto: "udp", listen: "::", port: 8443}}, okDial); err == nil {
 		t.Fatal("wildcard :: must reject loopback-only 127.0.0.1:8443/UDP")
 	}
+	if err := verifyPIDOwnsEndpoints(procRoot, 300, []expectedEndpoint{{proto: "udp", listen: "::", port: 8443}}, okDial); err == nil {
+		t.Fatal("wildcard :: must reject IPv6 loopback-only [::1]:8443/UDP")
+	}
 	if err := verifyPIDOwnsEndpoints(procRoot, 200, []expectedEndpoint{{proto: "udp", listen: "::", port: 8443}}, okDial); err != nil {
 		t.Fatalf("wildcard :: must accept [::]:8443/UDP, got %v", err)
+	}
+	// UID fallback must dial [::1] when 127.0.0.1 fails for :: TCP listeners.
+	if os.Geteuid() != 0 {
+		fdDir4 := filepath.Join(procRoot, "400", "fd")
+		if err := os.MkdirAll(fdDir4, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(fdDir4, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(fdDir4, 0o755) })
+		if err := os.WriteFile(filepath.Join(procRoot, "400", "status"), []byte("Name:\tsing-box\nUid:\t998\t998\t998\t998\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		tcp6Table := strings.Join([]string{
+			"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+			"   0: 00000000000000000000000000000000:01BB 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000   998        0 4001 1 0 100 0",
+		}, "\n") + "\n"
+		if err := os.WriteFile(filepath.Join(procRoot, "net", "tcp6"), []byte(tcp6Table), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var dialed []string
+		ipv6OnlyDial := func(addr string) error {
+			dialed = append(dialed, addr)
+			if addr == "[::1]:443" {
+				return nil
+			}
+			return errors.New("ipv4 refused")
+		}
+		if err := verifyPIDOwnsEndpoints(procRoot, 400, []expectedEndpoint{{proto: "tcp", listen: "::", port: 443}}, ipv6OnlyDial); err != nil {
+			t.Fatalf("expected :: UID fallback to succeed on [::1]:443, got %v (dialed=%v)", err, dialed)
+		}
+		if len(dialed) != 2 || dialed[0] != "127.0.0.1:443" || dialed[1] != "[::1]:443" {
+			t.Fatalf("expected dial sequence [127.0.0.1:443 [::1]:443], got %v", dialed)
+		}
 	}
 }
 

@@ -50,7 +50,7 @@ func sanitizeFeedbackValue(v any, depth int) any {
 				out[k] = "[REDACTED]"
 				continue
 			}
-			out[k] = sanitizeFeedbackValue(item, depth+1)
+			out[RedactText(k)] = sanitizeFeedbackValue(item, depth+1)
 		}
 		return out
 	case []any:
