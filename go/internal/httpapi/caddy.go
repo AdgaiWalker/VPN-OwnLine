@@ -7,14 +7,13 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/dataplane"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/provenance"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/render"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
@@ -32,7 +31,7 @@ var (
 	bcryptCost       = 14
 	reloadCaddyFn    = defaultReloadCaddy
 	chownCaddyFileFn = func(path string) error {
-		return chownRootGroup(path, "caddy")
+		return dataplane.ChownRootGroup(path, "caddy")
 	}
 	bcryptGenerateFn = func(pw []byte, cost int) ([]byte, error) {
 		return bcrypt.GenerateFromPassword(pw, cost)
@@ -52,24 +51,6 @@ func defaultReloadCaddy(ctx context.Context, dataDir string) error {
 		}
 	}
 	return provenance.VerifyLocalAndRunSystemctl(ctx, dataDir, "reload", "caddy")
-}
-
-func chownRootGroup(path, groupName string) error {
-	if os.Geteuid() != 0 {
-		return nil
-	}
-	grp, err := user.LookupGroup(groupName)
-	if err != nil {
-		return fmt.Errorf("lookup group %s: %w", groupName, err)
-	}
-	gid, err := strconv.Atoi(grp.Gid)
-	if err != nil {
-		return fmt.Errorf("parse gid for group %s: %w", groupName, err)
-	}
-	if err := os.Chown(path, 0, gid); err != nil {
-		return fmt.Errorf("chown %s to root:%s: %w", path, groupName, err)
-	}
-	return nil
 }
 
 func inspectCaddyCredentials(cfg string) (domain, user, hash string, ok bool) {
