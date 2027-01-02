@@ -171,25 +171,27 @@ type PendingCycleSettlement struct {
 
 // HostTelemetry tracks live agent/local heartbeat state and current-cycle byte totals.
 type HostTelemetry struct {
-	Host              string                  `json:"host"`
-	Source            string                  `json:"source"` // agent | local_nic
-	AgentVersion      string                  `json:"agent_version,omitempty"`
-	LastSeenAt        string                  `json:"last_seen_at,omitempty"`
-	BootID            string                  `json:"boot_id,omitempty"`
-	UptimeSec         int64                   `json:"uptime_sec,omitempty"`
-	SingBoxActive     bool                    `json:"singbox_active"`
-	QuotaPaused       bool                    `json:"quota_paused"`
-	ConfigSHA256      string                  `json:"config_sha256,omitempty"`
-	LastSeq           uint64                  `json:"last_seq"`
-	CycleStartAt      *time.Time              `json:"cycle_start_at,omitempty"`
-	CycleEndAt        *time.Time              `json:"cycle_end_at,omitempty"`
-	CycleRxBytes      int64                   `json:"cycle_rx_bytes"`
-	CycleTxBytes      int64                   `json:"cycle_tx_bytes"`
-	BreakerState      string                  `json:"breaker_state,omitempty"`  // ok | warning | tripped
-	BreakerReason     string                  `json:"breaker_reason,omitempty"` // package_limit | low_balance | budget_cap | manual_pause
-	ManualPaused      bool                    `json:"manual_paused,omitempty"`
-	PendingSettlement *PendingCycleSettlement `json:"pending_settlement,omitempty"`
-	ClosedCycles      []ClosedCycleSnapshot   `json:"closed_cycles,omitempty"`
+	Host                  string                  `json:"host"`
+	Source                string                  `json:"source"` // agent | local_nic
+	AgentVersion          string                  `json:"agent_version,omitempty"`
+	LastSeenAt            string                  `json:"last_seen_at,omitempty"`
+	BootID                string                  `json:"boot_id,omitempty"`
+	UptimeSec             int64                   `json:"uptime_sec,omitempty"`
+	SingBoxActive         bool                    `json:"singbox_active"`
+	QuotaPaused           bool                    `json:"quota_paused"`
+	ConfigSHA256          string                  `json:"config_sha256,omitempty"`
+	AppliedTemplateSHA256 string                  `json:"applied_template_sha256,omitempty"`
+	Capabilities          []string                `json:"capabilities,omitempty"`
+	LastSeq               uint64                  `json:"last_seq"`
+	CycleStartAt          *time.Time              `json:"cycle_start_at,omitempty"`
+	CycleEndAt            *time.Time              `json:"cycle_end_at,omitempty"`
+	CycleRxBytes          int64                   `json:"cycle_rx_bytes"`
+	CycleTxBytes          int64                   `json:"cycle_tx_bytes"`
+	BreakerState          string                  `json:"breaker_state,omitempty"`  // ok | warning | tripped
+	BreakerReason         string                  `json:"breaker_reason,omitempty"` // package_limit | low_balance | budget_cap | manual_pause
+	ManualPaused          bool                    `json:"manual_paused,omitempty"`
+	PendingSettlement     *PendingCycleSettlement `json:"pending_settlement,omitempty"`
+	ClosedCycles          []ClosedCycleSnapshot   `json:"closed_cycles,omitempty"`
 }
 
 func (h HostTelemetry) Online(now time.Time, ttl time.Duration) bool {
@@ -214,17 +216,19 @@ type TelemetryDoc struct {
 
 // HeartbeatApplyInput is the validated increment reported by ownlined agent or master local sampler.
 type HeartbeatApplyInput struct {
-	Host          string
-	Source        string // agent | local_nic
-	Seq           uint64
-	RxDeltaBytes  int64
-	TxDeltaBytes  int64
-	BootID        string
-	UptimeSec     int64
-	SingBoxActive bool
-	QuotaPaused   bool
-	ConfigSHA256  string
-	AgentVersion  string
+	Host                  string
+	Source                string // agent | local_nic
+	Seq                   uint64
+	RxDeltaBytes          int64
+	TxDeltaBytes          int64
+	BootID                string
+	UptimeSec             int64
+	SingBoxActive         bool
+	QuotaPaused           bool
+	ConfigSHA256          string
+	AppliedTemplateSHA256 string
+	Capabilities          []string
+	AgentVersion          string
 }
 
 type HeartbeatApplyResult struct {
@@ -253,6 +257,11 @@ func applyHeartbeatState(h HostTelemetry, in HeartbeatApplyInput, normRule HostB
 		h.QuotaPaused = in.QuotaPaused
 		if in.AgentVersion != "" {
 			h.AgentVersion = in.AgentVersion
+		}
+		if in.Source == "agent" && in.Seq == h.LastSeq {
+			h.Capabilities = append([]string(nil), in.Capabilities...)
+			h.ConfigSHA256 = in.ConfigSHA256
+			h.AppliedTemplateSHA256 = in.AppliedTemplateSHA256
 		}
 		return h, true, nil
 	}
@@ -337,8 +346,17 @@ func applyHeartbeatState(h HostTelemetry, in HeartbeatApplyInput, normRule HostB
 	}
 	h.SingBoxActive = in.SingBoxActive
 	h.QuotaPaused = in.QuotaPaused
-	if in.ConfigSHA256 != "" {
+	if in.Source == "agent" {
+		h.Capabilities = append([]string(nil), in.Capabilities...)
 		h.ConfigSHA256 = in.ConfigSHA256
+		h.AppliedTemplateSHA256 = in.AppliedTemplateSHA256
+	} else {
+		if in.ConfigSHA256 != "" {
+			h.ConfigSHA256 = in.ConfigSHA256
+		}
+		if in.AppliedTemplateSHA256 != "" {
+			h.AppliedTemplateSHA256 = in.AppliedTemplateSHA256
+		}
 	}
 	if in.AgentVersion != "" {
 		h.AgentVersion = in.AgentVersion

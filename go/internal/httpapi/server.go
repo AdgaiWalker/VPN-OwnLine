@@ -149,35 +149,35 @@ type Server struct {
 	telemetry         *core.TelemetryStore
 	agentTokens       *core.AgentTokenStore
 	events            *core.EventLogger
-	publicRL         *rateLimiter
-	agentRL          *rateLimiter
-	passwordRL       *rateLimiter
-	passwordMu       sync.Mutex
-	subCacheMu       sync.RWMutex
-	subCache         map[string][]byte
-	subFastCache     map[subFastCacheKey]subFastCacheEntry
+	publicRL          *rateLimiter
+	agentRL           *rateLimiter
+	passwordRL        *rateLimiter
+	passwordMu        sync.Mutex
+	subCacheMu        sync.RWMutex
+	subCache          map[string][]byte
+	subFastCache      map[subFastCacheKey]subFastCacheEntry
 	subTokenCache     subTokenCacheEntry
 	deviceRoutesCache deviceRoutesCacheEntry
 	caddyUserCache    caddyUserCacheEntry
-	bootstrapCacheMu sync.RWMutex
-	bootstrapCache   map[bootstrapCacheKey][]byte
-	updateCacheMu    sync.Mutex
-	updateCache      map[string]any
-	updateCacheAt    time.Time
-	updateInFlight   chan struct{}
-	joinTokens       *joinTokenStore
-	attachTokens     *attachTokenStore
-	ticketsMu        sync.Mutex
-	tickets          map[string]checkedTicket
-	jobsMu           sync.Mutex
-	jobs             map[string]*nodeJob
-	remoteSSHMu      sync.Mutex
-	remoteSSH        map[string]remoteSSHCred
-	nodeWriteSem     chan struct{}
-	diagSem          chan struct{}
-	diagMu           sync.Mutex
-	diagInFlight     map[string]bool
-	diagLastRun      map[string]time.Time
+	bootstrapCacheMu  sync.RWMutex
+	bootstrapCache    map[bootstrapCacheKey][]byte
+	updateCacheMu     sync.Mutex
+	updateCache       map[string]any
+	updateCacheAt     time.Time
+	updateInFlight    chan struct{}
+	joinTokens        *joinTokenStore
+	attachTokens      *attachTokenStore
+	ticketsMu         sync.Mutex
+	tickets           map[string]checkedTicket
+	jobsMu            sync.Mutex
+	jobs              map[string]*nodeJob
+	remoteSSHMu       sync.Mutex
+	remoteSSH         map[string]remoteSSHCred
+	nodeWriteSem      chan struct{}
+	diagSem           chan struct{}
+	diagMu            sync.Mutex
+	diagInFlight      map[string]bool
+	diagLastRun       map[string]time.Time
 }
 
 func NewServer(dataDir string) *Server {
@@ -199,20 +199,20 @@ func NewServer(dataDir string) *Server {
 		telemetry:         core.NewTelemetryStore(dataDir),
 		agentTokens:       core.NewAgentTokenStore(dataDir),
 		events:            core.NewEventLogger(dataDir),
-		publicRL:       newRateLimiter(60, 60*time.Second),
-		agentRL:        newRateLimiter(30, 60*time.Second),
-		passwordRL:     newRateLimiter(5, 300*time.Second),
-		subCache:       make(map[string][]byte),
-		subFastCache:   make(map[subFastCacheKey]subFastCacheEntry),
-		bootstrapCache: make(map[bootstrapCacheKey][]byte),
-		joinTokens:     newJoinTokenStore(),
-		attachTokens:   newAttachTokenStore(),
-		tickets:        make(map[string]checkedTicket),
-		jobs:           make(map[string]*nodeJob),
-		nodeWriteSem:   make(chan struct{}, 1),
-		diagSem:        make(chan struct{}, 2),
-		diagInFlight:   make(map[string]bool),
-		diagLastRun:    make(map[string]time.Time),
+		publicRL:          newRateLimiter(60, 60*time.Second),
+		agentRL:           newRateLimiter(30, 60*time.Second),
+		passwordRL:        newRateLimiter(5, 300*time.Second),
+		subCache:          make(map[string][]byte),
+		subFastCache:      make(map[subFastCacheKey]subFastCacheEntry),
+		bootstrapCache:    make(map[bootstrapCacheKey][]byte),
+		joinTokens:        newJoinTokenStore(),
+		attachTokens:      newAttachTokenStore(),
+		tickets:           make(map[string]checkedTicket),
+		jobs:              make(map[string]*nodeJob),
+		nodeWriteSem:      make(chan struct{}, 1),
+		diagSem:           make(chan struct{}, 2),
+		diagInFlight:      make(map[string]bool),
+		diagLastRun:       make(map[string]time.Time),
 	}
 }
 
@@ -1359,6 +1359,20 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 			}
 			syncState = "applied_local"
 			resp["config_sync"] = syncState
+		} else if s.hostSupportsConfigPull(updated.Host) {
+			rec, qerr := s.queueRemoteConfigPull(tx, updated.Host, remoteApplyModeForISP(updated.ISP))
+			if qerr != nil {
+				if rbErr := tx.SaveAll(prevNodes); rbErr != nil {
+					writeCodeErr(w, http.StatusInternalServerError, "state_reconcile_required", "failed to queue config pull and rollback failed: "+qerr.Error())
+					return
+				}
+				writeErr(w, http.StatusInternalServerError, "failed to queue config pull (nodes.json rolled back): "+qerr.Error())
+				return
+			}
+			syncState = "queued_pull"
+			resp["config_sync"] = syncState
+			resp["mode"] = "queued_pull"
+			resp["revision"] = rec.Revision
 		} else {
 			applied, aerr := s.applyRemoteHostConfig(r.Context(), tx, updated, oneTimeCred)
 			if aerr != nil {
@@ -1392,7 +1406,7 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 				resp["config_sync"] = syncState
 			} else {
 				syncState = "remote_manual_required"
-				reason := "该远程节点的 SSH 凭据已不在当前进程内存中；请在下方提供一次性 SSH 凭据立即应用，或登录远端手动应用配置。"
+				reason := "该远程节点的 SSH 凭据已不在当前进程内存中；请在下方提供一次性 SSH 凭据立即应用，或登录远端手动应用配置。建议升级远端 ownlined agent 以支持零 SSH 自动拉取。"
 				if perr := s.recordRemotePending(updated.Host, remoteApplyModeForISP(updated.ISP), reason); perr != nil {
 					s.events.Log(core.EventLevelError, core.EventSrcControl, "remote_pending_persist_failed", updated.Host, perr.Error())
 					writeCodeErr(w, http.StatusInternalServerError, "state_reconcile_required", "failed to persist remote pending state: "+perr.Error())
@@ -1400,6 +1414,7 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 				}
 				resp["config_sync"] = syncState
 				resp["config_sync_reason"] = reason
+				resp["upgrade_agent_hint"] = "升级远端 ownlined agent 至支持 config_pull_v1 的版本后可免 SSH 自动生效"
 			}
 		}
 	} else {

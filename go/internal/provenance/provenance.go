@@ -1,6 +1,7 @@
 package provenance
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -23,10 +25,66 @@ import (
 )
 
 const (
-	SystemIdentifier    = "Evergreen-OwnLine"
-	ProvenancePathLinux = "/etc/sing-box/.evergreen-provenance.json"
-	ProvenancePathWin   = `C:\ProgramData\sing-box\.evergreen-provenance.json`
+	SystemIdentifier             = "Evergreen-OwnLine"
+	ProvenancePathLinux          = "/etc/sing-box/.evergreen-provenance.json"
+	ProvenancePathWin            = `C:\ProgramData\sing-box\.evergreen-provenance.json`
+	RealityPrivateKeyPlaceholder = "__OWNLINE_PRESERVE_REALITY_PRIVATE_KEY__"
 )
+
+var realityPrivKeyJSONRe = regexp.MustCompile(`("private_key"\s*:\s*)"(?:[^"\\]|\\.)+"`)
+
+// NormalizeConfigForTemplateHash replaces REALITY private_key values with
+// RealityPrivateKeyPlaceholder without altering JSON formatting so a
+// template-signed manifest verifies cleanly against an edge-hydrated config.json.
+func NormalizeConfigForTemplateHash(cfgBytes []byte) ([]byte, bool) {
+	var doc map[string]any
+	if err := json.Unmarshal(cfgBytes, &doc); err != nil {
+		return nil, false
+	}
+	ibs, _ := doc["inbounds"].([]any)
+	targetKeys := map[string]bool{}
+	for _, item := range ibs {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		tlsMap, _ := m["tls"].(map[string]any)
+		rl, _ := tlsMap["reality"].(map[string]any)
+		if pk, ok := rl["private_key"].(string); ok && strings.TrimSpace(pk) != "" && pk != RealityPrivateKeyPlaceholder {
+			quoted, err := json.Marshal(pk)
+			if err == nil && len(quoted) >= 2 {
+				targetKeys[string(quoted[1:len(quoted)-1])] = true
+			}
+		}
+	}
+	if len(targetKeys) == 0 {
+		return nil, false
+	}
+	out := realityPrivKeyJSONRe.ReplaceAllFunc(cfgBytes, func(match []byte) []byte {
+		sub := realityPrivKeyJSONRe.FindSubmatch(match)
+		if len(sub) < 2 {
+			return match
+		}
+		valStart := len(sub[1])
+		// match[valStart:] is `"..."`.
+		if len(match) >= valStart+2 {
+			inner := string(match[valStart+1 : len(match)-1])
+			if targetKeys[inner] {
+				res := make([]byte, 0, len(sub[1])+len(RealityPrivateKeyPlaceholder)+2)
+				res = append(res, sub[1]...)
+				res = append(res, '"')
+				res = append(res, RealityPrivateKeyPlaceholder...)
+				res = append(res, '"')
+				return res
+			}
+		}
+		return match
+	})
+	if bytes.Equal(out, cfgBytes) {
+		return nil, false
+	}
+	return out, true
+}
 
 type Manifest struct {
 	System           string `json:"system"`
@@ -231,7 +289,10 @@ func VerifyTargetPOSIX(expectedNodeID string, masterSecret []byte, cfgPath, prov
 	}
 	digest := ComputeConfigSHA256(rcfg)
 	if !hmac.Equal([]byte(m.ConfigSHA256), []byte(digest)) {
-		return nil, errors.New("provenance config_sha256 mismatch")
+		norm, ok := NormalizeConfigForTemplateHash(rcfg)
+		if !ok || !hmac.Equal([]byte(m.ConfigSHA256), []byte(ComputeConfigSHA256(norm))) {
+			return nil, errors.New("provenance config_sha256 mismatch")
+		}
 	}
 	return &TargetSnapshot{
 		Manifest:       m,
@@ -367,6 +428,11 @@ func VerifyLocal(dataDir, manifestPath, configPath string) error {
 		liveSHA := ComputeConfigSHA256(cfgBytes)
 		if hmac.Equal([]byte(m.ConfigSHA256), []byte(liveSHA)) {
 			return nil
+		}
+		if norm, ok := NormalizeConfigForTemplateHash(cfgBytes); ok {
+			if hmac.Equal([]byte(m.ConfigSHA256), []byte(ComputeConfigSHA256(norm))) {
+				return nil
+			}
 		}
 		if m.PrevConfigSHA256 != "" && m.PrevSignature != "" {
 			prevExpected := ComputeSignature(m.NodeID, m.InstalledAt, m.PrevConfigSHA256, secret)

@@ -96,6 +96,8 @@ func (c SystemdController) SetPaused(ctx context.Context, paused bool, reason st
 		}
 		return nil
 	}
+	prevSentinel, prevErr := os.ReadFile(c.SentinelPath)
+	hadPrevSentinel := prevErr == nil
 	if err := os.Remove(c.SentinelPath); err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -106,7 +108,13 @@ func (c SystemdController) SetPaused(ctx context.Context, paused bool, reason st
 	defer cancel()
 	out, err := exec.CommandContext(cctx, "systemctl", "start", "sing-box").CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("systemctl start sing-box failed: %s", strings.TrimSpace(string(out)))
+		startErr := fmt.Errorf("systemctl start sing-box failed: %s", strings.TrimSpace(string(out)))
+		if hadPrevSentinel {
+			if rerr := store.AtomicWriteFile(c.SentinelPath, prevSentinel, 0o644); rerr != nil {
+				return errors.Join(startErr, fmt.Errorf("restore quota sentinel failed: %w", rerr))
+			}
+		}
+		return startErr
 	}
 	return nil
 }
@@ -145,12 +153,14 @@ func NewHTTPClient(caCertPEM string, timeout time.Duration) (*http.Client, error
 
 // Agent runs the lightweight pull/heartbeat loop on a remote OwnLine node.
 type Agent struct {
-	Config     Config
-	Version    string
-	Sampler    Sampler
-	Service    ServiceController
-	HTTPClient *http.Client
-	Now        func() time.Time
+	Config            Config
+	Version           string
+	Sampler           Sampler
+	Service           ServiceController
+	Applier           ConfigApplier
+	DisableConfigPull bool
+	HTTPClient        *http.Client
+	Now               func() time.Time
 }
 
 func New(cfg Config, version string) (*Agent, error) {
@@ -171,6 +181,7 @@ func New(cfg Config, version string) (*Agent, error) {
 			ProvenancePath: cfg.ProvenancePath,
 			ConfigPath:     cfg.SingBoxConfigPath,
 		},
+		Applier:    NewSystemdConfigApplier(cfg),
 		HTTPClient: cli,
 		Now:        time.Now,
 	}, nil
@@ -186,6 +197,7 @@ type TickResult struct {
 	PendingRxBytes   int64             `json:"pending_rx_bytes"`
 	PendingTxBytes   int64             `json:"pending_tx_bytes"`
 	LocalGuard       *LocalGuardPolicy `json:"local_guard,omitempty"`
+	ApplyReport      *ApplyReport      `json:"apply_report,omitempty"`
 	Error            string            `json:"error,omitempty"`
 }
 
@@ -262,20 +274,34 @@ func (a *Agent) TickOnce(ctx context.Context) TickResult {
 	}
 	rxDelta, txDelta, bootID, uptimeSec := a.sampleIntoState(&st)
 
+	diskSHA := a.Service.ConfigSHA256()
+	if diskSHA == "" || (st.AppliedConfigSHA256 != "" && st.AppliedConfigSHA256 != diskSHA) {
+		st.AppliedTemplateSHA256 = ""
+		st.AppliedConfigSHA256 = ""
+	}
+	var caps []string
+	if !a.DisableConfigPull {
+		caps = []string{CapabilityConfigPullV1}
+	}
+	sentReport := st.PendingApplyReport
+
 	reqBody := HeartbeatRequest{
-		Host:                a.Config.Host,
-		Seq:                 st.NextSeq,
-		RxDeltaBytes:        st.PendingRxBytes,
-		TxDeltaBytes:        st.PendingTxBytes,
-		SampleWindowSec:     a.Config.HeartbeatIntervalSec,
-		BootID:              bootID,
-		UptimeSec:           uptimeSec,
-		SingBoxActive:       a.Service.IsActive(ctx),
-		QuotaPaused:         a.Service.IsPaused(),
-		ConfigSHA256:        a.Service.ConfigSHA256(),
-		AgentVersion:        a.Version,
-		LastError:           st.LastError,
-		OfflineGuardTripped: st.OfflineGuardTripped,
+		Host:                  a.Config.Host,
+		Seq:                   st.NextSeq,
+		RxDeltaBytes:          st.PendingRxBytes,
+		TxDeltaBytes:          st.PendingTxBytes,
+		SampleWindowSec:       a.Config.HeartbeatIntervalSec,
+		BootID:                bootID,
+		UptimeSec:             uptimeSec,
+		SingBoxActive:         a.Service.IsActive(ctx),
+		QuotaPaused:           a.Service.IsPaused(),
+		ConfigSHA256:          diskSHA,
+		AgentVersion:          a.Version,
+		LastError:             st.LastError,
+		OfflineGuardTripped:   st.OfflineGuardTripped,
+		Capabilities:          caps,
+		AppliedTemplateSHA256: st.AppliedTemplateSHA256,
+		LastApply:             sentReport,
 	}
 
 	resp, herr := a.postHeartbeat(ctx, reqBody)
@@ -308,6 +334,9 @@ func (a *Agent) TickOnce(ctx context.Context) TickResult {
 			st.PendingRxBytes = 0
 			st.PendingTxBytes = 0
 		}
+		if sentReport != nil {
+			st.PendingApplyReport = nil
+		}
 		st.OfflineRxBytes = 0
 		st.OfflineTxBytes = 0
 		st.LastError = ""
@@ -323,15 +352,69 @@ func (a *Agent) TickOnce(ctx context.Context) TickResult {
 	}
 
 	var svcErr error
-	switch resp.DesiredService {
-	case ServiceStatePaused:
+	// Pause BEFORE applying DesiredConfig so QuotaPaused prevents restarting sing-box.
+	if resp.DesiredService == ServiceStatePaused {
 		if !a.Service.IsPaused() || a.Service.IsActive(ctx) {
 			svcErr = a.Service.SetPaused(ctx, true, resp.PauseReason)
 		}
-	case ServiceStateRunning:
-		if a.Service.IsPaused() {
-			svcErr = a.Service.SetPaused(ctx, false, "")
+	}
+
+	var applyRep *ApplyReport
+	if resp.DesiredConfig != nil && !a.DisableConfigPull && a.Applier != nil {
+		bundle := *resp.DesiredConfig
+		bundleKey := strings.TrimSpace(bundle.TemplateSHA256)
+		switch {
+		case bundle.Revision < st.LastAppliedRevision:
+			rep := ApplyReport{
+				ConfigSHA256: diskSHA,
+				Revision:     bundle.Revision,
+				Status:       ApplyStatusFailed,
+				Error:        "stale revision rejected",
+				AppliedAt:    a.Now().UTC().Format(time.RFC3339),
+			}
+			st.PendingApplyReport = &rep
+			applyRep = &rep
+		case bundle.Revision == st.LastAppliedRevision && bundleKey != "" && st.LastAppliedTemplateSHA != "" && bundleKey != st.LastAppliedTemplateSHA:
+			rep := ApplyReport{
+				ConfigSHA256: diskSHA,
+				Revision:     bundle.Revision,
+				Status:       ApplyStatusFailed,
+				Error:        "conflicting revision sha rejected",
+				AppliedAt:    a.Now().UTC().Format(time.RFC3339),
+			}
+			st.PendingApplyReport = &rep
+			applyRep = &rep
+		case st.LastFailedSHA != "" && st.LastFailedSHA == bundleKey && bundle.Revision <= st.LastFailedRevision:
+			// Circuit-breaker: wait for master to advance Revision before retrying this bad SHA.
+		case bundle.Revision == st.LastAppliedRevision && bundleKey != "" && bundleKey == st.AppliedTemplateSHA256 && (st.AppliedConfigSHA256 == "" || st.AppliedConfigSHA256 == diskSHA):
+			// Already converged.
+		default:
+			quotaPaused := a.Service.IsPaused() || resp.DesiredService == ServiceStatePaused
+			rep := a.Applier.Apply(ctx, bundle, ApplyOptions{
+				QuotaPaused:    quotaPaused,
+				CurrentDiskSHA: diskSHA,
+			})
+			cp := rep
+			st.PendingApplyReport = &cp
+			applyRep = &cp
+			if rep.Status == ApplyStatusApplied {
+				st.LastAppliedRevision = rep.Revision
+				st.LastAppliedTemplateSHA = rep.AppliedTemplateSHA256
+				st.AppliedTemplateSHA256 = rep.AppliedTemplateSHA256
+				st.AppliedConfigSHA256 = rep.ConfigSHA256
+				st.LastFailedSHA = ""
+				st.LastFailedRevision = 0
+			} else {
+				st.LastFailedSHA = bundleKey
+				st.LastFailedRevision = rep.Revision
+			}
 		}
+	}
+
+	// Resume AFTER DesiredConfig apply so sing-box starts once with the latest config.
+	// Also retry when sentinel was already cleared on a prior failed start attempt.
+	if svcErr == nil && resp.DesiredService == ServiceStateRunning && (a.Service.IsPaused() || !a.Service.IsActive(ctx)) {
+		svcErr = a.Service.SetPaused(ctx, false, "")
 	}
 	if svcErr != nil {
 		st.LastError = sanitizeAgentError(svcErr)
@@ -344,6 +427,7 @@ func (a *Agent) TickOnce(ctx context.Context) TickResult {
 			PendingRxBytes: st.PendingRxBytes,
 			PendingTxBytes: st.PendingTxBytes,
 			LocalGuard:     st.LocalGuard,
+			ApplyReport:    applyRep,
 			Error:          svcErr.Error(),
 		}
 	}
@@ -357,6 +441,7 @@ func (a *Agent) TickOnce(ctx context.Context) TickResult {
 		PendingRxBytes: st.PendingRxBytes,
 		PendingTxBytes: st.PendingTxBytes,
 		LocalGuard:     st.LocalGuard,
+		ApplyReport:    applyRep,
 	}
 }
 

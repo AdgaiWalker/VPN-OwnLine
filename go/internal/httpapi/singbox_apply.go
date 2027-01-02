@@ -986,7 +986,13 @@ func (s *Server) hasAffectedLocalNode(name, host string) bool {
 		if name == "" && host == "" {
 			return true
 		}
-		if (name != "" && n.Name == name) || (host != "" && n.Host == host) {
+		if name != "" {
+			if strings.EqualFold(strings.TrimSpace(n.Name), strings.TrimSpace(name)) {
+				return true
+			}
+			continue
+		}
+		if host != "" && strings.EqualFold(strings.TrimSpace(n.Host), strings.TrimSpace(host)) {
 			return true
 		}
 	}
@@ -1073,7 +1079,46 @@ func (s *Server) mutateAndSyncSingBox(w http.ResponseWriter, r *http.Request, na
 			}
 			res["config_sync"] = "applied_local"
 		} else {
-			res["config_sync"] = "remote_manual_required"
+			targetHost := ""
+			var targetISP *core.ISPConfig
+			if all, lerr := tx.List(); lerr == nil {
+				for _, cand := range all {
+					if cand.Local || cand.Source == "external" {
+						continue
+					}
+					matched := false
+					if name != "" {
+						matched = strings.EqualFold(strings.TrimSpace(cand.Name), strings.TrimSpace(name))
+					} else if host != "" {
+						matched = strings.EqualFold(strings.TrimSpace(cand.Host), strings.TrimSpace(host))
+					}
+					if matched {
+						if targetHost == "" {
+							targetHost = strings.TrimSpace(cand.Host)
+						}
+						if cand.ISP != nil && targetISP == nil {
+							targetISP = cand.ISP
+						}
+					}
+				}
+			}
+			if targetHost != "" && s.hostSupportsConfigPull(targetHost) {
+				rec, qerr := s.queueRemoteConfigPull(tx, targetHost, remoteApplyModeForISP(targetISP))
+				if qerr != nil {
+					if err := tx.SaveAll(prevNodes); err != nil {
+						writeErr(w, 500, "config pull queue and node rollback failed")
+						return
+					}
+					writeErr(w, 500, "failed to queue config pull (nodes.json rolled back): "+qerr.Error())
+					return
+				}
+				res["config_sync"] = "queued_pull"
+				res["mode"] = "queued_pull"
+				res["revision"] = rec.Revision
+			} else {
+				res["config_sync"] = "remote_manual_required"
+				res["upgrade_agent_hint"] = "升级远端 ownlined agent 至支持 config_pull_v1 的版本后可免 SSH 自动生效"
+			}
 		}
 		s.invalidateSubCache()
 		s.events.Log(core.EventLevelInfo, core.EventSrcControl, "config_synced", host, fmt.Sprintf("op=%s name=%s config_sync=%v", op, name, res["config_sync"]))

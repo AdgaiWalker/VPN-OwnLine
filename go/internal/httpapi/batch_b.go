@@ -210,15 +210,72 @@ func (s *Server) handlePostReconcileApply(w http.ResponseWriter, r *http.Request
 		dryRun = v
 	}
 	if !n.Local {
+		if s.hostSupportsConfigPull(n.Host) {
+			curState, _ := s.loadRemoteApplyState()
+			rec := curState[remoteHostKey(n.Host)]
+			bundle, _, berr := s.buildDesiredRemoteBundle(s.nodes, n.Host, max(rec.Revision, int64(1)))
+			if berr != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "name": n.Name, "status": "error", "error": berr.Error()})
+				return
+			}
+			var tel *core.HostTelemetry
+			if s.fleetState != nil {
+				if doc, derr := s.fleetState.LoadAll(); derr == nil {
+					if entry, ok := doc.Hosts[remoteHostKey(n.Host)]; ok {
+						tel = entry.Telemetry
+					}
+				}
+			}
+			inSync := !rec.PendingApply && tel != nil && strings.TrimSpace(tel.ConfigSHA256) != "" &&
+				strings.EqualFold(strings.TrimSpace(tel.AppliedTemplateSHA256), bundle.TemplateSHA256) &&
+				(rec.ConfigSHA256 == "" || strings.EqualFold(strings.TrimSpace(tel.ConfigSHA256), strings.TrimSpace(rec.ConfigSHA256)))
+			if inSync {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"ok":         true,
+					"name":       n.Name,
+					"dry_run":    dryRun,
+					"status":     "in_sync",
+					"diff_count": 0,
+				})
+				return
+			}
+			if dryRun {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"ok":         true,
+					"name":       n.Name,
+					"dry_run":    true,
+					"status":     "drifted",
+					"diff_count": 1,
+				})
+				return
+			}
+			queued, qerr := s.queueRemoteConfigPull(s.nodes, n.Host, remoteApplyModeForISP(n.ISP))
+			if qerr != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "name": n.Name, "status": "error", "error": qerr.Error()})
+				return
+			}
+			s.invalidateSubCache()
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":         true,
+				"name":       n.Name,
+				"dry_run":    false,
+				"mode":       "queued_pull",
+				"status":     "queued_pull",
+				"revision":   queued.Revision,
+				"diff_count": 1,
+			})
+			return
+		}
 		oneTime := parseOneTimeSSHCred(body, n)
 		cred, hasCred := s.resolveRemoteCred(n.Host, oneTime)
 		if !hasCred {
 			writeJSON(w, http.StatusOK, map[string]any{
-				"ok":      true,
-				"name":    n.Name,
-				"dry_run": dryRun,
-				"status":  "remote_manual_required",
-				"detail":  "remote node reconcile requires SSH credentials",
+				"ok":                 true,
+				"name":               n.Name,
+				"dry_run":            dryRun,
+				"status":             "remote_manual_required",
+				"detail":             "remote node reconcile requires SSH credentials",
+				"upgrade_agent_hint": "升级远端 ownlined agent 至支持 config_pull_v1 的版本后可免 SSH 自动生效",
 			})
 			return
 		}
