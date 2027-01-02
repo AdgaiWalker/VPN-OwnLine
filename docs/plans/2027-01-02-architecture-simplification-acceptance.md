@@ -14,16 +14,16 @@
 
 ### 1.1 总计 61 项原子级验收条目（`v1.6.0` 核心 57 项 + `v1.6.1` 真减法收拢 4 项）
 
-| 分组 | 覆盖范围 | 原子条目数 | 当前状态（`v1.6.0` 发版前夕） | 阻断级别 |
+| 分组 | 覆盖范围 | 原子条目数 | 当前状态（`refactor/phase4-dataplane-and-localsetup`） | 阻断级别 |
 | :--- | :--- | ---: | :--- | :--- |
 | **G** | 全局零停机与契约冻结红线（`AC-G01` ~ `AC-G08`） | 8 | `8 PASS`（每阶段必重验） | 强制阻断（不可豁免） |
 | **P1** | 断 `installer->httpapi` + `ApplyTxn` + 三处 SSOT + 前端拆分（`AC-P1-01` ~ `AC-P1-14`） | 14 | `14 PASS`（PR #16 已合并） | 合并阻断 |
 | **P2** | `nodeagent` `config_pull_v1` 声明式拉取与混合舰队（`AC-P2-01` ~ `AC-P2-14`） | 14 | `14 PASS`（PR #17 已合并） | 合并阻断 |
 | **P3A** | 服务端 `ops`/`panel`/`core` 收拢与停写双轨（`AC-P3A-01` ~ `AC-P3A-08`） | 8 | `8 PASS`（PR #18 已合并） | 合并阻断 |
-| **P3B** | 本机控制面断倒挂、凭据单源与契约闭环（`AC-P3B-01` ~ `AC-P3B-07`） | 7 | `7 PASS`（PR #19 已合并，PR #22 补齐 `ownlinecli` 凭据单源；大包瘦身与净 LOC 减量诚实拆至 P4） | 合并阻断 |
+| **P3B** | 本机控制面断倒挂、凭据单源与契约闭环（`AC-P3B-01` ~ `AC-P3B-07`） | 7 | `7 PASS`（PR #19/#22 已合并） | 合并阻断 |
 | **REL** | 收官对抗审查（`AC-REL-01`）与 `v1.6.0` 发版/生产灰度（`AC-REL-02` ~ `AC-REL-06`） | 6 | `1 PASS / 5 PENDING_RELEASE` | 发版/上线阻断 |
-| **P4** | `v1.6.1` 线上收敛后的真减法收拢（`AC-P4-01` ~ `AC-P4-04`） | 4 | `4 PENDING_POST_RELEASE` | `v1.6.1` 收口阻断 |
-| **合计** | 全周期端到端验收矩阵 | **61** | **52 PASS / 0 BASELINE_FAIL / 5 PENDING_RELEASE / 4 PENDING_POST_RELEASE** | **零豁免执行** |
+| **P4** | 真减法收拢（`AC-P4-01` ~ `AC-P4-04`） | 4 | `2 PASS / 2 PENDING_POST_RELEASE` | `v1.6.0`/`v1.6.1` 收口阻断 |
+| **合计** | 全周期端到端验收矩阵 | **61** | **54 PASS / 0 BASELINE_FAIL / 5 PENDING_RELEASE / 2 PENDING_POST_RELEASE** | **零豁免执行** |
 
 ### 1.2 判定规则（二元化，拒绝模糊口径）
 
@@ -239,10 +239,22 @@
 
 | ID | 验收项 | 可执行验证命令 / 检查方式 | 二元通过标准（Oracle） | 状态 |
 | :--- | :--- | :--- | :--- | :--- |
-| `AC-P4-01` | 抽出 `internal/dataplane` 统一 `sing-box` 事务 | `go list -mod=vendor -f '{{.Imports}}' ./internal/dataplane` + 单测 | `internal/dataplane` 零 `net/http`；`httpapi/singbox_apply.go` 与 `nodeagent/apply.go` 均变为薄调用方，边缘端同步获得 `/proc/net` PID+UDP 就绪校验 | `PENDING_POST_RELEASE` |
+| `AC-P4-01` | 抽出 `internal/dataplane` 统一 `sing-box` 事务 | `go list -mod=vendor -f '{{.Imports}}' ./internal/dataplane` + 单测 | `internal/dataplane` 零 `net/http`；`httpapi/singbox_apply.go` 与 `nodeagent/apply.go` 均变为薄调用方，边缘端同步获得 `/proc/net` PID+UDP 就绪校验 | `PASS` |
 | `AC-P4-02` | 退休 SSH 推送并瘦身 `internal/httpapi` | `wc -l go/internal/httpapi/*.go` + `git grep remoteSSH go/` | 线上确认 100% 节点具备 `config_pull_v1` 后删除 `remote_apply.go` SSH 推送与 `Server.remoteSSH`，`internal/httpapi` 非测 LOC 从 `10,820` 降至 `<= 7,500` | `PENDING_POST_RELEASE` |
-| `AC-P4-03` | 本机控制面去自环回（保留全部 AI Agent CLI） | `git grep LoopbackControl go/internal/localsetup/` + CLI 契约测试 | `ownline` CLI `node-billing`/`attach-agent` 功能 100% 保留；消除 `localsetup <-> agent` 同进程 TCP HTTP 环回；`attach_agent` 状态机与 `node_billing.go` 解耦 | `PENDING_POST_RELEASE` |
+| `AC-P4-03` | 本机控制面去自环回（保留全部 AI Agent CLI） | `git grep LoopbackControl go/internal/localsetup/` + CLI 契约测试 | `ownline` CLI `node-billing`/`attach-agent` 功能 100% 保留；消除 `localsetup <-> agent` 同进程 TCP HTTP 环回；`attach_agent` 状态机与 `node_billing.go` 解耦 | `PASS` |
 | `AC-P4-04` | 退场后非测试生产代码净减量 | 统一口径脚本对比 `~53,829` 过渡期峰值 | 删除旧 SSH 双轨与重复 `sing-box` 事务后，非测试生产总 LOC 较过渡期峰值实质净下降（零功能回归） | `PENDING_POST_RELEASE` |
+
+### 7.2 Phase 4（`AC-P4-01`、`AC-P4-03`）实测证据（PR #23）
+
+- **`AC-P4-01`（`internal/dataplane`，`65093da` + `66478c0`）**：
+  - 新建 `go/internal/dataplane`（`993` LOC：`lock.go`、`ready.go`、`singbox.go`、`dataplane_test.go`），`go list -mod=vendor -f '{{.Imports}}' ./internal/dataplane` 仅含标准库 + `internal/core` + `internal/store`（零 `net/http`、零 `internal/httpapi`）。
+  - `httpapi/singbox_apply.go` 与 `nodeagent/apply.go` 均委派至 `dataplane`（共享锁、属主、`sing-box check`、HY2 证书暂存、`core.Txn` LIFO 回滚、`/proc/net/{tcp,udp}` PID+inode/UID 就绪校验）；`httpapi/caddy.go` 复用 `dataplane.ChownRootGroup`。
+  - 独立 verifier 检出并修复单 manifest 路径 `write_manifest` 顺序（移至 `write_config` 之前，确保 `configRestoreErr` 时保留 `FinalManifest`），并补充回归测试。
+  - 体积变化：`internal/httpapi` `10,820 -> 10,168` LOC（`-652`），`internal/nodeagent` `1,574 -> 1,257` LOC（`-317`）。
+- **`AC-P4-03`（`localsetup` 进程内直调与拆分，`cd434b9`）**：
+  - `git grep -n "LoopbackControl" go/internal/localsetup/` 零匹配；`workflows.go` 使用 22 行 `memoryResponseWriter` 进程内直调 `s.ServeHTTP`（不引入 `net/http/httptest`）；`TestWorkflowControlInProcessWithoutTCPListener` 验证无需 `srv.Serve()` TCP 监听即可工作。
+  - `node_billing.go`（`1,084 -> 323` LOC）与新建 `attach_agent_workflow.go`（`774` LOC）职责拆分完毕，100% 保留 AI Agent CLI 契约（`test_cli_contract.py` + `test_local_setup_contract.py` 11/11 OK）。
+- **离线门禁（集成分支 `66478c0`）**：`TZ=UTC ./scripts/test.sh` `104 checks/tests passed in 47.39s`（`0 failed`）；`Asia/Shanghai` 与 `America/Los_Angeles` Go `-race`（`dataplane`/`httpapi`/`nodeagent`/`localsetup`）全部 `PASS`；三平台 `CGO_ENABLED=0` 交叉编译 `CROSS-COMPILE OK`；`go/internal/...` 共 `22` 包，零环零倒挂；全程未触碰 `https://v.goodloop.si/`（`AC-G08`）。
 
 ---
 
@@ -256,4 +268,6 @@
 | Phase 3A | PR #18 | `3ff5350` | `53286397328` | `8 / 8` | Codex R1–R2 全部 P0/P1/P2/P3 逐项闭环并补充回归测试（`remote_apply.go` 按 `AC-P3A-08` 保留兼容） | `2027-01-02` | `MERGED` |
 | Phase 3B | PR #19 | `dfceaf0` | `53288747824` | `7 / 7` | Codex R1 (`0 P0 / 0 P1 / 3 P2 / 1 P3`) 全部 P2 已修复并补充回归测试 | `2027-01-02` | `MERGED` |
 | `AC-REL-01` P1 Hardening | PR #20 | `3af7220` | `53290131334` | `1 / 1`（`AC-REL-01`） | Codex 全量审查 (`0 P0 / 3 P1 / 5 P2 / 0 P3`) 全部 3 P1 已修复验证，5 P2 记录为后续跟进 | `2027-01-02` | `MERGED` |
-| Release (`v1.6.0`) | TBD | TBD | TBD | `1 / 6`（`AC-REL-01 PASS`；`AC-REL-02..06 PENDING_USER_CONFIRMATION`） | 待用户显式确认后发版 `v1.6.0` 与灰度 `v.goodloop.si` | `2027-01-02` | `PENDING_USER_CONFIRMATION` |
+| Docs & `P2-1` Redact SSOT | PR #22 | `85e01ee` | `53297003680` | `P2-1` + 口径修正 | `ownlinecli` 统一复用 `internal/redact`，拆分诚实的 Group P4 | `2027-01-02` | `MERGED` |
+| Phase 4 (`AC-P4-01`, `AC-P4-03`) | PR #23 (pending merge) | TBD | TBD | `2 / 4`（`AC-P4-01`, `AC-P4-03`） | Swarm 并行开发 + `p4-verifier` 独立核验（修复单 manifest 回滚顺序） | `2027-01-02` | `IN_REVIEW` |
+| Release (`v1.6.0`) | TBD | TBD | TBD | `1 / 6`（`AC-REL-01 PASS`；`AC-REL-02..06 PENDING_USER_CONFIRMATION`） | 待 PR #23 合入后执行 `v1.6.0` 发版与 6 资产 CD | `2027-01-02` | `PENDING_USER_CONFIRMATION` |
