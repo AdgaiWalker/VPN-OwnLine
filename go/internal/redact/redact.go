@@ -129,7 +129,24 @@ func isJSONSecretKey(key string) bool {
 	return IsSecretKey(low) || jsonSecretKeyRe.MatchString(low)
 }
 
+func redactKVPrefix(prefix string) string {
+	if !strings.Contains(prefix, "vh_") && !strings.Contains(prefix, "chk_") && !strings.Contains(prefix, "AKID") {
+		return prefix
+	}
+	return redactRegexRules(prefix)
+}
+
 func redactRegexRules(s string) string {
+	hasNonSpace := false
+	for i := 0; i < len(s); i++ {
+		if !isSpaceByte(s[i]) {
+			hasNonSpace = true
+			break
+		}
+	}
+	if !hasNonSpace {
+		return s
+	}
 	out := s
 	for _, r := range redactRules {
 		out = r.re.ReplaceAllString(out, r.repl)
@@ -346,109 +363,231 @@ func isSpaceByte(b byte) bool {
 	return b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == '\f' || b == '\v'
 }
 
-func isASCIIAlpha(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+func findMultilineSingleQuote(s string, start int) int {
+	for j := start + 1; j < len(s); j++ {
+		if s[j] == '\'' {
+			return j
+		}
+	}
+	return -1
 }
 
-func isApostropheContraction(s string, idx int) bool {
-	if idx <= 0 || idx >= len(s) || s[idx] != '\'' || !isASCIIAlpha(s[idx-1]) {
-		return false
+func findMultilineDoubleQuote(s string, start int) int {
+	escaped := false
+	for j := start + 1; j < len(s); j++ {
+		if escaped {
+			escaped = false
+			continue
+		}
+		if s[j] == '\\' {
+			escaped = true
+			continue
+		}
+		if s[j] == '"' {
+			return j
+		}
 	}
-	end := idx + 1
-	for end < len(s) && end-idx <= 3 && isASCIIAlpha(s[end]) {
-		end++
-	}
-	if end == idx+1 || (end < len(s) && !isSpaceByte(s[end])) {
-		return false
-	}
-	switch strings.ToLower(s[idx+1 : end]) {
-	case "t", "s", "m", "d", "ll", "re", "ve":
-		return true
-	default:
-		return false
-	}
+	return -1
 }
 
-func consumeSensitiveKVValue(s string, pos int, quotedColon bool, jsonMemo, escMemo []int, hasEscQuote bool) int {
+func findMultilineEscapedQuote(s string, start int) int {
+	bs := 0
+	for j := start + 2; j < len(s); j++ {
+		if s[j] == '\\' {
+			bs++
+			continue
+		}
+		if s[j] == '"' && bs%4 == 1 {
+			return j
+		}
+		bs = 0
+	}
+	return -1
+}
+
+type quoteLineTable struct {
+	isTok    []bool
+	next     []int
+	remCount []int
+}
+
+func (t *quoteLineTable) pairClose(idx int) int {
+	if t == nil || idx < 0 || idx >= len(t.isTok) || !t.isTok[idx] {
+		return -1
+	}
+	if t.remCount[idx]%2 == 0 && t.next[idx] >= 0 {
+		return t.next[idx]
+	}
+	return -1
+}
+
+type quoteTables struct {
+	s      string
+	squote *quoteLineTable
+	dquote *quoteLineTable
+	esc    *quoteLineTable
+}
+
+func buildLineTableFromMarks(s string, isTok []bool) *quoteLineTable {
+	n := len(s)
+	next := make([]int, n)
+	remCount := make([]int, n)
+	lastIdx := -1
+	count := 0
+	for i := n - 1; i >= 0; i-- {
+		if s[i] == '\n' || s[i] == '\r' {
+			lastIdx = -1
+			count = 0
+			next[i] = -1
+			remCount[i] = 0
+			continue
+		}
+		if isTok[i] {
+			count++
+			next[i] = lastIdx
+			remCount[i] = count
+			lastIdx = i
+		} else {
+			next[i] = lastIdx
+			remCount[i] = count
+		}
+	}
+	return &quoteLineTable{isTok: isTok, next: next, remCount: remCount}
+}
+
+func (qt *quoteTables) singleQuotePairClose(idx int) int {
+	if qt.squote == nil {
+		n := len(qt.s)
+		isTok := make([]bool, n)
+		for i := 0; i < n; i++ {
+			if qt.s[i] == '\'' {
+				isTok[i] = true
+			}
+		}
+		qt.squote = buildLineTableFromMarks(qt.s, isTok)
+	}
+	return qt.squote.pairClose(idx)
+}
+
+func (qt *quoteTables) ensureDoubleAndEsc() {
+	if qt.dquote != nil {
+		return
+	}
+	n := len(qt.s)
+	dTok := make([]bool, n)
+	eTok := make([]bool, n)
+	bs := 0
+	for i := 0; i < n; i++ {
+		ch := qt.s[i]
+		if ch == '\n' || ch == '\r' {
+			bs = 0
+			continue
+		}
+		if ch == '\\' {
+			bs++
+			continue
+		}
+		if ch == '"' {
+			if bs%2 == 0 {
+				dTok[i] = true
+			} else if bs%4 == 1 {
+				eTok[i] = true
+			}
+		}
+		bs = 0
+	}
+	qt.dquote = buildLineTableFromMarks(qt.s, dTok)
+	qt.esc = buildLineTableFromMarks(qt.s, eTok)
+}
+
+func (qt *quoteTables) doubleQuotePairClose(idx int) int {
+	qt.ensureDoubleAndEsc()
+	return qt.dquote.pairClose(idx)
+}
+
+func (qt *quoteTables) escQuotePairClose(quoteIdx int) int {
+	qt.ensureDoubleAndEsc()
+	return qt.esc.pairClose(quoteIdx)
+}
+
+func consumeSensitiveKVValue(s string, pos int, quotedColon bool, jsonMemo, escMemo []int, hasBracket, hasEscQuote bool, qt *quoteTables) (int, bool) {
 	n := len(s)
 	j := pos
-	for j < n && !isSpaceByte(s[j]) {
-		if quotedColon && (s[j] == ',' || s[j] == '}' || s[j] == ']') {
-			break
-		}
-		atValueStart := j == pos || s[j-1] == '=' || s[j-1] == ':'
-		validClosingQuote := func(closePos int) bool {
-			return atValueStart || (closePos > 0 && s[closePos-1] != '=' && s[closePos-1] != ':')
-		}
+	if j < n {
+		closed := -1
+		isOpeningQuote := false
 		switch s[j] {
 		case '\'':
-			if atValueStart || !isApostropheContraction(s, j) {
-				end := j + 1
-				found := -1
-				for end < n && s[end] != '\n' && s[end] != '\r' {
-					if s[end] == '\'' {
-						found = end
-						break
-					}
-					end++
+			isOpeningQuote = true
+			closed = findMultilineSingleQuote(s, j)
+		case '"':
+			isOpeningQuote = true
+			closed = findMultilineDoubleQuote(s, j)
+		case '\\':
+			if j+1 < n && s[j+1] == '"' {
+				isOpeningQuote = true
+				closed = findMultilineEscapedQuote(s, j)
+			}
+		}
+		if isOpeningQuote {
+			if closed < 0 {
+				return n, false
+			}
+			j = closed + 1
+			if quotedColon && j < n && (s[j] == ',' || s[j] == '}' || s[j] == ']') {
+				return j, true
+			}
+		}
+	}
+	for j < n && !isSpaceByte(s[j]) {
+		atValueStart := j > pos && (s[j-1] == '=' || s[j-1] == ':')
+		switch s[j] {
+		case '\'':
+			if atValueStart {
+				end := findMultilineSingleQuote(s, j)
+				if end < 0 {
+					return n, false
 				}
-				if found >= 0 && validClosingQuote(found) {
-					j = found + 1
-					continue
-				}
+				j = end + 1
+				continue
+			}
+			if end := qt.singleQuotePairClose(j); end >= 0 {
+				j = end + 1
+				continue
 			}
 			j++
 		case '"':
-			end := j + 1
-			escaped := false
-			found := -1
-			for end < n && s[end] != '\n' && s[end] != '\r' {
-				if escaped {
-					escaped = false
-					end++
-					continue
+			if atValueStart {
+				end := findMultilineDoubleQuote(s, j)
+				if end < 0 {
+					return n, false
 				}
-				if s[end] == '\\' {
-					escaped = true
-					end++
-					continue
-				}
-				if s[end] == '"' {
-					found = end
-					break
-				}
-				end++
+				j = end + 1
+				continue
 			}
-			if found >= 0 && validClosingQuote(found) {
-				j = found + 1
+			if end := qt.doubleQuotePairClose(j); end >= 0 {
+				j = end + 1
 				continue
 			}
 			j++
 		case '\\':
 			if j+1 < n && s[j+1] == '"' {
-				end := j + 2
-				found := -1
-				for end < n && s[end] != '\n' && s[end] != '\r' {
-					if s[end] == '"' {
-						bs := 0
-						for k := end - 1; k >= j && s[k] == '\\'; k-- {
-							bs++
-						}
-						if bs%4 == 1 {
-							found = end
-							break
-						}
+				if atValueStart {
+					end := findMultilineEscapedQuote(s, j)
+					if end < 0 {
+						return n, false
 					}
-					end++
+					j = end + 1
+					continue
 				}
-				if found >= 0 && validClosingQuote(found) {
-					j = found + 1
+				if end := qt.escQuotePairClose(j + 1); end >= 0 {
+					j = end + 1
 					continue
 				}
 			}
 			j++
 		case '{', '[':
-			if atValueStart {
+			if hasBracket && (j == pos || atValueStart) {
 				if end := findBalancedJSONEnd(s, j, jsonMemo); end != -1 {
 					j = end
 					continue
@@ -465,7 +604,7 @@ func consumeSensitiveKVValue(s string, pos int, quotedColon bool, jsonMemo, escM
 			j++
 		}
 	}
-	return j
+	return j, false
 }
 
 func redactTextDepth(s string, depth int) string {
@@ -478,17 +617,21 @@ func redactTextDepth(s string, depth int) string {
 	if out, ok := tryRedactEscapedJSONDepth(s, depth); ok {
 		return out
 	}
-	if !strings.ContainsAny(s, "{[") {
+	hasBracket := strings.ContainsAny(s, "{[")
+	kvMatches := sensitiveKVAssignRe.FindAllStringIndex(s, -1)
+	if !hasBracket && len(kvMatches) == 0 {
 		return redactRegexRules(s)
 	}
 	var b strings.Builder
-	kvMatches := sensitiveKVAssignRe.FindAllStringIndex(s, -1)
 	hasEscQuote := strings.Contains(s, `\"`)
-	jsonMemo := make([]int, len(s))
-	var escMemo []int
-	if hasEscQuote {
-		escMemo = make([]int, len(s))
+	var jsonMemo, escMemo []int
+	if hasBracket {
+		jsonMemo = make([]int, len(s))
+		if hasEscQuote {
+			escMemo = make([]int, len(s))
+		}
 	}
+	qt := &quoteTables{s: s}
 	proseStart := 0
 	n := len(s)
 	k := 0
@@ -501,18 +644,20 @@ func redactTextDepth(s string, depth int) string {
 		if k < len(kvMatches) && i == kvMatches[k][0] {
 			valStart := kvMatches[k][1]
 			isQuotedColon := (s[i] == '"' || s[i] == '\'' || strings.HasPrefix(s[i:], `\"`)) && strings.Contains(s[i:valStart], ":")
-			valEnd := consumeSensitiveKVValue(s, valStart, isQuotedColon, jsonMemo, escMemo, hasEscQuote)
-			for !isQuotedColon && k+1 < len(kvMatches) && kvMatches[k+1][0] < valEnd {
+			valEnd, stoppedAtDelim := consumeSensitiveKVValue(s, valStart, isQuotedColon, jsonMemo, escMemo, hasBracket, hasEscQuote, qt)
+			for !stoppedAtDelim && k+1 < len(kvMatches) && kvMatches[k+1][0] < valEnd {
 				k++
 				if kvMatches[k][1] >= valEnd {
-					if nextEnd := consumeSensitiveKVValue(s, kvMatches[k][1], false, jsonMemo, escMemo, hasEscQuote); nextEnd > valEnd {
+					nextEnd, nextStopped := consumeSensitiveKVValue(s, kvMatches[k][1], false, jsonMemo, escMemo, hasBracket, hasEscQuote, qt)
+					if nextEnd > valEnd {
 						valEnd = nextEnd
+						stoppedAtDelim = nextStopped
 					}
 				}
 			}
 			if valEnd > valStart {
 				b.WriteString(redactRegexRules(s[proseStart:i]))
-				b.WriteString(redactRegexRules(s[i:valStart]))
+				b.WriteString(redactKVPrefix(s[i:valStart]))
 				if isQuotedColon {
 					switch {
 					case s[i] == '"' && s[valStart] == '"':

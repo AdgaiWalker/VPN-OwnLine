@@ -226,6 +226,16 @@ func TestRedactTextCoversAllSecretClasses(t *testing.T) {
 		{`password=alpha"FAKE_1 FAKE_CANARY"[123] end`, "password=[REDACTED] end"},
 		{`password=alpha'FAKE_1 FAKE_CANARY'[123] end`, "password=[REDACTED] end"},
 		{`resp="password":"FAKE_CANARY","status":"ready" retries=3 context=[1]`, `resp="password":"[REDACTED]","status":"ready" retries=3 context=[1]`},
+		{"password=\"FAKE_1\nFAKE_CANARY\"[123] end", "password=[REDACTED] end"},
+		{"password='FAKE_1\nFAKE_CANARY'[123] end", "password=[REDACTED] end"},
+		{"password=\\\"FAKE_1\nFAKE_CANARY\\\"[123] end", "password=[REDACTED] end"},
+		{`password="FAKE_1 FAKE_CANARY`, `password=[REDACTED]`},
+		{`resp="password":alpha;token= ["FAKE_1", "FAKE_CANARY"] end`, `resp="password":[REDACTED] end`},
+		{`resp="password":FAKE_1,FAKE_CANARY context=[1]`, `resp="password":[REDACTED] context=[1]`},
+		{`password=alpha"FAKE_1 FAKE_CANARY" end`, `password=[REDACTED] end`},
+		{`password=alpha"FAKE_1 FAKE_CANARY="[123] end`, `password=[REDACTED] end`},
+		{`password=alpha\" status=\"ready\" retries=3 context=[1]`, `password=[REDACTED] status=\"ready\" retries=3 context=[1]`},
+		{`password=alpha" status = "ready" retries=3 context=[1]`, `password=[REDACTED] status = "ready" retries=3 context=[1]`},
 	} {
 		if got := RedactText(tc.input); got != tc.want {
 			t.Fatalf("bracket password redaction mismatch: input=%q got=%q want=%q", tc.input, got, tc.want)
@@ -252,17 +262,20 @@ func TestRedactTextUnclosedBracketsAreLinearTime(t *testing.T) {
 	// O(n) scales ~10x; O(n^2) would scale ~100x.
 	cases := []struct {
 		name  string
+		small int
+		large int
 		build func(n int) string
 	}{
-		{"unclosed", func(n int) string { return strings.Repeat("[", n) }},
-		{"matched_tail", func(n int) string { return strings.Repeat("[", n) + "]" }},
-		{"mismatched_tail", func(n int) string { return strings.Repeat("[", n) + "}" }},
-		{"status_prefix", func(n int) string { return "status=" + strings.Repeat("[", n) }},
+		{"unclosed", 2000, 20000, func(n int) string { return strings.Repeat("[", n) }},
+		{"matched_tail", 2000, 20000, func(n int) string { return strings.Repeat("[", n) + "]" }},
+		{"mismatched_tail", 2000, 20000, func(n int) string { return strings.Repeat("[", n) + "}" }},
+		{"status_prefix", 2000, 20000, func(n int) string { return "status=" + strings.Repeat("[", n) }},
+		{"escaped_quote_line", 500, 5000, func(n int) string { return strings.Repeat("password=x\\\\\\\" ", n) + "context=[1]" }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			small := tc.build(2000)
-			large := tc.build(20000)
+			small := tc.build(tc.small)
+			large := tc.build(tc.large)
 			t0 := time.Now()
 			_ = RedactText(small)
 			dSmall := time.Since(t0)
