@@ -3,6 +3,7 @@ package nodeagent
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
@@ -243,12 +244,19 @@ func TestSystemdConfigApplierRealityHydrationSecurityAndRollback(t *testing.T) {
 	_ = os.WriteFile(cfgPath, oldCfg, 0o640)
 	_ = os.WriteFile(provPath, oldProv, 0o600)
 
-	// 6. QuotaPaused writes config + manifest without restarting sing-box.
+	// 6. QuotaPaused writes config + manifest without restarting sing-box and reports staged (not applied).
 	restarts = 0
 	applier.RestartFn = func(context.Context) error { restarts++; return nil }
 	rep = applier.Apply(context.Background(), bundle, ApplyOptions{QuotaPaused: true, CurrentDiskSHA: oldSHA})
-	if rep.Status != ApplyStatusApplied || restarts != 0 {
-		t.Fatalf("expected quota-paused apply with 0 restarts, got %+v restarts=%d", rep, restarts)
+	if rep.Status != ApplyStatusStaged || restarts != 0 {
+		t.Fatalf("expected quota-paused staged with 0 restarts, got %+v restarts=%d", rep, restarts)
+	}
+	// 6b. VerifyReadyFn failure triggers ApplyTxn rollback.
+	applier.VerifyReadyFn = func(context.Context, []byte) error { return errors.New("listener not ready") }
+	repNotReady := applier.Apply(context.Background(), bundle, ApplyOptions{CurrentDiskSHA: rep.ConfigSHA256})
+	applier.VerifyReadyFn = nil
+	if repNotReady.Status != ApplyStatusRolledBack {
+		t.Fatalf("expected rolled_back when VerifyReadyFn fails, got %+v", repNotReady)
 	}
 	gotCfg, _ := os.ReadFile(cfgPath)
 	if !bytes.Contains(gotCfg, []byte(liveSecret)) || !bytes.Contains(gotCfg, []byte(`"marker":"new"`)) {
@@ -283,17 +291,17 @@ func TestMultiVLESSPerInboundHydrationAndMultiHY2Rollback(t *testing.T) {
 	lockPath := filepath.Join(dir, ".ownline-service.lock")
 
 	live := []byte(`{"inbounds":[` +
-		`{"type":"vless","tag":"v-443","listen_port":443,"tls":{"reality":{"private_key":"KEY_443_UNIQUE"}}},` +
-		`{"type":"vless","tag":"v-8443","listen_port":8443,"tls":{"reality":{"private_key":"KEY_8443_UNIQUE"}}}` +
+		`{"type":"vless","tag":"v-443","listen_port":443,"users":[{"uuid":"11111111-1111-1111-1111-111111111111"}],"tls":{"reality":{"private_key":"KEY_443_UNIQUE"}}},` +
+		`{"type":"vless","tag":"v-8443","listen_port":8443,"users":[{"uuid":"22222222-2222-2222-2222-222222222222"}],"tls":{"reality":{"private_key":"KEY_8443_UNIQUE"}}}` +
 		`]}`)
 	if err := os.WriteFile(cfgPath, live, 0o640); err != nil {
 		t.Fatal(err)
 	}
 	tmpl := []byte(`{"inbounds":[` +
-		`{"type":"vless","tag":"v-443","listen_port":443,"tls":{"reality":{"private_key":"` + RealityPrivateKeyPlaceholder + `"}}},` +
-		`{"type":"vless","tag":"v-8443","listen_port":8443,"tls":{"reality":{"private_key":"` + RealityPrivateKeyPlaceholder + `"}}}` +
+		`{"type":"vless","tag":"v-443","listen_port":443,"users":[{"uuid":"11111111-1111-1111-1111-111111111111"}],"tls":{"reality":{"private_key":"` + RealityPrivateKeyPlaceholder + `"}}},` +
+		`{"type":"vless","tag":"v-8443","listen_port":8443,"users":[{"uuid":"22222222-2222-2222-2222-222222222222"}],"tls":{"reality":{"private_key":"` + RealityPrivateKeyPlaceholder + `"}}}` +
 		`]}`)
-	hydrated, err := hydrateRealityPrivateKey(tmpl, live)
+	hydrated, err := hydrateRealityPrivateKey(tmpl, live, nil)
 	if err != nil {
 		t.Fatalf("multi-inbound hydration failed: %v", err)
 	}
@@ -302,20 +310,43 @@ func TestMultiVLESSPerInboundHydrationAndMultiHY2Rollback(t *testing.T) {
 	}
 	// Missing key for 2nd inbound port MUST fail rather than duplicating first key.
 	tmplMissing := []byte(`{"inbounds":[` +
-		`{"type":"vless","tag":"v-443","listen_port":443,"tls":{"reality":{"private_key":"` + RealityPrivateKeyPlaceholder + `"}}},` +
-		`{"type":"vless","tag":"v-9999","listen_port":9999,"tls":{"reality":{"private_key":"` + RealityPrivateKeyPlaceholder + `"}}}` +
+		`{"type":"vless","tag":"v-443","listen_port":443,"users":[{"uuid":"11111111-1111-1111-1111-111111111111"}],"tls":{"reality":{"private_key":"` + RealityPrivateKeyPlaceholder + `"}}},` +
+		`{"type":"vless","tag":"v-9999","listen_port":9999,"users":[{"uuid":"99999999-9999-9999-9999-999999999999"}],"tls":{"reality":{"private_key":"` + RealityPrivateKeyPlaceholder + `"}}}` +
 		`]}`)
-	if _, err := hydrateRealityPrivateKey(tmplMissing, live); err == nil {
+	if _, err := hydrateRealityPrivateKey(tmplMissing, live, nil); err == nil {
 		t.Fatal("expected error when 2nd VLESS inbound has no matching local key")
 	}
-	// Port reassignment on logical tag "v-443" -> 8443 must preserve KEY_443_UNIQUE (not steal KEY_8443_UNIQUE).
-	tmplReassigned := []byte(`{"inbounds":[{"type":"vless","tag":"v-443","listen_port":8443,"tls":{"reality":{"private_key":"` + RealityPrivateKeyPlaceholder + `"}}}]}`)
-	hydratedReassigned, err := hydrateRealityPrivateKey(tmplReassigned, live)
+	// Port reassignment on logical identity (UUID + tag "v-443" -> 8443) must preserve KEY_443_UNIQUE (not steal KEY_8443_UNIQUE).
+	tmplReassigned := []byte(`{"inbounds":[{"type":"vless","tag":"v-443","listen_port":8443,"users":[{"uuid":"11111111-1111-1111-1111-111111111111"}],"tls":{"reality":{"private_key":"` + RealityPrivateKeyPlaceholder + `"}}}]}`)
+	hydratedReassigned, err := hydrateRealityPrivateKey(tmplReassigned, live, nil)
 	if err != nil {
 		t.Fatalf("port-reassigned hydration failed: %v", err)
 	}
 	if !bytes.Contains(hydratedReassigned, []byte("KEY_443_UNIQUE")) || bytes.Contains(hydratedReassigned, []byte("KEY_8443_UNIQUE")) {
-		t.Fatalf("expected tag-first key KEY_443_UNIQUE after port change, got %s", string(hydratedReassigned))
+		t.Fatalf("expected identity-matched key KEY_443_UNIQUE after port change, got %s", string(hydratedReassigned))
+	}
+	// Disabling the 1st of two VLESS inbounds causes the 2nd inbound to inherit positional tag "v-443":
+	// hydration MUST use UUID/port/pbk identity and pick KEY_8443_UNIQUE (NOT KEY_443_UNIQUE).
+	tmplFirstDisabled := []byte(`{"inbounds":[{"type":"vless","tag":"v-443","listen_port":8443,"users":[{"uuid":"22222222-2222-2222-2222-222222222222"}],"tls":{"reality":{"private_key":"` + RealityPrivateKeyPlaceholder + `"}}}]}`)
+	hydratedSecond, err := hydrateRealityPrivateKey(tmplFirstDisabled, live, nil)
+	if err != nil {
+		t.Fatalf("first-disabled hydration failed: %v", err)
+	}
+	if !bytes.Contains(hydratedSecond, []byte("KEY_8443_UNIQUE")) || bytes.Contains(hydratedSecond, []byte("KEY_443_UNIQUE")) {
+		t.Fatalf("surviving inbound stole disabled inbound key via positional tag: %s", string(hydratedSecond))
+	}
+	// Mismatched expected X25519 public key MUST fail closed.
+	privA := make([]byte, 32)
+	privA[0] = 7
+	privB := make([]byte, 32)
+	privB[0] = 9
+	privAB64 := base64.RawURLEncoding.EncodeToString(privA)
+	privBB64 := base64.RawURLEncoding.EncodeToString(privB)
+	pubBB64, _ := deriveRealityPublicKey(privBB64)
+	liveX := []byte(`{"inbounds":[{"type":"vless","tag":"vless-reality","listen_port":443,"users":[{"uuid":"u-a"}],"tls":{"reality":{"private_key":"` + privAB64 + `"}}}]}`)
+	tmplX := []byte(`{"inbounds":[{"type":"vless","tag":"vless-reality","listen_port":443,"users":[{"uuid":"u-a"}],"tls":{"reality":{"private_key":"` + RealityPrivateKeyPlaceholder + `"}}}]}`)
+	if _, err := hydrateRealityPrivateKey(tmplX, liveX, map[int]string{443: pubBB64}); err == nil {
+		t.Fatal("expected error when hydrated X25519 public key mismatches expected pbk")
 	}
 
 	// Multi-HY2 distinct cert paths are both generated atomically and removed on rollback.

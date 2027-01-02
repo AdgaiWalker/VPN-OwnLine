@@ -12,6 +12,18 @@ import (
 const maxRedactDepth = 16
 
 var (
+	// Pre-JSON proxy credential rules run before embedded JSON splitting so a
+	// bracketed fragment inside a raw proxy password cannot split the credential.
+	preJSONProxyRules = []struct {
+		re   *regexp.Regexp
+		repl string
+	}{
+		{regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^\s/@'"]+):([^\s/@'"]+)@`), "${1}[REDACTED]@"},
+		{regexp.MustCompile(`(^|[\s"'(\[{,;])([^\s:@'"/]{1,64}):([^\s:@'"/]{1,128})@([A-Za-z0-9.-]+:\d{1,5})\b`), "${1}[REDACTED]@${4}"},
+		{regexp.MustCompile(`\b((?:\d{1,3}\.){3}\d{1,3}|[A-Za-z0-9.-]+\.[A-Za-z]{2,}):(\d{1,5}):([^\s:'"]+):([^\s'"]+)`), "${1}:${2}:[REDACTED]"},
+		{regexp.MustCompile(`(?i)\b(?:vless|vmess|ss|ssr|trojan|hysteria2|socks5h?)://[^\s"']+`), "[REDACTED]"},
+	}
+
 	redactRules = []struct {
 		re   *regexp.Regexp
 		repl string
@@ -500,6 +512,9 @@ func redactTextDepth(s string, depth int) string {
 	}
 	if out, ok := tryRedactEscapedJSONDepth(s, depth); ok {
 		return out
+	}
+	for _, rule := range preJSONProxyRules {
+		s = rule.re.ReplaceAllString(s, rule.repl)
 	}
 	if !strings.ContainsAny(s, "{[") {
 		return redactRegexRules(s)

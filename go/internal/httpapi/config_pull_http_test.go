@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/nodeagent"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/sshkit"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
+	"golang.org/x/crypto/curve25519"
 )
 
 func TestConfigPullEndToEndMixedFleetZeroSSH(t *testing.T) {
@@ -31,10 +33,18 @@ func TestConfigPullEndToEndMixedFleetZeroSSH(t *testing.T) {
 	const pullHost = "198.51.100.40"
 	const legacyHost = "198.51.100.41"
 	const storedPrivKey = "MASTER_STORED_REALITY_PRIV_KEY_NEVER_SEND"
+	edgePriv := make([]byte, curve25519.ScalarSize)
+	edgePriv[0] = 17
+	edgePub, err := curve25519.X25519(edgePriv, curve25519.Basepoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edgePrivB64 := base64.RawURLEncoding.EncodeToString(edgePriv)
+	edgePubB64 := base64.RawURLEncoding.EncodeToString(edgePub)
 	if err := s.nodes.AddBatch([]core.Node{
 		{
 			Name: "pull-node", Host: pullHost, Port: 443, Role: "exit", Type: "vless",
-			UUID: "11111111-1111-4111-8111-111111111111", PublicKey: "abcdefghijklmnopqrstuvwxyz0123456789ABCDEF",
+			UUID: "11111111-1111-4111-8111-111111111111", PublicKey: edgePubB64,
 			PrivateKey: storedPrivKey,
 			ShortID:    "aabbccdd", SNI: "www.apple.com", Enabled: true, Source: "reverse_join",
 			ISP: &core.ISPConfig{Server: "203.0.113.50", ServerPort: 6174, Username: "u", Password: "p", AIOnly: false},
@@ -156,7 +166,7 @@ func TestConfigPullEndToEndMixedFleetZeroSSH(t *testing.T) {
 	edgeDir := t.TempDir()
 	cfgPath := filepath.Join(edgeDir, "config.json")
 	provPath := filepath.Join(edgeDir, ".evergreen-provenance.json")
-	if err := os.WriteFile(cfgPath, []byte(`{"inbounds":[{"type":"vless","tls":{"reality":{"private_key":"EDGE_ONLY_KEY_123"}}}]}`), 0o640); err != nil {
+	if err := os.WriteFile(cfgPath, []byte(`{"inbounds":[{"type":"vless","listen_port":443,"users":[{"uuid":"11111111-1111-4111-8111-111111111111"}],"tls":{"reality":{"private_key":"`+edgePrivB64+`"}}}]}`), 0o640); err != nil {
 		t.Fatal(err)
 	}
 	applier := &nodeagent.SystemdConfigApplier{
@@ -338,5 +348,50 @@ func TestConfigPullEndToEndMixedFleetZeroSSH(t *testing.T) {
 	}
 	if !omitBundle.PreserveRealityKey || bytes.Contains(omitBundle.ConfigJSON, []byte("OMITTED_TYPE_SECRET_KEY_NEVER_LEAK")) {
 		t.Fatalf("omitted-type VLESS node leaked PrivateKey in DesiredConfigBundle")
+	}
+
+	// AC-REL-01 P1 #1: staged / quota-paused / inactive heartbeat MUST keep PendingApply=true
+	// until resumed with SingBoxActive=true and QuotaPaused=false.
+	stBefore, _ := s.loadRemoteApplyState()
+	recBefore := stBefore[remoteHostKey(pullHost)]
+	stagedRep := nodeagent.ApplyReport{
+		ConfigSHA256:          rep.ConfigSHA256,
+		AppliedTemplateSHA256: recBefore.DesiredTemplateSHA256,
+		Revision:              recBefore.Revision,
+		Status:                nodeagent.ApplyStatusStaged,
+	}
+	_, _ = postHB(pullHost, tokPull, nodeagent.HeartbeatRequest{
+		Host:                  pullHost,
+		Seq:                   6,
+		SingBoxActive:         false,
+		QuotaPaused:           true,
+		ConfigSHA256:          rep.ConfigSHA256,
+		AppliedTemplateSHA256: recBefore.DesiredTemplateSHA256,
+		Capabilities:          []string{nodeagent.CapabilityConfigPullV1},
+		LastApply:             &stagedRep,
+	})
+	stStaged, _ := s.loadRemoteApplyState()
+	if !stStaged[remoteHostKey(pullHost)].PendingApply {
+		t.Fatal("expected PendingApply to stay true while staged/quota-paused")
+	}
+	if stStaged[remoteHostKey(pullHost)].LastApplyStatus != nodeagent.ApplyStatusStaged {
+		t.Fatalf("expected LastApplyStatus=staged, got %q", stStaged[remoteHostKey(pullHost)].LastApplyStatus)
+	}
+	// Resumed + active heartbeat clears PendingApply.
+	appliedRep := stagedRep
+	appliedRep.Status = nodeagent.ApplyStatusApplied
+	_, _ = postHB(pullHost, tokPull, nodeagent.HeartbeatRequest{
+		Host:                  pullHost,
+		Seq:                   7,
+		SingBoxActive:         true,
+		QuotaPaused:           false,
+		ConfigSHA256:          rep.ConfigSHA256,
+		AppliedTemplateSHA256: recBefore.DesiredTemplateSHA256,
+		Capabilities:          []string{nodeagent.CapabilityConfigPullV1},
+		LastApply:             &appliedRep,
+	})
+	stResumed, _ := s.loadRemoteApplyState()
+	if stResumed[remoteHostKey(pullHost)].PendingApply {
+		t.Fatal("expected PendingApply cleared after active resumed heartbeat")
 	}
 }

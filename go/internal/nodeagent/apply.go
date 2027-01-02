@@ -3,10 +3,12 @@ package nodeagent
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"os/user"
@@ -18,6 +20,7 @@ import (
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/provenance"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
+	"golang.org/x/crypto/curve25519"
 )
 
 const sharedServiceLockPath = "/run/ownline-service.lock"
@@ -44,6 +47,7 @@ type SystemdConfigApplier struct {
 	CheckFn       func(ctx context.Context, cfgPath string) error
 	RestartFn     func(ctx context.Context) error
 	IsActiveFn    func(ctx context.Context) bool
+	VerifyReadyFn func(ctx context.Context, cfgJSON []byte) error
 	ChownConfigFn func(path string) error
 	ChownRootFn   func(path string) error
 	NowFn         func() time.Time
@@ -149,7 +153,96 @@ func extractInboundPort(m map[string]any) int {
 	}
 }
 
-func hydrateRealityPrivateKey(templateCfg, liveCfg []byte) ([]byte, error) {
+func extractInboundUUID(m map[string]any) string {
+	users, _ := m["users"].([]any)
+	for _, u := range users {
+		um, ok := u.(map[string]any)
+		if !ok {
+			continue
+		}
+		if id, ok := um["uuid"].(string); ok && strings.TrimSpace(id) != "" {
+			return strings.TrimSpace(id)
+		}
+	}
+	return ""
+}
+
+func deriveRealityPublicKey(privB64 string) (string, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(privB64))
+	if err != nil {
+		return "", err
+	}
+	if len(raw) != curve25519.ScalarSize {
+		return "", errors.New("invalid reality private key length")
+	}
+	pub, err := curve25519.X25519(raw, curve25519.Basepoint)
+	if err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(pub), nil
+}
+
+func extractTCPListenPorts(cfgBytes []byte) []int {
+	var doc map[string]any
+	if err := json.Unmarshal(cfgBytes, &doc); err != nil {
+		return nil
+	}
+	seen := map[int]bool{}
+	var ports []int
+	ibs, _ := doc["inbounds"].([]any)
+	for _, item := range ibs {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		typ, _ := m["type"].(string)
+		switch strings.ToLower(strings.TrimSpace(typ)) {
+		case "vless", "vmess", "trojan", "mixed", "socks", "http":
+			if p := extractInboundPort(m); p > 0 && p <= 65535 && !seen[p] {
+				seen[p] = true
+				ports = append(ports, p)
+			}
+		}
+	}
+	return ports
+}
+
+func verifySingBoxListenersReady(ctx context.Context, cfgJSON []byte, isActiveFn func(context.Context) bool) error {
+	ports := extractTCPListenPorts(cfgJSON)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if !isActiveFn(ctx) {
+			return errors.New("sing-box not active during readiness check")
+		}
+		allReady := true
+		var lastErr error
+		for _, p := range ports {
+			conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", p), 200*time.Millisecond)
+			if err != nil {
+				allReady = false
+				lastErr = fmt.Errorf("listener 127.0.0.1:%d not ready: %w", p, err)
+				break
+			}
+			_ = conn.Close()
+		}
+		if allReady {
+			if !isActiveFn(ctx) {
+				return errors.New("sing-box exited after listener probe")
+			}
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return lastErr
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
+}
+
+func hydrateRealityPrivateKey(templateCfg, liveCfg []byte, expectedPubKeys map[int]string) ([]byte, error) {
 	placeholderCount := bytes.Count(templateCfg, []byte(RealityPrivateKeyPlaceholder))
 	if placeholderCount == 0 {
 		return nil, errors.New("template missing reality private key placeholder")
@@ -158,8 +251,11 @@ func hydrateRealityPrivateKey(templateCfg, liveCfg []byte) ([]byte, error) {
 	if err := json.Unmarshal(liveCfg, &liveDoc); err != nil {
 		return nil, errors.New("invalid local sing-box config json for hydration")
 	}
+	byUUID := map[string]string{}
 	byPort := map[int]string{}
 	byTag := map[string]string{}
+	tagUUID := map[string]string{}
+	byPub := map[string]string{}
 	var allKeys []string
 	liveIBs, _ := liveDoc["inbounds"].([]any)
 	for _, item := range liveIBs {
@@ -175,11 +271,20 @@ func hydrateRealityPrivateKey(templateCfg, liveCfg []byte) ([]byte, error) {
 			continue
 		}
 		allKeys = append(allKeys, pk)
+		if uid := extractInboundUUID(m); uid != "" {
+			byUUID[uid] = pk
+			if tag, ok := m["tag"].(string); ok && strings.TrimSpace(tag) != "" {
+				tagUUID[strings.TrimSpace(tag)] = uid
+			}
+		}
 		if p := extractInboundPort(m); p > 0 {
 			byPort[p] = pk
 		}
 		if tag, ok := m["tag"].(string); ok && strings.TrimSpace(tag) != "" {
 			byTag[strings.TrimSpace(tag)] = pk
+		}
+		if pub, err := deriveRealityPublicKey(pk); err == nil && pub != "" {
+			byPub[pub] = pk
 		}
 	}
 	if len(allKeys) == 0 {
@@ -191,6 +296,7 @@ func hydrateRealityPrivateKey(templateCfg, liveCfg []byte) ([]byte, error) {
 		return nil, errors.New("invalid template config json")
 	}
 	type placeholderRef struct {
+		uuid string
 		port int
 		tag  string
 	}
@@ -205,7 +311,11 @@ func hydrateRealityPrivateKey(templateCfg, liveCfg []byte) ([]byte, error) {
 		rl, _ := tlsMap["reality"].(map[string]any)
 		if pk, ok := rl["private_key"].(string); ok && pk == RealityPrivateKeyPlaceholder {
 			tag, _ := m["tag"].(string)
-			refs = append(refs, placeholderRef{port: extractInboundPort(m), tag: strings.TrimSpace(tag)})
+			refs = append(refs, placeholderRef{
+				uuid: extractInboundUUID(m),
+				port: extractInboundPort(m),
+				tag:  strings.TrimSpace(tag),
+			})
 		}
 	}
 	if len(refs) != placeholderCount {
@@ -215,18 +325,32 @@ func hydrateRealityPrivateKey(templateCfg, liveCfg []byte) ([]byte, error) {
 	resolved := make([][]byte, len(refs))
 	for i, ref := range refs {
 		var key string
-		// Match by logical tag first so port changes on an inbound never inherit another inbound's key.
-		if ref.tag != "" {
-			key = byTag[ref.tag]
+		expectedPub := strings.TrimSpace(expectedPubKeys[ref.port])
+		// Match by expected X25519 public key first, then stable UUID, then port.
+		// Never steal another inbound's key via positional tag when multiple inbounds exist.
+		if expectedPub != "" {
+			key = byPub[expectedPub]
+		}
+		if key == "" && ref.uuid != "" {
+			key = byUUID[ref.uuid]
 		}
 		if key == "" && ref.port > 0 {
 			key = byPort[ref.port]
 		}
-		if key == "" && len(refs) == 1 && len(allKeys) == 1 {
+		if key == "" && ref.tag != "" && ref.uuid != "" && tagUUID[ref.tag] == ref.uuid {
+			key = byTag[ref.tag]
+		}
+		if key == "" && expectedPub == "" && len(refs) == 1 && len(allKeys) == 1 {
 			key = allKeys[0]
 		}
 		if key == "" {
 			return nil, fmt.Errorf("missing local reality private key for inbound port=%d tag=%s", ref.port, ref.tag)
+		}
+		if expectedPub != "" {
+			gotPub, err := deriveRealityPublicKey(key)
+			if err != nil || gotPub != expectedPub {
+				return nil, fmt.Errorf("reality public key mismatch for inbound port=%d tag=%s", ref.port, ref.tag)
+			}
 		}
 		quotedKey, err := json.Marshal(key)
 		if err != nil || len(quotedKey) < 2 {
@@ -382,7 +506,7 @@ func (a *SystemdConfigApplier) Apply(ctx context.Context, bundle DesiredConfigBu
 
 		finalCfg := bundle.ConfigJSON
 		if bundle.PreserveRealityKey {
-			hydrated, herr := hydrateRealityPrivateKey(bundle.ConfigJSON, prevCfg)
+			hydrated, herr := hydrateRealityPrivateKey(bundle.ConfigJSON, prevCfg, bundle.ExpectedRealityPublicKeys)
 			if herr != nil {
 				report = a.failReport(bundle.Revision, diskSHA, ApplyStatusFailed, herr)
 				return nil
@@ -601,6 +725,15 @@ func (a *SystemdConfigApplier) Apply(ctx context.Context, bundle DesiredConfigBu
 				if !isActiveFn(c) {
 					return errors.New("sing-box not active after restart")
 				}
+				if a.VerifyReadyFn != nil {
+					return a.VerifyReadyFn(c, finalCfg)
+				}
+				if a.RestartFn == nil {
+					return verifySingBoxListenersReady(c, finalCfg, isActiveFn)
+				}
+				if !isActiveFn(c) {
+					return errors.New("sing-box exited during readiness check")
+				}
 				return nil
 			}, nil)
 		}
@@ -617,11 +750,15 @@ func (a *SystemdConfigApplier) Apply(ctx context.Context, bundle DesiredConfigBu
 		}
 
 		tx.Commit()
+		status := ApplyStatusApplied
+		if opts.QuotaPaused {
+			status = ApplyStatusStaged
+		}
 		report = ApplyReport{
 			ConfigSHA256:          finalCfgSHA,
 			AppliedTemplateSHA256: tmplSHA,
 			Revision:              bundle.Revision,
-			Status:                ApplyStatusApplied,
+			Status:                status,
 			AppliedAt:             a.now().Format(time.RFC3339),
 		}
 		return nil

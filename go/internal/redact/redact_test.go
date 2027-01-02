@@ -323,3 +323,23 @@ func TestIsSecretKeyAndSafeMetaKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactProxyCredentialsWithBracketedPasswordFragments(t *testing.T) {
+	samples := []struct {
+		in   string
+		leak string
+	}{
+		{"isp=198.51.100.8:8080:webu:pa[1]ss ok", "pa[1]ss"},
+		{"raw=webu:pa[1]ss@198.51.100.8:8080 ok", "pa[1]ss"},
+		{"proxy=198.51.100.9:3128:userx:sec{\"a\":1}ret done", "userx"},
+	}
+	for _, tc := range samples {
+		got := RedactText(tc.in)
+		if strings.Contains(got, tc.leak) {
+			t.Fatalf("RedactText(%q) leaked %q in %q", tc.in, tc.leak, got)
+		}
+		if !strings.Contains(got, "[REDACTED]") {
+			t.Fatalf("RedactText(%q) missing [REDACTED] in %q", tc.in, got)
+		}
+	}
+}

@@ -181,6 +181,7 @@ func (s *Server) buildDesiredRemoteBundle(tx *core.NodeManager, host string, rev
 		return nodeagent.DesiredConfigBundle{}, "", fmt.Errorf("no enabled managed nodes on host %s", host)
 	}
 	preserveKey := false
+	expectedPubKeys := map[int]string{}
 	var opts render.SingBoxOptions
 	for i := range hostNodes {
 		if strings.EqualFold(hostNodes[i].Type, "hysteria2") {
@@ -195,6 +196,9 @@ func (s *Server) buildDesiredRemoteBundle(tx *core.NodeManager, host string, rev
 			// which render.RenderSingBoxConfig treats as VLESS); always hydrate on edge.
 			hostNodes[i].PrivateKey = nodeagent.RealityPrivateKeyPlaceholder
 			preserveKey = true
+			if hostNodes[i].Port > 0 && strings.TrimSpace(hostNodes[i].PublicKey) != "" {
+				expectedPubKeys[hostNodes[i].Port] = strings.TrimSpace(hostNodes[i].PublicKey)
+			}
 		}
 		if hostNodes[i].ISP != nil && opts.ISP == nil {
 			opts.ISP = hostNodes[i].ISP
@@ -220,6 +224,9 @@ func (s *Server) buildDesiredRemoteBundle(tx *core.NodeManager, host string, rev
 		PreserveRealityKey: preserveKey,
 		ConfigJSON:         rendered,
 		ManifestJSON:       mb,
+	}
+	if len(expectedPubKeys) > 0 {
+		bundle.ExpectedRealityPublicKeys = expectedPubKeys
 	}
 	if !preserveKey {
 		bundle.ConfigSHA256 = tmplSHA
@@ -335,6 +342,19 @@ func (s *Server) reconcileRemotePullOnHeartbeat(host string, req nodeagent.Heart
 					s.events.Log(core.EventLevelInfo, core.EventSrcAgent, "config_pull_applied", host,
 						fmt.Sprintf("rev=%d template_sha=%s", rep.Revision, rep.AppliedTemplateSHA256))
 				}
+			case nodeagent.ApplyStatusStaged:
+				if rep.Revision >= r.Revision {
+					r.LastApplyStatus = nodeagent.ApplyStatusStaged
+					r.LastApplyError = ""
+					if r.PendingApply {
+						r.PendingReason = "配额暂停中，配置已暂存落盘，恢复服务后自动校验生效"
+					}
+					changed = true
+				}
+				if s.events != nil {
+					s.events.Log(core.EventLevelInfo, core.EventSrcAgent, "config_pull_staged", host,
+						fmt.Sprintf("rev=%d template_sha=%s", rep.Revision, rep.AppliedTemplateSHA256))
+				}
 			case nodeagent.ApplyStatusRolledBack, nodeagent.ApplyStatusFailed:
 				// Only poison the circuit-breaker for the current active Revision.
 				if rep.Revision == r.Revision {
@@ -360,7 +380,8 @@ func (s *Server) reconcileRemotePullOnHeartbeat(host string, req nodeagent.Heart
 			hasDiskSHA := strings.TrimSpace(req.ConfigSHA256) != ""
 			tmplMatched := hasDiskSHA && r.DesiredTemplateSHA256 != "" && strings.EqualFold(strings.TrimSpace(req.AppliedTemplateSHA256), r.DesiredTemplateSHA256)
 			diskMatched := hasDiskSHA && !r.PreserveRealityKey && r.DesiredConfigSHA256 != "" && strings.EqualFold(strings.TrimSpace(req.ConfigSHA256), r.DesiredConfigSHA256)
-			if tmplMatched || diskMatched {
+			ready := req.SingBoxActive && !req.QuotaPaused && (req.LastApply == nil || req.LastApply.Status != nodeagent.ApplyStatusStaged)
+			if ready && (tmplMatched || diskMatched) {
 				r.PendingApply = false
 				r.PendingReason = ""
 				r.AppliedMode = r.DesiredMode
