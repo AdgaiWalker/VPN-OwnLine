@@ -23,7 +23,7 @@ func TestISPSwitchClearsWARPAndClearingISPFallsBackDirect(t *testing.T) {
 	})
 	singBoxCheckFn = func(context.Context, string, string) error { return nil }
 	restartSingBoxFn = func(context.Context, string) error { return nil }
-	verifySingBoxActiveFn = func(context.Context) error { return nil }
+	verifySingBoxActiveFn = func(context.Context, string, []byte) error { return nil }
 	exitProbeFn = func(context.Context, *core.ISPConfig) (string, []string) { return "168.158.184.163", []string{"ok"} }
 
 	srv := NewServer(dir)

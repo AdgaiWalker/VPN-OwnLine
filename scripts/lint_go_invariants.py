@@ -74,6 +74,8 @@ def _unquote_go_string(raw: str) -> str:
 
 def _tokenize_go_header(src: str) -> list[tuple[str, str]]:
     """Tokenize Go source up to and including import declarations."""
+    if src.startswith("\ufeff"):
+        src = src[1:]
     tokens: list[tuple[str, str]] = []
     i = 0
     n = len(src)

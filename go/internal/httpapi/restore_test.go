@@ -68,7 +68,7 @@ func TestPostRestoreIdenticalLocalNodesSkipsRestart(t *testing.T) {
 	}
 	origRestart := restartSingBoxFn
 	origVerify := verifySingBoxActiveFn
-	verifySingBoxActiveFn = func(context.Context) error { return nil }
+	verifySingBoxActiveFn = func(context.Context, string, []byte) error { return nil }
 	t.Cleanup(func() { restartSingBoxFn = origRestart; verifySingBoxActiveFn = origVerify })
 	restarts := 0
 	restartSingBoxFn = func(context.Context, string) error { restarts++; return nil }

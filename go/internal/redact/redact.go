@@ -12,7 +12,7 @@ var (
 	}{
 		{regexp.MustCompile(`(?is)-----BEGIN [^-]+-----.*?(?:-----END [^-]+-----|$)`), "[REDACTED]"},
 		{regexp.MustCompile(`(?i)\b(Basic|Bearer)\s+[^\s"']+`), "$1 [REDACTED]"},
-		{regexp.MustCompile(`(?i)curl\s+[^\r\n]*?/join/\S+[^\r\n]*`), "[REDACTED]"},
+		{regexp.MustCompile(`(?i)curl\s+[^\r\n]*?/join/(?:attach/|attach-binary/)?[A-Za-z0-9._~-]{6,}\S*[^\r\n]*`), "[REDACTED]"},
 		{regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^\s/@'"]+):([^\s/@'"]+)@`), "${1}[REDACTED]@"},
 		{regexp.MustCompile(`(^|[\s"'(\[{,;])([^\s:@'"/]{1,64}):([^\s:@'"/]{1,128})@([A-Za-z0-9.-]+:\d{1,5})\b`), "${1}[REDACTED]@${4}"},
 		{regexp.MustCompile(`\b((?:\d{1,3}\.){3}\d{1,3}|[A-Za-z0-9.-]+\.[A-Za-z]{2,}):(\d{1,5}):([^\s:'"]+):([^\s'"]+)`), "${1}:${2}:[REDACTED]"},
@@ -23,7 +23,7 @@ var (
 		{regexp.MustCompile(`https?://\S+/join/(?:attach/|attach-binary/)?[A-Za-z0-9._~-]{6,}\S*`), "[REDACTED]"},
 		{regexp.MustCompile(`(/join/(?:attach/|attach-binary/)?)[A-Za-z0-9._~-]{6,}`), "${1}[REDACTED]"},
 		{regexp.MustCompile(`\b(?:vh|chk)_[A-Za-z0-9_-]+`), "[REDACTED]"},
-		{regexp.MustCompile(`(?i)((?:\\?["'])?(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub_token|agent_token|join[_-]token|api[_-]?key|token)\b(?:\\?["'])?\s*[=:]\s*)(?:\\?"[^"\\]*(?:\\.[^"\\]*)*\\?"|'[^']*'|\S+)`), "${1}[REDACTED]"},
+		{regexp.MustCompile(`(?i)((?:\\?["'])?(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub_token|agent_token|join[_-]token|api[_-]?key|token)\b(?:\\?["'])?\s*[=:]\s*)(?:(?:\\?"[^"\\]*(?:\\.[^"\\]*)*\\?"|'[^']*')[^\s;,)\]}]*|\S+)`), "${1}[REDACTED]"},
 	}
 
 	safeMetaKeys = map[string]bool{
@@ -72,7 +72,7 @@ func RedactText(s string) string {
 // IsSecretKey reports whether a map/object key holds credential or secret material
 // that must be rejected in non-vault requests and masked in logs/feedback.
 func IsSecretKey(key string) bool {
-	low := strings.ToLower(strings.TrimSpace(key))
+	low := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(key)), "-", "_")
 	if low == "" || safeMetaKeys[low] {
 		return false
 	}
@@ -90,6 +90,6 @@ func IsSecretKey(key string) bool {
 // IsDiagSensitiveKey reports whether a key must be redacted before persisting
 // diagnostic event logs (superset of IsSecretKey including ephemeral handles/commands).
 func IsDiagSensitiveKey(key string) bool {
-	low := strings.ToLower(strings.TrimSpace(key))
+	low := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(key)), "-", "_")
 	return IsSecretKey(low) || diagOnlySensitiveKeys[low]
 }

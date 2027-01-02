@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/guard"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/provenance"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
 )
@@ -22,7 +23,7 @@ func TestToggleHY2AppliesSingBoxConfigAndRollsBackOnCheckFailure(t *testing.T) {
 	origCheck := singBoxCheckFn
 	origRestart := restartSingBoxFn
 	origVerify := verifySingBoxActiveFn
-	verifySingBoxActiveFn = func(context.Context) error { return nil }
+	verifySingBoxActiveFn = func(context.Context, string, []byte) error { return nil }
 	t.Cleanup(func() {
 		singBoxCheckFn = origCheck
 		restartSingBoxFn = origRestart
@@ -111,7 +112,7 @@ func TestApplyLocalSingBoxConfigSurvivesRequestContextCancellation(t *testing.T)
 	origCheck := singBoxCheckFn
 	origRestart := restartSingBoxFn
 	origVerify := verifySingBoxActiveFn
-	verifySingBoxActiveFn = func(context.Context) error { return nil }
+	verifySingBoxActiveFn = func(context.Context, string, []byte) error { return nil }
 	t.Cleanup(func() {
 		singBoxCheckFn = origCheck
 		restartSingBoxFn = origRestart
@@ -184,7 +185,7 @@ func TestReconcileApplyDetectsDriftAndConvergesAndRepairRestarts(t *testing.T) {
 	origCheck := singBoxCheckFn
 	origRestart := restartSingBoxFn
 	origVerify := verifySingBoxActiveFn
-	verifySingBoxActiveFn = func(context.Context) error { return nil }
+	verifySingBoxActiveFn = func(context.Context, string, []byte) error { return nil }
 	t.Cleanup(func() {
 		singBoxCheckFn = origCheck
 		restartSingBoxFn = origRestart
@@ -277,7 +278,7 @@ func TestEditNodeISPSyncsSiblingsAppliesSingBoxAndReportsControllable(t *testing
 	origRestart := restartSingBoxFn
 	origVerify := verifySingBoxActiveFn
 	origExitProbe := exitProbeFn
-	verifySingBoxActiveFn = func(context.Context) error { return nil }
+	verifySingBoxActiveFn = func(context.Context, string, []byte) error { return nil }
 	t.Cleanup(func() {
 		singBoxCheckFn = origCheck
 		restartSingBoxFn = origRestart
@@ -420,7 +421,7 @@ func seedOwnedConfig(t *testing.T, dir, sbDir string, config []byte) {
 func TestApplySingBoxWithTxnDeletesNewManifestOnRestartFailureAndPreservesModes(t *testing.T) {
 	origRestart := restartSingBoxFn
 	origVerify := verifySingBoxActiveFn
-	verifySingBoxActiveFn = func(context.Context) error { return nil }
+	verifySingBoxActiveFn = func(context.Context, string, []byte) error { return nil }
 	t.Cleanup(func() {
 		restartSingBoxFn = origRestart
 		verifySingBoxActiveFn = origVerify
@@ -517,11 +518,21 @@ func TestApplySingBoxVerifyActiveFailureRollsBackBeforeNarrowing(t *testing.T) {
 	restarts := 0
 	restartSingBoxFn = func(context.Context, string) error { restarts++; return nil }
 	errInactive := errors.New("unit exited immediately")
-	verifySingBoxActiveFn = func(context.Context) error { return errInactive }
+	verifyCalls := 0
+	verifySingBoxActiveFn = func(context.Context, string, []byte) error {
+		verifyCalls++
+		if verifyCalls == 1 {
+			return errInactive
+		}
+		return nil
+	}
 
 	err := applySingBoxWithTxn(context.Background(), dir, livePath, provPath, prevCfg, prevProv, true, desiredCfg, dualManifest, finalManifest)
 	if !errors.Is(err, errInactive) {
 		t.Fatalf("expected errInactive, got %v", err)
+	}
+	if errors.Is(err, errStateReconcileRequired) {
+		t.Fatalf("did not expect errStateReconcileRequired when rollback verify succeeds, got %v", err)
 	}
 	if restarts != 2 {
 		t.Fatalf("expected initial restart + rollback restart (2), got %d", restarts)
@@ -530,6 +541,17 @@ func TestApplySingBoxVerifyActiveFailureRollsBackBeforeNarrowing(t *testing.T) {
 	gotProv, _ := os.ReadFile(provPath)
 	if !bytes.Equal(gotCfg, prevCfg) || !bytes.Equal(gotProv, prevProv) {
 		t.Fatalf("expected config and manifest rolled back, got cfg=%q prov=%q", string(gotCfg), string(gotProv))
+	}
+
+	// Branch B: both initial and rollback verify fail -> state_reconcile_required.
+	restarts = 0
+	verifySingBoxActiveFn = func(context.Context, string, []byte) error { return errInactive }
+	err = applySingBoxWithTxn(context.Background(), dir, livePath, provPath, prevCfg, prevProv, true, desiredCfg, dualManifest, finalManifest)
+	if !errors.Is(err, errInactive) || !errors.Is(err, errStateReconcileRequired) {
+		t.Fatalf("expected errInactive + errStateReconcileRequired when rollback verify also fails, got %v", err)
+	}
+	if restarts != 2 {
+		t.Fatalf("expected 2 restarts in branch B, got %d", restarts)
 	}
 }
 
@@ -577,7 +599,7 @@ func TestApplySingBoxConfigRestoreFailureSkipsSecondRestartAndRequiresReconcile(
 		restarts++
 		return errRestart
 	}
-	verifySingBoxActiveFn = func(context.Context) error { return nil }
+	verifySingBoxActiveFn = func(context.Context, string, []byte) error { return nil }
 
 	err := applySingBoxWithTxn(context.Background(), dir, livePath, provPath, prevCfg, prevProv, true, desiredCfg, dualManifest, finalManifest)
 	if !errors.Is(err, errStateReconcileRequired) || !errors.Is(err, errRestart) || !errors.Is(err, errRestoreChown) {
@@ -624,7 +646,7 @@ func TestApplySingBoxChownFailureAbortsBeforeReplacingConfig(t *testing.T) {
 	errChown := errors.New("lookup group sing-box failed")
 	chownSingBoxFileFn = func(string) error { return errChown }
 	restartSingBoxFn = func(context.Context, string) error { t.Fatal("restart must not run"); return nil }
-	verifySingBoxActiveFn = func(context.Context) error { return nil }
+	verifySingBoxActiveFn = func(context.Context, string, []byte) error { return nil }
 
 	err := applySingBoxWithTxn(context.Background(), dir, livePath, provPath, prevCfg, prevProv, true, desiredCfg, dualManifest, finalManifest)
 	if !errors.Is(err, errChown) {
@@ -640,7 +662,7 @@ func TestApplyLocalSingBoxHY2RollbackRemovesNewCertAndKeyOnCheckFailure(t *testi
 	origCheck := singBoxCheckFn
 	origRestart := restartSingBoxFn
 	origVerify := verifySingBoxActiveFn
-	verifySingBoxActiveFn = func(context.Context) error { return nil }
+	verifySingBoxActiveFn = func(context.Context, string, []byte) error { return nil }
 	t.Cleanup(func() {
 		singBoxCheckFn = origCheck
 		restartSingBoxFn = origRestart
@@ -685,5 +707,136 @@ func TestApplyLocalSingBoxHY2RollbackRemovesNewCertAndKeyOnCheckFailure(t *testi
 		if _, err := os.Stat(filepath.Join(sbDir, fn)); !os.IsNotExist(err) {
 			t.Fatalf("expected newly created %s removed on rollback, err=%v", fn, err)
 		}
+	}
+}
+
+func TestApplySingBoxHY2PreservedOnConfigRestoreFailure(t *testing.T) {
+	origRestart := restartSingBoxFn
+	origVerify := verifySingBoxActiveFn
+	origChown := chownSingBoxFileFn
+	t.Cleanup(func() {
+		restartSingBoxFn = origRestart
+		verifySingBoxActiveFn = origVerify
+		chownSingBoxFileFn = origChown
+	})
+
+	dir := t.TempDir()
+	sbDir := filepath.Join(dir, "sing-box")
+	if err := os.MkdirAll(sbDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	livePath := filepath.Join(sbDir, "config.json")
+	provPath := filepath.Join(sbDir, "prov.json")
+	crtPath := filepath.Join(sbDir, "hy2.crt")
+	keyPath := filepath.Join(sbDir, "hy2.key")
+	prevCfg := []byte(`{"inbounds":[{"type":"vless"}]}`)
+	prevProv := []byte(`{"config_sha256":"old"}` + "\n")
+	desiredCfg := []byte(`{"inbounds":[{"type":"hysteria2"}]}`)
+	dualManifest := []byte(`{"config_sha256":"new","prev_config_sha256":"old"}` + "\n")
+	finalManifest := []byte(`{"config_sha256":"new"}` + "\n")
+	if err := os.WriteFile(livePath, prevCfg, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(provPath, prevProv, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// chown calls: 1 = hy2.key write, 2 = config.json write, 3 = config.json restore (fail)
+	chownCalls := 0
+	chownSingBoxFileFn = func(string) error {
+		chownCalls++
+		if chownCalls >= 3 {
+			return errors.New("restore chown failed")
+		}
+		return nil
+	}
+	restarts := 0
+	restartSingBoxFn = func(context.Context, string) error {
+		restarts++
+		return errors.New("restart failed")
+	}
+	verifySingBoxActiveFn = func(context.Context, string, []byte) error { return nil }
+
+	hy2 := &hy2TLSPair{crtPath: crtPath, keyPath: keyPath, certPEM: []byte("CERT"), keyPEM: []byte("KEY")}
+	err := applySingBoxWithTxnHY2(context.Background(), dir, livePath, provPath, prevCfg, prevProv, true, desiredCfg, dualManifest, finalManifest, hy2)
+	if !errors.Is(err, errStateReconcileRequired) {
+		t.Fatalf("expected errStateReconcileRequired, got %v", err)
+	}
+	if restarts != 1 {
+		t.Fatalf("expected 1 restart when config restore fails, got %d", restarts)
+	}
+	// New config remains on disk, so matching HY2 cert/key must remain present.
+	if b, err := os.ReadFile(crtPath); err != nil || string(b) != "CERT" {
+		t.Fatalf("expected hy2.crt preserved for unrecovered config, got %q err=%v", string(b), err)
+	}
+	if b, err := os.ReadFile(keyPath); err != nil || string(b) != "KEY" {
+		t.Fatalf("expected hy2.key preserved for unrecovered config, got %q err=%v", string(b), err)
+	}
+}
+
+func TestWithServiceLockCtxSerializesConcurrentCallers(t *testing.T) {
+	dir := t.TempDir()
+	enteredSecond := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	firstLocked := make(chan struct{})
+
+	errCh := make(chan error, 2)
+	go func() {
+		errCh <- withServiceLockCtx(context.Background(), dir, func() error {
+			close(firstLocked)
+			<-releaseFirst
+			return nil
+		})
+	}()
+	<-firstLocked
+	go func() {
+		errCh <- withServiceLockCtx(context.Background(), dir, func() error {
+			close(enteredSecond)
+			return nil
+		})
+	}()
+
+	select {
+	case <-enteredSecond:
+		t.Fatal("second caller bypassed held service lock")
+	default:
+	}
+	close(releaseFirst)
+	<-enteredSecond
+	for i := 0; i < 2; i++ {
+		if err := <-errCh; err != nil {
+			t.Fatalf("lock caller %d failed: %v", i, err)
+		}
+	}
+}
+
+func TestParseExpectedTCPListenersFiltersUDPAndNormalizesWildcard(t *testing.T) {
+	cfg := []byte(`{"inbounds":[
+		{"type":"vless","listen":"0.0.0.0","listen_port":443},
+		{"type":"hysteria2","listen":"::","listen_port":8443},
+		{"type":"shadowsocks","network":"udp","listen":"127.0.0.1","listen_port":9000},
+		{"type":"mixed","listen":"127.0.0.1","listen_port":1080},
+		{"type":"vless","listen":"[::1]","listen_port":8444}
+	]}`)
+	got := parseExpectedTCPListeners(cfg)
+	if len(got) != 3 || got[0] != "127.0.0.1:443" || got[1] != "127.0.0.1:1080" || got[2] != "[::1]:8444" {
+		t.Fatalf("unexpected TCP listeners: %+v", got)
+	}
+}
+
+func TestDefaultVerifySingBoxActiveSkipsWhenQuotaPaused(t *testing.T) {
+	orig := guard.QuotaPausedPath
+	t.Cleanup(func() { guard.QuotaPausedPath = orig })
+
+	sentinel := filepath.Join(t.TempDir(), "quota-paused")
+	if err := os.WriteFile(sentinel, []byte("paused\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	guard.QuotaPausedPath = sentinel
+	t.Setenv("LADDER_SKIP_SYSTEMCTL", "")
+
+	cfg := []byte(`{"inbounds":[{"type":"vless","listen":"127.0.0.1","listen_port":19999}]}`)
+	if err := defaultVerifySingBoxActive(context.Background(), t.TempDir(), cfg); err != nil {
+		t.Fatalf("expected quota-paused verify to return nil, got %v", err)
 	}
 }

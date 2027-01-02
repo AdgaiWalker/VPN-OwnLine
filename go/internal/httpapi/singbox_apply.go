@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/guard"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/provenance"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/providers"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/render"
@@ -98,8 +100,51 @@ func defaultRestartSingBox(ctx context.Context, dataDir string) error {
 	return defaultControlSingBox(ctx, dataDir, "restart")
 }
 
-func defaultVerifySingBoxActive(ctx context.Context) error {
+func parseExpectedTCPListeners(cfgBytes []byte) []string {
+	var doc struct {
+		Inbounds []struct {
+			Type       string `json:"type"`
+			Network    string `json:"network"`
+			Listen     string `json:"listen"`
+			ListenPort int    `json:"listen_port"`
+		} `json:"inbounds"`
+	}
+	if len(cfgBytes) == 0 || json.Unmarshal(cfgBytes, &doc) != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	addrs := make([]string, 0, len(doc.Inbounds))
+	for _, ib := range doc.Inbounds {
+		if ib.ListenPort <= 0 || ib.ListenPort > 65535 {
+			continue
+		}
+		typ := strings.ToLower(strings.TrimSpace(ib.Type))
+		netw := strings.ToLower(strings.TrimSpace(ib.Network))
+		if typ == "hysteria2" || typ == "tuic" || netw == "udp" {
+			continue
+		}
+		host := strings.TrimSpace(ib.Listen)
+		if host == "" || host == "0.0.0.0" || host == "::" || host == "[::]" {
+			host = "127.0.0.1"
+		} else {
+			host = strings.Trim(host, "[]")
+		}
+		addr := net.JoinHostPort(host, fmt.Sprintf("%d", ib.ListenPort))
+		if !seen[addr] {
+			seen[addr] = true
+			addrs = append(addrs, addr)
+		}
+	}
+	return addrs
+}
+
+func defaultVerifySingBoxActive(ctx context.Context, _ string, cfgBytes []byte) error {
 	if os.Getenv("LADDER_SKIP_SYSTEMCTL") == "1" {
+		return nil
+	}
+	// When quota is paused, sing-box.service is intentionally held stopped via
+	// ConditionPathExists=!/var/lib/ownline/quota-paused.
+	if guard.IsQuotaPaused() {
 		return nil
 	}
 	if _, err := exec.LookPath("systemctl"); err != nil {
@@ -110,13 +155,28 @@ func defaultVerifySingBoxActive(ctx context.Context) error {
 			return errors.New("sing-box.service unavailable")
 		}
 	}
-	deadline := time.Now().Add(3 * time.Second)
+	listeners := parseExpectedTCPListeners(cfgBytes)
+	deadline := time.Now().Add(5 * time.Second)
 	for {
 		cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		err := exec.CommandContext(cctx, "systemctl", "is-active", "--quiet", "sing-box").Run()
 		cancel()
 		if err == nil {
-			return nil
+			allReady := true
+			var dialErr error
+			for _, addr := range listeners {
+				conn, derr := net.DialTimeout("tcp", addr, 300*time.Millisecond)
+				if derr != nil {
+					allReady = false
+					dialErr = fmt.Errorf("listener %s not ready: %w", addr, derr)
+					break
+				}
+				_ = conn.Close()
+			}
+			if allReady {
+				return nil
+			}
+			err = dialErr
 		}
 		if time.Now().After(deadline) || ctx.Err() != nil {
 			return fmt.Errorf("sing-box failed active health check after restart: %w", err)
@@ -265,10 +325,9 @@ func (s *Server) applyLocalSingBoxConfig(ctx context.Context) error {
 			return err
 		}
 
-		// Stage HY2 cert/key pair before live swap so failures never leave half-written
-		// TLS material blocking subsequent retries.
-		var hy2CertPEM, hy2KeyPEM []byte
-		var hy2CrtPath, hy2KeyPath string
+		// Stage HY2 cert/key pair in temporary files for sing-box check -c so
+		// validation failures never touch live TLS material.
+		var hy2Stage *hy2TLSPair
 		for _, n := range localNodes {
 			if strings.EqualFold(n.Type, "hysteria2") {
 				crtPath := filepath.Join(sbDir, "hy2.crt")
@@ -284,62 +343,43 @@ func (s *Server) applyLocalSingBoxConfig(ctx context.Context) error {
 					if cerr != nil {
 						return fmt.Errorf("generate hy2 cert: %w", cerr)
 					}
-					hy2CrtPath, hy2KeyPath = crtPath, keyPath
-					hy2CertPEM, hy2KeyPEM = certPEM, keyPEM
+					hy2Stage = &hy2TLSPair{
+						crtPath: crtPath,
+						keyPath: keyPath,
+						certPEM: certPEM,
+						keyPEM:  keyPEM,
+					}
 				}
 				break
 			}
 		}
 
-		// Stage and validate with real sing-box check -c before touching live config.
-		// If new HY2 material is pending, stage it into a temporary pair alongside config.
-		var hy2TxnUndo func(context.Context) error
-		if len(hy2CertPEM) > 0 && len(hy2KeyPEM) > 0 {
-			prevCrt, prevCrtErr := os.ReadFile(hy2CrtPath)
-			hadPrevCrt := prevCrtErr == nil
-			if prevCrtErr != nil && !errors.Is(prevCrtErr, os.ErrNotExist) {
-				return prevCrtErr
-			}
-			prevKey, prevKeyErr := os.ReadFile(hy2KeyPath)
-			hadPrevKey := prevKeyErr == nil
-			if prevKeyErr != nil && !errors.Is(prevKeyErr, os.ErrNotExist) {
-				return prevKeyErr
-			}
-			var hy2Tx core.Txn
-			if err := hy2Tx.Do(ctx, "write_hy2_crt", func(context.Context) error {
-				return store.AtomicWriteFile(hy2CrtPath, hy2CertPEM, 0o644)
-			}, func(context.Context) error {
-				if hadPrevCrt {
-					return store.AtomicWriteFile(hy2CrtPath, prevCrt, 0o644)
-				}
-				if remErr := os.Remove(hy2CrtPath); remErr != nil && !errors.Is(remErr, os.ErrNotExist) {
-					return remErr
-				}
-				return nil
-			}); err != nil {
+		// Validate staged config (and staged temp HY2 pair, if any) with real
+		// sing-box check -c before touching any live file.
+		checkBytes := desiredBytes
+		if hy2Stage != nil {
+			tmpCrt, err := os.CreateTemp(sbDir, ".hy2.crt.stage-*")
+			if err != nil {
 				return err
 			}
-			if err := hy2Tx.Do(ctx, "write_hy2_key", func(context.Context) error {
-				return store.AtomicWriteFileWithPrepare(hy2KeyPath, hy2KeyPEM, 0o640, chownSingBoxFileFn)
-			}, func(context.Context) error {
-				if hadPrevKey {
-					return store.AtomicWriteFileWithPrepare(hy2KeyPath, prevKey, 0o640, chownSingBoxFileFn)
-				}
-				if remErr := os.Remove(hy2KeyPath); remErr != nil && !errors.Is(remErr, os.ErrNotExist) {
-					return remErr
-				}
-				return nil
-			}); err != nil {
+			tmpCrtPath := tmpCrt.Name()
+			_ = tmpCrt.Close()
+			defer os.Remove(tmpCrtPath)
+			if err := store.AtomicWriteFile(tmpCrtPath, hy2Stage.certPEM, 0o644); err != nil {
 				return err
 			}
-			hy2TxnUndo = func(rbCtx context.Context) error { return hy2Tx.Rollback(rbCtx) }
-			defer func() {
-				if hy2TxnUndo != nil {
-					rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-					defer rbCancel()
-					_ = hy2TxnUndo(rbCtx)
-				}
-			}()
+			tmpKey, err := os.CreateTemp(sbDir, ".hy2.key.stage-*")
+			if err != nil {
+				return err
+			}
+			tmpKeyPath := tmpKey.Name()
+			_ = tmpKey.Close()
+			defer os.Remove(tmpKeyPath)
+			if err := store.AtomicWriteFile(tmpKeyPath, hy2Stage.keyPEM, 0o600); err != nil {
+				return err
+			}
+			checkBytes = bytes.ReplaceAll(checkBytes, []byte(hy2Stage.crtPath), []byte(tmpCrtPath))
+			checkBytes = bytes.ReplaceAll(checkBytes, []byte(hy2Stage.keyPath), []byte(tmpKeyPath))
 		}
 
 		stageFile, err := os.CreateTemp(sbDir, ".config.json.stage-*")
@@ -348,7 +388,7 @@ func (s *Server) applyLocalSingBoxConfig(ctx context.Context) error {
 		}
 		stagePath := stageFile.Name()
 		_ = stageFile.Close()
-		if err := store.AtomicWriteFile(stagePath, desiredBytes, 0o640); err != nil {
+		if err := store.AtomicWriteFile(stagePath, checkBytes, 0o640); err != nil {
 			_ = os.Remove(stagePath)
 			return err
 		}
@@ -398,12 +438,15 @@ func (s *Server) applyLocalSingBoxConfig(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if err := applySingBoxWithTxn(ctx, s.dataDir, livePath, provPath, prevCfg, prevProv, true, desiredBytes, append(dualManifest, '\n'), append(finalManifest, '\n')); err != nil {
-			return err
-		}
-		hy2TxnUndo = nil
-		return nil
+		return applySingBoxWithTxnHY2(ctx, s.dataDir, livePath, provPath, prevCfg, prevProv, true, desiredBytes, append(dualManifest, '\n'), append(finalManifest, '\n'), hy2Stage)
 	})
+}
+
+type hy2TLSPair struct {
+	crtPath string
+	keyPath string
+	certPEM []byte
+	keyPEM  []byte
 }
 
 func applySingBoxWithTxn(
@@ -412,6 +455,17 @@ func applySingBoxWithTxn(
 	prevCfg, prevProv []byte,
 	hadPrevProv bool,
 	desiredBytes, dualManifest, finalManifest []byte,
+) error {
+	return applySingBoxWithTxnHY2(ctx, dataDir, livePath, provPath, prevCfg, prevProv, hadPrevProv, desiredBytes, dualManifest, finalManifest, nil)
+}
+
+func applySingBoxWithTxnHY2(
+	ctx context.Context,
+	dataDir, livePath, provPath string,
+	prevCfg, prevProv []byte,
+	hadPrevProv bool,
+	desiredBytes, dualManifest, finalManifest []byte,
+	hy2 *hy2TLSPair,
 ) error {
 	writeConfig := func(data []byte) error {
 		return store.AtomicWriteFileWithPrepare(livePath, data, 0o640, chownSingBoxFileFn)
@@ -433,8 +487,8 @@ func applySingBoxWithTxn(
 		rollbackErr      error
 	)
 
-	// Step 0: register restart undo first so LIFO unwind restores live config and
-	// manifest before restarting sing-box on the recovered configuration.
+	// Step 0: register restart undo first so LIFO unwind restores live config,
+	// manifest, and HY2 TLS material before restarting sing-box on prevCfg.
 	if err := tx.Do(ctx, "arm_restart_rollback", nil, func(rbCtx context.Context) error {
 		if !restartAttempted || configRestoreErr != nil {
 			return nil
@@ -445,9 +499,65 @@ func applySingBoxWithTxn(
 			rollbackErr = errors.Join(rollbackErr, err)
 			return err
 		}
+		if err := verifySingBoxActiveFn(undoCtx, dataDir, prevCfg); err != nil {
+			rollbackErr = errors.Join(rollbackErr, err)
+			return err
+		}
 		return nil
 	}); err != nil {
 		return err
+	}
+
+	// Step 0.5: publish HY2 cert/key pair inside the same transaction so LIFO
+	// unwind only removes/reverts TLS material when live config was restored.
+	if hy2 != nil {
+		prevCrt, prevCrtErr := os.ReadFile(hy2.crtPath)
+		if prevCrtErr != nil && !errors.Is(prevCrtErr, os.ErrNotExist) {
+			return prevCrtErr
+		}
+		hadPrevCrt := prevCrtErr == nil
+		prevKey, prevKeyErr := os.ReadFile(hy2.keyPath)
+		if prevKeyErr != nil && !errors.Is(prevKeyErr, os.ErrNotExist) {
+			return prevKeyErr
+		}
+		hadPrevKey := prevKeyErr == nil
+		restoreFile := func(path string, prev []byte, had bool, mode os.FileMode, prepare func(string) error) error {
+			if had {
+				if prepare != nil {
+					return store.AtomicWriteFileWithPrepare(path, prev, mode, prepare)
+				}
+				return store.AtomicWriteFile(path, prev, mode)
+			}
+			if remErr := os.Remove(path); remErr != nil && !errors.Is(remErr, os.ErrNotExist) {
+				return remErr
+			}
+			return nil
+		}
+		if err := tx.Do(ctx, "write_hy2_tls", func(context.Context) error {
+			if err := store.AtomicWriteFile(hy2.crtPath, hy2.certPEM, 0o644); err != nil {
+				return err
+			}
+			if err := store.AtomicWriteFileWithPrepare(hy2.keyPath, hy2.keyPEM, 0o640, chownSingBoxFileFn); err != nil {
+				_ = restoreFile(hy2.crtPath, prevCrt, hadPrevCrt, 0o644, nil)
+				return err
+			}
+			return nil
+		}, func(context.Context) error {
+			// Keep newly installed cert/key if config restore failed so the
+			// unrecovered config on disk keeps matching TLS material.
+			if configRestoreErr != nil {
+				return nil
+			}
+			crtErr := restoreFile(hy2.crtPath, prevCrt, hadPrevCrt, 0o644, nil)
+			keyErr := restoreFile(hy2.keyPath, prevKey, hadPrevKey, 0o640, chownSingBoxFileFn)
+			if rerr := errors.Join(crtErr, keyErr); rerr != nil {
+				rollbackErr = errors.Join(rollbackErr, rerr)
+				return rerr
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
 	}
 
 	// Step 1: write dual-signed manifest first so a crash before or after config rename
@@ -496,7 +606,7 @@ func applySingBoxWithTxn(
 		if err := restartSingBoxFn(c, dataDir); err != nil {
 			return err
 		}
-		return verifySingBoxActiveFn(c)
+		return verifySingBoxActiveFn(c, dataDir, desiredBytes)
 	}, nil); err != nil {
 		if configRestoreErr != nil || rollbackErr != nil {
 			return errors.Join(errStateReconcileRequired, fmt.Errorf("sing-box restart failed and recovery failed: %w", err), rollbackErr)

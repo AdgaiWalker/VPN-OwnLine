@@ -306,6 +306,11 @@ func (s *Server) handlePostRepair(w http.ResponseWriter, r *http.Request, body m
 			return nil
 		})
 		if err != nil {
+			if repairAfter == "" {
+				repairAfter = "lock_failed"
+				repairManual = true
+				repairDetail = err.Error()
+			}
 			results = append(results, map[string]any{
 				"name":            n.Name,
 				"ok":              false,

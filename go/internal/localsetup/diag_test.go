@@ -62,16 +62,18 @@ func TestRedactDiagDetailCoversAllNineSampleClasses(t *testing.T) {
 
 	// Regression checks for semicolon passwords, short Bearer, full URLs, and api_key.
 	extra := RedactDiagDetail(map[string]any{
-		"semi1":   "password=;FAKE_CANARY",
-		"semi2":   "password=alpha;FAKE_CANARY",
-		"bearer":  "Authorization: Bearer x",
-		"api_key": "RAW_API_KEY_CANARY",
-		"sub":     "https://panel.invalid/s/tok",
-		"join":    "https://panel.invalid/join/tok123",
-		"keep":    "https://panel.invalid/join/agent/heartbeat",
+		"semi1":     "password=;FAKE_CANARY",
+		"semi2":     "password=alpha;FAKE_CANARY",
+		"quoted":    "password='Alpha1234'FAKE_CANARY",
+		"bearer":    "Authorization: Bearer x",
+		"api_key":   "RAW_API_KEY_CANARY",
+		"sub-token": "RAW_SUB_TOKEN_CANARY",
+		"sub":       "https://panel.invalid/s/tok",
+		"join":      "https://panel.invalid/join/tok123",
+		"keep":      "https://panel.invalid/join/agent/heartbeat",
 	})
 	extraRaw, _ := json.Marshal(extra)
-	for _, needle := range []string{"FAKE_CANARY", "Bearer x", "RAW_API_KEY_CANARY", "/s/tok", "tok123"} {
+	for _, needle := range []string{"FAKE_CANARY", "Bearer x", "RAW_API_KEY_CANARY", "RAW_SUB_TOKEN_CANARY", "/s/tok", "tok123"} {
 		if strings.Contains(string(extraRaw), needle) {
 			t.Fatalf("RedactDiagDetail leaked %q: %s", needle, string(extraRaw))
 		}

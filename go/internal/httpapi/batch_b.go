@@ -55,6 +55,10 @@ func (s *Server) handlePostPasswordChange(w http.ResponseWriter, r *http.Request
 
 	targetUser, err := updateCaddyCredentials(r.Context(), s.dataDir, s.caddyfilePath(), oldPass, newPass, reqUser)
 	if err != nil {
+		if errors.Is(err, errStateReconcileRequired) {
+			writeCodeErr(w, http.StatusInternalServerError, "state_reconcile_required", "credentials update failed; manual reconciliation required: "+err.Error())
+			return
+		}
 		if strings.Contains(err.Error(), "invalid current") || strings.Contains(err.Error(), "unmanaged") {
 			writeErr(w, http.StatusForbidden, "current password invalid or caddyfile unsupported")
 			return
@@ -87,6 +91,10 @@ func (s *Server) handlePostDomainChange(w http.ResponseWriter, r *http.Request, 
 			updated := rewriteCaddyDomain(string(raw), dom, wantTLSInternal)
 			return validateAndReloadCaddy(r.Context(), s.dataDir, lockedPath, []byte(updated))
 		}); err != nil {
+			if errors.Is(err, errStateReconcileRequired) {
+				writeCodeErr(w, http.StatusInternalServerError, "state_reconcile_required", "domain switch failed; manual reconciliation required: "+err.Error())
+				return
+			}
 			writeErr(w, http.StatusInternalServerError, "domain switch failed")
 			return
 		}

@@ -190,6 +190,7 @@ class AgentRulesEnforcedTests(unittest.TestCase):
             ("same_line", f'package p; import "{target}"\n', [target]),
             ("block_comment_sep", f'package/*c*/p;import/*c*/"{target}"\n', [target]),
             ("escaped_path", 'package p\nimport "\\x67ithub.com/AdgaiWalker/VPN-OwnLine/go/internal/httpapi"\n', [target]),
+            ("utf8_bom", f'\ufeffpackage p\nimport "{target}"\n', [target]),
             ("raw_multiline_after_decl", f'package p\nvar s = `\nimport "{target}"\n`\n', []),
         ]
         for name, src, expected in cases:
@@ -227,6 +228,15 @@ class AgentRulesEnforcedTests(unittest.TestCase):
             (tmp / "contracts" / "ux-schema.json").write_text(dup_json, encoding="utf-8")
             errs = lri.check_event_registry_schema(tmp)
             self.assertTrue(any("duplicate JSON key" in e["message"] for e in errs), errs)
+
+        bad_updated_at = dict(base, schema_version=1, updated_at=True)
+        self.assertTrue(sc._validate_ux_schema(bad_updated_at))
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            (tmp / "contracts").mkdir()
+            (tmp / "contracts" / "ux-schema.json").write_text(json.dumps(bad_updated_at), encoding="utf-8")
+            errs = lri.check_event_registry_schema(tmp)
+            self.assertTrue(any("updated_at" in e["message"] for e in errs), errs)
 
 
 if __name__ == "__main__":

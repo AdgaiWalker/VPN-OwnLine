@@ -165,6 +165,8 @@ def _validate_ux_schema(data: dict) -> list[str]:
     errs = []
     if not _is_schema_version_one(data.get("schema_version")):
         errs.append("ux-schema.json schema_version must be 1")
+    if "updated_at" in data and (not isinstance(data.get("updated_at"), str) or not data["updated_at"].strip()):
+        errs.append("ux-schema.json 'updated_at' must be a non-empty string")
     for k in ("episodes", "outcomes", "triggers", "surfaces", "platforms", "friction_keys"):
         v = data.get(k)
         if not isinstance(v, list) or not v:
