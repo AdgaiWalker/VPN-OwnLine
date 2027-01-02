@@ -94,7 +94,7 @@ func TestFleetStatePermissionsAndCrashAtomicity(t *testing.T) {
 func TestFleetStateSingleTransactionHeartbeatRolloverSettlementAndRecovery(t *testing.T) {
 	dir := t.TempDir()
 	fs := NewFleetStateStore(dir)
-	bs := NewBillingStore(dir)
+	bs := newBillingTestStore(dir)
 	host := "203.0.113.55"
 
 	decTime := time.Date(2026, 12, 31, 23, 58, 0, 0, time.UTC)
@@ -232,7 +232,7 @@ func TestFleetStateSingleTransactionHeartbeatRolloverSettlementAndRecovery(t *te
 func TestFleetStateConcurrentUpdateQuotaStateIsolation(t *testing.T) {
 	dir := t.TempDir()
 	fs := NewFleetStateStore(dir)
-	bs := NewBillingStore(dir)
+	bs := newBillingTestStore(dir)
 	localHost := "192.0.2.1"
 	remoteHost := "198.51.100.2"
 	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
@@ -340,7 +340,7 @@ func TestFleetStateIdempotentAutoMigrationAndFailClosed(t *testing.T) {
 	// 1. Empty directory: LoadAll / EnsureMigrated must NOT create fleet_state.json needlessly.
 	emptyDir := t.TempDir()
 	emptyFS := NewFleetStateStore(emptyDir)
-	if err := emptyFS.EnsureMigrated(); err != nil {
+	if err := emptyFS.ensureMigrated(); err != nil {
 		t.Fatalf("EnsureMigrated on empty dir failed: %v", err)
 	}
 	if emptyFS.HasFleetStateFile() {
@@ -360,9 +360,9 @@ func TestFleetStateIdempotentAutoMigrationAndFailClosed(t *testing.T) {
 	now := time.Date(2026, 12, 27, 8, 0, 0, 0, time.UTC)
 	ts := now.Format(time.RFC3339)
 
-	topups := make([]TopupRecord, 205)
+	topups := make([]topupRecord, 205)
 	for i := range topups {
-		topups[i] = TopupRecord{At: ts, Amount: 1.0}
+		topups[i] = topupRecord{At: ts, Amount: 1.0}
 	}
 	if err := store.DumpJSON(filepath.Join(fullDir, "billing.json"), BillingDoc{
 		Version: 1,
@@ -382,9 +382,9 @@ func TestFleetStateIdempotentAutoMigrationAndFailClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	closed := make([]ClosedCycleSnapshot, 26)
+	closed := make([]closedCycleSnapshot, 26)
 	for i := range closed {
-		closed[i] = ClosedCycleSnapshot{Host: "HostA.Example.COM", CycleCost: float64(i)}
+		closed[i] = closedCycleSnapshot{Host: "HostA.Example.COM", CycleCost: float64(i)}
 	}
 	if err := store.DumpJSON(filepath.Join(fullDir, "telemetry.json"), TelemetryDoc{
 		Version: 1,
@@ -452,7 +452,7 @@ func TestFleetStateIdempotentAutoMigrationAndFailClosed(t *testing.T) {
 	if ha.Billing == nil || ha.Telemetry == nil {
 		t.Fatalf("expected merged billing+telemetry for hosta.example.com: %+v", ha)
 	}
-	if len(ha.Billing.Topups) != MaxTopupHistory || len(ha.Telemetry.ClosedCycles) != MaxClosedCycleSnapshots {
+	if len(ha.Billing.Topups) != maxTopupHistory || len(ha.Telemetry.ClosedCycles) != maxClosedCycleSnapshots {
 		t.Fatalf("bounded slice invariant violated: topups=%d closed=%d", len(ha.Billing.Topups), len(ha.Telemetry.ClosedCycles))
 	}
 	if ha.Telemetry.PendingSettlement != nil {
@@ -475,13 +475,13 @@ func TestFleetStateIdempotentAutoMigrationAndFailClosed(t *testing.T) {
 	}
 
 	// Re-run idempotency: update fleet_state.json, then tamper stale legacy billing.json -> must NOT clobber fleet_state.json.
-	if _, err := NewBillingStore(fullDir).RecordTopup("hosta.example.com", 10.0, "post-migration", now); err != nil {
+	if _, err := newBillingTestStore(fullDir).RecordTopup("hosta.example.com", 10.0, "post-migration", now); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.DumpJSON(filepath.Join(fullDir, "billing.json"), BillingDoc{Version: 1, Hosts: map[string]HostBillingRule{}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := fullFS.EnsureMigrated(); err != nil {
+	if err := fullFS.ensureMigrated(); err != nil {
 		t.Fatal(err)
 	}
 	reloaded, err := fullFS.LoadAll()
@@ -516,7 +516,7 @@ func TestFleetStateIdempotentAutoMigrationAndFailClosed(t *testing.T) {
 			t.Fatal(err)
 		}
 		badFS := NewFleetStateStore(badDir)
-		if err := badFS.EnsureMigrated(); err == nil {
+		if err := badFS.ensureMigrated(); err == nil {
 			t.Fatalf("expected EnsureMigrated to fail closed on malformed %s", legacyName)
 		}
 		if badFS.HasFleetStateFile() {
@@ -530,17 +530,17 @@ func TestFleetStateIdempotentAutoMigrationAndFailClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	corruptRaw := []byte("null")
-	if err := os.WriteFile(FleetStatePath(corruptDir), corruptRaw, 0o600); err != nil {
+	if err := os.WriteFile(fleetStatePath(corruptDir), corruptRaw, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	corruptFS := NewFleetStateStore(corruptDir)
 	if _, err := corruptFS.LoadAll(); err == nil {
 		t.Fatal("expected LoadAll to fail closed on malformed fleet_state.json")
 	}
-	if err := corruptFS.EnsureMigrated(); err == nil {
+	if err := corruptFS.ensureMigrated(); err == nil {
 		t.Fatal("expected EnsureMigrated to fail closed on malformed fleet_state.json")
 	}
-	afterCorrupt, _ := os.ReadFile(FleetStatePath(corruptDir))
+	afterCorrupt, _ := os.ReadFile(fleetStatePath(corruptDir))
 	if !bytes.Equal(corruptRaw, afterCorrupt) {
 		t.Fatal("malformed fleet_state.json was overwritten")
 	}
@@ -549,7 +549,7 @@ func TestFleetStateIdempotentAutoMigrationAndFailClosed(t *testing.T) {
 func TestFleetStateExportLegacyRollbackAndReupgradeRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	fs := NewFleetStateStore(dir)
-	bs := NewBillingStore(dir)
+	bs := newBillingTestStore(dir)
 	now := time.Date(2026, 12, 27, 15, 0, 0, 0, time.UTC)
 
 	host := "198.51.100.44"
@@ -587,7 +587,7 @@ func TestFleetStateExportLegacyRollbackAndReupgradeRoundTrip(t *testing.T) {
 
 	// Populate CloudUsage and export with archiveFleetState=true.
 	if err := fs.SetCloudUsage(map[string]any{
-		"_ts":        now.Format(time.RFC3339),
+		"_ts":         now.Format(time.RFC3339),
 		"203.0.113.9": map[string]any{"used": 42.0, "total": 500.0, "_ts": now.Format(time.RFC3339)},
 	}); err != nil {
 		t.Fatal(err)
@@ -665,8 +665,8 @@ func TestFleetStateExportLegacyRollbackAndReupgradeRoundTrip(t *testing.T) {
 func TestFleetStateValidationDeleteHostAndAgentTokenIsolation(t *testing.T) {
 	dir := t.TempDir()
 	fs := NewFleetStateStore(dir)
-	bs := NewBillingStore(dir)
-	ts := NewTelemetryStore(dir)
+	bs := newBillingTestStore(dir)
+	ts := newTelemetryTestStore(dir)
 	as := NewAgentTokenStore(dir)
 	now := time.Date(2026, 12, 27, 16, 0, 0, 0, time.UTC)
 
@@ -768,4 +768,88 @@ func TestFleetStateValidationDeleteHostAndAgentTokenIsolation(t *testing.T) {
 	if _, oldKept := saved.TrafficHistory.Days["2020-01-01"]; oldKept {
 		t.Fatal("expected >400d TrafficHistory pruned on ReplaceAll")
 	}
+}
+
+func TestFleetStatePerInstanceCacheInvalidation(t *testing.T) {
+	dir := t.TempDir()
+	s1 := NewFleetStateStore(dir)
+	s2 := NewFleetStateStore(dir)
+
+	if _, err := s1.UpdateQuotaState(func(qs *FleetQuotaState) error {
+		qs.Stopped = []string{"198.51.100.1"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Prime both per-instance caches.
+	d1, err := s1.LoadAll()
+	if err != nil || len(d1.QuotaState.Stopped) != 1 {
+		t.Fatalf("s1 load failed: %+v err=%v", d1.QuotaState, err)
+	}
+	d2, err := s2.LoadAll()
+	if err != nil || len(d2.QuotaState.Stopped) != 1 {
+		t.Fatalf("s2 load failed: %+v err=%v", d2.QuotaState, err)
+	}
+
+	// Same-process write via s1 must invalidate s2 via store.PathEpoch.
+	if _, err := s1.UpdateQuotaState(func(qs *FleetQuotaState) error {
+		qs.Stopped = []string{"198.51.100.2"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	d2After, err := s2.LoadAll()
+	if err != nil || len(d2After.QuotaState.Stopped) != 1 || d2After.QuotaState.Stopped[0] != "198.51.100.2" {
+		t.Fatalf("s2 failed to observe s1 update: %+v err=%v", d2After.QuotaState, err)
+	}
+
+	// External direct overwrite (I16-A) must invalidate cache via StatMeta.
+	raw := []byte(`{"version":1,"hosts":{},"quota_state":{"stopped_ips":["198.51.100.3","198.51.100.4"]}}` + "\n")
+	time.Sleep(5 * time.Millisecond)
+	if err := os.WriteFile(s1.Path(), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d1Ext, err := s1.LoadAll()
+	if err != nil || len(d1Ext.QuotaState.Stopped) != 2 || d1Ext.QuotaState.Stopped[0] != "198.51.100.3" {
+		t.Fatalf("s1 failed to observe external overwrite: %+v err=%v", d1Ext.QuotaState, err)
+	}
+	d2Ext, err := s2.LoadAll()
+	if err != nil || len(d2Ext.QuotaState.Stopped) != 2 || d2Ext.QuotaState.Stopped[1] != "198.51.100.4" {
+		t.Fatalf("s2 failed to observe external overwrite: %+v err=%v", d2Ext.QuotaState, err)
+	}
+
+	// Concurrent external atomic replacements must never publish stale bytes under a newer inode stamp.
+	stop := make(chan struct{})
+	started := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			tmp := s1.Path() + ".exttmp"
+			ip := fmt.Sprintf("198.51.100.%d", 10+(i%50))
+			payload := fmt.Appendf(nil, `{"version":1,"hosts":{},"quota_state":{"stopped_ips":[%q]}}`+"\n", ip)
+			if err := os.WriteFile(tmp, payload, 0o600); err == nil {
+				_ = os.Rename(tmp, s1.Path())
+				if i == 0 {
+					close(started)
+				}
+			}
+		}
+	}()
+	<-started
+	for i := 0; i < 40; i++ {
+		if d, err := s1.LoadAll(); err != nil || len(d.QuotaState.Stopped) != 1 || !strings.HasPrefix(d.QuotaState.Stopped[0], "198.51.100.") {
+			close(stop)
+			wg.Wait()
+			t.Fatalf("concurrent external replace yielded inconsistent doc: %+v err=%v", d.QuotaState, err)
+		}
+	}
+	close(stop)
+	wg.Wait()
 }

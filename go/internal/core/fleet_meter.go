@@ -21,9 +21,12 @@ const (
 
 // FleetMeterInput gathers the read-only state required to compute one canonical
 // fleet metering snapshot without performing any filesystem or network I/O.
+// When FleetDoc is provided, its host billing/telemetry entries (and, when
+// unset, QuotaState and CloudUsage) populate the corresponding inputs directly.
 type FleetMeterInput struct {
 	Now            time.Time
 	Nodes          []Node
+	FleetDoc       *FleetStateDoc
 	BillingDoc     BillingDoc
 	TelDoc         TelemetryDoc
 	Usage          map[string]any
@@ -35,7 +38,7 @@ type FleetMeterInput struct {
 }
 
 // HostMeterSnapshot is the single authoritative state view for one physical host.
-type HostMeterSnapshot struct {
+type hostMeterSnapshot struct {
 	Key              string
 	Host             string
 	Name             string
@@ -73,7 +76,7 @@ type HostMeterSnapshot struct {
 }
 
 // FleetMeterSummary holds fleet-wide decoupled proxy liveness and meter coverage totals.
-type FleetMeterSummary struct {
+type fleetMeterSummary struct {
 	HostCount               int                `json:"host_count"`
 	OnlineAgents            int                `json:"online_agents"` // remote online agents (backward-compat)
 	ProxyOnlineHosts        int                `json:"proxy_online_hosts"`
@@ -106,9 +109,9 @@ type FleetMeterSnapshot struct {
 	TripPct    float64
 	UsageFresh bool
 	Partial    bool
-	Summary    FleetMeterSummary
+	Summary    fleetMeterSummary
 	Order      []string
-	Hosts      map[string]HostMeterSnapshot
+	Hosts      map[string]hostMeterSnapshot
 }
 
 type hostMetaAccum struct {
@@ -124,9 +127,9 @@ type hostMetaAccum struct {
 // AutoAnchorCalibrationFromUsage computes per-direction calibration offsets so
 // transitioning a host from provider_meter (cloud usage scalar) to an explicit
 // billing.json rule preserves its already-consumed cycle traffic seamlessly.
-func AutoAnchorCalibrationFromUsage(rule HostBillingRule, cycleRxBytes, cycleTxBytes int64, usedGB float64, now time.Time) TrafficCalibration {
+func autoAnchorCalibrationFromUsage(rule HostBillingRule, cycleRxBytes, cycleTxBytes int64, usedGB float64, now time.Time) trafficCalibration {
 	if math.IsNaN(usedGB) || math.IsInf(usedGB, 0) || usedGB <= 0 {
-		return TrafficCalibration{}
+		return trafficCalibration{}
 	}
 	if now.IsZero() {
 		now = time.Now().UTC()
@@ -139,7 +142,7 @@ func AutoAnchorCalibrationFromUsage(rule HostBillingRule, cycleRxBytes, cycleTxB
 		dir = DirectionTxOnly
 	}
 
-	cal := TrafficCalibration{
+	cal := trafficCalibration{
 		UpdatedAt: now.UTC().Format(time.RFC3339),
 		Note:      "auto_anchored_from_provider_usage",
 	}
@@ -147,7 +150,7 @@ func AutoAnchorCalibrationFromUsage(rule HostBillingRule, cycleRxBytes, cycleTxB
 	case DirectionRxOnly:
 		cal.OffsetRxBytes = targetBytes - curRx
 	case DirectionRxPlusTx:
-		rxT, txT := SplitTargetTotal(targetBytes, curRx, curTx)
+		rxT, txT := splitTargetTotal(targetBytes, curRx, curTx)
 		cal.OffsetRxBytes = rxT - curRx
 		cal.OffsetTxBytes = txT - curTx
 	case DirectionMaxRxTx:
@@ -223,6 +226,52 @@ func BuildFleetMeterSnapshot(in FleetMeterInput) FleetMeterSnapshot {
 		now = time.Now().UTC()
 	}
 	nowUTC := now.UTC()
+
+	if in.FleetDoc != nil {
+		if in.BillingDoc.Hosts == nil {
+			bHosts := make(map[string]HostBillingRule, len(in.FleetDoc.Hosts))
+			for k, entry := range in.FleetDoc.Hosts {
+				if entry.Billing != nil {
+					bHosts[k] = *entry.Billing
+				}
+			}
+			in.BillingDoc = BillingDoc{Version: 1, Hosts: bHosts}
+		}
+		if in.TelDoc.Hosts == nil {
+			tHosts := make(map[string]HostTelemetry, len(in.FleetDoc.Hosts))
+			for k, entry := range in.FleetDoc.Hosts {
+				if entry.Telemetry != nil {
+					tHosts[k] = *entry.Telemetry
+				}
+			}
+			in.TelDoc = TelemetryDoc{Version: 1, Hosts: tHosts}
+		}
+		if in.Usage == nil {
+			if in.FleetDoc.CloudUsage != nil {
+				in.Usage = in.FleetDoc.CloudUsage
+			} else {
+				in.Usage = map[string]any{}
+			}
+		}
+		if in.QuotaState == nil {
+			stopped := make([]any, 0, len(in.FleetDoc.QuotaState.Stopped))
+			for _, ip := range in.FleetDoc.QuotaState.Stopped {
+				stopped = append(stopped, ip)
+			}
+			qs := map[string]any{"stopped_ips": stopped}
+			if in.FleetDoc.QuotaState.Pending != "" {
+				qs["pending"] = in.FleetDoc.QuotaState.Pending
+			}
+			if len(in.FleetDoc.QuotaState.Reasons) > 0 {
+				reasons := make(map[string]any, len(in.FleetDoc.QuotaState.Reasons))
+				for k, v := range in.FleetDoc.QuotaState.Reasons {
+					reasons[k] = v
+				}
+				qs["reasons"] = reasons
+			}
+			in.QuotaState = qs
+		}
+	}
 
 	tripPct := float64(in.Threshold)
 	if tripPct <= 0 {
@@ -317,11 +366,11 @@ func BuildFleetMeterSnapshot(in FleetMeterInput) FleetMeterSnapshot {
 	sort.Strings(keys)
 
 	statusFresh := in.Status != nil && UsageFresh(in.Status, "", now)
-	hosts := make(map[string]HostMeterSnapshot, len(keys))
+	hosts := make(map[string]hostMeterSnapshot, len(keys))
 	byRoleBilled := map[string]int64{}
 	costByCurrency := map[string]float64{}
 	var (
-		sum              FleetMeterSummary
+		sum              fleetMeterSummary
 		hasRelay         bool
 		hasExit          bool
 		totalRxBytes     int64
@@ -404,7 +453,7 @@ func BuildFleetMeterSnapshot(in FleetMeterInput) FleetMeterSnapshot {
 			endVal = tel.CycleEndAt.UTC().Format(time.DateOnly)
 		}
 
-		hs := HostMeterSnapshot{
+		hs := hostMeterSnapshot{
 			Key:              k,
 			Host:             meta.host,
 			Name:             meta.name,

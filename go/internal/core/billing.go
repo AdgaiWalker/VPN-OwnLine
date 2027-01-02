@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"math"
 	"strings"
-	"time"
 )
 
 const (
@@ -20,7 +19,7 @@ const (
 	DirectionMinRxTx  = "min_rx_tx"
 
 	BytesPerGiB     int64 = 1073741824 // 1 << 30
-	MaxTopupHistory       = 200
+	maxTopupHistory       = 200
 )
 
 var (
@@ -39,14 +38,14 @@ type BalanceAnchor struct {
 
 // TrafficCalibration stores per-direction signed byte offsets so changing
 // billing direction after calibration remains accurate without mutating raw totals.
-type TrafficCalibration struct {
+type trafficCalibration struct {
 	OffsetRxBytes int64  `json:"offset_rx_bytes,omitempty"`
 	OffsetTxBytes int64  `json:"offset_tx_bytes,omitempty"`
 	UpdatedAt     string `json:"updated_at,omitempty"`
 	Note          string `json:"note,omitempty"`
 }
 
-type TopupRecord struct {
+type topupRecord struct {
 	At     string  `json:"at"`
 	Amount float64 `json:"amount"`
 	Note   string  `json:"note,omitempty"`
@@ -55,9 +54,9 @@ type TopupRecord struct {
 // HostBillingRule defines the billing, cycle, calibration, and breaker settings
 // for one physical host (shared across all protocol entries on that host).
 type HostBillingRule struct {
-	Mode      string      `json:"mode"`                // package | prepaid | unlimited
-	Direction string      `json:"direction"`           // tx_only | rx_only | rx_plus_tx | max_rx_tx | min_rx_tx
-	Currency  string      `json:"currency,omitempty"`  // USD | CNY | EUR ...
+	Mode      string      `json:"mode"`               // package | prepaid | unlimited
+	Direction string      `json:"direction"`          // tx_only | rx_only | rx_plus_tx | max_rx_tx | min_rx_tx
+	Currency  string      `json:"currency,omitempty"` // USD | CNY | EUR ...
 	Cycle     CycleConfig `json:"cycle"`
 
 	// Package mode fields.
@@ -77,8 +76,8 @@ type HostBillingRule struct {
 	AutoPause bool    `json:"auto_pause"`
 
 	// Calibration and prepaid topup ledger.
-	Calibration TrafficCalibration `json:"calibration"`
-	Topups      []TopupRecord      `json:"topups,omitempty"`
+	Calibration trafficCalibration `json:"calibration"`
+	Topups      []topupRecord      `json:"topups,omitempty"`
 	UpdatedAt   string             `json:"updated_at,omitempty"`
 }
 
@@ -142,7 +141,7 @@ func ComputeDirectionalBytes(direction string, rxBytes, txBytes int64) int64 {
 
 // SplitTargetTotal splits a combined target byte count across RX/TX preserving
 // the current observed ratio (adapted from komari trafficledger calibration).
-func SplitTargetTotal(target, curRx, curTx int64) (rx, tx int64) {
+func splitTargetTotal(target, curRx, curTx int64) (rx, tx int64) {
 	if target <= 0 {
 		return 0, 0
 	}
@@ -175,8 +174,8 @@ func ComputePrepaidCycleCost(rule HostBillingRule, cycleRxBytes, cycleTxBytes in
 	if mode != BillingModePrepaid {
 		return 0
 	}
-	effRx := EffectiveBytes(cycleRxBytes, rule.Calibration.OffsetRxBytes)
-	effTx := EffectiveBytes(cycleTxBytes, rule.Calibration.OffsetTxBytes)
+	effRx := effectiveBytes(cycleRxBytes, rule.Calibration.OffsetRxBytes)
+	effTx := effectiveBytes(cycleTxBytes, rule.Calibration.OffsetTxBytes)
 	dir, ok := NormalizeBillingDirection(rule.Direction)
 	if !ok {
 		dir = DirectionTxOnly
@@ -195,7 +194,7 @@ func isFinite(v float64) bool {
 	return !math.IsNaN(v) && !math.IsInf(v, 0)
 }
 
-func ValidateBillingRule(rule HostBillingRule) error {
+func validateBillingRule(rule HostBillingRule) error {
 	mode := strings.ToLower(strings.TrimSpace(rule.Mode))
 	switch mode {
 	case BillingModePackage, BillingModePrepaid, BillingModeUnlimited:
@@ -205,7 +204,7 @@ func ValidateBillingRule(rule HostBillingRule) error {
 	if _, ok := NormalizeBillingDirection(rule.Direction); !ok {
 		return fmt.Errorf("%w: unsupported direction %q", ErrInvalidBillingRule, rule.Direction)
 	}
-	if err := ValidateCycleConfig(rule.Cycle); err != nil {
+	if err := validateCycleConfig(rule.Cycle); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidBillingRule, err)
 	}
 	if !isFiniteNonNeg(rule.PackageLimitGB) || !isFiniteNonNeg(rule.MonthlyFee) ||
@@ -252,7 +251,7 @@ func normalizeBillingRule(rule HostBillingRule) HostBillingRule {
 	if rule.Cycle.ResetDay == 0 {
 		rule.Cycle.ResetDay = 1
 	}
-	rule.Cycle.ResetTime = NormalizeResetTime(rule.Cycle.ResetTime)
+	rule.Cycle.ResetTime = normalizeResetTime(rule.Cycle.ResetTime)
 	if rule.TripPct <= 0 {
 		if rule.Mode == BillingModePrepaid {
 			rule.TripPct = 95
@@ -270,88 +269,10 @@ func billingHostKey(host string) string {
 	return strings.ToLower(strings.TrimSpace(host))
 }
 
-// BillingStore manages per-host billing rules atomically in fleet_state.json (0600).
-type BillingStore struct {
-	fleet *FleetStateStore
-}
-
-func NewBillingStore(dataDir string) *BillingStore {
-	return &BillingStore{fleet: NewFleetStateStore(dataDir)}
-}
-
-func (s *BillingStore) Path() string { return s.fleet.Path() }
-
-func (s *BillingStore) LoadAll() (BillingDoc, error) {
-	doc, err := s.fleet.LoadAll()
-	if err != nil {
-		return BillingDoc{Version: 1, Hosts: map[string]HostBillingRule{}}, err
-	}
-	hosts := make(map[string]HostBillingRule, len(doc.Hosts))
-	for k, entry := range doc.Hosts {
-		if entry.Billing == nil {
-			continue
-		}
-		hosts[k] = copyBillingRule(*entry.Billing)
-	}
-	return BillingDoc{Version: 1, Hosts: hosts}, nil
-}
-
-func (s *BillingStore) GetHost(host string) (HostBillingRule, bool, error) {
-	key := billingHostKey(host)
-	if key == "" {
-		return DefaultBillingRule(), false, nil
-	}
-	doc, err := s.fleet.LoadAll()
-	if err != nil {
-		return DefaultBillingRule(), false, err
-	}
-	entry, ok := doc.Hosts[key]
-	if !ok || entry.Billing == nil {
-		return DefaultBillingRule(), false, nil
-	}
-	return normalizeBillingRule(copyBillingRule(*entry.Billing)), true, nil
-}
-
-// UpsertRule validates and saves a host's billing configuration while preserving
-// existing calibration offsets and topup history unless explicitly replaced.
-func (s *BillingStore) UpsertRule(host string, rule HostBillingRule, now time.Time) (HostBillingRule, error) {
-	key := billingHostKey(host)
-	if key == "" {
-		return HostBillingRule{}, ErrBillingHostMissing
-	}
-	norm := normalizeBillingRule(copyBillingRule(rule))
-	if err := ValidateBillingRule(norm); err != nil {
-		return HostBillingRule{}, err
-	}
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
-	var saved HostBillingRule
-	_, err := s.fleet.Update(func(cur *FleetStateDoc) error {
-		entry := cur.Hosts[key]
-		if entry.Billing != nil {
-			prev := *entry.Billing
-			if norm.Calibration == (TrafficCalibration{}) {
-				norm.Calibration = prev.Calibration
-			}
-			if len(norm.Topups) == 0 && len(prev.Topups) > 0 {
-				norm.Topups = copyBillingRule(prev).Topups
-			}
-		}
-		norm.UpdatedAt = now.UTC().Format(time.RFC3339)
-		cp := copyBillingRule(norm)
-		entry.Billing = &cp
-		cur.Hosts[key] = entry
-		saved = copyBillingRule(cp)
-		return nil
-	})
-	return saved, err
-}
-
 func applyBillingRuleUpsert(prev *HostBillingRule, norm HostBillingRule, cycleRxBytes, cycleTxBytes int64, ts string) HostBillingRule {
 	if prev != nil {
 		p := *prev
-		if norm.Calibration == (TrafficCalibration{}) {
+		if norm.Calibration == (trafficCalibration{}) {
 			norm.Calibration = p.Calibration
 		}
 		if len(norm.Topups) == 0 && len(p.Topups) > 0 {
@@ -393,22 +314,22 @@ func applyTopupAnchored(rule *HostBillingRule, amount, currentCycleCost float64,
 		UpdatedAt:      ts,
 		SettledCycleID: rule.BalanceAnchor.SettledCycleID,
 	}
-	rule.Topups = append(rule.Topups, TopupRecord{
+	rule.Topups = append(rule.Topups, topupRecord{
 		At:     ts,
 		Amount: round4(amount),
 		Note:   strings.TrimSpace(note),
 	})
-	if len(rule.Topups) > MaxTopupHistory {
-		rule.Topups = rule.Topups[len(rule.Topups)-MaxTopupHistory:]
+	if len(rule.Topups) > maxTopupHistory {
+		rule.Topups = rule.Topups[len(rule.Topups)-maxTopupHistory:]
 	}
 	rule.UpdatedAt = ts
 }
 
 func applyTrafficCalibration(rule *HostBillingRule, targetRx, targetTx, targetTotal *int64, rawCycleRx, rawCycleTx int64, note, ts string) {
-	beforeRx := EffectiveBytes(rawCycleRx, rule.Calibration.OffsetRxBytes)
-	beforeTx := EffectiveBytes(rawCycleTx, rule.Calibration.OffsetTxBytes)
+	beforeRx := effectiveBytes(rawCycleRx, rule.Calibration.OffsetRxBytes)
+	beforeTx := effectiveBytes(rawCycleTx, rule.Calibration.OffsetTxBytes)
 	if targetTotal != nil {
-		rx, tx := SplitTargetTotal(*targetTotal, beforeRx, beforeTx)
+		rx, tx := splitTargetTotal(*targetTotal, beforeRx, beforeTx)
 		rule.Calibration.OffsetRxBytes = rx - rawCycleRx
 		rule.Calibration.OffsetTxBytes = tx - rawCycleTx
 	} else {
@@ -435,236 +356,4 @@ func applyBalanceCalibration(rule *HostBillingRule, actualBalance, currentCycleC
 		rule.Calibration.Note = strings.TrimSpace(note)
 	}
 	rule.UpdatedAt = ts
-}
-
-// UpsertRuleAnchored validates and saves a host's billing configuration while
-// preserving calibration offsets, topup history, and SettledCycleID. When a
-// prepaid host changes unit price, free tier, or billing direction without
-// explicitly changing BalanceAnchor.Amount, the balance is re-anchored against
-// the current cycle spend so past usage is never repriced retroactively.
-func (s *BillingStore) UpsertRuleAnchored(host string, rule HostBillingRule, cycleRxBytes, cycleTxBytes int64, now time.Time) (HostBillingRule, error) {
-	key := billingHostKey(host)
-	if key == "" {
-		return HostBillingRule{}, ErrBillingHostMissing
-	}
-	norm := normalizeBillingRule(copyBillingRule(rule))
-	if err := ValidateBillingRule(norm); err != nil {
-		return HostBillingRule{}, err
-	}
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
-	var saved HostBillingRule
-	_, err := s.fleet.Update(func(cur *FleetStateDoc) error {
-		entry := cur.Hosts[key]
-		ts := now.UTC().Format(time.RFC3339)
-		cp := copyBillingRule(applyBillingRuleUpsert(entry.Billing, norm, cycleRxBytes, cycleTxBytes, ts))
-		entry.Billing = &cp
-		cur.Hosts[key] = entry
-		saved = copyBillingRule(cp)
-		return nil
-	})
-	return saved, err
-}
-
-// RecordTopup adds a prepaid topup amount to BalanceAnchor and logs a bounded topup record.
-func (s *BillingStore) RecordTopup(host string, amount float64, note string, now time.Time) (HostBillingRule, error) {
-	key := billingHostKey(host)
-	if key == "" {
-		return HostBillingRule{}, ErrBillingHostMissing
-	}
-	if !isFinite(amount) || amount <= 0 {
-		return HostBillingRule{}, fmt.Errorf("%w: topup amount must be > 0", ErrInvalidBillingRule)
-	}
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
-	var saved HostBillingRule
-	_, err := s.fleet.Update(func(cur *FleetStateDoc) error {
-		entry := cur.Hosts[key]
-		var rule HostBillingRule
-		if entry.Billing != nil {
-			rule = copyBillingRule(*entry.Billing)
-		} else {
-			rule = DefaultBillingRule()
-			rule.Mode = BillingModePrepaid
-		}
-		ts := now.UTC().Format(time.RFC3339)
-		rule.BalanceAnchor.Amount = round4(rule.BalanceAnchor.Amount + amount)
-		rule.BalanceAnchor.UpdatedAt = ts
-		rule.Topups = append(rule.Topups, TopupRecord{
-			At:     ts,
-			Amount: round4(amount),
-			Note:   strings.TrimSpace(note),
-		})
-		if len(rule.Topups) > MaxTopupHistory {
-			rule.Topups = rule.Topups[len(rule.Topups)-MaxTopupHistory:]
-		}
-		rule.UpdatedAt = ts
-		cp := copyBillingRule(rule)
-		entry.Billing = &cp
-		cur.Hosts[key] = entry
-		saved = copyBillingRule(cp)
-		return nil
-	})
-	return saved, err
-}
-
-// RecordTopupAnchored re-anchors the prepaid balance at currentCycleCost before
-// crediting amount so prior cycle spend never keeps the breaker stuck tripped.
-func (s *BillingStore) RecordTopupAnchored(host string, amount, currentCycleCost float64, note string, now time.Time) (HostBillingRule, error) {
-	key := billingHostKey(host)
-	if key == "" {
-		return HostBillingRule{}, ErrBillingHostMissing
-	}
-	if !isFinite(amount) || amount <= 0 {
-		return HostBillingRule{}, fmt.Errorf("%w: topup amount must be > 0", ErrInvalidBillingRule)
-	}
-	if !isFiniteNonNeg(currentCycleCost) {
-		return HostBillingRule{}, fmt.Errorf("%w: current_cycle_cost must be finite and >= 0", ErrInvalidBillingRule)
-	}
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
-	var saved HostBillingRule
-	_, err := s.fleet.Update(func(cur *FleetStateDoc) error {
-		entry := cur.Hosts[key]
-		var rule HostBillingRule
-		if entry.Billing != nil {
-			rule = copyBillingRule(*entry.Billing)
-		} else {
-			rule = DefaultBillingRule()
-			rule.Mode = BillingModePrepaid
-		}
-		ts := now.UTC().Format(time.RFC3339)
-		applyTopupAnchored(&rule, amount, currentCycleCost, note, ts)
-		cp := copyBillingRule(rule)
-		entry.Billing = &cp
-		cur.Hosts[key] = entry
-		saved = copyBillingRule(cp)
-		return nil
-	})
-	return saved, err
-}
-
-// CalibrateTraffic sets directional offsets so effective traffic aligns with an
-// external cloud bill without altering raw measured kernel counters.
-func (s *BillingStore) CalibrateTraffic(host string, targetRx, targetTx, targetTotal *int64, rawCycleRx, rawCycleTx int64, note string, now time.Time) (HostBillingRule, error) {
-	key := billingHostKey(host)
-	if key == "" {
-		return HostBillingRule{}, ErrBillingHostMissing
-	}
-	if targetRx == nil && targetTx == nil && targetTotal == nil {
-		return HostBillingRule{}, fmt.Errorf("%w: calibration target required", ErrInvalidBillingRule)
-	}
-	if (targetRx != nil && *targetRx < 0) || (targetTx != nil && *targetTx < 0) || (targetTotal != nil && *targetTotal < 0) {
-		return HostBillingRule{}, fmt.Errorf("%w: calibration targets must be non-negative", ErrInvalidBillingRule)
-	}
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
-	var saved HostBillingRule
-	_, err := s.fleet.Update(func(cur *FleetStateDoc) error {
-		entry := cur.Hosts[key]
-		var rule HostBillingRule
-		if entry.Billing != nil {
-			rule = copyBillingRule(*entry.Billing)
-		} else {
-			rule = DefaultBillingRule()
-		}
-		ts := now.UTC().Format(time.RFC3339)
-		applyTrafficCalibration(&rule, targetRx, targetTx, targetTotal, rawCycleRx, rawCycleTx, note, ts)
-		cp := copyBillingRule(rule)
-		entry.Billing = &cp
-		cur.Hosts[key] = entry
-		saved = copyBillingRule(cp)
-		return nil
-	})
-	return saved, err
-}
-
-// CalibrateBalance resets BalanceAnchor to match the provider's reported live balance.
-func (s *BillingStore) CalibrateBalance(host string, actualBalance, currentCycleCost float64, note string, now time.Time) (HostBillingRule, error) {
-	key := billingHostKey(host)
-	if key == "" {
-		return HostBillingRule{}, ErrBillingHostMissing
-	}
-	if !isFinite(actualBalance) || !isFiniteNonNeg(currentCycleCost) {
-		return HostBillingRule{}, fmt.Errorf("%w: invalid balance calibration values", ErrInvalidBillingRule)
-	}
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
-	var saved HostBillingRule
-	_, err := s.fleet.Update(func(cur *FleetStateDoc) error {
-		entry := cur.Hosts[key]
-		var rule HostBillingRule
-		if entry.Billing != nil {
-			rule = copyBillingRule(*entry.Billing)
-		} else {
-			rule = DefaultBillingRule()
-			rule.Mode = BillingModePrepaid
-		}
-		ts := now.UTC().Format(time.RFC3339)
-		applyBalanceCalibration(&rule, actualBalance, currentCycleCost, note, ts)
-		cp := copyBillingRule(rule)
-		entry.Billing = &cp
-		cur.Hosts[key] = entry
-		saved = copyBillingRule(cp)
-		return nil
-	})
-	return saved, err
-}
-
-// SettleClosedCycle deducts the unanchored spend of a closed prepaid cycle once
-// and resets per-cycle calibration offsets for the new cycle.
-func (s *BillingStore) SettleClosedCycle(host string, closedCycleCost float64, now time.Time) error {
-	return s.SettleClosedCycleIdempotent(host, "", closedCycleCost, now)
-}
-
-// SettleClosedCycleIdempotent deducts the unanchored spend of cycleID at most
-// once per host and resets per-cycle calibration offsets for the new cycle.
-func (s *BillingStore) SettleClosedCycleIdempotent(host, cycleID string, closedCycleCost float64, now time.Time) error {
-	key := billingHostKey(host)
-	if key == "" {
-		return nil
-	}
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
-	_, err := s.fleet.Update(func(cur *FleetStateDoc) error {
-		entry, ok := cur.Hosts[key]
-		if !ok || entry.Billing == nil {
-			return nil
-		}
-		rule := copyBillingRule(*entry.Billing)
-		if !settleRuleClosedCycle(&rule, cycleID, closedCycleCost, now) {
-			return nil
-		}
-		entry.Billing = &rule
-		cur.Hosts[key] = entry
-		return nil
-	})
-	return err
-}
-
-func (s *BillingStore) DeleteHost(host string) error {
-	key := billingHostKey(host)
-	if key == "" {
-		return nil
-	}
-	_, err := s.fleet.Update(func(cur *FleetStateDoc) error {
-		entry, ok := cur.Hosts[key]
-		if !ok {
-			return nil
-		}
-		entry.Billing = nil
-		if entry.Telemetry == nil {
-			delete(cur.Hosts, key)
-		} else {
-			cur.Hosts[key] = entry
-		}
-		return nil
-	})
-	return err
 }

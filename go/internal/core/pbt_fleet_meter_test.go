@@ -94,7 +94,7 @@ func TestPBT_I21_FleetMeterClassificationInvariants(t *testing.T) {
 		nodes := make([]Node, 0, nHosts)
 		bHosts := map[string]HostBillingRule{}
 		tHosts := map[string]HostTelemetry{}
-		tokHosts := map[string]AgentTokenRecord{}
+		tokHosts := map[string]agentTokenRecord{}
 		usage := map[string]any{"_ts": now.Format(time.RFC3339)}
 		status := map[string]any{"_ts": now.Format(time.RFC3339)}
 
@@ -149,7 +149,7 @@ func TestPBT_I21_FleetMeterClassificationInvariants(t *testing.T) {
 				}
 			}
 			if agentReg {
-				tokHosts[host] = AgentTokenRecord{Host: host, TokenSHA256: "deadbeef"}
+				tokHosts[host] = agentTokenRecord{Host: host, TokenSHA256: "deadbeef"}
 			}
 		}
 
@@ -236,7 +236,7 @@ func TestPBT_I23_AutoAnchorCalibrationAllDirections(t *testing.T) {
 			PackageLimitGB: 512,
 			AutoPause:      true,
 		}
-		rule.Calibration = AutoAnchorCalibrationFromUsage(rule, rx, tx, usedGB, now)
+		rule.Calibration = autoAnchorCalibrationFromUsage(rule, rx, tx, usedGB, now)
 		ev := EvaluateBilling(rule, rx, tx, false, false)
 		if math.Abs(ev.BilledGB-usedGB) > 0.02 {
 			t.Fatalf("iter %d dir=%s rx=%d tx=%d usedGB=%.3f: got BilledGB=%.3f (cal=%+v)", iter, dir, rx, tx, usedGB, ev.BilledGB, rule.Calibration)
@@ -337,7 +337,7 @@ func TestFleetMeterCanAttachAgentWithPresavedRuleAndLegacyPolicy(t *testing.T) {
 		},
 		AgentTokensDoc: AgentTokenDoc{
 			Version: 1,
-			Hosts: map[string]AgentTokenRecord{
+			Hosts: map[string]agentTokenRecord{
 				ruleWithAgentHost: {Host: ruleWithAgentHost, TokenSHA256: "deadbeef"},
 			},
 		},
@@ -369,5 +369,59 @@ func TestFleetMeterCanAttachAgentWithPresavedRuleAndLegacyPolicy(t *testing.T) {
 	legacy := snap.Hosts[legacyUnmeteredHost]
 	if legacy.MeterKind != MeterKindUnmetered || !legacy.CanAttachAgent || legacy.Stale || legacy.MeterOnline {
 		t.Fatalf("legacy unmetered host invariants broken: %+v", legacy)
+	}
+}
+
+func TestBuildFleetMeterSnapshotMixedFleetDocHydration(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	host := "198.51.100.88"
+	fleetDoc := FleetStateDoc{
+		Version: 1,
+		Hosts: map[string]FleetStateHost{
+			host: {
+				Billing: &HostBillingRule{
+					Mode: BillingModePackage, Direction: DirectionTxOnly, Currency: "USD",
+					Cycle: DefaultCycleConfig(), PackageLimitGB: 100, AutoPause: true,
+				},
+				Telemetry: &HostTelemetry{
+					Host: host, Source: "agent", LastSeq: 2, CycleTxBytes: 5 * BytesPerGiB,
+					LastSeenAt: now.Format(time.RFC3339), SingBoxActive: true,
+				},
+			},
+		},
+	}
+	nodes := []Node{{Name: "mix", Host: host, Port: 443, Role: "exit", Type: "vless", Enabled: true}}
+
+	// Case 1: explicit BillingDoc must NOT suppress TelDoc hydration from FleetDoc.
+	s1 := BuildFleetMeterSnapshot(FleetMeterInput{
+		Now:        now,
+		Nodes:      nodes,
+		FleetDoc:   &fleetDoc,
+		BillingDoc: BillingDoc{Version: 1, Hosts: map[string]HostBillingRule{host: *fleetDoc.Hosts[host].Billing}},
+	})
+	if !s1.Hosts[host].MeterOnline || s1.Hosts[host].Status.EffectiveTxBytes != 5*BytesPerGiB {
+		t.Fatalf("explicit BillingDoc suppressed TelDoc hydration: %+v", s1.Hosts[host])
+	}
+
+	// Case 2: explicit TelDoc must NOT suppress BillingDoc hydration from FleetDoc.
+	s2 := BuildFleetMeterSnapshot(FleetMeterInput{
+		Now:      now,
+		Nodes:    nodes,
+		FleetDoc: &fleetDoc,
+		TelDoc:   TelemetryDoc{Version: 1, Hosts: map[string]HostTelemetry{host: *fleetDoc.Hosts[host].Telemetry}},
+	})
+	if s2.Hosts[host].Rule.PackageLimitGB != 100 {
+		t.Fatalf("explicit TelDoc suppressed BillingDoc hydration: %+v", s2.Hosts[host])
+	}
+
+	// Case 3: explicit empty map {} must override FleetDoc (not be replaced).
+	s3 := BuildFleetMeterSnapshot(FleetMeterInput{
+		Now:        now,
+		Nodes:      nodes,
+		FleetDoc:   &fleetDoc,
+		BillingDoc: BillingDoc{Version: 1, Hosts: map[string]HostBillingRule{}},
+	})
+	if s3.Hosts[host].RuleConfigured {
+		t.Fatalf("explicit empty BillingDoc.Hosts map was overwritten by FleetDoc: %+v", s3.Hosts[host])
 	}
 }

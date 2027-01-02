@@ -122,8 +122,8 @@ func EvaluateBilling(rule HostBillingRule, cycleRxBytes, cycleTxBytes int64, cur
 		warnPct = max(1, tripPct-10)
 	}
 
-	effRx := EffectiveBytes(cycleRxBytes, rule.Calibration.OffsetRxBytes)
-	effTx := EffectiveBytes(cycleTxBytes, rule.Calibration.OffsetTxBytes)
+	effRx := effectiveBytes(cycleRxBytes, rule.Calibration.OffsetRxBytes)
+	effTx := effectiveBytes(cycleTxBytes, rule.Calibration.OffsetTxBytes)
 	billedBytes := ComputeDirectionalBytes(dir, effRx, effTx)
 
 	rxGB := float64(effRx) / float64(BytesPerGiB)

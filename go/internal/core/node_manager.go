@@ -260,7 +260,7 @@ func sameNodeHost(a, b string) bool {
 
 // ValidateRelayTopology checks exit mode mutual exclusion, prevents relay-to-relay
 // targeting, and rejects relay cycles of any length (including length >= 2).
-func ValidateRelayTopology(nodes []Node) error {
+func validateRelayTopology(nodes []Node) error {
 	byName := make(map[string]Node, len(nodes))
 	byHost := make(map[string][]Node, len(nodes))
 	for _, n := range nodes {
@@ -348,7 +348,7 @@ func ValidateNodeSet(nodes []Node) error {
 		}
 		seen[key] = true
 	}
-	return ValidateRelayTopology(nodes)
+	return validateRelayTopology(nodes)
 }
 
 func (m *NodeManager) Get(name string) (Node, bool, error) {
@@ -401,7 +401,16 @@ func (m *NodeManager) SaveAll(nodes []Node) error {
 func (m *NodeManager) Update(fn func([]Node) ([]Node, error)) (nodes []Node, err error) {
 	err = m.WithExclusive(func(tx *NodeManager) error {
 		var e error
-		nodes, e = store.UpdateJSON(tx.nodesPath, []Node{}, fn)
+		nodes, e = store.UpdateJSON(tx.nodesPath, []Node{}, func(cur []Node) ([]Node, error) {
+			next, ferr := fn(cur)
+			if ferr != nil {
+				return cur, ferr
+			}
+			if terr := validateRelayTopology(next); terr != nil {
+				return cur, terr
+			}
+			return next, nil
+		})
 		return e
 	})
 	return
@@ -451,7 +460,7 @@ func (m *NodeManager) AddBatch(nodes []Node) error {
 			names[key] = true
 		}
 		next := append(append([]Node(nil), cur...), nodes...)
-		if err := ValidateRelayTopology(next); err != nil {
+		if err := validateRelayTopology(next); err != nil {
 			return cur, err
 		}
 		return next, nil
@@ -474,14 +483,14 @@ func (m *NodeManager) Upsert(node Node) error {
 					node.Extra = next[i].Extra
 				}
 				next[i] = node
-				if err := ValidateRelayTopology(next); err != nil {
+				if err := validateRelayTopology(next); err != nil {
 					return cur, err
 				}
 				return next, nil
 			}
 		}
 		next = append(next, node)
-		if err := ValidateRelayTopology(next); err != nil {
+		if err := validateRelayTopology(next); err != nil {
 			return cur, err
 		}
 		return next, nil
@@ -522,7 +531,7 @@ func (m *NodeManager) Edit(name string, mutate func(n *Node) error) (Node, error
 		}
 		next := append([]Node(nil), cur...)
 		next[idx] = candidate
-		if err := ValidateRelayTopology(next); err != nil {
+		if err := validateRelayTopology(next); err != nil {
 			return cur, err
 		}
 		updated = candidate
@@ -726,7 +735,7 @@ func (m *NodeManager) UnbindRelay(name string) (map[string]any, error) {
 	return out, err
 }
 
-func (m *NodeManager) AutoPairRelay() (map[string]any, error) {
+func (m *NodeManager) autoPairRelay() (map[string]any, error) {
 	return m.AutoPairRelayFor("")
 }
 

@@ -1,4 +1,4 @@
-package httpapi
+package ops
 
 import (
 	"context"
@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -18,38 +19,44 @@ import (
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
 )
 
-// exitProbeEndpoints return the caller's public egress IP in plain text.
-var exitProbeEndpoints = []string{
+// ExitProbeEndpoints return the caller's public egress IP in plain text.
+var ExitProbeEndpoints = []string{
 	"https://api.ipify.org",
 	"https://ipv4.icanhazip.com",
 	"https://ifconfig.me/ip",
 	"http://api.ipify.org",
 }
 
-// exitProbeFn is replaceable in tests to avoid real network calls.
-var exitProbeFn = probeISPExitIPDetailed
+// AllowPrivateDialForTest relaxes RFC1918/loopback dial policy inside tests.
+var AllowPrivateDialForTest = false
 
-// probeISPExitIP asks an IP echo service through the configured residential ISP
+// ProbeISPExitIP asks an IP echo service through the configured residential ISP
 // proxy (SOCKS5 or HTTP) and returns the verified egress IP. It never logs or
 // persists proxy credentials and returns "" on any failure.
-func probeISPExitIP(ctx context.Context, isp *core.ISPConfig) string {
-	ip, _ := probeISPExitIPDetailed(ctx, isp)
+func ProbeISPExitIP(ctx context.Context, isp *core.ISPConfig) string {
+	ip, _ := ProbeISPExitIPDetailed(ctx, isp)
 	return ip
 }
 
-// probeISPExitIPDetailed is probeISPExitIP with redacted per-endpoint diagnostics
+// ProbeISPExitIPDetailed is ProbeISPExitIP with redacted per-endpoint diagnostics
 // so support can explain failures without exposing proxy credentials.
-func probeISPExitIPDetailed(ctx context.Context, isp *core.ISPConfig) (string, []string) {
+func ProbeISPExitIPDetailed(ctx context.Context, isp *core.ISPConfig) (string, []string) {
 	if isp == nil || strings.TrimSpace(isp.Server) == "" || isp.ServerPort <= 0 {
 		return "", []string{"no residential ISP configured"}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 4500*time.Millisecond)
 	defer cancel()
-	attempts := make([]string, 0, len(exitProbeEndpoints))
-	for _, ep := range exitProbeEndpoints {
+	attempts := make([]string, 0, len(ExitProbeEndpoints))
+	for _, ep := range ExitProbeEndpoints {
 		ip, err := probeISPExitIPOnce(ctx, isp, ep)
 		if err != nil {
-			attempts = append(attempts, truncateProbeDiag(redactProbeDiag(ep+": "+err.Error(), isp), 160))
+			errMsg := err.Error()
+			if strings.EqualFold(strings.TrimSpace(isp.Type), "http") {
+				errMsg = RedactDiagErr(err, isp)
+			} else {
+				errMsg = RedactProbeDiag(errMsg, isp)
+			}
+			attempts = append(attempts, truncateProbeDiag(ep+": "+errMsg, 160))
 			continue
 		}
 		attempts = append(attempts, ep+": ok "+ip)
@@ -58,7 +65,7 @@ func probeISPExitIPDetailed(ctx context.Context, isp *core.ISPConfig) (string, [
 	return "", attempts
 }
 
-func redactProbeDiag(s string, isp *core.ISPConfig) string {
+func RedactProbeDiag(s string, isp *core.ISPConfig) string {
 	if isp == nil {
 		return s
 	}
@@ -72,6 +79,7 @@ func redactProbeDiag(s string, isp *core.ISPConfig) string {
 	if isp.Username != "" || isp.Password != "" {
 		candidates = append(candidates, base64.StdEncoding.EncodeToString([]byte(isp.Username+":"+isp.Password)))
 	}
+	sort.Slice(candidates, func(i, j int) bool { return len(candidates[i]) > len(candidates[j]) })
 	for _, secret := range candidates {
 		if secret != "" {
 			s = strings.ReplaceAll(s, secret, "***")
@@ -88,10 +96,10 @@ func truncateProbeDiag(s string, max int) string {
 }
 
 var specialReservedPrefixes = []netip.Prefix{
-	netip.MustParsePrefix("100.64.0.0/10"),   // RFC 6598 CGNAT / shared address space
-	netip.MustParsePrefix("198.18.0.0/15"),   // RFC 2544 benchmarking
-	netip.MustParsePrefix("240.0.0.0/4"),     // RFC 1112 reserved
-	netip.MustParsePrefix("100::/64"),        // RFC 6666 discard-only
+	netip.MustParsePrefix("100.64.0.0/10"), // RFC 6598 CGNAT / shared address space
+	netip.MustParsePrefix("198.18.0.0/15"), // RFC 2544 benchmarking
+	netip.MustParsePrefix("240.0.0.0/4"),   // RFC 1112 reserved
+	netip.MustParsePrefix("100::/64"),      // RFC 6666 discard-only
 }
 
 func addrAllowedByPolicy(addr netip.Addr, allowPrivate bool) bool {
@@ -112,7 +120,7 @@ func addrAllowedByPolicy(addr netip.Addr, allowPrivate bool) bool {
 	return true
 }
 
-func dialWithPolicy(ctx context.Context, dialer *net.Dialer, network, addr string, allowPrivate bool) (net.Conn, error) {
+func DialWithPolicy(ctx context.Context, dialer *net.Dialer, network, addr string, allowPrivate bool) (net.Conn, error) {
 	host, portStr, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, err
@@ -153,7 +161,7 @@ func dialWithPolicy(ctx context.Context, dialer *net.Dialer, network, addr strin
 func probeISPExitIPOnce(ctx context.Context, isp *core.ISPConfig, target string) (string, error) {
 	proxyAddr := net.JoinHostPort(strings.TrimSpace(isp.Server), strconv.Itoa(isp.ServerPort))
 	dialer := &net.Dialer{Timeout: 6 * time.Second}
-	allowPriv := diagAllowPrivateForTest
+	allowPriv := AllowPrivateDialForTest
 	var tr *http.Transport
 	if strings.EqualFold(strings.TrimSpace(isp.Type), "http") {
 		pu := &url.URL{Scheme: "http", Host: proxyAddr}
@@ -163,7 +171,7 @@ func probeISPExitIPOnce(ctx context.Context, isp *core.ISPConfig, target string)
 		tr = &http.Transport{
 			Proxy: http.ProxyURL(pu),
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				return dialWithPolicy(ctx, dialer, network, addr, allowPriv)
+				return DialWithPolicy(ctx, dialer, network, addr, allowPriv)
 			},
 			DisableKeepAlives:      true,
 			MaxResponseHeaderBytes: 64 << 10,
@@ -171,8 +179,8 @@ func probeISPExitIPOnce(ctx context.Context, isp *core.ISPConfig, target string)
 	} else {
 		tr = &http.Transport{
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				return socks5DialWithDialer(ctx, func(dctx context.Context, netw, paddr string) (net.Conn, error) {
-					return dialWithPolicy(dctx, dialer, netw, paddr, allowPriv)
+				return SOCKS5DialWithDialer(ctx, func(dctx context.Context, netw, paddr string) (net.Conn, error) {
+					return DialWithPolicy(dctx, dialer, netw, paddr, allowPriv)
 				}, proxyAddr, isp.Username, isp.Password, addr)
 			},
 			DisableKeepAlives:      true,
@@ -211,13 +219,13 @@ func probeISPExitIPOnce(ctx context.Context, isp *core.ISPConfig, target string)
 	return ip, nil
 }
 
-// socks5DialContext performs a minimal RFC 1928 CONNECT handshake (optional RFC 1929 user/pass auth)
+// SOCKS5DialContext performs a minimal RFC 1928 CONNECT handshake (optional RFC 1929 user/pass auth)
 // with an unconditional handshake deadline and cancellation hook so silent proxies cannot leak sockets.
-func socks5DialContext(ctx context.Context, proxyAddr, user, pass, target string) (net.Conn, error) {
-	return socks5DialWithDialer(ctx, (&net.Dialer{Timeout: 6 * time.Second}).DialContext, proxyAddr, user, pass, target)
+func SOCKS5DialContext(ctx context.Context, proxyAddr, user, pass, target string) (net.Conn, error) {
+	return SOCKS5DialWithDialer(ctx, (&net.Dialer{Timeout: 6 * time.Second}).DialContext, proxyAddr, user, pass, target)
 }
 
-func socks5DialWithDialer(ctx context.Context, dialFn func(context.Context, string, string) (net.Conn, error), proxyAddr, user, pass, target string) (net.Conn, error) {
+func SOCKS5DialWithDialer(ctx context.Context, dialFn func(context.Context, string, string) (net.Conn, error), proxyAddr, user, pass, target string) (net.Conn, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

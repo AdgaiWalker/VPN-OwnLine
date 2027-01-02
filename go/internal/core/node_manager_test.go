@@ -137,7 +137,7 @@ func TestRelayBindSwitchUnbindAutoPairAndSettingsSeed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ap, err := nm.AutoPairRelay()
+	ap, err := nm.autoPairRelay()
 	if err != nil || ap["paired"] != true || ap["active_target"] != "203.0.113.10" {
 		t.Fatalf("AutoPairRelay unexpected: %+v err=%v", ap, err)
 	}

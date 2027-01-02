@@ -50,9 +50,9 @@ func TestI22_CrossEndpointSSOTParityAndUnmeteredSemantics(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.telemetry.ApplyHeartbeat(core.HeartbeatApplyInput{
+	if _, err := s.fleetState.ApplyHeartbeatTransaction(core.HeartbeatApplyInput{
 		Host: svHost, Source: "local_nic", Seq: 1, RxDeltaBytes: 4 * 1024 * 1024, TxDeltaBytes: 6 * 1024 * 1024, SingBoxActive: true,
-	}, core.DefaultBillingRule(), now); err != nil {
+	}, core.HeartbeatTransactionOptions{Now: now}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.DumpJSON(filepath.Join(s.dataDir, "status.json"), map[string]any{
@@ -172,9 +172,9 @@ func TestAutoAnchorWhenTransitioningFromProviderMeterToCustomRule(t *testing.T) 
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.telemetry.ApplyHeartbeat(core.HeartbeatApplyInput{
+	if _, err := s.fleetState.ApplyHeartbeatTransaction(core.HeartbeatApplyInput{
 		Host: svHost, Source: "local_nic", Seq: 1, RxDeltaBytes: 4 * 1024 * 1024, TxDeltaBytes: 6 * 1024 * 1024, SingBoxActive: true,
-	}, core.DefaultBillingRule(), now); err != nil {
+	}, core.HeartbeatTransactionOptions{Now: now}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -400,7 +400,16 @@ func TestP1_1_SubscriptionParityI16BManualPauseAndAgentTokenCacheBust(t *testing
 	// Remove sv billing rule so only jp stale usage.json drives Subscription-Userinfo totalBytes:
 	// before token issue (!agentReg), jp stale usage.json classifies as provider_meter (100 GB total);
 	// after token issue (agentReg && !cloudFresh), jp classifies as nic_meter unlimited (0 total).
-	if err := s.billing.DeleteHost(svHost); err != nil {
+	if _, err := s.fleetState.Update(func(doc *core.FleetStateDoc) error {
+		entry := doc.Hosts[svHost]
+		entry.Billing = nil
+		if entry.Telemetry == nil {
+			delete(doc.Hosts, svHost)
+		} else {
+			doc.Hosts[svHost] = entry
+		}
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	// Put fresh usage below threshold on sv=0/0? Easier: remove sv node? No, sv has usage 95/100 which

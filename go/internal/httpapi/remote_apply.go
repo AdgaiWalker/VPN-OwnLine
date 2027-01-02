@@ -14,6 +14,7 @@ import (
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/nodeagent"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/ops"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/provenance"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/render"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/sshkit"
@@ -857,7 +858,7 @@ func (s *Server) applyRemoteHostConfig(ctx context.Context, tx *core.NodeManager
 }
 
 func parseCloudflareTraceIP(raw string) string {
-	ip, _ := parseCloudflareTrace(raw)
+	ip, _ := ops.ParseCloudflareTrace(raw)
 	if net.ParseIP(ip) == nil {
 		return ""
 	}

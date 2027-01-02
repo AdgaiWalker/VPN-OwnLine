@@ -48,10 +48,14 @@ func TestLocalTelemetrySampling(t *testing.T) {
 	}
 	sched.RunUsageRefreshOnce(context.Background())
 
-	telStore := core.NewTelemetryStore(dir)
-	tel, ok, err := telStore.GetHost(host)
+	fs := core.NewFleetStateStore(dir)
+	tel, ok, err := fs.GetTelemetryHost(host)
 	if err != nil || !ok {
 		t.Fatalf("expected telemetry.json populated without tc.json: ok=%v err=%v", ok, err)
+	}
+	// Phase 3A AC-P3A-07: RunUsageRefreshOnce must no longer write traffic_local.json.
+	if _, err := os.Stat(filepath.Join(dir, "traffic_local.json")); !os.IsNotExist(err) {
+		t.Fatalf("traffic_local.json must not be written by scheduler, stat err=%v", err)
 	}
 	if tel.Source != "local_nic" || tel.CycleRxBytes != 0 || tel.CycleTxBytes != 0 {
 		t.Fatalf("unexpected baseline telemetry: %+v", tel)
@@ -76,7 +80,7 @@ func TestLocalTelemetrySampling(t *testing.T) {
 	sample.Now = base.Add(3 * time.Minute)
 	sched.RunLocalTelemetryOnce(context.Background())
 
-	tel, _, _ = telStore.GetHost(host)
+	tel, _, _ = fs.GetTelemetryHost(host)
 	wantRx := int64(gib + 200*mib)
 	wantTx := int64(2*gib + 100*mib)
 	if tel.CycleRxBytes != wantRx || tel.CycleTxBytes != wantTx {
@@ -90,7 +94,7 @@ func TestLocalTelemetrySampling(t *testing.T) {
 	sample.Now = base.Add(4 * time.Minute)
 	sched.RunLocalTelemetryOnce(context.Background())
 
-	tel, _, _ = telStore.GetHost(host)
+	tel, _, _ = fs.GetTelemetryHost(host)
 	if tel.CycleRxBytes != wantRx+int64(50*mib) || tel.CycleTxBytes != wantTx+int64(75*mib) {
 		t.Fatalf("reboot delta failed: got %+v", tel)
 	}
@@ -127,9 +131,9 @@ func TestLocalHostBillingBreaker(t *testing.T) {
 
 	// Configure prepaid rule on master: balance $2.00, min stop $1.00, free 0 GB, $0.50/GB, warn 80%, trip 95%.
 	// Spendable = $1.00 (2 GB). Warning starts at 1.6 GB ($0.80); trip at remaining <= $1.00 (2 GB).
-	bs := core.NewBillingStore(dir)
+	fs := core.NewFleetStateStore(dir)
 	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
-	if _, err := bs.UpsertRule(host, core.HostBillingRule{
+	if _, _, _, err := fs.UpsertBillingRuleTransaction(host, core.HostBillingRule{
 		Mode:           core.BillingModePrepaid,
 		Direction:      core.DirectionTxOnly,
 		Currency:       "USD",
@@ -141,7 +145,7 @@ func TestLocalHostBillingBreaker(t *testing.T) {
 		WarnPct:        80,
 		TripPct:        95,
 		AutoPause:      true,
-	}, now); err != nil {
+	}, false, now); err != nil {
 		t.Fatal(err)
 	}
 
@@ -182,8 +186,16 @@ func TestLocalHostBillingBreaker(t *testing.T) {
 		t.Fatalf("expected both remote and local host preserved in fleet_state quota_state: %+v", qs)
 	}
 
-	// Small topup (+$0.60 -> anchor $2.60, remaining $1.35, spendable $1.60, spent $1.25 = 78.1% < 80%... use +$0.35 so spent $1.25 / $1.35 = 92.6% >= 80%).
-	if _, err := bs.RecordTopup(host, 0.35, "small topup", sample.Now.Add(10*time.Second)); err != nil {
+	// Small unanchored balance bump (+$0.35 -> anchor $2.35, cost_at_anchor $0, spendable $1.35, spent $1.25 = 92.6% >= 80%):
+	// hysteresis must keep the breaker paused while still inside the warning zone.
+	if _, err := fs.Update(func(doc *core.FleetStateDoc) error {
+		entry := doc.Hosts[host]
+		b := *entry.Billing
+		b.BalanceAnchor.Amount += 0.35
+		entry.Billing = &b
+		doc.Hosts[host] = entry
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	sample.UptimeSec = 220
@@ -194,7 +206,7 @@ func TestLocalHostBillingBreaker(t *testing.T) {
 	}
 
 	// Large topup (+$5.00 -> anchor $7.35, well below warn%) -> must remove sentinel & call start!
-	if _, err := bs.RecordTopup(host, 5.0, "full topup", sample.Now.Add(10*time.Second)); err != nil {
+	if _, _, _, err := fs.TopupBillingTransaction(host, 5.0, "full topup", sample.Now.Add(10*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	sample.UptimeSec = 280
@@ -259,11 +271,11 @@ func TestLocalHostBillingBreakerTCCoexistence(t *testing.T) {
 		host := "192.0.2.10"
 		_ = core.NewNodeManager(dir).Add(core.Node{Name: "hk", Host: host, Port: 443, Local: true, QuotaControlManaged: true})
 		_ = store.DumpJSON(filepath.Join(dir, "tc.json"), map[string]any{"secret_id": "AKID", "secret_key": "SEC"})
-		_, _ = core.NewBillingStore(dir).UpsertRule(host, core.HostBillingRule{
+		_, _, _, _ = core.NewFleetStateStore(dir).UpsertBillingRuleTransaction(host, core.HostBillingRule{
 			Mode: core.BillingModePrepaid, Direction: core.DirectionTxOnly, Currency: "USD",
 			Cycle:         core.CycleConfig{Mode: core.CycleModeMonthly, ResetDay: 1, Timezone: "UTC"},
 			BalanceAnchor: core.BalanceAnchor{Amount: 20.0}, UnitPricePerGB: 0.1, MinBalanceStop: 1.0, AutoPause: true,
-		}, time.Now().UTC())
+		}, false, time.Now().UTC())
 
 		var actions []string
 		sched := New(Options{
@@ -298,11 +310,11 @@ func TestLocalHostBillingBreakerTCCoexistence(t *testing.T) {
 			host:  map[string]any{"used": 10.0, "total": 100.0},
 		})
 		now := time.Now().UTC()
-		_, _ = core.NewBillingStore(dir).UpsertRule(host, core.HostBillingRule{
+		_, _, _, _ = core.NewFleetStateStore(dir).UpsertBillingRuleTransaction(host, core.HostBillingRule{
 			Mode: core.BillingModePackage, Direction: core.DirectionTxOnly, Currency: "USD",
 			Cycle:          core.CycleConfig{Mode: core.CycleModeMonthly, ResetDay: 1, Timezone: "UTC"},
 			PackageLimitGB: 10.0, WarnPct: 75, TripPct: 85, AutoPause: true,
-		}, now)
+		}, false, now)
 
 		var sample LocalNicSample
 		var actions []string
@@ -379,7 +391,7 @@ func TestSchedulerLocalTelemetryTickerRunsAndCancels(t *testing.T) {
 	if totalCalls < 2 {
 		t.Fatalf("expected LocalTrafficEvery ticker to fire >=2 times, got %d", totalCalls)
 	}
-	tel, ok, err := core.NewTelemetryStore(dir).GetHost(host)
+	tel, ok, err := core.NewFleetStateStore(dir).GetTelemetryHost(host)
 	if err != nil || !ok || tel.Source != "local_nic" || tel.CycleRxBytes == 0 {
 		t.Fatalf("expected local_nic telemetry accumulated by ticker: ok=%v err=%v tel=%+v", ok, err, tel)
 	}

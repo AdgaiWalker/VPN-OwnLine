@@ -23,10 +23,10 @@ const (
 	EventSrcGuard   = "GUARD"
 	EventSrcAgent   = "AGENT"
 
-	DefaultEventLogMaxBytes int64 = 2 * 1024 * 1024 // 2 MiB active + .1 archive = 4 MiB hard cap
+	defaultEventLogMaxBytes int64 = 2 * 1024 * 1024 // 2 MiB active + .1 archive = 4 MiB hard cap
 	DefaultEventDedupWindow       = 10 * time.Minute
-	MeterRollupInterval           = 1 * time.Hour
-	MeterRollupDeltaBytes   int64 = 100 * 1024 * 1024
+	meterRollupInterval           = 1 * time.Hour
+	meterRollupDeltaBytes   int64 = 100 * 1024 * 1024
 
 	maxEventMsgRunes = 512
 	maxDedupBuckets  = 512
@@ -73,7 +73,7 @@ func NewEventLogger(dataDir string) *EventLogger {
 	}
 	return &EventLogger{
 		path:     p,
-		maxBytes: DefaultEventLogMaxBytes,
+		maxBytes: defaultEventLogMaxBytes,
 		nowFn:    func() time.Time { return time.Now().UTC() },
 		dedup:    make(map[string]*eventDedupBucket),
 		rollups:  make(map[string]meterRollupState),
@@ -96,7 +96,7 @@ func (l *EventLogger) SetMaxBytes(n int64) {
 	l.mu.Unlock()
 }
 
-func (l *EventLogger) SetNowFunc(fn func() time.Time) {
+func (l *EventLogger) setNowFunc(fn func() time.Time) {
 	if l == nil || fn == nil {
 		return
 	}
@@ -253,7 +253,7 @@ func (l *EventLogger) ShouldEmitMeterRollup(key string, rxBytes, txBytes, billed
 			lastTx:     txBytes,
 			lastBilled: billedBytes,
 		}
-		return rxBytes+txBytes >= MeterRollupDeltaBytes || billedBytes >= MeterRollupDeltaBytes
+		return rxBytes+txBytes >= meterRollupDeltaBytes || billedBytes >= meterRollupDeltaBytes
 	}
 
 	deltaRx := rxBytes - prev.lastRx
@@ -269,8 +269,8 @@ func (l *EventLogger) ShouldEmitMeterRollup(key string, rxBytes, txBytes, billed
 		deltaBilled = billedBytes
 	}
 
-	bigDelta := deltaRx+deltaTx >= MeterRollupDeltaBytes || deltaBilled >= MeterRollupDeltaBytes
-	hourlyProgress := now.Sub(prev.lastAt) >= MeterRollupInterval && (deltaRx > 0 || deltaTx > 0 || deltaBilled > 0)
+	bigDelta := deltaRx+deltaTx >= meterRollupDeltaBytes || deltaBilled >= meterRollupDeltaBytes
+	hourlyProgress := now.Sub(prev.lastAt) >= meterRollupInterval && (deltaRx > 0 || deltaTx > 0 || deltaBilled > 0)
 	if !bigDelta && !hourlyProgress {
 		return false
 	}
@@ -311,7 +311,7 @@ func (l *EventLogger) writeRecord(ts time.Time, level, src, event, host, msg str
 	maxBytes := l.maxBytes
 	l.mu.Unlock()
 	if maxBytes <= 0 {
-		maxBytes = DefaultEventLogMaxBytes
+		maxBytes = defaultEventLogMaxBytes
 	}
 
 	_ = store.WithFileLock(l.path, func(abs string) error {

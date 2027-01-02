@@ -181,3 +181,54 @@ func TestWARPVerificationIsExact(t *testing.T) {
 		}
 	}
 }
+
+func TestEditNodeCompanionRenameCollisionRollsBackCredentialsAtomically(t *testing.T) {
+	d := t.TempDir()
+	s := NewServer(d)
+	origUUID := "11111111-1111-4111-8111-111111111111"
+	origSID := "aabbccdd"
+	origPass := "orig-hy2-pass"
+	if err := s.nodes.AddBatch([]core.Node{
+		{Name: "alpha", Host: "198.51.100.10", Port: 443, Role: "exit", Type: "vless", Local: false, Enabled: true, UUID: origUUID, ShortID: origSID, PublicKey: "pbk-sample"},
+		{Name: "alpha-HY2", Host: "198.51.100.10", Port: 443, Role: "exit", Type: "hysteria2", Local: false, Enabled: true, Password: origPass},
+		{Name: "beta-HY2", Host: "198.51.100.11", Port: 443, Role: "exit", Type: "hysteria2", Local: false, Enabled: true, Password: "other-hy2-pass"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	code, body := postJSON(s, "/api/editnode", `{"name":"alpha","new_name":"beta","newkey":true}`)
+	if code != 409 || body["ok"] != false {
+		t.Fatalf("expected 409 on companion rename collision, got HTTP %d body=%v", code, body)
+	}
+	alpha, found, err := s.nodes.Get("alpha")
+	if err != nil || !found {
+		t.Fatalf("primary node alpha missing after rollback: found=%v err=%v", found, err)
+	}
+	if alpha.UUID != origUUID || alpha.ShortID != origSID {
+		t.Fatalf("primary node credentials mutated on failed companion rename: uuid=%s sid=%s", alpha.UUID, alpha.ShortID)
+	}
+	comp, found, err := s.nodes.Get("alpha-HY2")
+	if err != nil || !found || comp.Password != origPass {
+		t.Fatalf("companion node alpha-HY2 altered after rollback: found=%v err=%v pass=%s", found, err, comp.Password)
+	}
+}
+
+func TestEditNodeRejectsRelayToRelayTopologyViolation(t *testing.T) {
+	s := NewServer(t.TempDir())
+	if err := s.nodes.AddBatch([]core.Node{
+		{Name: "r", Host: "198.51.100.1", Port: 443, Role: "relay", Type: "vless", Local: true, Enabled: true, UUID: "11111111-1111-4111-8111-111111111111", PublicKey: "pbk", ShortID: "aabbccdd"},
+		{Name: "e", Host: "198.51.100.2", Port: 443, Role: "exit", Type: "vless", Enabled: true, UUID: "22222222-2222-4222-8222-222222222222", PublicKey: "pbk", ShortID: "11223344"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.nodes.BindRelay("r", "e", ""); err != nil {
+		t.Fatal(err)
+	}
+	code, body := postJSON(s, "/api/editnode", `{"name":"e","role":"relay"}`)
+	if code != 400 || body["ok"] != false {
+		t.Fatalf("expected 400 on relay-to-relay edit, got HTTP %d body=%v", code, body)
+	}
+	e, found, err := s.nodes.Get("e")
+	if err != nil || !found || e.Role != "exit" {
+		t.Fatalf("landing target role mutated despite topology violation: found=%v err=%v role=%s", found, err, e.Role)
+	}
+}

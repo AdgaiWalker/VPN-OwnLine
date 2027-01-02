@@ -9,10 +9,12 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/ops"
 )
 
 // startFakeSOCKS5 runs a minimal SOCKS5 server requiring user/pass auth that
@@ -120,24 +122,24 @@ func TestProbeISPExitIPThroughSOCKS5(t *testing.T) {
 
 	_, socksPort := startFakeSOCKS5(t, "user1", "pass1", echoURL.Host)
 
-	origEndpoints := exitProbeEndpoints
-	origAllowPriv := diagAllowPrivateForTest
+	origEndpoints := ops.ExitProbeEndpoints
+	origAllowPriv := ops.AllowPrivateDialForTest
 	t.Cleanup(func() {
-		exitProbeEndpoints = origEndpoints
-		diagAllowPrivateForTest = origAllowPriv
+		ops.ExitProbeEndpoints = origEndpoints
+		ops.AllowPrivateDialForTest = origAllowPriv
 	})
-	diagAllowPrivateForTest = true
-	exitProbeEndpoints = []string{echo.URL + "/ip"}
+	ops.AllowPrivateDialForTest = true
+	ops.ExitProbeEndpoints = []string{echo.URL + "/ip"}
 
 	isp := &core.ISPConfig{Type: "socks", Server: "127.0.0.1", ServerPort: socksPort, Username: "user1", Password: "pass1"}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if got := probeISPExitIP(ctx, isp); got != "203.0.113.55" {
+	if got := ops.ProbeISPExitIP(ctx, isp); got != "203.0.113.55" {
 		t.Fatalf("SOCKS5 probe got %q, want 203.0.113.55", got)
 	}
 
 	bad := &core.ISPConfig{Type: "socks", Server: "127.0.0.1", ServerPort: socksPort, Username: "user1", Password: "wrong"}
-	if got := probeISPExitIP(ctx, bad); got != "" {
+	if got := ops.ProbeISPExitIP(ctx, bad); got != "" {
 		t.Fatalf("bad credentials must yield empty exit IP, got %q", got)
 	}
 }
@@ -153,19 +155,19 @@ func TestProbeISPExitIPThroughHTTPProxy(t *testing.T) {
 	host, portStr, _ := net.SplitHostPort(pu.Host)
 	port, _ := strconv.Atoi(portStr)
 
-	origEndpoints := exitProbeEndpoints
-	origAllowPriv := diagAllowPrivateForTest
+	origEndpoints := ops.ExitProbeEndpoints
+	origAllowPriv := ops.AllowPrivateDialForTest
 	t.Cleanup(func() {
-		exitProbeEndpoints = origEndpoints
-		diagAllowPrivateForTest = origAllowPriv
+		ops.ExitProbeEndpoints = origEndpoints
+		ops.AllowPrivateDialForTest = origAllowPriv
 	})
-	diagAllowPrivateForTest = true
-	exitProbeEndpoints = []string{"http://ip-echo.invalid/ip"}
+	ops.AllowPrivateDialForTest = true
+	ops.ExitProbeEndpoints = []string{"http://ip-echo.invalid/ip"}
 
 	isp := &core.ISPConfig{Type: "http", Server: host, ServerPort: port}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if got := probeISPExitIP(ctx, isp); got != "203.0.113.66" {
+	if got := ops.ProbeISPExitIP(ctx, isp); got != "203.0.113.66" {
 		t.Fatalf("HTTP proxy probe got %q, want 203.0.113.66", got)
 	}
 }
@@ -217,5 +219,30 @@ func TestPostPingRefreshesVerifiedExitIP(t *testing.T) {
 	list, _ = srv.nodes.List()
 	if list[0].ExitIP != "168.158.185.30" {
 		t.Fatalf("failed probe must keep previous ExitIP, got %q", list[0].ExitIP)
+	}
+}
+
+func TestExitProbeRedactionLongestFirstAndFixedHTTPErrors(t *testing.T) {
+	isp := &core.ISPConfig{Type: "http", Server: "127.0.0.1", ServerPort: 1, Username: "ab+c", Password: "p/w=secret"}
+	encPass := url.QueryEscape(isp.Password)
+	encUser := url.QueryEscape(isp.Username)
+	raw := "proxy err raw=" + isp.Password + " enc=" + encPass + " user=" + encUser
+	got := ops.RedactProbeDiag(raw, isp)
+	for _, leak := range []string{isp.Password, encPass, encUser, "%2F", "%3D", "%2B"} {
+		if strings.Contains(got, leak) {
+			t.Fatalf("credential fragment %q leaked in RedactProbeDiag: %q", leak, got)
+		}
+	}
+	origEndpoints := ops.ExitProbeEndpoints
+	origAllowPriv := ops.AllowPrivateDialForTest
+	t.Cleanup(func() {
+		ops.ExitProbeEndpoints = origEndpoints
+		ops.AllowPrivateDialForTest = origAllowPriv
+	})
+	ops.AllowPrivateDialForTest = true
+	ops.ExitProbeEndpoints = []string{"http://ip-echo.invalid/ip"}
+	ip, attempts := ops.ProbeISPExitIPDetailed(context.Background(), isp)
+	if ip != "" || len(attempts) != 1 || !strings.Contains(attempts[0], "proxy connection refused") {
+		t.Fatalf("expected fixed HTTP proxy error category, got ip=%q attempts=%v", ip, attempts)
 	}
 }

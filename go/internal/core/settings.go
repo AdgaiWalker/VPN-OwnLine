@@ -32,7 +32,7 @@ func (s *SettingsStore) SettingsPath() string {
 	return filepath.Join(s.dataDir, "settings.json")
 }
 
-func (s *SettingsStore) QuotaSettingsPath() string {
+func (s *SettingsStore) quotaSettingsPath() string {
 	return filepath.Join(s.dataDir, "quota_settings.json")
 }
 
@@ -75,7 +75,7 @@ func (s *SettingsStore) SetProbeVantage(vantage string) (map[string]any, error) 
 }
 
 func (s *SettingsStore) LoadQuotaThreshold() int {
-	m, _ := store.LoadJSON(s.QuotaSettingsPath(), map[string]any{})
+	m, _ := store.LoadJSON(s.quotaSettingsPath(), map[string]any{})
 	if raw, ok := m["threshold"]; ok {
 		if f, ok := raw.(float64); ok && f >= 1 && f <= 100 && f == math.Trunc(f) {
 			return int(f)
@@ -88,7 +88,7 @@ func (s *SettingsStore) SaveQuotaThreshold(threshold int) error {
 	if threshold < 1 || threshold > 100 {
 		return errors.New("quota threshold must be between 1 and 100")
 	}
-	return store.DumpJSON(s.QuotaSettingsPath(), map[string]any{"threshold": threshold})
+	return store.DumpJSON(s.quotaSettingsPath(), map[string]any{"threshold": threshold})
 }
 
 // SeedOptions controls idempotent control-plane initialization (`ownlined seed`).

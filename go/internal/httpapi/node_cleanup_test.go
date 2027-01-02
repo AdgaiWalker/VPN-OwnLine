@@ -116,15 +116,11 @@ func TestRemoveNodeCleansAgentAndBilling(t *testing.T) {
 	}
 
 	// Telemetry, billing, and quota_state must no longer contain the removed host.
-	if _, found, err := s.telemetry.GetHost("198.51.100.22"); err != nil || found {
+	if _, found, err := s.fleetState.GetTelemetryHost("198.51.100.22"); err != nil || found {
 		t.Fatalf("expected telemetry deleted for removed host, found=%v err=%v", found, err)
 	}
-	billingDoc, err := s.billing.LoadAll()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, exists := billingDoc.Hosts["198.51.100.22"]; exists {
-		t.Fatal("expected billing rule deleted for removed host")
+	if _, found, err := s.fleetState.GetBillingHost("198.51.100.22"); err != nil || found {
+		t.Fatalf("expected billing rule deleted for removed host, found=%v err=%v", found, err)
 	}
 	qs, err := s.fleetState.GetQuotaState()
 	if err != nil {

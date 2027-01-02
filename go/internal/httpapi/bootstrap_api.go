@@ -2,16 +2,12 @@ package httpapi
 
 import (
 	"bytes"
-	"context"
 	"encoding/base64"
 	"encoding/json"
-	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -119,26 +115,30 @@ type requestSnapshot struct {
 	now            time.Time
 	nodes          []core.Node
 	nodesErr       error
-	usage          map[string]any
-	usageErr       error
+	fleetDoc       core.FleetStateDoc
+	fleetErr       error
+	usageOverride  map[string]any
 	status         map[string]any
 	statusErr      error
 	ipHealth       map[string]any
-	qState         map[string]any
-	qStateErr      error
 	settings       map[string]any
 	threshold      int
-	billingDoc     core.BillingDoc
-	billingErr     error
-	telDoc         core.TelemetryDoc
-	telErr         error
-	trafficHistory core.TrafficHistoryDoc
 	agentTokensDoc core.AgentTokenDoc
 	remoteApply    map[string]remoteApplyRecord
 	remoteApplyErr error
 	hostPaused     bool
 	fleetReady     bool
 	fleet          core.FleetMeterSnapshot
+}
+
+func (snap *requestSnapshot) effectiveUsage() map[string]any {
+	if snap.usageOverride != nil {
+		return snap.usageOverride
+	}
+	if snap.fleetDoc.CloudUsage != nil {
+		return snap.fleetDoc.CloudUsage
+	}
+	return map[string]any{}
 }
 
 func (snap *requestSnapshot) fleetMeter() core.FleetMeterSnapshot {
@@ -153,11 +153,9 @@ func (snap *requestSnapshot) fleetMeter() core.FleetMeterSnapshot {
 	snap.fleet = core.BuildFleetMeterSnapshot(core.FleetMeterInput{
 		Now:            now,
 		Nodes:          snap.nodes,
-		BillingDoc:     snap.billingDoc,
-		TelDoc:         snap.telDoc,
-		Usage:          snap.usage,
+		FleetDoc:       &snap.fleetDoc,
+		Usage:          snap.effectiveUsage(),
 		Status:         snap.status,
-		QuotaState:     snap.qState,
 		AgentTokensDoc: snap.agentTokensDoc,
 		Threshold:      snap.threshold,
 		HostPaused:     snap.hostPaused,
@@ -166,49 +164,9 @@ func (snap *requestSnapshot) fleetMeter() core.FleetMeterSnapshot {
 	return snap.fleet
 }
 
-func quotaStateToMap(qs core.FleetQuotaState) map[string]any {
-	stopped := make([]any, 0, len(qs.Stopped))
-	for _, ip := range qs.Stopped {
-		stopped = append(stopped, ip)
-	}
-	out := map[string]any{
-		"stopped_ips": stopped,
-	}
-	if qs.Pending != "" {
-		out["pending"] = qs.Pending
-	}
-	if len(qs.Reasons) > 0 {
-		reasons := make(map[string]any, len(qs.Reasons))
-		for k, v := range qs.Reasons {
-			reasons[k] = v
-		}
-		out["reasons"] = reasons
-	}
-	return out
-}
-
-func splitFleetStateDoc(doc core.FleetStateDoc) (core.BillingDoc, core.TelemetryDoc, map[string]any, map[string]any) {
-	billingDoc := core.BillingDoc{Version: 1, Hosts: make(map[string]core.HostBillingRule, len(doc.Hosts))}
-	telDoc := core.TelemetryDoc{Version: 1, Hosts: make(map[string]core.HostTelemetry, len(doc.Hosts))}
-	for k, entry := range doc.Hosts {
-		if entry.Billing != nil {
-			billingDoc.Hosts[k] = *entry.Billing
-		}
-		if entry.Telemetry != nil {
-			telDoc.Hosts[k] = *entry.Telemetry
-		}
-	}
-	usage := doc.CloudUsage
-	if usage == nil {
-		usage = map[string]any{}
-	}
-	return billingDoc, telDoc, quotaStateToMap(doc.QuotaState), usage
-}
-
 func (s *Server) loadRequestSnapshot(now time.Time) requestSnapshot {
 	nodes, nodesErr := s.nodes.List()
 	fleetDoc, fleetErr := s.fleetState.LoadAll()
-	billingDoc, telDoc, qState, usage := splitFleetStateDoc(fleetDoc)
 	status, statusErr := store.LoadJSON(s.statusPath, map[string]any{})
 	ipHealth, _ := store.LoadJSON(s.ipHealthPath, map[string]any{})
 	settings, _ := s.settings.LoadSettings()
@@ -218,20 +176,13 @@ func (s *Server) loadRequestSnapshot(now time.Time) requestSnapshot {
 		now:            now,
 		nodes:          nodes,
 		nodesErr:       nodesErr,
-		usage:          usage,
-		usageErr:       fleetErr,
+		fleetDoc:       fleetDoc,
+		fleetErr:       fleetErr,
 		status:         status,
 		statusErr:      statusErr,
 		ipHealth:       ipHealth,
-		qState:         qState,
-		qStateErr:      fleetErr,
 		settings:       settings,
 		threshold:      s.quotaThreshold(),
-		billingDoc:     billingDoc,
-		billingErr:     fleetErr,
-		telDoc:         telDoc,
-		telErr:         fleetErr,
-		trafficHistory: fleetDoc.TrafficHistory,
 		agentTokensDoc: agentTokensDoc,
 		remoteApply:    remoteApply,
 		remoteApplyErr: remoteApplyErr,
@@ -430,7 +381,7 @@ func (s *Server) buildNodesEnrichedFrom(snap requestSnapshot) ([]enrichedNode, e
 	}
 	nodes := snap.nodes
 	statusMap := snap.status
-	usageMap := snap.usage
+	usageMap := snap.effectiveUsage()
 	ipHealthMap := snap.ipHealth
 
 	visible := map[string]bool{}
@@ -525,25 +476,12 @@ func (s *Server) handleGetNodesEnriched(w http.ResponseWriter) {
 
 func (s *Server) bootstrapKey(r *http.Request, user string) bootstrapCacheKey {
 	return bootstrapCacheKey{
-		host:               strings.TrimSpace(r.Host),
-		user:               user,
-		minuteBucket:       time.Now().Unix() / 60,
-		nodesEpoch:         store.PathEpoch(s.nodesPath),
-		settingsEpoch:      store.PathEpoch(s.settingsPath),
-		quotaSettingsEpoch: store.PathEpoch(s.quotaSettingsPath),
-		fleetStateEpoch:    store.PathEpoch(s.fleetState.Path()),
-		agentTokensEpoch:   store.PathEpoch(s.agentTokens.Path()),
-		remoteApplyEpoch:   store.PathEpoch(s.remoteApplyStatePath()),
-		statusEpoch:        store.PathEpoch(s.statusPath),
-		dataDirMeta:        store.StatMeta(s.dataDir),
-		nodesMeta:          store.StatMeta(s.nodesPath),
-		settingsMeta:       store.StatMeta(s.settingsPath),
-		quotaSettingsMeta:  store.StatMeta(s.quotaSettingsPath),
-		quotaPausedMeta:    store.StatMeta(guard.QuotaPausedPath),
-		fleetStateMeta:     store.StatMeta(s.fleetState.Path()),
-		agentTokensMeta:    store.StatMeta(s.agentTokens.Path()),
-		remoteApplyMeta:    store.StatMeta(s.remoteApplyStatePath()),
-		statusMeta:         store.StatMeta(s.statusPath),
+		stateVersionStamp: s.currentStateVersionStamp(),
+		host:              strings.TrimSpace(r.Host),
+		user:              user,
+		settingsEpoch:     store.PathEpoch(s.settingsPath),
+		dataDirMeta:       store.StatMeta(s.dataDir),
+		settingsMeta:      store.StatMeta(s.settingsPath),
 	}
 }
 
@@ -561,11 +499,10 @@ func (s *Server) handleGetBootstrap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	snap := s.loadRequestSnapshot(time.Now().UTC())
-	if snap.telErr == nil && s.replayPendingBillingSettlements(&snap) {
+	if snap.fleetErr == nil && s.replayPendingBillingSettlements(&snap) {
 		if fleetDoc, ferr := s.fleetState.LoadAll(); ferr == nil {
-			snap.billingDoc, snap.telDoc, snap.qState, snap.usage = splitFleetStateDoc(fleetDoc)
-			snap.trafficHistory = fleetDoc.TrafficHistory
-			snap.billingErr, snap.telErr, snap.qStateErr, snap.usageErr = nil, nil, nil, nil
+			snap.fleetDoc = fleetDoc
+			snap.fleetErr = nil
 		}
 		snap.fleetReady = false
 	}
@@ -638,8 +575,8 @@ func (s *Server) handleGetBootstrap(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) computeTrafficStatsFrom(snap requestSnapshot) map[string]any {
-	stats := core.TrafficStatsWithHistory(s.dataDir, snap.fleetMeter(), snap.usage, snap.trafficHistory, snap.threshold, snap.now)
-	if snap.usageErr != nil || snap.nodesErr != nil {
+	stats := core.TrafficStatsWithHistory(s.dataDir, snap.fleetMeter(), snap.effectiveUsage(), snap.fleetDoc.TrafficHistory, snap.threshold, snap.now)
+	if snap.fleetErr != nil || snap.nodesErr != nil {
 		stats["ok"] = false
 		stats["partial"] = true
 	}
@@ -652,337 +589,6 @@ func (s *Server) computeTrafficStats() map[string]any {
 
 func (s *Server) handleGetTrafficStats(w http.ResponseWriter) {
 	writeJSON(w, http.StatusOK, s.computeTrafficStats())
-}
-
-func parseLogFilterSet(raw string) map[string]bool {
-	s := strings.ToUpper(strings.TrimSpace(raw))
-	if s == "" || s == "ALL" {
-		return nil
-	}
-	set := make(map[string]bool)
-	for _, part := range strings.Split(s, ",") {
-		p := strings.TrimSpace(part)
-		if p == "" {
-			continue
-		}
-		if p == "ALL" {
-			return nil
-		}
-		set[p] = true
-	}
-	if len(set) == 0 {
-		return nil
-	}
-	return set
-}
-
-// readTailMatchingLogs scans path backwards from EOF in 16KB chunks so tailing large logs
-// is O(limit) rather than O(file_size), returning entries in chronological order.
-func readTailMatchingLogs(path string, limit int, levelFilter, srcFilter string) ([]map[string]any, error) {
-	if limit <= 0 {
-		return []map[string]any{}, nil
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	size := fi.Size()
-	if size == 0 {
-		return []map[string]any{}, nil
-	}
-
-	levels := parseLogFilterSet(levelFilter)
-	srcs := parseLogFilterSet(srcFilter)
-	const chunkSize = 16 * 1024
-	pos := size
-	var carry []byte
-	matched := make([]map[string]any, 0, limit)
-
-	parseLine := func(rawLine []byte) {
-		ln := strings.TrimSpace(string(rawLine))
-		if ln == "" {
-			return
-		}
-		entry := map[string]any{"raw": ln, "level": "INFO", "src": "SYSTEM", "msg": ln}
-		if strings.HasPrefix(ln, "{") {
-			var parsed map[string]any
-			if json.Unmarshal([]byte(ln), &parsed) == nil {
-				entry = parsed
-			}
-		}
-		lvl := strings.ToUpper(stringField(entry, "level"))
-		src := strings.ToUpper(stringField(entry, "src"))
-		if levels != nil && !levels[lvl] {
-			return
-		}
-		if srcs != nil && !srcs[src] {
-			return
-		}
-		matched = append(matched, entry)
-	}
-
-	for pos > 0 && len(matched) < limit {
-		readLen := int64(chunkSize)
-		if pos < readLen {
-			readLen = pos
-		}
-		pos -= readLen
-		buf := make([]byte, readLen)
-		if _, err := f.ReadAt(buf, pos); err != nil && err != io.EOF {
-			return nil, err
-		}
-		if len(carry) > 0 {
-			buf = append(buf, carry...)
-			carry = nil
-		}
-		for len(matched) < limit {
-			idx := bytes.LastIndexByte(buf, '\n')
-			if idx < 0 {
-				carry = buf
-				break
-			}
-			parseLine(buf[idx+1:])
-			buf = buf[:idx]
-		}
-	}
-	if len(matched) < limit && len(carry) > 0 {
-		parseLine(carry)
-	}
-	// Reverse to chronological order.
-	for i, j := 0, len(matched)-1; i < j; i, j = i+1, j-1 {
-		matched[i], matched[j] = matched[j], matched[i]
-	}
-	return matched, nil
-}
-
-func (s *Server) handleGetLogs(w http.ResponseWriter, r *http.Request) {
-	limit := 100
-	if raw := r.URL.Query().Get("limit"); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 && n <= 1000 {
-			limit = n
-		}
-	}
-	levelFilter := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("level")))
-	srcFilter := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("src")))
-	if levelFilter == "" {
-		levelFilter = "ALL"
-	}
-	if srcFilter == "" {
-		srcFilter = "ALL"
-	}
-	activePath := filepath.Join(s.dataDir, "events.log")
-	var (
-		logs []map[string]any
-		err  error
-	)
-	_ = store.WithFileLock(activePath, func(abs string) error {
-		logs, err = readTailMatchingLogs(abs, limit, levelFilter, srcFilter)
-		if err != nil && !os.IsNotExist(err) {
-			return err
-		}
-		if logs == nil {
-			logs = []map[string]any{}
-		}
-		if len(logs) < limit {
-			if older, oerr := readTailMatchingLogs(abs+".1", limit-len(logs), levelFilter, srcFilter); oerr == nil && len(older) > 0 {
-				logs = append(older, logs...)
-			}
-		}
-		return nil
-	})
-	if err != nil && !os.IsNotExist(err) {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "logs": []any{}})
-		return
-	}
-	if logs == nil {
-		logs = []map[string]any{}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "logs": logs})
-}
-
-func (s *Server) handleGetSyslogs(w http.ResponseWriter, r *http.Request) {
-	svc := strings.TrimSpace(r.URL.Query().Get("service"))
-	if svc == "" {
-		svc = "sing-box"
-	}
-	if !allowedSyslog[svc] {
-		writeErr(w, http.StatusBadRequest, "unsupported service")
-		return
-	}
-	lines := 50
-	if raw := r.URL.Query().Get("lines"); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 && n <= 500 {
-			lines = n
-		}
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-	out, err := exec.CommandContext(ctx, "journalctl", "-u", svc, "-n", strconv.Itoa(lines), "--no-pager").CombinedOutput()
-	cancel()
-	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "service": svc, "lines": []string{}, "detail": strings.TrimSpace(string(out))})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":      true,
-		"service": svc,
-		"lines":   strings.Split(strings.TrimRight(string(out), "\n"), "\n"),
-	})
-}
-
-func (s *Server) handleGetFeedbackAnalysis(w http.ResponseWriter) {
-	fb := readBoundedJSONL(filepath.Join(s.dataDir, "feedback.jsonl"), 200)
-	eps := readBoundedJSONL(filepath.Join(s.dataDir, "ux_episodes.jsonl"), 200)
-	nodes, _ := s.nodes.List()
-	byType := map[string]int{}
-	for _, item := range fb {
-		t := stringField(item, "type")
-		if t == "" {
-			t = "general"
-		}
-		byType[t]++
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":             true,
-		"feedback_count": len(fb),
-		"episode_count":  len(eps),
-		"node_count":     len(nodes),
-		"by_type":        byType,
-		"prescriptions":  []any{},
-	})
-}
-
-func (s *Server) handleGetReconcileStatus(w http.ResponseWriter, r *http.Request) {
-	targetName := strings.TrimSpace(r.URL.Query().Get("name"))
-	nodes, _ := s.nodes.List()
-	items := make([]map[string]any, 0, len(nodes))
-	inSync, drifted, unmanaged := 0, 0, 0
-	for _, n := range nodes {
-		if targetName != "" && n.Name != targetName {
-			continue
-		}
-		st := "in_sync"
-		if n.Source == "external" {
-			st = "unmanaged"
-			unmanaged++
-		} else if n.Health != "" && n.Health != "ok" && n.Health != "unknown" {
-			st = "drifted"
-			drifted++
-		} else {
-			inSync++
-		}
-		items = append(items, map[string]any{
-			"name":   n.Name,
-			"host":   n.Host,
-			"role":   n.Role,
-			"status": st,
-		})
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":    true,
-		"nodes": items,
-		"summary": map[string]any{
-			"total":     len(items),
-			"in_sync":   inSync,
-			"drifted":   drifted,
-			"unmanaged": unmanaged,
-		},
-	})
-}
-
-func (s *Server) handleGetUpgradeStatus(w http.ResponseWriter, r *http.Request) {
-	jid := strings.TrimSpace(r.URL.Query().Get("id"))
-	if !upgradeJobIDRe.MatchString(jid) {
-		writeErr(w, http.StatusNotFound, "upgrade job not found")
-		return
-	}
-	p := filepath.Join(s.dataDir, ".upgrade-jobs", jid+".json")
-	if _, err := os.Stat(p); err != nil {
-		writeErr(w, http.StatusNotFound, "upgrade job not found")
-		return
-	}
-	data, err := store.LoadJSON(p, map[string]any{})
-	if err != nil {
-		writeErr(w, http.StatusNotFound, "upgrade job unreadable")
-		return
-	}
-	writeJSON(w, http.StatusOK, data)
-}
-
-func (s *Server) handleGetCheckUpdate(w http.ResponseWriter, r *http.Request) {
-	force := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("force")))
-	isForce := force == "1" || force == "true" || force == "yes"
-
-	for {
-		s.updateCacheMu.Lock()
-		if !isForce && s.updateCache != nil && time.Since(s.updateCacheAt) < 15*time.Minute {
-			cached := s.updateCache
-			s.updateCacheMu.Unlock()
-			writeJSON(w, http.StatusOK, cached)
-			return
-		}
-		if s.updateInFlight != nil {
-			waitCh := s.updateInFlight
-			s.updateCacheMu.Unlock()
-			select {
-			case <-waitCh:
-				isForce = false
-				continue
-			case <-r.Context().Done():
-				writeErr(w, http.StatusRequestTimeout, "request cancelled")
-				return
-			}
-		}
-		done := make(chan struct{})
-		s.updateInFlight = done
-		s.updateCacheMu.Unlock()
-		defer func() {
-			s.updateCacheMu.Lock()
-			s.updateInFlight = nil
-			s.updateCacheMu.Unlock()
-			close(done)
-		}()
-		break
-	}
-
-	res := map[string]any{
-		"ok":              true,
-		"current_version": CurrentVersion,
-		"latest_version":  CurrentVersion,
-		"has_update":      false,
-		"release_notes":   "",
-	}
-	client := &http.Client{Timeout: 6 * time.Second}
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, "https://api.github.com/repos/AdgaiWalker/VPN-OwnLine/releases/latest", nil)
-	if err == nil {
-		req.Header.Set("User-Agent", "OwnLine-Updater")
-		req.Header.Set("Accept", "application/vnd.github+json")
-		if resp, derr := client.Do(req); derr == nil {
-			defer resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				var rel struct {
-					TagName string `json:"tag_name"`
-					Body    string `json:"body"`
-					HTMLURL string `json:"html_url"`
-				}
-				if json.NewDecoder(resp.Body).Decode(&rel) == nil && rel.TagName != "" {
-					res["latest_version"] = rel.TagName
-					res["has_update"] = rel.TagName != CurrentVersion
-					res["release_notes"] = rel.Body
-					res["release_url"] = rel.HTMLURL
-				}
-			}
-		}
-	}
-	s.updateCacheMu.Lock()
-	s.updateCache = res
-	s.updateCacheAt = time.Now()
-	s.updateCacheMu.Unlock()
-	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleGetBackupWithLinks(w http.ResponseWriter) {
@@ -998,19 +604,12 @@ func (s *Server) handleGetBackupWithLinks(w http.ResponseWriter) {
 	}
 	status, _ := store.LoadJSON(s.statusPath, map[string]any{})
 	agentTokensDoc, _ := s.agentTokens.LoadAll()
-	billingDoc, telDoc, qState, usage := splitFleetStateDoc(fleetDoc)
 	snap := requestSnapshot{
 		now:            time.Now().UTC(),
 		nodes:          nodes,
-		usage:          usage,
-		usageErr:       fleetErr,
+		fleetDoc:       fleetDoc,
+		fleetErr:       fleetErr,
 		status:         status,
-		qState:         qState,
-		qStateErr:      fleetErr,
-		billingDoc:     billingDoc,
-		billingErr:     fleetErr,
-		telDoc:         telDoc,
-		telErr:         fleetErr,
 		agentTokensDoc: agentTokensDoc,
 		threshold:      s.quotaThreshold(),
 		hostPaused:     guard.IsQuotaPaused(),

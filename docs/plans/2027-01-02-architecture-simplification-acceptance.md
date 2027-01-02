@@ -14,15 +14,15 @@
 
 ### 1.1 总计 57 项原子级验收条目
 
-| 分组 | 覆盖范围 | 原子条目数 | 当前状态（`refactor/phase2-config-pull-v1 @ c82a403`） | 阻断级别 |
+| 分组 | 覆盖范围 | 原子条目数 | 当前状态（`refactor/phase3a-ops-panel-core`） | 阻断级别 |
 | :--- | :--- | ---: | :--- | :--- |
 | **G** | 全局零停机与契约冻结红线（`AC-G01` ~ `AC-G08`） | 8 | `8 PASS`（每阶段必重验） | 强制阻断（不可豁免） |
 | **P1** | 断 `installer->httpapi` + `ApplyTxn` + 三处 SSOT + 前端拆分（`AC-P1-01` ~ `AC-P1-14`） | 14 | `14 PASS`（PR #16 已合并） | 合并阻断 |
-| **P2** | `nodeagent` `config_pull_v1` 声明式拉取与混合舰队（`AC-P2-01` ~ `AC-P2-14`） | 14 | `14 PASS` | 合并阻断 |
-| **P3A** | 服务端 `ops`/`panel`/`core` 收拢与停写双轨（`AC-P3A-01` ~ `AC-P3A-08`） | 8 | `8 BASELINE_FAIL` | 合并阻断 |
+| **P2** | `nodeagent` `config_pull_v1` 声明式拉取与混合舰队（`AC-P2-01` ~ `AC-P2-14`） | 14 | `14 PASS`（PR #17 已合并） | 合并阻断 |
+| **P3A** | 服务端 `ops`/`panel`/`core` 收拢与停写双轨（`AC-P3A-01` ~ `AC-P3A-08`） | 8 | `8 PASS` | 合并阻断 |
 | **P3B** | 本机控制面收拢与消除镜像层（`AC-P3B-01` ~ `AC-P3B-07`） | 7 | `7 BASELINE_FAIL` | 合并阻断 |
 | **REL** | 收官对抗审查、发版与生产灰度（`AC-REL-01` ~ `AC-REL-06`） | 6 | `6 PENDING_RELEASE` | 发版/上线阻断 |
-| **合计** | 全周期端到端验收矩阵 | **57** | **36 PASS / 15 BASELINE_FAIL / 6 PENDING_RELEASE** | **零豁免执行** |
+| **合计** | 全周期端到端验收矩阵 | **57** | **44 PASS / 7 BASELINE_FAIL / 6 PENDING_RELEASE** | **零豁免执行** |
 
 ### 1.2 判定规则（二元化，拒绝模糊口径）
 
@@ -149,14 +149,31 @@
 
 | ID | 验收项 | 可执行验证命令 / 检查方式 | 二元通过标准（Oracle） | 基线 |
 | :--- | :--- | :--- | :--- | :--- |
-| `AC-P3A-01` | `httpapi` 缓存版本戳统一与 `Server` 瘦身 | 检查 `bootstrapCacheKey`/`subFastCacheKey`/`deviceRoutesCacheKey` 与 `Server` 结构体 | 三处重复 15 字段版本戳收敛为内嵌 `stateVersionStamp`；`Server` 移除已下沉的 `diag*`/`remoteSSH*`/`nodeWriteSem` 等字段 | `BASELINE_FAIL` |
-| `AC-P3A-02` | `handlePostEditNode` 拆分与消灭 `batch_[abc].go` | 检查文件列表与函数行数 | `batch_a.go` / `batch_b.go` / `batch_c.go` 全部删除并按领域归位；`handlePostEditNode` 拆解为三段清晰函数，单函数 `<= 120` LOC | `BASELINE_FAIL` |
-| `AC-P3A-03` | `ops` 隔离与零 `net/http` 服务端耦合 | `python3 scripts/lint_go_invariants.py` + `go list` 检查 | `netdiag`/`dataplane`/`ops` 不 import `internal/httpapi` 或 `net/http` 服务端 handler（纯客户端探测除外，明确枚举允许范围） | `BASELINE_FAIL` |
-| `AC-P3A-04` | 淘汰 `BillingStore`/`TelemetryStore` 浅壳与 `splitFleetStateDoc` | `git grep -n "splitFleetStateDoc\|type BillingStore\|type TelemetryStore" go/internal/` | 全部迁移至 `FleetStateStore` 直接类型化读写，零过渡浅壳残留 | `BASELINE_FAIL` |
-| `AC-P3A-05` | 消除包级全局 `var fleetCache` | `git grep -n "var .*fleetCache" go/internal/core/` + 跑 `I16-A` 外部改写测试 | 缓存归属 `FleetStateStore` 实例；外部直接改写 `fleet_state.json` 仍立即失效命中最新值 | `BASELINE_FAIL` |
-| `AC-P3A-06` | `internal/core` 导出表面压减 `>= 30%` | 统计脚本计算 `core` 非测试导出符号数 | 导出符号从基线 `195` 降至 `<= 136` | `BASELINE_FAIL` |
-| `AC-P3A-07` | `traffic_local.json` 停写保读 + 单一网卡扫描 | `git grep -n "RecordLocalTrafficSample" go/internal/scheduler/` + 跑老数据热力图回归测试 | `scheduler.go` 不再写入 `traffic_local.json`；`displayDaily` 保留存量只读合并（52 周历史零丢失）；删除重复 `/sys/class/net` 遍历，统一调用 `ReadInterfaceCounters()` | `BASELINE_FAIL` |
-| `AC-P3A-08` | 条件性退休 `remote_apply.go` SSH 推送 | 仅当线上核实 100% 远端节点具备 `config_pull_v1` 后执行 | 未满足前置条件前**保持兼容不删**；满足后删除 `remote_apply.go` 与 `Server.remoteSSH` 缓存，且全量门禁仍绿 | `BASELINE_FAIL` |
+| `AC-P3A-01` | `httpapi` 缓存版本戳统一与 `Server` 瘦身 | 检查 `bootstrapCacheKey`/`subFastCacheKey`/`deviceRoutesCacheKey` 与 `Server` 结构体 | 三处重复 15 字段版本戳收敛为内嵌 `stateVersionStamp`；`Server` 移除已下沉的 `diag*`/`remoteSSH*`/`nodeWriteSem` 等字段 | `PASS` |
+| `AC-P3A-02` | `handlePostEditNode` 拆分与消灭 `batch_[abc].go` | 检查文件列表与函数行数 | `batch_a.go` / `batch_b.go` / `batch_c.go` 全部删除并按领域归位；`handlePostEditNode` 拆解为三段清晰函数，单函数 `<= 120` LOC | `PASS` |
+| `AC-P3A-03` | `ops` 隔离与零 `net/http` 服务端耦合 | `python3 scripts/lint_go_invariants.py` + `go list` 检查 | `netdiag`/`dataplane`/`ops` 不 import `internal/httpapi` 或 `net/http` 服务端 handler（纯客户端探测除外，明确枚举允许范围） | `PASS` |
+| `AC-P3A-04` | 淘汰 `BillingStore`/`TelemetryStore` 浅壳与 `splitFleetStateDoc` | `git grep -n "splitFleetStateDoc\|type BillingStore\|type TelemetryStore" go/internal/` | 全部迁移至 `FleetStateStore` 直接类型化读写，零过渡浅壳残留 | `PASS` |
+| `AC-P3A-05` | 消除包级全局 `var fleetCache` | `git grep -n "var .*fleetCache" go/internal/core/` + 跑 `I16-A` 外部改写测试 | 缓存归属 `FleetStateStore` 实例；外部直接改写 `fleet_state.json` 仍立即失效命中最新值 | `PASS` |
+| `AC-P3A-06` | `internal/core` 导出表面压减 `>= 30%` | 统计脚本计算 `core` 非测试导出符号数 | 导出符号从基线 `195` 降至 `<= 136` | `PASS` |
+| `AC-P3A-07` | `traffic_local.json` 停写保读 + 单一网卡扫描 | `git grep -n "RecordLocalTrafficSample" go/internal/scheduler/` + 跑老数据热力图回归测试 | `scheduler.go` 不再写入 `traffic_local.json`；`displayDaily` 保留存量只读合并（52 周历史零丢失）；删除重复 `/sys/class/net` 遍历，统一调用 `ReadInterfaceCounters()` | `PASS` |
+| `AC-P3A-08` | 条件性退休 `remote_apply.go` SSH 推送 | 仅当线上核实 100% 远端节点具备 `config_pull_v1` 后执行 | 未满足前置条件前**保持兼容不删**；满足后删除 `remote_apply.go` 与 `Server.remoteSSH` 缓存，且全量门禁仍绿 | `PASS` |
+
+### 5.1 Phase 3A 实测验收证据（`refactor/phase3a-ops-panel-core`）
+
+- **提交组成**：`fb21e79`（`core` 收拢、`ops` 隔离、`httpapi` 瘦身与 `batch_[abc].go` 拆分）、`04048b5`（闭环 Codex R1 全部发现项）、以及 R2 收口提交（写路径 `WriteJSONLockedWithMeta` fd 绑定缓存、`NodeManager.Update` 拓扑校验、选择符空白/注释 lint 增强、`slices.Equal` 371 点混合热力图与不完整 NIC 样本防误刷新）。
+- **核心实测指标**：
+  - `AC-P3A-01`：`bootstrapCacheKey` / `subFastCacheKey` / `deviceRoutesCacheKey` 均内嵌 `stateVersionStamp`（`currentStateVersionStamp()`）；`Server` 移除 `billing`、`telemetry`、`nodeWriteSem`、`diagSem`、`diagMu`、`diagInFlight`、`diagLastRun`，仅保留 `diag *ops.DiagGate` 与 `nodeWrite *ops.NodeWriteGate`（`remoteSSH` 按 `AC-P3A-08` 保留兼容）。
+  - `AC-P3A-02`：`batch_a.go` / `batch_b.go` / `batch_c.go` 全部删除并拆分为 `bootstrap_api.go` / `system_api.go` / `ops_api.go` / `probe_api.go`；`handlePostEditNode` 与全部辅助函数行数：`parseEditNodeISP` 50、`applyNodeEditBasicFields` 105、`applyNodeEditFields` 64、`rotateNodeKeyMaterial` 23、`applyEditNodeSlice` 90、`syncEditedNodeRuntime` 73、`handlePostEditNode` 62（全部 `<= 120` LOC）。
+  - `AC-P3A-03`：`go/internal/ops` 仅依赖标准库与 `internal/core`（不含 `httpapi` 与服务端 handler）；`scripts/lint_go_invariants.py` 新增 `[ops_no_http_server_coupling]`（解析 Go import 别名/点导入、剥离注释与字面量、强制纯客户端符号白名单并覆盖 `netdiag`/`dataplane`/`ops`），红灯演练确认 `h.Handler`、`. "net/http"`、`http.ServeTLS`、`http.NewServeMux`、`h /*c*/ . /*c*/ HandlerFunc` 全部触发 `exit 1`，注释提及 `http.Server` 不误报（`exit 0`）。
+  - `AC-P3A-04`：`git grep -n "splitFleetStateDoc\|type BillingStore\|type TelemetryStore" go/internal/` 零匹配；`FleetMeterInput.FleetDoc` 支持 `BillingDoc`/`TelDoc`/`Usage`/`QuotaState` 独立按需水合，显式空 map 保留覆盖语义。
+  - `AC-P3A-05`：`git grep -n "var .*fleetCache" go/internal/core/` 零匹配；`FleetStateStore` 实例级缓存配合 `store.PathEpoch` + `store.LoadJSONExistingWithMeta`/`WriteJSONLockedWithMeta`（fd 绑定元数据并在发布前复验路径 `sameFileStamp`），`TestFleetStatePerInstanceCacheInvalidation` 含并发外部原子替换压测通过。
+  - `AC-P3A-06`：`go/internal/core` 非测试导出 `func+method+type` 降至 **`136`**（基线 `198`，压减 `31.3%`，达标 `<= 136`；含 const/var 总计 `166`，较基线 `239` 压减 `30.5%`）。
+  - `AC-P3A-07`：`git grep -n "RecordLocalTrafficSample" go/internal/scheduler/` 零匹配；`readInterfaceTxCounters()` 委托至单一 `ReadInterfaceCounters()`（并保留 `RxMissing`/`TxMissing` 按方向独立有效性供 `BackfillSysstat` 使用）；`TestDisplayDailyMergesLegacyTrafficLocalReadOnly` 验证存量 `traffic_local.json` 在混合 `local_nic` 时仍按日只读合并且 `daily_source == "mixed"`；`TestLocalTelemetrySampling` 验证调度器不再创建 `traffic_local.json`。
+  - `AC-P3A-08`：按前置条件校验，生产环境未触碰（`AC-G08`），在线远端节点尚未 100% 升级至 `config_pull_v1`，因此 `remote_apply.go` 与 `Server.remoteSSH` **保持兼容不删**。
+- **Codex R1–R2 审理与闭环**：
+  - R1（`codex-review-phase3a.md`）：`0 P0 / 2 P1 / 4 P2 / 1 P3`（两个 P1 均为 `main` 存量缺陷：外部替换缓存竞态、HY2 伴生重命名冲突遗留凭据变更）全部修复并补充回归测试（`TestEditNodeCompanionRenameCollisionRollsBackCredentialsAtomically`、`TestEditNodeRejectsRelayToRelayTopologyViolation`、`TestExitProbeRedactionLongestFirstAndFixedHTTPErrors`、`TestBuildFleetMeterSnapshotMixedFleetDocHydration`、`TestDisplayDailyMergesLegacyTrafficLocalReadOnly`）。
+  - R2（`codex-review-phase3a-r2.md`）：定位并闭环写路径 `WriteJSONLockedWithMeta`、`NodeManager.Update` 拓扑校验、选择符空白/注释 lint 增强、`slices.Equal` 371 点混合热力图与不完整 NIC 样本守卫。
+- **离线门禁（最终代码）**：`TZ=UTC ./scripts/test.sh` `102 checks/tests passed in 44.17s`（`0 failed`）；`Asia/Shanghai` `-race` 与 `America/Los_Angeles` 多时区 Go 回归全部 `PASS`；三平台 `CGO_ENABLED=0` 交叉编译（`linux/amd64`、`linux/arm64`、`windows/amd64`）退出码 `0`；全程未触碰 `https://v.goodloop.si/`（`AC-G08`）。
 
 ---
 
@@ -193,7 +210,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | Baseline | PR #15 | `b2c8c83` | `53256681346` | `9 / 57`（G 组 8 + P1-14） | 文档 5 项审理已闭环 | `2027-01-02` | `BASELINE_LOCKED` |
 | Phase 1 | PR #16 | `3430f6c` | `53275998127` | `14 / 14`（+ G 组 `8 / 8`） | Codex 14 轮审理：R1–R5 关闭全部架构/事务/锁/systemd/TLS/SSOT 问题；R6–R14 纯文本混合引号对抗 fuzzing 按用户决策（方案 A）划界收敛 | `2027-01-02` | `MERGED` |
-| Phase 2 | 待开 PR（`refactor/phase2-config-pull-v1`） | `c82a403` | 待回填 | `14 / 14` | Codex R1–R3 逐项修复闭环（含 R4 原子锁/tag 优先水合/JSON 证书路径收口） | `2027-01-02` | `READY_FOR_PR_MERGE` |
-| Phase 3A | TBD | TBD | TBD | `0 / 8` | TBD | TBD | `NOT_STARTED` |
+| Phase 2 | PR #17 | `04f1678` | `53282163362` | `14 / 14` | Codex R1–R3 逐项修复闭环（含原子锁/tag 优先水合/JSON 证书路径收口） | `2027-01-02` | `MERGED` |
+| Phase 3A | 待开 PR（`refactor/phase3a-ops-panel-core`） | 待回填 | 待回填 | `8 / 8` | Codex R1–R2 全部 P0/P1/P2/P3 逐项闭环并补充回归测试（`remote_apply.go` 按 `AC-P3A-08` 保留兼容） | `2027-01-02` | `READY_FOR_PR_MERGE` |
 | Phase 3B | TBD | TBD | TBD | `0 / 7` | TBD | TBD | `NOT_STARTED` |
 | Release (`v1.6.0`) | TBD | TBD | TBD | `0 / 6` | TBD | TBD | `NOT_STARTED` |
