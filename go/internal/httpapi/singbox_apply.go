@@ -140,9 +140,6 @@ func parseExpectedEndpoints(cfgBytes []byte) []expectedEndpoint {
 			proto = "udp"
 		}
 		listen := strings.Trim(strings.TrimSpace(ib.Listen), "[]")
-		if listen == "0.0.0.0" || listen == "::" {
-			listen = ""
-		}
 		ep := expectedEndpoint{proto: proto, listen: listen, port: ib.ListenPort}
 		if !seen[ep] {
 			seen[ep] = true
@@ -218,17 +215,20 @@ func parseProcNetSockets(content string, requireListen bool) []procNetSocket {
 }
 
 func socketMatchesListen(sockIP net.IP, expectedListen string) bool {
-	if expectedListen == "" {
-		return true
-	}
 	if sockIP == nil {
 		return false
 	}
-	if sockIP.IsUnspecified() {
-		return true
+	switch expectedListen {
+	case "", "0.0.0.0":
+		// Wildcard binds accept 0.0.0.0 or dual-stack ::, never loopback/unicast only.
+		return sockIP.IsUnspecified()
+	case "::":
+		// IPv6/dual-stack wildcard requires :: (rejects IPv4-only 0.0.0.0 and loopback).
+		return len(sockIP) == net.IPv6len && sockIP.To4() == nil && sockIP.IsUnspecified()
+	default:
+		want := net.ParseIP(expectedListen)
+		return want != nil && (sockIP.IsUnspecified() || sockIP.Equal(want))
 	}
-	want := net.ParseIP(expectedListen)
-	return want != nil && sockIP.Equal(want)
 }
 
 func readProcPIDUID(procRoot string, pid int) (int, error) {
@@ -371,13 +371,28 @@ func verifyPIDOwnsEndpoints(procRoot string, pid int, endpoints []expectedEndpoi
 			return fmt.Errorf("uid %d (pid %d) does not own %s port %d (listen=%q)", ownerUID, pid, ep.proto, ep.port, ep.listen)
 		}
 		if ep.proto == "tcp" && dialTCP != nil {
-			host := ep.listen
-			if host == "" {
-				host = "127.0.0.1"
+			var candidates []string
+			switch ep.listen {
+			case "", "0.0.0.0":
+				candidates = []string{net.JoinHostPort("127.0.0.1", strconv.Itoa(ep.port))}
+			case "::":
+				candidates = []string{
+					net.JoinHostPort("127.0.0.1", strconv.Itoa(ep.port)),
+					net.JoinHostPort("::1", strconv.Itoa(ep.port)),
+				}
+			default:
+				candidates = []string{net.JoinHostPort(ep.listen, strconv.Itoa(ep.port))}
 			}
-			addr := net.JoinHostPort(host, strconv.Itoa(ep.port))
-			if derr := dialTCP(addr); derr != nil {
-				return fmt.Errorf("tcp listener %s not accepting connections: %w", addr, derr)
+			var derr error
+			dialOK := false
+			for _, addr := range candidates {
+				if derr = dialTCP(addr); derr == nil {
+					dialOK = true
+					break
+				}
+			}
+			if !dialOK {
+				return fmt.Errorf("tcp listener %v not accepting connections: %w", candidates, derr)
 			}
 		}
 	}

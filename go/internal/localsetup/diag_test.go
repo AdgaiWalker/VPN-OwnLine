@@ -71,6 +71,9 @@ func TestRedactDiagDetailCoversAllNineSampleClasses(t *testing.T) {
 		"dquoted_key_eq": `"password"=FAKE_CANARY`,
 		"squoted_dict":   `{'password': 'FAKE_CANARY'}`,
 		"json_str":       `{"password":"JSON_SECRET_CANARY","ok":true}`,
+		"json_arr":       `{"password":["FAKE_ARR_1","FAKE_ARR_2"],"ok":true}`,
+		"json_nested":    `{"password":{"inner":"FAKE_NESTED"},"ok":true}`,
+		"json_escaped":   `{\"password\":\"FAKE_ESC\",\"ok\":true}`,
 		"bearer":         "Authorization: Bearer x",
 		"api_key":        "RAW_API_KEY_CANARY",
 		"sub-token":      "RAW_SUB_TOKEN_CANARY",
@@ -79,14 +82,24 @@ func TestRedactDiagDetailCoversAllNineSampleClasses(t *testing.T) {
 		"keep":           "https://panel.invalid/join/agent/heartbeat",
 	})
 	extraRaw, _ := json.Marshal(extra)
-	for _, needle := range []string{"FAKE_CANARY", "JSON_SECRET_CANARY", "Bearer x", "RAW_API_KEY_CANARY", "RAW_SUB_TOKEN_CANARY", "/s/tok", "tok123"} {
+	for _, needle := range []string{"FAKE_CANARY", "JSON_SECRET_CANARY", "FAKE_ARR_1", "FAKE_ARR_2", "FAKE_NESTED", "FAKE_ESC", "Bearer x", "RAW_API_KEY_CANARY", "RAW_SUB_TOKEN_CANARY", "/s/tok", "tok123"} {
 		if strings.Contains(string(extraRaw), needle) {
 			t.Fatalf("RedactDiagDetail leaked %q: %s", needle, string(extraRaw))
 		}
 	}
-	var parsedJSON map[string]any
-	if err := json.Unmarshal([]byte(extra["json_str"].(string)), &parsedJSON); err != nil || parsedJSON["ok"] != true || parsedJSON["password"] != "[REDACTED]" {
-		t.Fatalf("expected valid redacted JSON string preserving ok=true, got %q err=%v", extra["json_str"], err)
+	for _, k := range []string{"json_str", "json_arr", "json_nested"} {
+		var parsedJSON map[string]any
+		if err := json.Unmarshal([]byte(extra[k].(string)), &parsedJSON); err != nil || parsedJSON["ok"] != true || parsedJSON["password"] != "[REDACTED]" {
+			t.Fatalf("expected valid redacted JSON string for %s preserving ok=true, got %q err=%v", k, extra[k], err)
+		}
+	}
+	var unesc string
+	if err := json.Unmarshal([]byte(`"`+extra["json_escaped"].(string)+`"`), &unesc); err != nil {
+		t.Fatalf("expected valid escaped JSON string, got %q err=%v", extra["json_escaped"], err)
+	}
+	var parsedEsc map[string]any
+	if err := json.Unmarshal([]byte(unesc), &parsedEsc); err != nil || parsedEsc["ok"] != true || parsedEsc["password"] != "[REDACTED]" {
+		t.Fatalf("expected valid inner escaped JSON preserving ok=true, got %q err=%v", unesc, err)
 	}
 	if extra["keep"] != "https://panel.invalid/join/agent/heartbeat" {
 		t.Fatalf("heartbeat URL falsely redacted: %v", extra["keep"])

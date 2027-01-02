@@ -63,6 +63,50 @@ func TestRedactTextCoversAllSecretClasses(t *testing.T) {
 	if parsed["password"] != "[REDACTED]" || parsed["ok"] != true {
 		t.Fatalf("unexpected redacted JSON payload: %+v (raw=%q)", parsed, jsonOut)
 	}
+
+	// JSON array, nested object, embedded JSON in prose, and escaped JSON.
+	for _, tc := range []struct {
+		name  string
+		input string
+	}{
+		{"array", `{"password":["FAKE_FIRST","FAKE_CANARY"],"ok":true}`},
+		{"nested", `{"password":{"inner":"FAKE_CANARY"},"ok":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := RedactText(tc.input)
+			if strings.Contains(out, "FAKE_FIRST") || strings.Contains(out, "FAKE_CANARY") {
+				t.Fatalf("%s leaked canary: %q", tc.name, out)
+			}
+			var obj map[string]any
+			if err := json.Unmarshal([]byte(out), &obj); err != nil {
+				t.Fatalf("%s produced invalid JSON %q: %v", tc.name, out, err)
+			}
+			if obj["password"] != "[REDACTED]" || obj["ok"] != true {
+				t.Fatalf("%s unexpected object: %+v", tc.name, obj)
+			}
+		})
+	}
+	embedded := RedactText(`resp={"password":["FAKE_FIRST","FAKE_CANARY"],"ok":true} done`)
+	if strings.Contains(embedded, "FAKE_FIRST") || strings.Contains(embedded, "FAKE_CANARY") || !strings.Contains(embedded, `"ok":true`) {
+		t.Fatalf("embedded JSON redaction failed: %q", embedded)
+	}
+	for _, esc := range []string{
+		`{\"password\":\"FAKE_CANARY\",\"ok\":true}`,
+		`{\"password\":[\"FAKE_FIRST\",\"FAKE_CANARY\"],\"ok\":true}`,
+	} {
+		out := RedactText(esc)
+		if strings.Contains(out, "FAKE_FIRST") || strings.Contains(out, "FAKE_CANARY") {
+			t.Fatalf("escaped JSON leaked canary: %q", out)
+		}
+		var unesc string
+		if err := json.Unmarshal([]byte(`"`+out+`"`), &unesc); err != nil {
+			t.Fatalf("escaped JSON not valid escaped string %q: %v", out, err)
+		}
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(unesc), &obj); err != nil || obj["ok"] != true || obj["password"] != "[REDACTED]" {
+			t.Fatalf("escaped JSON inner decode failed: %q err=%v obj=%+v", unesc, err, obj)
+		}
+	}
 }
 
 func TestIsSecretKeyAndSafeMetaKeys(t *testing.T) {

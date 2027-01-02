@@ -916,8 +916,8 @@ func TestParseExpectedEndpointsCoversTCPAndUDP(t *testing.T) {
 	]}`)
 	got := parseExpectedEndpoints(cfg)
 	want := []expectedEndpoint{
-		{proto: "tcp", listen: "", port: 443},
-		{proto: "udp", listen: "", port: 8443},
+		{proto: "tcp", listen: "0.0.0.0", port: 443},
+		{proto: "udp", listen: "::", port: 8443},
 		{proto: "udp", listen: "127.0.0.1", port: 9000},
 		{proto: "tcp", listen: "::1", port: 1080},
 	}
@@ -986,6 +986,58 @@ func TestVerifyPIDOwnsEndpointsTCPUDPAndWrongPID(t *testing.T) {
 	}
 	if err := verifyPIDOwnsEndpoints(procRoot, 200, []expectedEndpoint{{proto: "udp", port: 8443}}, okDial); err == nil {
 		t.Fatal("expected pid 200 without udp:8443 socket to fail for HY2-only config")
+	}
+}
+
+func TestVerifyPIDOwnsEndpointsWildcardRejectsLoopbackOnly(t *testing.T) {
+	procRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(procRoot, "net"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fdDir := filepath.Join(procRoot, "100", "fd")
+	if err := os.MkdirAll(fdDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// PID 100 binds ONLY loopback 127.0.0.1 (0100007F) on TCP 443 & UDP 8443;
+	// PID 200 binds IPv6 wildcard :: on UDP 8443 (inode 2002).
+	for name, target := range map[string]string{"0": "socket:[1001]", "1": "socket:[1002]"} {
+		if err := os.Symlink(target, filepath.Join(fdDir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fdDir2 := filepath.Join(procRoot, "200", "fd")
+	if err := os.MkdirAll(fdDir2, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("socket:[2002]", filepath.Join(fdDir2, "0")); err != nil {
+		t.Fatal(err)
+	}
+	tcpTable := strings.Join([]string{
+		"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+		"   0: 0100007F:01BB 00000000:0000 0A 00000000:00000000 00:00000000 00000000   998        0 1001 1 0 100 0",
+	}, "\n") + "\n"
+	udpTable := strings.Join([]string{
+		"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+		"   0: 0100007F:20FB 00000000:0000 07 00000000:00000000 00:00000000 00000000   998        0 1002 2 0 0",
+	}, "\n") + "\n"
+	udp6Table := strings.Join([]string{
+		"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+		"   0: 00000000000000000000000000000000:20FB 00000000000000000000000000000000:0000 07 00000000:00000000 00:00000000 00000000   998        0 2002 2 0 0",
+	}, "\n") + "\n"
+	for name, body := range map[string]string{"tcp": tcpTable, "udp": udpTable, "udp6": udp6Table} {
+		if err := os.WriteFile(filepath.Join(procRoot, "net", name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	okDial := func(string) error { return nil }
+	if err := verifyPIDOwnsEndpoints(procRoot, 100, []expectedEndpoint{{proto: "tcp", listen: "0.0.0.0", port: 443}}, okDial); err == nil {
+		t.Fatal("wildcard 0.0.0.0 must reject loopback-only 127.0.0.1:443/TCP")
+	}
+	if err := verifyPIDOwnsEndpoints(procRoot, 100, []expectedEndpoint{{proto: "udp", listen: "::", port: 8443}}, okDial); err == nil {
+		t.Fatal("wildcard :: must reject loopback-only 127.0.0.1:8443/UDP")
+	}
+	if err := verifyPIDOwnsEndpoints(procRoot, 200, []expectedEndpoint{{proto: "udp", listen: "::", port: 8443}}, okDial); err != nil {
+		t.Fatalf("wildcard :: must accept [::]:8443/UDP, got %v", err)
 	}
 }
 
