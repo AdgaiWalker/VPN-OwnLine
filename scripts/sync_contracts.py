@@ -10,8 +10,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CONTRACTS = ROOT / "contracts"
+VERSION_FILE = ROOT / "VERSION"
+VERSION_RE = re.compile(r"^v\d+\.\d+\.\d+$")
 EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u26FF\u2700-\u2705\u2708-\u270D\u2728\u274C\u274E\u2753-\u2755\u2757\u2795-\u2797\u27B0\u27BF]")
 ERR_CODE_RE = re.compile(r"^ERR_[A-Z0-9_]+$")
+SNAKE_CASE_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 
 MIRRORS = (
     (CONTRACTS / "onboarding.json", ROOT / "go" / "internal" / "contracts" / "embedded" / "onboarding.json"),
@@ -22,9 +25,17 @@ MIRRORS = (
     (CONTRACTS / "password-policy.json", ROOT / "go" / "internal" / "contracts" / "embedded" / "password-policy.json"),
     (CONTRACTS / "password-policy.json", ROOT / "ui" / "apps" / "web" / "src" / "sdk" / "generated" / "password-policy.json"),
     (CONTRACTS / "dependencies.json", ROOT / "go" / "internal" / "contracts" / "embedded" / "dependencies.json"),
+    (CONTRACTS / "ux-schema.json", ROOT / "go" / "internal" / "contracts" / "embedded" / "ux-schema.json"),
+)
+VERSION_JSON_MIRRORS = (
+    ROOT / "go" / "internal" / "contracts" / "embedded" / "version.json",
+    ROOT / "ui" / "apps" / "web" / "src" / "sdk" / "generated" / "version.json",
 )
 SYNC_BLOCK_RE = re.compile(
     r"# BEGIN SYNCED DEPENDENCIES[^\n]*\n[\s\S]*?# END SYNCED DEPENDENCIES"
+)
+SYNC_VERSION_RE = re.compile(
+    r"# BEGIN SYNCED VERSION[^\n]*\n[\s\S]*?# END SYNCED VERSION"
 )
 
 
@@ -133,6 +144,46 @@ def _validate_dependencies(data: dict) -> list[str]:
     return errs
 
 
+def _validate_ux_schema(data: dict) -> list[str]:
+    errs = []
+    if data.get("schema_version") != 1:
+        errs.append("ux-schema.json schema_version must be 1")
+    for k in ("episodes", "outcomes", "triggers", "surfaces", "platforms", "friction_keys"):
+        v = data.get(k)
+        if not isinstance(v, list) or not v:
+            errs.append(f"ux-schema.json {k!r} must be a non-empty list")
+            continue
+        seen: set[str] = set()
+        for item in v:
+            if not isinstance(item, str) or not SNAKE_CASE_RE.fullmatch(item):
+                errs.append(f"ux-schema.json {k!r} has invalid snake_case key {item!r}")
+            elif item in seen:
+                errs.append(f"ux-schema.json {k!r} has duplicate key {item!r}")
+            else:
+                seen.add(item)
+    return errs
+
+
+def _load_version() -> tuple[str, list[str]]:
+    if not VERSION_FILE.is_file():
+        return "", ["missing root VERSION file"]
+    raw = VERSION_FILE.read_text(encoding="utf-8")
+    if EMOJI_RE.search(raw):
+        return "", ["VERSION contains forbidden emoji"]
+    ver = raw.strip()
+    if not VERSION_RE.fullmatch(ver):
+        return "", [f"VERSION must match vX.Y.Z, got {ver!r}"]
+    return ver, []
+
+
+def _shell_version_block(ver: str) -> str:
+    return (
+        "# BEGIN SYNCED VERSION (synced from VERSION by scripts/sync_contracts.py)\n"
+        f'OWNLINED_VER="${{OWNLINE_RELEASE_VERSION:-{ver}}}"\n'
+        "# END SYNCED VERSION"
+    )
+
+
 def _shell_dependency_blocks(deps: dict) -> tuple[tuple[Path, str], ...]:
     # deploy/install.sh is now a pure-Go ownlined launcher; ownlined install reads
     # contracts/dependencies.json directly via embedded Go contracts (no shell copy).
@@ -142,7 +193,7 @@ def _shell_dependency_blocks(deps: dict) -> tuple[tuple[Path, str], ...]:
 
 def validate_contracts() -> list[str]:
     errs = []
-    for name in ("onboarding.json", "errors.json", "ai-domains.json", "password-policy.json", "dependencies.json", "api-contract.yaml"):
+    for name in ("onboarding.json", "errors.json", "ai-domains.json", "password-policy.json", "dependencies.json", "ux-schema.json", "api-contract.yaml"):
         p = CONTRACTS / name
         if not p.is_file():
             errs.append(f"missing contract file: contracts/{name}")
@@ -160,8 +211,12 @@ def validate_contracts() -> list[str]:
         errs.extend(_validate_password_policy(json.loads((CONTRACTS / "password-policy.json").read_text(encoding="utf-8"))))
     if (CONTRACTS / "dependencies.json").is_file():
         errs.extend(_validate_dependencies(json.loads((CONTRACTS / "dependencies.json").read_text(encoding="utf-8"))))
+    if (CONTRACTS / "ux-schema.json").is_file():
+        errs.extend(_validate_ux_schema(json.loads((CONTRACTS / "ux-schema.json").read_text(encoding="utf-8"))))
     if (CONTRACTS / "api-contract.yaml").is_file():
         errs.extend(_validate_api_contract((CONTRACTS / "api-contract.yaml").read_text(encoding="utf-8")))
+    _, ver_errs = _load_version()
+    errs.extend(ver_errs)
     return errs
 
 
@@ -175,22 +230,41 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     deps = json.loads((CONTRACTS / "dependencies.json").read_text(encoding="utf-8"))
     shell_blocks = _shell_dependency_blocks(deps)
+    ver, _ = _load_version()
+    ver_json_bytes = (json.dumps({"version": ver}, indent=2) + "\n").encode("utf-8")
+    ver_shell_path = ROOT / "deploy" / "install.sh"
+    ver_shell_block = _shell_version_block(ver)
     if do_sync:
         for src, dst in MIRRORS:
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_bytes(src.read_bytes())
+        for dst in VERSION_JSON_MIRRORS:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(ver_json_bytes)
+        inst_txt = ver_shell_path.read_text(encoding="utf-8")
+        if not SYNC_VERSION_RE.search(inst_txt):
+            print(f"FAIL [contracts-sync] {ver_shell_path.relative_to(ROOT)} missing SYNCED VERSION markers", file=sys.stderr)
+            return 1
+        ver_shell_path.write_text(SYNC_VERSION_RE.sub(lambda _m: ver_shell_block, inst_txt, count=1), encoding="utf-8")
         for sh_path, expected_block in shell_blocks:
             txt = sh_path.read_text(encoding="utf-8")
             if not SYNC_BLOCK_RE.search(txt):
                 print(f"FAIL [contracts-sync] {sh_path.relative_to(ROOT)} missing SYNCED DEPENDENCIES markers", file=sys.stderr)
                 return 1
             sh_path.write_text(SYNC_BLOCK_RE.sub(lambda _m: expected_block, txt, count=1), encoding="utf-8")
-        print(f"OK: synced {len(MIRRORS)} contract mirrors and {len(shell_blocks)} shell dependency blocks.")
+        print(f"OK: synced {len(MIRRORS)} contract mirrors, {len(VERSION_JSON_MIRRORS)} version mirrors, and {len(shell_blocks)} shell dependency blocks.")
         return 0
     drift = []
     for src, dst in MIRRORS:
         if not dst.is_file() or dst.read_bytes() != src.read_bytes():
             drift.append(f"{dst.relative_to(ROOT)} is out of sync with {src.relative_to(ROOT)}")
+    for dst in VERSION_JSON_MIRRORS:
+        if not dst.is_file() or dst.read_bytes() != ver_json_bytes:
+            drift.append(f"{dst.relative_to(ROOT)} is out of sync with VERSION")
+    inst_txt = ver_shell_path.read_text(encoding="utf-8")
+    mv = SYNC_VERSION_RE.search(inst_txt)
+    if not mv or mv.group(0) != ver_shell_block:
+        drift.append(f"{ver_shell_path.relative_to(ROOT)} version block is out of sync with VERSION")
     for sh_path, expected_block in shell_blocks:
         txt = sh_path.read_text(encoding="utf-8")
         m = SYNC_BLOCK_RE.search(txt)
@@ -200,7 +274,7 @@ def main(argv: list[str] | None = None) -> int:
         for d in drift:
             print(f"FAIL [contracts-sync] {d}", file=sys.stderr)
         return 1
-    print(f"OK: contracts valid and {len(MIRRORS)} mirrors in sync.")
+    print(f"OK: contracts valid, VERSION {ver} synced, and {len(MIRRORS)} mirrors in sync.")
     return 0
 
 

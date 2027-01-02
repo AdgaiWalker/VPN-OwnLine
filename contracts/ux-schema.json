@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "updated_at": "2027-01-02",
+  "episodes": [
+    "connect_device",
+    "setup_server",
+    "ops_workspace",
+    "redline_confirm"
+  ],
+  "outcomes": [
+    "direct_hit",
+    "recovered",
+    "escalated",
+    "fallback_used",
+    "completed",
+    "cancelled",
+    "abandoned",
+    "blocked_infra",
+    "blocked_redline"
+  ],
+  "triggers": [
+    "missing_host_guide",
+    "firewall_guide",
+    "tc_subaccount_guide",
+    "scheme_timeout_hub",
+    "alt_client_selected",
+    "ai_prompt_copied",
+    "key_login_guide",
+    "region_guide",
+    "domain_guide"
+  ],
+  "surfaces": [
+    "dashboard",
+    "local_setup",
+    "local_vault",
+    "change_password"
+  ],
+  "platforms": [
+    "macos",
+    "ios",
+    "windows",
+    "android",
+    "linux",
+    "webview",
+    "unknown"
+  ],
+  "friction_keys": [
+    "fast_pierce_ops",
+    "peek_and_bail",
+    "rage_click_ui",
+    "rage_click_infra",
+    "mode_thrash",
+    "dead_click",
+    "hesitation_3s",
+    "repeat_manual_toggle",
+    "cls_jank"
+  ]
+}

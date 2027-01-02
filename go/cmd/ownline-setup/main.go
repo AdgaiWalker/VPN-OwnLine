@@ -4,10 +4,11 @@ import (
 	"io"
 	"os"
 
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/contracts"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/ownlinecli"
 )
 
-const Version = "v1.5.11"
+var Version = contracts.Version
 
 func main() {
 	os.Exit(run(os.Args[1:]))

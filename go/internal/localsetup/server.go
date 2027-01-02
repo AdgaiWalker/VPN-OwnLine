@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/assets"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/contracts"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/providers"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/skillreg"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/sshkit"
@@ -98,7 +99,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 	}
 	ver := opts.Version
 	if ver == "" {
-		ver = "v1.5.11"
+		ver = contracts.Version
 	}
 	sess := opts.Session
 	if sess == nil {

@@ -398,22 +398,30 @@ def check_ethical_redlines(root: Path, ctx: _RepoCtx | None = None) -> list[dict
 
 def check_event_registry_schema(root: Path, ctx: _RepoCtx | None = None) -> list[dict[str, str]]:
     c, errors = _ctx(root, ctx), []
-    diag_rel = "go/internal/localsetup/diag.go"
-    if not c.exists(diag_rel):
-        return [_err("event_registry_schema", diag_rel, "Missing go/internal/localsetup/diag.go")]
-    txt = c.text(diag_rel)
+    schema_rel = "contracts/ux-schema.json"
+    if not c.exists(schema_rel):
+        return [_err("event_registry_schema", schema_rel, f"Missing {schema_rel}")]
+    import json
+    try:
+        data = json.loads(c.text(schema_rel))
+    except Exception as exc:
+        return [_err("event_registry_schema", schema_rel, f"Invalid JSON in {schema_rel}: {exc}")]
+    if not isinstance(data, dict) or data.get("schema_version") != 1:
+        errors.append(_err("event_registry_schema", schema_rel, "schema_version must be 1"))
     sc_re = _rx(r"^[a-z][a-z0-9_]*$")
-    for var_name in ("validUXEpisodes", "validUXOutcomes", "validUXTriggers"):
-        m = re.search(rf"{var_name}\s*=\s*map\[string\]bool\{{([\s\S]*?)\}}", txt)
-        if not m:
-            errors.append(_err("event_registry_schema", diag_rel, f"Missing {var_name} map in {diag_rel}"))
+    for field in ("episodes", "outcomes", "triggers", "surfaces", "platforms", "friction_keys"):
+        items = data.get(field) if isinstance(data, dict) else None
+        if not isinstance(items, list) or not items:
+            errors.append(_err("event_registry_schema", schema_rel, f"{field} must be a non-empty list"))
             continue
-        keys = re.findall(r'"([^"]+)"\s*:\s*true', m.group(1))
-        if not keys:
-            errors.append(_err("event_registry_schema", diag_rel, f"{var_name} must be non-empty"))
-        for k in keys:
-            if not sc_re.fullmatch(k):
-                errors.append(_err("event_registry_schema", diag_rel, f"{var_name} has invalid snake_case key {k!r}"))
+        seen: set[str] = set()
+        for k in items:
+            if not isinstance(k, str) or not sc_re.fullmatch(k):
+                errors.append(_err("event_registry_schema", schema_rel, f"{field} has invalid snake_case key {k!r}"))
+            elif k in seen:
+                errors.append(_err("event_registry_schema", schema_rel, f"{field} has duplicate key {k!r}"))
+            else:
+                seen.add(k)
     return errors
 
 

@@ -4,6 +4,7 @@ import { DashboardApp } from "../pages/DashboardApp";
 import { TrafficHeatmap } from "../dashboard/TrafficHeatmap";
 import { resetDashboardState } from "../dashboard/state";
 import type { BillingPayload, BootstrapWithBilling } from "../dashboard/api";
+import { APP_VERSION } from "../sdk";
 
 function jsonRes(body: unknown, statusCode = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -1272,7 +1273,7 @@ describe("Multi-node billing banner and modal (M5-P1-01 / M5-P1-02)", () => {
     const boot: BootstrapWithBilling = {
       ok: true,
       user: { ok: true, username: "admin" },
-      settings: { domain: "panel.example.invalid", sub_token: "tok-fresh-master", version: "v1.5.11", quota_threshold: 85 },
+      settings: { domain: "panel.example.invalid", sub_token: "tok-fresh-master", version: APP_VERSION, quota_threshold: 85 },
       nodes: [
         { name: "Fresh-Master", host: masterHost, port: 443, role: "exit", type: "vless", enabled: true, local: true, health: "ok" },
       ],

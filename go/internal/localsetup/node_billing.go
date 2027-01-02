@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/redact"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/sshkit"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/vault"
 )
@@ -31,15 +32,11 @@ var (
 	attachPathRe = regexp.MustCompile(`^/join/attach/[A-Za-z0-9_-]{16,128}$`)
 	attachURLRe  = regexp.MustCompile(`https://[^\s'"|]+/join/attach/[A-Za-z0-9_-]{16,128}`)
 	attachTokRe  = regexp.MustCompile(`^[A-Za-z0-9_-]{16,128}$`)
-
-	billingForbiddenKeys = map[string]bool{
-		"password": true, "passwd": true, "passphrase": true, "private_key": true,
-		"secret": true, "secret_id": true, "secret_key": true, "token": true,
-		"agent_token": true, "join_token": true, "join-token": true, "sub_token": true,
-		"sub_url": true, "authorization": true, "cookie": true, "vault_handle": true,
-		"confirm": true,
-	}
 )
+
+func isBillingForbiddenKey(key string) bool {
+	return redact.IsSecretKey(key) || strings.ToLower(strings.TrimSpace(key)) == "confirm"
+}
 
 type attachAgentSession struct {
 	mu               sync.Mutex
@@ -313,13 +310,13 @@ func (s *Server) proxyBillingMaster(w http.ResponseWriter, ctx context.Context, 
 
 func hasBillingForbiddenKey(body map[string]any) bool {
 	for k := range body {
-		if billingForbiddenKeys[strings.ToLower(strings.TrimSpace(k))] {
+		if isBillingForbiddenKey(k) {
 			return true
 		}
 	}
 	if rule, ok := body["rule"].(map[string]any); ok {
 		for k := range rule {
-			if billingForbiddenKeys[strings.ToLower(strings.TrimSpace(k))] {
+			if isBillingForbiddenKey(k) {
 				return true
 			}
 		}
@@ -429,7 +426,7 @@ func (s *Server) writeBillingMasterResult(w http.ResponseWriter, origin, action 
 	}
 	out := make(map[string]any, len(resp)+2)
 	for k, v := range resp {
-		if billingForbiddenKeys[strings.ToLower(strings.TrimSpace(k))] {
+		if isBillingForbiddenKey(k) {
 			continue
 		}
 		out[k] = v

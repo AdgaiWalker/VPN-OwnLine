@@ -187,7 +187,7 @@ jobs:
 
       - name: Render Product-Grade Release Notes
         run: |
-          VERSION="${GITHUB_REF_NAME:-v1.5.11}"
+          VERSION="${GITHUB_REF_NAME:-$(cat VERSION)}"
           BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${VERSION}"
           TAG_NOTES="$(git tag -l --format='%(contents)' "$VERSION" | sed '/^$/d')"
           cat <<EOF > /tmp/release-notes.md
