@@ -218,7 +218,17 @@ func (s *Server) handlePostReconcileApply(w http.ResponseWriter, r *http.Request
 				writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "name": n.Name, "status": "error", "error": berr.Error()})
 				return
 			}
-			inSync := !rec.PendingApply && rec.DesiredTemplateSHA256 != "" && strings.EqualFold(rec.AppliedTemplateSHA256, bundle.TemplateSHA256)
+			var tel *core.HostTelemetry
+			if s.fleetState != nil {
+				if doc, derr := s.fleetState.LoadAll(); derr == nil {
+					if entry, ok := doc.Hosts[remoteHostKey(n.Host)]; ok {
+						tel = entry.Telemetry
+					}
+				}
+			}
+			inSync := !rec.PendingApply && tel != nil && strings.TrimSpace(tel.ConfigSHA256) != "" &&
+				strings.EqualFold(strings.TrimSpace(tel.AppliedTemplateSHA256), bundle.TemplateSHA256) &&
+				(rec.ConfigSHA256 == "" || strings.EqualFold(strings.TrimSpace(tel.ConfigSHA256), strings.TrimSpace(rec.ConfigSHA256)))
 			if inSync {
 				writeJSON(w, http.StatusOK, map[string]any{
 					"ok":         true,
@@ -260,11 +270,12 @@ func (s *Server) handlePostReconcileApply(w http.ResponseWriter, r *http.Request
 		cred, hasCred := s.resolveRemoteCred(n.Host, oneTime)
 		if !hasCred {
 			writeJSON(w, http.StatusOK, map[string]any{
-				"ok":      true,
-				"name":    n.Name,
-				"dry_run": dryRun,
-				"status":  "remote_manual_required",
-				"detail":  "remote node reconcile requires SSH credentials",
+				"ok":                 true,
+				"name":               n.Name,
+				"dry_run":            dryRun,
+				"status":             "remote_manual_required",
+				"detail":             "remote node reconcile requires SSH credentials",
+				"upgrade_agent_hint": "升级远端 ownlined agent 至支持 config_pull_v1 的版本后可免 SSH 自动生效",
 			})
 			return
 		}

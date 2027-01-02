@@ -110,6 +110,7 @@ func (s *Server) recordRemoteApply(host, sha, observedIP string, verified bool, 
 		if cur == nil {
 			cur = map[string]remoteApplyRecord{}
 		}
+		prev := cur[remoteHostKey(host)]
 		cur[remoteHostKey(host)] = remoteApplyRecord{
 			AppliedAt:      time.Now().UTC().Format(time.RFC3339),
 			ConfigSHA256:   sha,
@@ -119,6 +120,7 @@ func (s *Server) recordRemoteApply(host, sha, observedIP string, verified bool, 
 			PendingReason:  "",
 			DesiredMode:    mode,
 			AppliedMode:    mode,
+			Revision:       prev.Revision,
 		}
 		return cur, nil
 	})
@@ -185,7 +187,8 @@ func (s *Server) buildDesiredRemoteBundle(tx *core.NodeManager, host string, rev
 			if hostNodes[i].KeyPath == "" {
 				hostNodes[i].KeyPath = "/opt/sing-box/hy2.key"
 			}
-		} else if strings.EqualFold(hostNodes[i].Type, "vless") && strings.TrimSpace(hostNodes[i].PrivateKey) == "" {
+		} else if strings.EqualFold(hostNodes[i].Type, "vless") {
+			// Never transmit REALITY private keys over heartbeat JSON; always hydrate on edge.
 			hostNodes[i].PrivateKey = nodeagent.RealityPrivateKeyPlaceholder
 			preserveKey = true
 		}
@@ -270,69 +273,81 @@ func (s *Server) reconcileRemotePullOnHeartbeat(host string, req nodeagent.Heart
 	if key == "" {
 		return nodeagent.DefaultHeartbeatIntervalSec, nil
 	}
+	// Steady-state fast path: zero disk writes when there is no pending apply and no ApplyReport.
+	snap, lerr := s.loadRemoteApplyState()
+	if lerr != nil {
+		return nodeagent.DefaultHeartbeatIntervalSec, nil
+	}
+	snapRec, exists := snap[key]
+	if !exists || (!snapRec.PendingApply && req.LastApply == nil) {
+		return nodeagent.DefaultHeartbeatIntervalSec, nil
+	}
+
 	var rec remoteApplyRecord
 	var convergedNow bool
-	var exists bool
 	_, uerr := store.UpdateJSON(s.remoteApplyStatePath(), map[string]remoteApplyRecord{}, func(cur map[string]remoteApplyRecord) (map[string]remoteApplyRecord, error) {
 		if cur == nil {
 			cur = map[string]remoteApplyRecord{}
 		}
 		r, ok := cur[key]
 		if !ok {
-			return cur, nil
+			return cur, store.ErrNoChange
 		}
-		exists = true
 		changed := false
 
 		if rep := req.LastApply; rep != nil {
 			switch rep.Status {
 			case nodeagent.ApplyStatusApplied:
-				r.LastApplyStatus = rep.Status
-				r.LastApplyError = ""
-				if rep.ConfigSHA256 != "" {
-					r.ConfigSHA256 = rep.ConfigSHA256
+				if rep.Revision >= r.Revision {
+					r.LastApplyStatus = rep.Status
+					r.LastApplyError = ""
+					if rep.ConfigSHA256 != "" {
+						r.ConfigSHA256 = rep.ConfigSHA256
+					}
+					if rep.AppliedTemplateSHA256 != "" {
+						r.AppliedTemplateSHA256 = rep.AppliedTemplateSHA256
+					}
+					if r.LastFailedRevision <= rep.Revision {
+						r.LastFailedSHA = ""
+						r.LastFailedRevision = 0
+					}
+					changed = true
 				}
-				if rep.AppliedTemplateSHA256 != "" {
-					r.AppliedTemplateSHA256 = rep.AppliedTemplateSHA256
-				}
-				if r.LastFailedRevision <= rep.Revision {
-					r.LastFailedSHA = ""
-					r.LastFailedRevision = 0
-				}
-				changed = true
 				if s.events != nil {
 					s.events.Log(core.EventLevelInfo, core.EventSrcAgent, "config_pull_applied", host,
 						fmt.Sprintf("rev=%d template_sha=%s", rep.Revision, rep.AppliedTemplateSHA256))
 				}
 			case nodeagent.ApplyStatusRolledBack, nodeagent.ApplyStatusFailed:
-				r.LastApplyStatus = rep.Status
-				r.LastApplyError = strings.TrimSpace(rep.Error)
-				r.LastFailedSHA = r.DesiredTemplateSHA256
-				if rep.Revision > r.LastFailedRevision {
-					r.LastFailedRevision = rep.Revision
+				// Only poison the circuit-breaker for the current active Revision.
+				if rep.Revision == r.Revision {
+					r.LastApplyStatus = rep.Status
+					r.LastApplyError = strings.TrimSpace(rep.Error)
+					r.LastFailedSHA = r.DesiredTemplateSHA256
+					if rep.Revision > r.LastFailedRevision {
+						r.LastFailedRevision = rep.Revision
+					}
+					if r.PendingApply && rep.Error != "" {
+						r.PendingReason = fmt.Sprintf("远端拉取应用失败（%s）：%s", rep.Status, r.LastApplyError)
+					}
+					changed = true
 				}
-				if r.PendingApply && rep.Error != "" {
-					r.PendingReason = fmt.Sprintf("远端拉取应用失败（%s）：%s", rep.Status, r.LastApplyError)
-				}
-				changed = true
 				if s.events != nil {
 					s.events.Log(core.EventLevelWarn, core.EventSrcAgent, "config_pull_"+rep.Status, host,
-						fmt.Sprintf("rev=%d err=%s", rep.Revision, r.LastApplyError))
+						fmt.Sprintf("rev=%d err=%s", rep.Revision, strings.TrimSpace(rep.Error)))
 				}
 			}
 		}
 
 		if r.PendingApply {
-			tmplMatched := r.DesiredTemplateSHA256 != "" && strings.EqualFold(strings.TrimSpace(req.AppliedTemplateSHA256), r.DesiredTemplateSHA256)
-			diskMatched := !r.PreserveRealityKey && r.DesiredConfigSHA256 != "" && strings.EqualFold(strings.TrimSpace(req.ConfigSHA256), r.DesiredConfigSHA256)
+			hasDiskSHA := strings.TrimSpace(req.ConfigSHA256) != ""
+			tmplMatched := hasDiskSHA && r.DesiredTemplateSHA256 != "" && strings.EqualFold(strings.TrimSpace(req.AppliedTemplateSHA256), r.DesiredTemplateSHA256)
+			diskMatched := hasDiskSHA && !r.PreserveRealityKey && r.DesiredConfigSHA256 != "" && strings.EqualFold(strings.TrimSpace(req.ConfigSHA256), r.DesiredConfigSHA256)
 			if tmplMatched || diskMatched {
 				r.PendingApply = false
 				r.PendingReason = ""
 				r.AppliedMode = r.DesiredMode
 				r.AppliedAt = time.Now().UTC().Format(time.RFC3339)
-				if req.ConfigSHA256 != "" {
-					r.ConfigSHA256 = strings.TrimSpace(req.ConfigSHA256)
-				}
+				r.ConfigSHA256 = strings.TrimSpace(req.ConfigSHA256)
 				if req.AppliedTemplateSHA256 != "" {
 					r.AppliedTemplateSHA256 = strings.TrimSpace(req.AppliedTemplateSHA256)
 				}
@@ -344,12 +359,13 @@ func (s *Server) reconcileRemotePullOnHeartbeat(host string, req nodeagent.Heart
 		}
 
 		rec = r
-		if changed {
-			cur[key] = r
+		if !changed {
+			return cur, store.ErrNoChange
 		}
+		cur[key] = r
 		return cur, nil
 	})
-	if uerr != nil || !exists {
+	if uerr != nil {
 		return nodeagent.DefaultHeartbeatIntervalSec, nil
 	}
 	if convergedNow {
@@ -362,9 +378,33 @@ func (s *Server) reconcileRemotePullOnHeartbeat(host string, req nodeagent.Heart
 	if rec.LastFailedSHA != "" && rec.LastFailedSHA == rec.DesiredTemplateSHA256 && rec.Revision <= rec.LastFailedRevision {
 		return nodeagent.DefaultHeartbeatIntervalSec, nil
 	}
-	bundle, _, err := s.buildDesiredRemoteBundle(s.nodes, host, max(rec.Revision, int64(1)))
+	bundle, renderedMode, err := s.buildDesiredRemoteBundle(s.nodes, host, max(rec.Revision, int64(1)))
 	if err != nil {
-		return nodeagent.DefaultHeartbeatIntervalSec, nil
+		return nodeagent.MinHeartbeatIntervalSec, nil
+	}
+	// Enforce immutable Revision-to-SHA binding if nodes.json changed concurrently.
+	if rec.DesiredTemplateSHA256 != "" && bundle.TemplateSHA256 != rec.DesiredTemplateSHA256 {
+		nextRev := max(rec.Revision, int64(0)) + 1
+		bundle, renderedMode, err = s.buildDesiredRemoteBundle(s.nodes, host, nextRev)
+		if err != nil {
+			return nodeagent.MinHeartbeatIntervalSec, nil
+		}
+		_, _ = store.UpdateJSON(s.remoteApplyStatePath(), map[string]remoteApplyRecord{}, func(cur map[string]remoteApplyRecord) (map[string]remoteApplyRecord, error) {
+			if cur == nil {
+				cur = map[string]remoteApplyRecord{}
+			}
+			r := cur[key]
+			r.PendingApply = true
+			r.Revision = nextRev
+			r.DesiredMode = renderedMode
+			r.DesiredTemplateSHA256 = bundle.TemplateSHA256
+			r.DesiredConfigSHA256 = bundle.ConfigSHA256
+			r.PreserveRealityKey = bundle.PreserveRealityKey
+			r.LastFailedSHA = ""
+			r.LastFailedRevision = 0
+			cur[key] = r
+			return cur, nil
+		})
 	}
 	return nodeagent.MinHeartbeatIntervalSec, &bundle
 }
@@ -580,11 +620,19 @@ func applyPendingRemoteModeForSub(nodes []core.Node, state map[string]remoteAppl
 	copy(out, nodes)
 	for i := range out {
 		n := &out[i]
-		if n.Local || n.Source == "external" || n.ISP == nil {
+		if n.Local || n.Source == "external" {
 			continue
 		}
 		rec, ok := state[remoteHostKey(n.Host)]
 		if !ok || !rec.PendingApply {
+			continue
+		}
+		if n.ISP == nil {
+			// If global ISP was removed while still pending, fail safe to udp: false
+			// until convergence so Clash does not prematurely advertise UDP.
+			if rec.AppliedMode != "direct" {
+				n.ISP = &core.ISPConfig{AIOnly: false, UDP: false}
+			}
 			continue
 		}
 		if rec.AppliedMode == "ai_only" || rec.AppliedMode == "global" {

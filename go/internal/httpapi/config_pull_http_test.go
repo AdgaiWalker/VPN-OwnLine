@@ -15,6 +15,7 @@ import (
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/nodeagent"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/sshkit"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
 )
 
 func TestConfigPullEndToEndMixedFleetZeroSSH(t *testing.T) {
@@ -29,11 +30,13 @@ func TestConfigPullEndToEndMixedFleetZeroSSH(t *testing.T) {
 	}
 	const pullHost = "198.51.100.40"
 	const legacyHost = "198.51.100.41"
+	const storedPrivKey = "MASTER_STORED_REALITY_PRIV_KEY_NEVER_SEND"
 	if err := s.nodes.AddBatch([]core.Node{
 		{
 			Name: "pull-node", Host: pullHost, Port: 443, Role: "exit", Type: "vless",
 			UUID: "11111111-1111-4111-8111-111111111111", PublicKey: "abcdefghijklmnopqrstuvwxyz0123456789ABCDEF",
-			ShortID: "aabbccdd", SNI: "www.apple.com", Enabled: true, Source: "reverse_join",
+			PrivateKey: storedPrivKey,
+			ShortID:    "aabbccdd", SNI: "www.apple.com", Enabled: true, Source: "reverse_join",
 			ISP: &core.ISPConfig{Server: "203.0.113.50", ServerPort: 6174, Username: "u", Password: "p", AIOnly: false},
 		},
 		{
@@ -144,6 +147,10 @@ func TestConfigPullEndToEndMixedFleetZeroSSH(t *testing.T) {
 	if !resp.DesiredConfig.PreserveRealityKey || !bytes.Contains(resp.DesiredConfig.ConfigJSON, []byte(nodeagent.RealityPrivateKeyPlaceholder)) {
 		t.Fatalf("expected PreserveRealityKey placeholder bundle, got %+v", resp.DesiredConfig)
 	}
+	// P1 #5: master-stored REALITY PrivateKey MUST never appear in heartbeat response.
+	if bytes.Contains(resp.DesiredConfig.ConfigJSON, []byte(storedPrivKey)) {
+		t.Fatalf("REALITY PrivateKey leaked in DesiredConfigBundle")
+	}
 
 	// 6. Edge applies using SystemdConfigApplier + REALITY key hydration.
 	edgeDir := t.TempDir()
@@ -185,6 +192,58 @@ func TestConfigPullEndToEndMixedFleetZeroSSH(t *testing.T) {
 		t.Fatalf("expected Clash udp: true after convergence, got:\n%s", wSub2.Body.String())
 	}
 
+	// P2 #2: steady-state heartbeat MUST NOT rewrite remote_apply_state.json.
+	beforeMeta := store.StatMeta(s.remoteApplyStatePath())
+	code, resp = postHB(pullHost, tokPull, nodeagent.HeartbeatRequest{
+		Host:                  pullHost,
+		Seq:                   4,
+		SingBoxActive:         true,
+		ConfigSHA256:          rep.ConfigSHA256,
+		AppliedTemplateSHA256: rep.AppliedTemplateSHA256,
+		Capabilities:          []string{nodeagent.CapabilityConfigPullV1},
+	})
+	afterMeta := store.StatMeta(s.remoteApplyStatePath())
+	if code != http.StatusOK || resp.DesiredConfig != nil || resp.HeartbeatSec != nodeagent.DefaultHeartbeatIntervalSec {
+		t.Fatalf("expected steady-state 60s nil bundle, got code=%d sec=%d", code, resp.HeartbeatSec)
+	}
+	if beforeMeta != afterMeta {
+		t.Fatalf("steady-state heartbeat rewrote remote_apply_state.json: before=%+v after=%+v", beforeMeta, afterMeta)
+	}
+
+	// P1 #7: /reconcile/apply MUST return drifted when edge reports empty ConfigSHA256.
+	_, _ = postHB(pullHost, tokPull, nodeagent.HeartbeatRequest{
+		Host:                  pullHost,
+		Seq:                   5,
+		SingBoxActive:         false,
+		ConfigSHA256:          "",
+		AppliedTemplateSHA256: rep.AppliedTemplateSHA256,
+		Capabilities:          []string{nodeagent.CapabilityConfigPullV1},
+	})
+	recBody, _ := json.Marshal(map[string]any{"name": "pull-node", "dry_run": true})
+	reqRec := httptest.NewRequest(http.MethodPost, "https://panel.example.invalid/api/reconcile/apply", bytes.NewReader(recBody))
+	reqRec.Host = "panel.example.invalid"
+	wRec := httptest.NewRecorder()
+	s.ServeHTTP(wRec, reqRec)
+	var recResp map[string]any
+	_ = json.Unmarshal(wRec.Body.Bytes(), &recResp)
+	if recResp["status"] != "drifted" {
+		t.Fatalf("expected reconcile/apply drifted on empty disk SHA, got %+v", recResp)
+	}
+
+	// P1 #3: SSH recordRemoteApply MUST preserve Revision across fallback.
+	stBeforeSSH, _ := s.loadRemoteApplyState()
+	prevRev := stBeforeSSH[remoteHostKey(pullHost)].Revision
+	if prevRev <= 0 {
+		t.Fatalf("expected positive revision before SSH recordRemoteApply, got %d", prevRev)
+	}
+	if err := s.recordRemoteApply(pullHost, "ssh-sha", "203.0.113.50", true, "ai_only"); err != nil {
+		t.Fatal(err)
+	}
+	stAfterSSH, _ := s.loadRemoteApplyState()
+	if stAfterSSH[remoteHostKey(pullHost)].Revision != prevRev {
+		t.Fatalf("SSH recordRemoteApply reset Revision: before=%d after=%d", prevRev, stAfterSSH[remoteHostKey(pullHost)].Revision)
+	}
+
 	// 8. Legacy node edit falls back to remote_manual_required with upgrade_agent_hint.
 	legBody, _ := json.Marshal(map[string]any{
 		"name": "legacy-node",
@@ -200,8 +259,20 @@ func TestConfigPullEndToEndMixedFleetZeroSSH(t *testing.T) {
 		t.Fatalf("expected legacy remote_manual_required + upgrade_agent_hint, got %+v", legResp)
 	}
 
-	// 9. POST /api/hy2/toggle on config_pull_v1 node also queues pull with zero SSH.
-	hy2Body, _ := json.Marshal(map[string]any{"name": "pull-node", "host": pullHost, "enabled": true})
+	// P3: legacy /reconcile/apply includes upgrade_agent_hint.
+	legRecBody, _ := json.Marshal(map[string]any{"name": "legacy-node", "dry_run": true})
+	reqLegRec := httptest.NewRequest(http.MethodPost, "https://panel.example.invalid/api/reconcile/apply", bytes.NewReader(legRecBody))
+	reqLegRec.Host = "panel.example.invalid"
+	wLegRec := httptest.NewRecorder()
+	s.ServeHTTP(wLegRec, reqLegRec)
+	var legRecResp map[string]any
+	_ = json.Unmarshal(wLegRec.Body.Bytes(), &legRecResp)
+	if legRecResp["upgrade_agent_hint"] == "" {
+		t.Fatalf("expected legacy reconcile/apply upgrade_agent_hint, got %+v", legRecResp)
+	}
+
+	// P2 #4: POST /api/hy2/toggle with mismatched host still targets name's host (pullHost).
+	hy2Body, _ := json.Marshal(map[string]any{"name": "pull-node", "host": legacyHost, "enabled": true})
 	reqHy2 := httptest.NewRequest(http.MethodPost, "https://panel.example.invalid/api/hy2/toggle", bytes.NewReader(hy2Body))
 	reqHy2.Host = "panel.example.invalid"
 	wHy2 := httptest.NewRecorder()
@@ -212,6 +283,30 @@ func TestConfigPullEndToEndMixedFleetZeroSSH(t *testing.T) {
 	var hy2Resp map[string]any
 	_ = json.Unmarshal(wHy2.Body.Bytes(), &hy2Resp)
 	if hy2Resp["config_sync"] != "queued_pull" || hy2Resp["mode"] != "queued_pull" || sshCalls != 0 {
-		t.Fatalf("expected hy2/toggle queued_pull with 0 SSH calls, got %+v sshCalls=%d", hy2Resp, sshCalls)
+		t.Fatalf("expected hy2/toggle queued_pull targeting name's host with 0 SSH calls, got %+v sshCalls=%d", hy2Resp, sshCalls)
+	}
+
+	// P2 #1: removing ISP on pending node keeps Clash udp: false until convergence.
+	rmISPBody, _ := json.Marshal(map[string]any{"name": "pull-node", "isp": nil})
+	reqRmISP := httptest.NewRequest(http.MethodPost, "https://panel.example.invalid/api/editnode", bytes.NewReader(rmISPBody))
+	reqRmISP.Host = "panel.example.invalid"
+	wRmISP := httptest.NewRecorder()
+	s.ServeHTTP(wRmISP, reqRmISP)
+	if wRmISP.Code != http.StatusOK {
+		t.Fatalf("remove ISP failed: %d %s", wRmISP.Code, wRmISP.Body.String())
+	}
+	// Mark AppliedMode as "global" to simulate prior global ISP not yet converged on edge.
+	stTmp, _ := s.loadRemoteApplyState()
+	rTmp := stTmp[remoteHostKey(pullHost)]
+	rTmp.AppliedMode = "global"
+	rTmp.PendingApply = true
+	stTmp[remoteHostKey(pullHost)] = rTmp
+	rawTmp, _ := json.Marshal(stTmp)
+	_ = os.WriteFile(s.remoteApplyStatePath(), rawTmp, 0o600)
+	s.invalidateSubCache()
+	wSub3 := httptest.NewRecorder()
+	s.ServeHTTP(wSub3, reqSub)
+	if !strings.Contains(wSub3.Body.String(), "udp: false") {
+		t.Fatalf("expected Clash udp: false while ISP removal pending, got:\n%s", wSub3.Body.String())
 	}
 }

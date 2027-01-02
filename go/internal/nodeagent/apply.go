@@ -3,6 +3,7 @@ package nodeagent
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -191,6 +192,35 @@ func (a *SystemdConfigApplier) failReport(rev int64, diskSHA, status string, err
 	}
 }
 
+func extractHY2TLSPaths(cfgBytes []byte) (crtPath, keyPath, sni string, ok bool) {
+	var doc map[string]any
+	if err := json.Unmarshal(cfgBytes, &doc); err != nil {
+		return "", "", "", false
+	}
+	ibs, _ := doc["inbounds"].([]any)
+	for _, item := range ibs {
+		m, isMap := item.(map[string]any)
+		if !isMap {
+			continue
+		}
+		typ, _ := m["type"].(string)
+		if !strings.EqualFold(strings.TrimSpace(typ), "hysteria2") {
+			continue
+		}
+		tlsMap, _ := m["tls"].(map[string]any)
+		cp, _ := tlsMap["certificate_path"].(string)
+		kp, _ := tlsMap["key_path"].(string)
+		sn, _ := tlsMap["server_name"].(string)
+		if strings.TrimSpace(cp) != "" && strings.TrimSpace(kp) != "" {
+			if strings.TrimSpace(sn) == "" {
+				sn = "www.apple.com"
+			}
+			return strings.TrimSpace(cp), strings.TrimSpace(kp), strings.TrimSpace(sn), true
+		}
+	}
+	return "", "", "", false
+}
+
 func (a *SystemdConfigApplier) Apply(ctx context.Context, bundle DesiredConfigBundle, opts ApplyOptions) ApplyReport {
 	if bundle.Revision <= 0 {
 		return a.failReport(bundle.Revision, opts.CurrentDiskSHA, ApplyStatusFailed, errors.New("invalid bundle revision"))
@@ -217,8 +247,15 @@ func (a *SystemdConfigApplier) Apply(ctx context.Context, bundle DesiredConfigBu
 	if !strings.EqualFold(strings.TrimSpace(manifest.NodeID), strings.TrimSpace(a.Host)) {
 		return a.failReport(bundle.Revision, opts.CurrentDiskSHA, ApplyStatusFailed, errors.New("provenance node_id mismatch"))
 	}
-	if strings.TrimSpace(manifest.Signature) == "" {
-		return a.failReport(bundle.Revision, opts.CurrentDiskSHA, ApplyStatusFailed, errors.New("provenance signature missing"))
+	if manifest.InstalledAt <= 0 {
+		return a.failReport(bundle.Revision, opts.CurrentDiskSHA, ApplyStatusFailed, errors.New("provenance installed_at missing"))
+	}
+	sig := strings.TrimSpace(manifest.Signature)
+	if len(sig) != 64 {
+		return a.failReport(bundle.Revision, opts.CurrentDiskSHA, ApplyStatusFailed, errors.New("provenance signature invalid length"))
+	}
+	if _, err := hex.DecodeString(sig); err != nil {
+		return a.failReport(bundle.Revision, opts.CurrentDiskSHA, ApplyStatusFailed, errors.New("provenance signature invalid hex"))
 	}
 
 	if !bundle.PreserveRealityKey {
@@ -287,6 +324,98 @@ func (a *SystemdConfigApplier) Apply(ctx context.Context, bundle DesiredConfigBu
 			chownRootFn = defaultAgentChownRoot
 		}
 
+		// Stage HY2 self-signed cert/key pair when missing on disk so first-time
+		// HY2 enable on a VLESS-only remote node passes sing-box check atomically.
+		var hy2CrtPath, hy2KeyPath string
+		var hy2CertPEM, hy2KeyPEM []byte
+		var hadPrevCrt, hadPrevKey bool
+		var prevCrt, prevKey []byte
+		checkCfg := finalCfg
+		if crtPath, keyPath, sni, hasHY2 := extractHY2TLSPaths(finalCfg); hasHY2 {
+			_, e1 := os.Stat(crtPath)
+			_, e2 := os.Stat(keyPath)
+			if e1 != nil || e2 != nil {
+				certPEM, keyPEM, cerr := core.GenerateSelfSignedCertPEM(sni)
+				if cerr != nil {
+					report = a.failReport(bundle.Revision, diskSHA, ApplyStatusFailed, fmt.Errorf("generate hy2 cert: %w", cerr))
+					return nil
+				}
+				hy2CrtPath = crtPath
+				hy2KeyPath = keyPath
+				hy2CertPEM = certPEM
+				hy2KeyPEM = keyPEM
+				if b, rerr := os.ReadFile(hy2CrtPath); rerr == nil {
+					hadPrevCrt = true
+					prevCrt = b
+				}
+				if b, rerr := os.ReadFile(hy2KeyPath); rerr == nil {
+					hadPrevKey = true
+					prevKey = b
+				}
+			}
+		}
+
+		cfgDir := filepath.Dir(a.ConfigPath)
+		if mkErr := os.MkdirAll(cfgDir, 0o755); mkErr != nil {
+			report = a.failReport(bundle.Revision, diskSHA, ApplyStatusRolledBack, mkErr)
+			return nil
+		}
+		if len(hy2CertPEM) > 0 {
+			tmpCrt, cerr := os.CreateTemp(cfgDir, ".hy2.crt.stage-*")
+			if cerr != nil {
+				report = a.failReport(bundle.Revision, diskSHA, ApplyStatusRolledBack, cerr)
+				return nil
+			}
+			tmpCrtPath := tmpCrt.Name()
+			_ = tmpCrt.Close()
+			defer os.Remove(tmpCrtPath)
+			if werr := store.AtomicWriteFile(tmpCrtPath, hy2CertPEM, 0o644); werr != nil {
+				report = a.failReport(bundle.Revision, diskSHA, ApplyStatusRolledBack, werr)
+				return nil
+			}
+			tmpKey, kerr := os.CreateTemp(cfgDir, ".hy2.key.stage-*")
+			if kerr != nil {
+				report = a.failReport(bundle.Revision, diskSHA, ApplyStatusRolledBack, kerr)
+				return nil
+			}
+			tmpKeyPath := tmpKey.Name()
+			_ = tmpKey.Close()
+			defer os.Remove(tmpKeyPath)
+			if werr := store.AtomicWriteFile(tmpKeyPath, hy2KeyPEM, 0o600); werr != nil {
+				report = a.failReport(bundle.Revision, diskSHA, ApplyStatusRolledBack, werr)
+				return nil
+			}
+			checkCfg = bytes.ReplaceAll(checkCfg, []byte(hy2CrtPath), []byte(tmpCrtPath))
+			checkCfg = bytes.ReplaceAll(checkCfg, []byte(hy2KeyPath), []byte(tmpKeyPath))
+		}
+
+		// Pre-disk sing-box check: failures never touch live files or restart sing-box.
+		tmp, terr := os.CreateTemp(cfgDir, ".config.pull.*.json")
+		if terr != nil {
+			report = a.failReport(bundle.Revision, diskSHA, ApplyStatusRolledBack, terr)
+			return nil
+		}
+		tmpPath := tmp.Name()
+		defer os.Remove(tmpPath)
+		if _, werr := tmp.Write(checkCfg); werr != nil {
+			_ = tmp.Close()
+			report = a.failReport(bundle.Revision, diskSHA, ApplyStatusRolledBack, werr)
+			return nil
+		}
+		if cerr := tmp.Chmod(0o640); cerr != nil {
+			_ = tmp.Close()
+			report = a.failReport(bundle.Revision, diskSHA, ApplyStatusRolledBack, cerr)
+			return nil
+		}
+		if cerr := tmp.Close(); cerr != nil {
+			report = a.failReport(bundle.Revision, diskSHA, ApplyStatusRolledBack, cerr)
+			return nil
+		}
+		if cerr := checkFn(ctx, tmpPath); cerr != nil {
+			report = a.failReport(bundle.Revision, diskSHA, ApplyStatusRolledBack, cerr)
+			return nil
+		}
+
 		var tx core.Txn
 		defer func() {
 			rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
@@ -294,41 +423,53 @@ func (a *SystemdConfigApplier) Apply(ctx context.Context, bundle DesiredConfigBu
 			_ = tx.Rollback(rbCtx)
 		}()
 
-		err := tx.Do(ctx, "check_config", func(c context.Context) error {
-			if mkErr := os.MkdirAll(filepath.Dir(a.ConfigPath), 0o755); mkErr != nil {
-				return mkErr
+		var restartAttempted bool
+		// Step 0: arm restart rollback FIRST so LIFO unwind restores manifest,
+		// config.json, and HY2 TLS material BEFORE restarting sing-box on prevCfg.
+		err := tx.Do(ctx, "arm_restart_rollback", nil, func(rbCtx context.Context) error {
+			if !restartAttempted {
+				return nil
 			}
-			tmp, terr := os.CreateTemp(filepath.Dir(a.ConfigPath), ".config.pull.*.json")
-			if terr != nil {
-				return terr
+			if rerr := restartFn(rbCtx); rerr != nil {
+				return rerr
 			}
-			tmpPath := tmp.Name()
-			defer os.Remove(tmpPath)
-			if _, werr := tmp.Write(finalCfg); werr != nil {
-				_ = tmp.Close()
-				return werr
+			if !isActiveFn(rbCtx) {
+				return errors.New("sing-box not active after rollback restart")
 			}
-			if cerr := tmp.Chmod(0o640); cerr != nil {
-				_ = tmp.Close()
-				return cerr
+			return nil
+		})
+
+		restoreFile := func(path string, prev []byte, had bool, mode os.FileMode, prep func(string) error) error {
+			if had {
+				return store.AtomicWriteFileWithPrepare(path, prev, mode, prep)
 			}
-			if cerr := tmp.Close(); cerr != nil {
-				return cerr
+			if rerr := os.Remove(path); rerr != nil && !os.IsNotExist(rerr) {
+				return rerr
 			}
-			return checkFn(c, tmpPath)
-		}, nil)
+			return nil
+		}
+
+		if err == nil && len(hy2CertPEM) > 0 {
+			err = tx.Do(ctx, "write_hy2_crt", func(context.Context) error {
+				return store.AtomicWriteFileWithPrepare(hy2CrtPath, hy2CertPEM, 0o644, chownCfgFn)
+			}, func(context.Context) error {
+				return restoreFile(hy2CrtPath, prevCrt, hadPrevCrt, 0o644, chownCfgFn)
+			})
+		}
+
+		if err == nil && len(hy2KeyPEM) > 0 {
+			err = tx.Do(ctx, "write_hy2_key", func(context.Context) error {
+				return store.AtomicWriteFileWithPrepare(hy2KeyPath, hy2KeyPEM, 0o640, chownCfgFn)
+			}, func(context.Context) error {
+				return restoreFile(hy2KeyPath, prevKey, hadPrevKey, 0o640, chownCfgFn)
+			})
+		}
 
 		if err == nil {
 			err = tx.Do(ctx, "write_config", func(context.Context) error {
 				return store.AtomicWriteFileWithPrepare(a.ConfigPath, finalCfg, 0o640, chownCfgFn)
 			}, func(context.Context) error {
-				if hadPrevCfg {
-					return store.AtomicWriteFileWithPrepare(a.ConfigPath, prevCfg, 0o640, chownCfgFn)
-				}
-				if rerr := os.Remove(a.ConfigPath); rerr != nil && !os.IsNotExist(rerr) {
-					return rerr
-				}
-				return nil
+				return restoreFile(a.ConfigPath, prevCfg, hadPrevCfg, 0o640, chownCfgFn)
 			})
 		}
 
@@ -336,18 +477,13 @@ func (a *SystemdConfigApplier) Apply(ctx context.Context, bundle DesiredConfigBu
 			err = tx.Do(ctx, "write_manifest", func(context.Context) error {
 				return store.AtomicWriteFileWithPrepare(a.ProvenancePath, bundle.ManifestJSON, 0o600, chownRootFn)
 			}, func(context.Context) error {
-				if hadPrevManifest {
-					return store.AtomicWriteFileWithPrepare(a.ProvenancePath, prevManifest, 0o600, chownRootFn)
-				}
-				if rerr := os.Remove(a.ProvenancePath); rerr != nil && !os.IsNotExist(rerr) {
-					return rerr
-				}
-				return nil
+				return restoreFile(a.ProvenancePath, prevManifest, hadPrevManifest, 0o600, chownRootFn)
 			})
 		}
 
 		if err == nil && !opts.QuotaPaused {
 			err = tx.Do(ctx, "restart_and_verify", func(c context.Context) error {
+				restartAttempted = true
 				if rerr := restartFn(c); rerr != nil {
 					return rerr
 				}
@@ -355,9 +491,7 @@ func (a *SystemdConfigApplier) Apply(ctx context.Context, bundle DesiredConfigBu
 					return errors.New("sing-box not active after restart")
 				}
 				return nil
-			}, func(c context.Context) error {
-				return restartFn(c)
-			})
+			}, nil)
 		}
 
 		if err != nil {

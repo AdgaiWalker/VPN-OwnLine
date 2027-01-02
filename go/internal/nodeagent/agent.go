@@ -96,6 +96,8 @@ func (c SystemdController) SetPaused(ctx context.Context, paused bool, reason st
 		}
 		return nil
 	}
+	prevSentinel, prevErr := os.ReadFile(c.SentinelPath)
+	hadPrevSentinel := prevErr == nil
 	if err := os.Remove(c.SentinelPath); err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -106,6 +108,9 @@ func (c SystemdController) SetPaused(ctx context.Context, paused bool, reason st
 	defer cancel()
 	out, err := exec.CommandContext(cctx, "systemctl", "start", "sing-box").CombinedOutput()
 	if err != nil {
+		if hadPrevSentinel {
+			_ = store.AtomicWriteFile(c.SentinelPath, prevSentinel, 0o644)
+		}
 		return fmt.Errorf("systemctl start sing-box failed: %s", strings.TrimSpace(string(out)))
 	}
 	return nil
@@ -267,8 +272,9 @@ func (a *Agent) TickOnce(ctx context.Context) TickResult {
 	rxDelta, txDelta, bootID, uptimeSec := a.sampleIntoState(&st)
 
 	diskSHA := a.Service.ConfigSHA256()
-	if st.AppliedConfigSHA256 != "" && diskSHA != "" && st.AppliedConfigSHA256 != diskSHA {
+	if diskSHA == "" || (st.AppliedConfigSHA256 != "" && st.AppliedConfigSHA256 != diskSHA) {
 		st.AppliedTemplateSHA256 = ""
+		st.AppliedConfigSHA256 = ""
 	}
 	var caps []string
 	if !a.DisableConfigPull {
@@ -361,6 +367,16 @@ func (a *Agent) TickOnce(ctx context.Context) TickResult {
 				Revision:     bundle.Revision,
 				Status:       ApplyStatusFailed,
 				Error:        "stale revision rejected",
+				AppliedAt:    a.Now().UTC().Format(time.RFC3339),
+			}
+			st.PendingApplyReport = &rep
+			applyRep = &rep
+		case bundle.Revision == st.LastAppliedRevision && bundleKey != "" && st.AppliedTemplateSHA256 != "" && bundleKey != st.AppliedTemplateSHA256:
+			rep := ApplyReport{
+				ConfigSHA256: diskSHA,
+				Revision:     bundle.Revision,
+				Status:       ApplyStatusFailed,
+				Error:        "conflicting revision sha rejected",
 				AppliedAt:    a.Now().UTC().Format(time.RFC3339),
 			}
 			st.PendingApplyReport = &rep

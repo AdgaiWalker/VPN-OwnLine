@@ -1073,14 +1073,20 @@ func (s *Server) mutateAndSyncSingBox(w http.ResponseWriter, r *http.Request, na
 			}
 			res["config_sync"] = "applied_local"
 		} else {
-			targetHost := strings.TrimSpace(host)
+			targetHost := ""
 			var targetISP *core.ISPConfig
 			if all, lerr := tx.List(); lerr == nil {
 				for _, cand := range all {
 					if cand.Local || cand.Source == "external" {
 						continue
 					}
-					if (name != "" && cand.Name == name) || (targetHost != "" && strings.EqualFold(strings.TrimSpace(cand.Host), targetHost)) {
+					matched := false
+					if name != "" {
+						matched = cand.Name == name
+					} else if host != "" {
+						matched = strings.EqualFold(strings.TrimSpace(cand.Host), strings.TrimSpace(host))
+					}
+					if matched {
 						if targetHost == "" {
 							targetHost = strings.TrimSpace(cand.Host)
 						}
@@ -1105,6 +1111,7 @@ func (s *Server) mutateAndSyncSingBox(w http.ResponseWriter, r *http.Request, na
 				res["revision"] = rec.Revision
 			} else {
 				res["config_sync"] = "remote_manual_required"
+				res["upgrade_agent_hint"] = "升级远端 ownlined agent 至支持 config_pull_v1 的版本后可免 SSH 自动生效"
 			}
 		}
 		s.invalidateSubCache()

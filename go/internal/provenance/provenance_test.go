@@ -1,6 +1,7 @@
 package provenance
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -114,5 +115,50 @@ func TestVerifyLocalOwnershipAndDigest(t *testing.T) {
 	write(p, bad)
 	if VerifyLocal(d, p, "") == nil {
 		t.Fatal("Caddy accepted invalid service ownership")
+	}
+}
+
+func TestVerifyTemplateSignedManifestWithEdgeHydratedRealityKey(t *testing.T) {
+	d := t.TempDir()
+	key, err := LoadMasterSecret(d, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := []byte("{\n  \"inbounds\": [{\"type\": \"vless\", \"listen_port\": 443, \"tls\": {\"reality\": {\"private_key\": \"" + RealityPrivateKeyPlaceholder + "\"}}}]\n}")
+	hydrated := bytes.ReplaceAll(tmpl, []byte(RealityPrivateKeyPlaceholder), []byte("EDGE_HYDRATED_PRIVATE_KEY_999"))
+	man := SignProvenance("198.51.100.5", ComputeConfigSHA256(tmpl), key, 1700000000, "ownlined")
+	manBytes, _ := json.Marshal(man)
+
+	// VerifyLocal accepts hydrated config matching template-signed manifest.
+	p, cfg := filepath.Join(d, "signed.json"), filepath.Join(d, "config.json")
+	_ = os.WriteFile(p, manBytes, 0o600)
+	_ = os.WriteFile(cfg, hydrated, 0o600)
+	if err := VerifyLocal(d, p, cfg); err != nil {
+		t.Fatalf("expected hydrated config accepted by VerifyLocal: %v", err)
+	}
+
+	// VerifyTargetPOSIX accepts hydrated config and returns actual disk SHA.
+	out := base64.StdEncoding.EncodeToString(hydrated) + "\n" + base64.StdEncoding.EncodeToString(manBytes) + "\n"
+	snap, err := VerifyTargetPOSIX("198.51.100.5", key, cfg, p, func(string) (string, int, error) {
+		return out, 0, nil
+	})
+	if err != nil {
+		t.Fatalf("expected VerifyTargetPOSIX pass on hydrated config: %v", err)
+	}
+	if snap.ConfigSHA256 != ComputeConfigSHA256(hydrated) {
+		t.Fatalf("expected actual disk SHA in snapshot, got %s", snap.ConfigSHA256)
+	}
+
+	// Any 1-byte tamper of non-key field (e.g. port 443 -> 444) MUST fail.
+	tampered := bytes.ReplaceAll(hydrated, []byte("443"), []byte("444"))
+	_ = os.WriteFile(cfg, tampered, 0o600)
+	if err := VerifyLocal(d, p, cfg); err == nil {
+		t.Fatal("tampered port accepted by VerifyLocal")
+	}
+	tamperedOut := base64.StdEncoding.EncodeToString(tampered) + "\n" + base64.StdEncoding.EncodeToString(manBytes) + "\n"
+	if _, err := VerifyTargetPOSIX("198.51.100.5", key, cfg, p, func(string) (string, int, error) {
+		return tamperedOut, 0, nil
+	}); err == nil {
+		t.Fatal("tampered port accepted by VerifyTargetPOSIX")
 	}
 }

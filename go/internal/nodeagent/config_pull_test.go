@@ -166,9 +166,10 @@ func TestSystemdConfigApplierRealityHydrationSecurityAndRollback(t *testing.T) {
 		t.Fatal("check failure mutated config.json")
 	}
 
-	// 5. Restart failure triggers LIFO rollback restoring config and manifest.
+	// 5. Restart failure triggers LIFO rollback restoring config, manifest, AND restarting sing-box on prevCfg.
 	applier.CheckFn = func(context.Context, string) error { return nil }
 	firstRestart := true
+	restarts = 0
 	applier.RestartFn = func(context.Context) error {
 		restarts++
 		if firstRestart {
@@ -178,8 +179,8 @@ func TestSystemdConfigApplierRealityHydrationSecurityAndRollback(t *testing.T) {
 		return nil
 	}
 	rep = applier.Apply(context.Background(), bundle, ApplyOptions{CurrentDiskSHA: oldSHA})
-	if rep.Status != ApplyStatusRolledBack {
-		t.Fatalf("expected restart failure rolled_back, got %+v", rep)
+	if rep.Status != ApplyStatusRolledBack || restarts != 2 {
+		t.Fatalf("expected restart failure rolled_back with 2 restarts (apply + rollback), got %+v restarts=%d", rep, restarts)
 	}
 	if got, _ := os.ReadFile(cfgPath); !bytes.Equal(got, oldCfg) {
 		t.Fatalf("config.json not restored after rollback: %s", string(got))
@@ -190,6 +191,57 @@ func TestSystemdConfigApplierRealityHydrationSecurityAndRollback(t *testing.T) {
 	if strings.Contains(rep.Error, liveSecret) {
 		t.Fatalf("live REALITY private key leaked in report error: %s", rep.Error)
 	}
+
+	// 5b. Invalid signature hex / length rejected before touching disk.
+	badSig := bundle
+	var bsm provenance.Manifest
+	_ = json.Unmarshal(badSig.ManifestJSON, &bsm)
+	bsm.Signature = "not-valid-hex"
+	badSig.ManifestJSON, _ = json.Marshal(bsm)
+	if r := applier.Apply(context.Background(), badSig, ApplyOptions{CurrentDiskSHA: oldSHA}); r.Status != ApplyStatusFailed {
+		t.Fatalf("expected invalid signature rejected, got %+v", r)
+	}
+
+	// 5c. HY2 inbound without hy2.crt/hy2.key generates cert/key atomically and removes them on rollback.
+	hy2Crt := filepath.Join(dir, "hy2.crt")
+	hy2Key := filepath.Join(dir, "hy2.key")
+	hy2Cfg := []byte(`{"inbounds":[{"type":"hysteria2","tls":{"server_name":"www.apple.com","certificate_path":"` + filepath.ToSlash(hy2Crt) + `","key_path":"` + filepath.ToSlash(hy2Key) + `"}}]}`)
+	hy2Bundle := makeTestBundle(t, "198.51.100.5", 3, hy2Cfg, false)
+	restarts = 0
+	firstHY2 := true
+	applier.RestartFn = func(context.Context) error {
+		restarts++
+		if firstHY2 {
+			firstHY2 = false
+			return errors.New("hy2 restart fail")
+		}
+		return nil
+	}
+	repHY2 := applier.Apply(context.Background(), hy2Bundle, ApplyOptions{CurrentDiskSHA: oldSHA})
+	if repHY2.Status != ApplyStatusRolledBack {
+		t.Fatalf("expected hy2 rollback, got %+v", repHY2)
+	}
+	if _, err := os.Stat(hy2Crt); !os.IsNotExist(err) {
+		t.Fatalf("expected hy2.crt cleaned up on rollback, err=%v", err)
+	}
+	if _, err := os.Stat(hy2Key); !os.IsNotExist(err) {
+		t.Fatalf("expected hy2.key cleaned up on rollback, err=%v", err)
+	}
+	// Successful HY2 apply creates both files with 0644/0640 permissions.
+	applier.RestartFn = func(context.Context) error { restarts++; return nil }
+	repHY2OK := applier.Apply(context.Background(), hy2Bundle, ApplyOptions{CurrentDiskSHA: oldSHA})
+	if repHY2OK.Status != ApplyStatusApplied {
+		t.Fatalf("expected hy2 apply success, got %+v", repHY2OK)
+	}
+	if ci, err := os.Stat(hy2Crt); err != nil || ci.Mode().Perm() != 0o644 {
+		t.Fatalf("expected hy2.crt 0644, got %v err=%v", ci.Mode().Perm(), err)
+	}
+	if ki, err := os.Stat(hy2Key); err != nil || ki.Mode().Perm() != 0o640 {
+		t.Fatalf("expected hy2.key 0640, got %v err=%v", ki.Mode().Perm(), err)
+	}
+	// Restore old config for step 6 hydration test.
+	_ = os.WriteFile(cfgPath, oldCfg, 0o640)
+	_ = os.WriteFile(provPath, oldProv, 0o600)
 
 	// 6. QuotaPaused writes config + manifest without restarting sing-box.
 	restarts = 0

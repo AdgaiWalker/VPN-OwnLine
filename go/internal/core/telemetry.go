@@ -260,12 +260,8 @@ func applyHeartbeatState(h HostTelemetry, in HeartbeatApplyInput, normRule HostB
 		}
 		if in.Source == "agent" {
 			h.Capabilities = append([]string(nil), in.Capabilities...)
-			if in.ConfigSHA256 != "" {
-				h.ConfigSHA256 = in.ConfigSHA256
-			}
-			if in.AppliedTemplateSHA256 != "" {
-				h.AppliedTemplateSHA256 = in.AppliedTemplateSHA256
-			}
+			h.ConfigSHA256 = in.ConfigSHA256
+			h.AppliedTemplateSHA256 = in.AppliedTemplateSHA256
 		}
 		return h, true, nil
 	}
@@ -350,14 +346,17 @@ func applyHeartbeatState(h HostTelemetry, in HeartbeatApplyInput, normRule HostB
 	}
 	h.SingBoxActive = in.SingBoxActive
 	h.QuotaPaused = in.QuotaPaused
-	if in.ConfigSHA256 != "" {
-		h.ConfigSHA256 = in.ConfigSHA256
-	}
-	if in.AppliedTemplateSHA256 != "" {
-		h.AppliedTemplateSHA256 = in.AppliedTemplateSHA256
-	}
 	if in.Source == "agent" {
 		h.Capabilities = append([]string(nil), in.Capabilities...)
+		h.ConfigSHA256 = in.ConfigSHA256
+		h.AppliedTemplateSHA256 = in.AppliedTemplateSHA256
+	} else {
+		if in.ConfigSHA256 != "" {
+			h.ConfigSHA256 = in.ConfigSHA256
+		}
+		if in.AppliedTemplateSHA256 != "" {
+			h.AppliedTemplateSHA256 = in.AppliedTemplateSHA256
+		}
 	}
 	if in.AgentVersion != "" {
 		h.AgentVersion = in.AgentVersion

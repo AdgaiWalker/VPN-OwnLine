@@ -41,6 +41,7 @@ func TestPBTConfigPull(t *testing.T) {
 		var nextBundle *DesiredConfigBundle
 		var desiredService = ServiceStateRunning
 		var failCheck bool
+		var failFirstRestart bool
 		var dropNext bool
 		var restartCount int
 		badAppliedSHAs := map[string]int64{}
@@ -100,6 +101,10 @@ func TestPBTConfigPull(t *testing.T) {
 				mu.Lock()
 				defer mu.Unlock()
 				restartCount++
+				if failFirstRestart {
+					failFirstRestart = false
+					return errors.New("pbt restart failed")
+				}
 				return nil
 			},
 			IsActiveFn: func(context.Context) bool { return true },
@@ -144,12 +149,18 @@ func TestPBTConfigPull(t *testing.T) {
 					nextBundle = &b
 					failCheck = false
 				}
-			case 3: // bad config causing rollback + circuit breaker
+			case 3: // bad config causing rollback + circuit breaker (alternate check vs restart failure)
 				rev := maxAppliedRev + 1
 				cfg := []byte(fmt.Sprintf(`{"inbounds":[{"type":"vless","tls":{"reality":{"private_key":"%s"}}}],"bad":%d}`, RealityPrivateKeyPlaceholder, rev))
 				b := makeTestBundle(t, "198.51.100.77", rev, cfg, true)
 				nextBundle = &b
-				failCheck = true
+				if step%2 == 0 {
+					failCheck = true
+					failFirstRestart = false
+				} else {
+					failCheck = false
+					failFirstRestart = true
+				}
 				prevBadKey = b.TemplateSHA256
 				badAppliedSHAs[prevBadKey] = rev
 			case 4: // toggle quota pause
@@ -163,9 +174,21 @@ func TestPBTConfigPull(t *testing.T) {
 			}
 			wasPaused := desiredService == ServiceStatePaused
 			preRestarts := restartCount
+			preCfgBytes, _ := os.ReadFile(cfgPath)
+			preProvBytes, _ := os.ReadFile(provPath)
 			mu.Unlock()
 
 			res := ag.TickOnce(context.Background())
+
+			// Invariant: rolled-back applies must restore config.json and provenance byte-for-byte.
+			if res.ApplyReport != nil && res.ApplyReport.Status == ApplyStatusRolledBack {
+				afterCfg, _ := os.ReadFile(cfgPath)
+				afterProv, _ := os.ReadFile(provPath)
+				if !bytes.Equal(afterCfg, preCfgBytes) || !bytes.Equal(afterProv, preProvBytes) {
+					ts.Close()
+					t.Fatalf("seed %d step %d: rollback did not restore config/manifest byte-for-byte", seed, step)
+				}
+			}
 
 			st, err := LoadState(statePath)
 			if err != nil {
