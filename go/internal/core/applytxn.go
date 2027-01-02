@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 )
+
+const defaultRollbackTimeout = 20 * time.Second
 
 // Effect binds a side-effectful step with its explicit inverse operation.
 type Effect struct {
@@ -35,7 +38,11 @@ func (t *Txn) Do(ctx context.Context, name string, apply func(context.Context) e
 	}
 	if apply != nil {
 		if err := apply(ctx); err != nil {
-			rbErr := t.Rollback(ctx)
+			// Detach from a cancelled caller context so registered undo effects
+			// still have a bounded window to restore prior state.
+			rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), defaultRollbackTimeout)
+			rbErr := t.Rollback(rbCtx)
+			rbCancel()
 			if rbErr != nil {
 				return errors.Join(err, rbErr)
 			}

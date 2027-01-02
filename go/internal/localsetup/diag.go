@@ -137,7 +137,7 @@ func (d *DiagLogger) ReadRecent(limit int) []map[string]any {
 	return out
 }
 
-func initLocalUXSchemaSets() (map[string]bool, map[string]bool, map[string]bool) {
+func initLocalUXSchemaSets() (map[string]bool, map[string]bool, map[string]bool, map[string]bool, map[string]bool) {
 	schema, err := contracts.LoadUXSchema()
 	if err != nil {
 		panic(fmt.Sprintf("load embedded ux-schema.json: %v", err))
@@ -149,10 +149,10 @@ func initLocalUXSchemaSets() (map[string]bool, map[string]bool, map[string]bool)
 		}
 		return m
 	}
-	return toSet(schema.Episodes), toSet(schema.Outcomes), toSet(schema.Triggers)
+	return toSet(schema.Episodes), toSet(schema.Outcomes), toSet(schema.Triggers), toSet(schema.Surfaces), toSet(schema.Platforms)
 }
 
-var validUXEpisodes, validUXOutcomes, validUXTriggers = initLocalUXSchemaSets()
+var validUXEpisodes, validUXOutcomes, validUXTriggers, validUXSurfaces, validUXPlatforms = initLocalUXSchemaSets()
 
 func ValidateUXEpisode(body map[string]any) (map[string]any, error) {
 	ep, _ := body["episode"].(string)
@@ -164,9 +164,15 @@ func ValidateUXEpisode(body map[string]any) (map[string]any, error) {
 	if surface == "" {
 		surface = "local_setup"
 	}
+	if !validUXSurfaces[surface] {
+		return nil, fmt.Errorf("invalid ux episode surface")
+	}
 	platform, _ := body["platform"].(string)
 	if platform == "" {
 		platform = "unknown"
+	}
+	if !validUXPlatforms[platform] {
+		return nil, fmt.Errorf("invalid ux episode platform")
 	}
 	triggers := []string{}
 	if rawTr, ok := body["triggers"].([]any); ok {

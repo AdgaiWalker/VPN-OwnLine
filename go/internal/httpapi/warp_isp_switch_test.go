@@ -17,12 +17,13 @@ func TestISPSwitchClearsWARPAndClearingISPFallsBackDirect(t *testing.T) {
 	t.Setenv("OWNLINE_SINGBOX_DIR", sbDir)
 	t.Setenv("OWNLINE_PROVENANCE_PATH", filepath.Join(dir, "prov.json"))
 
-	originalCheck, originalRestart, originalExitProbe := singBoxCheckFn, restartSingBoxFn, exitProbeFn
+	originalCheck, originalRestart, originalVerify, originalExitProbe := singBoxCheckFn, restartSingBoxFn, verifySingBoxActiveFn, exitProbeFn
 	t.Cleanup(func() {
-		singBoxCheckFn, restartSingBoxFn, exitProbeFn = originalCheck, originalRestart, originalExitProbe
+		singBoxCheckFn, restartSingBoxFn, verifySingBoxActiveFn, exitProbeFn = originalCheck, originalRestart, originalVerify, originalExitProbe
 	})
 	singBoxCheckFn = func(context.Context, string, string) error { return nil }
 	restartSingBoxFn = func(context.Context, string) error { return nil }
+	verifySingBoxActiveFn = func(context.Context) error { return nil }
 	exitProbeFn = func(context.Context, *core.ISPConfig) (string, []string) { return "168.158.184.163", []string{"ok"} }
 
 	srv := NewServer(dir)

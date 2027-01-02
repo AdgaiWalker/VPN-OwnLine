@@ -21,32 +21,168 @@ GO_SECRET_LOG_RE = re.compile(
 ALLOWED_GO_MODS = frozenset({"golang.org/x/crypto", "golang.org/x/sys"})
 HTTPAPI_IMPORT_PATH = "github.com/AdgaiWalker/VPN-OwnLine/go/internal/httpapi"
 HTTPAPI_IMPORT_ALLOWED_PREFIXES = ("go/cmd/ownlined/", "go/internal/httpapi/")
-GO_COMMENT_OR_STRING_RE = re.compile(r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|`[^`]*`')
-GO_DECL_START_RE = re.compile(r"^\s*(?:const|var|type|func)\b")
-GO_IMPORT_BLOCK_RE = re.compile(r"(?m)^\s*import\s*\(([\s\S]*?)\)")
-GO_IMPORT_SINGLE_RE = re.compile(r'(?m)^\s*import\s+(?:[A-Za-z_][A-Za-z0-9_]*\s+|\.\s+)?("([^"]+)"|`([^`]+)`)')
-GO_QUOTED_PATH_RE = re.compile(r'"([^"]+)"|`([^`]+)`')
+GO_SIMPLE_ESCAPES = {
+    "a": "\a",
+    "b": "\b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "v": "\v",
+    "\\": "\\",
+    '"': '"',
+    "'": "'",
+}
+
+
+def _unquote_go_string(raw: str) -> str:
+    if len(raw) >= 2 and raw[0] == "`" and raw[-1] == "`":
+        return raw[1:-1].replace("\r", "")
+    if len(raw) < 2 or raw[0] != '"' or raw[-1] != '"':
+        return raw
+    inner = raw[1:-1]
+    out: list[str] = []
+    i = 0
+    n = len(inner)
+    while i < n:
+        ch = inner[i]
+        if ch != "\\" or i + 1 >= n:
+            out.append(ch)
+            i += 1
+            continue
+        nxt = inner[i + 1]
+        if nxt in GO_SIMPLE_ESCAPES:
+            out.append(GO_SIMPLE_ESCAPES[nxt])
+            i += 2
+        elif nxt == "x" and i + 4 <= n:
+            out.append(chr(int(inner[i + 2 : i + 4], 16)))
+            i += 4
+        elif nxt == "u" and i + 6 <= n:
+            out.append(chr(int(inner[i + 2 : i + 6], 16)))
+            i += 6
+        elif nxt == "U" and i + 10 <= n:
+            out.append(chr(int(inner[i + 2 : i + 10], 16)))
+            i += 10
+        elif nxt in "01234567" and i + 4 <= n:
+            out.append(chr(int(inner[i + 1 : i + 4], 8)))
+            i += 4
+        else:
+            out.append(nxt)
+            i += 2
+    return "".join(out)
+
+
+def _tokenize_go_header(src: str) -> list[tuple[str, str]]:
+    """Tokenize Go source up to and including import declarations."""
+    tokens: list[tuple[str, str]] = []
+    i = 0
+    n = len(src)
+    while i < n:
+        ch = src[i]
+        if ch in " \t\r\n":
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and src[i + 1] == "/":
+            nl = src.find("\n", i + 2)
+            i = n if nl == -1 else nl + 1
+            continue
+        if ch == "/" and i + 1 < n and src[i + 1] == "*":
+            end = src.find("*/", i + 2)
+            i = n if end == -1 else end + 2
+            continue
+        if ch == '"':
+            j = i + 1
+            while j < n:
+                if src[j] == "\\":
+                    j += 2
+                    continue
+                if src[j] == '"':
+                    j += 1
+                    break
+                j += 1
+            tokens.append(("str", src[i:j]))
+            i = j
+            continue
+        if ch == "`":
+            end = src.find("`", i + 1)
+            j = n if end == -1 else end + 1
+            tokens.append(("str", src[i:j]))
+            i = j
+            continue
+        if ch == "'":
+            j = i + 1
+            while j < n:
+                if src[j] == "\\":
+                    j += 2
+                    continue
+                if src[j] == "'":
+                    j += 1
+                    break
+                j += 1
+            tokens.append(("rune", src[i:j]))
+            i = j
+            continue
+        if ch in "();.":
+            tokens.append((ch, ch))
+            i += 1
+            continue
+        if ch.isalpha() or ch == "_":
+            j = i + 1
+            while j < n and (src[j].isalnum() or src[j] == "_"):
+                j += 1
+            tokens.append(("ident", src[i:j]))
+            i = j
+            continue
+        # Any other symbol cannot appear in a package/import clause.
+        tokens.append(("sym", ch))
+        i += 1
+    return tokens
 
 
 def _extract_go_imports(src: str) -> list[str]:
-    # Strip line and block comments while keeping string/raw literals intact.
-    cleaned = GO_COMMENT_OR_STRING_RE.sub(
-        lambda m: "" if m.group(0).startswith(("//", "/*")) else m.group(0),
-        src,
-    )
-    # Per Go grammar, import declarations precede all const/var/type/func declarations.
-    header_lines: list[str] = []
-    for ln in cleaned.splitlines():
-        if GO_DECL_START_RE.match(ln):
-            break
-        header_lines.append(ln)
-    header = "\n".join(header_lines)
+    """Parse Go import paths strictly from the package/import header."""
+    toks = _tokenize_go_header(src)
+    idx = 0
+    n = len(toks)
+    # Require and skip `package <ident>`.
+    if idx + 1 >= n or toks[idx] != ("ident", "package") or toks[idx + 1][0] != "ident":
+        return []
+    idx += 2
+    if idx < n and toks[idx][0] == ";":
+        idx += 1
+
     imports: list[str] = []
-    for block in GO_IMPORT_BLOCK_RE.findall(header):
-        for qm in GO_QUOTED_PATH_RE.finditer(block):
-            imports.append(qm.group(1) or qm.group(2))
-    for sm in GO_IMPORT_SINGLE_RE.finditer(header):
-        imports.append(sm.group(2) or sm.group(3))
+    while idx < n:
+        kind, val = toks[idx]
+        if kind == ";":
+            idx += 1
+            continue
+        if (kind, val) != ("ident", "import"):
+            # Stop at the first non-import top-level declaration (const/var/type/func/etc.).
+            break
+        idx += 1
+        if idx < n and toks[idx][0] == "(":
+            idx += 1
+            while idx < n and toks[idx][0] != ")":
+                tk, _tv = toks[idx]
+                if tk == ";":
+                    idx += 1
+                    continue
+                if tk in ("ident", "."):
+                    idx += 1
+                if idx < n and toks[idx][0] == "str":
+                    imports.append(_unquote_go_string(toks[idx][1]))
+                    idx += 1
+                else:
+                    idx += 1
+            if idx < n and toks[idx][0] == ")":
+                idx += 1
+        else:
+            if idx < n and toks[idx][0] in ("ident", "."):
+                idx += 1
+            if idx < n and toks[idx][0] == "str":
+                imports.append(_unquote_go_string(toks[idx][1]))
+                idx += 1
     return imports
 
 

@@ -159,3 +159,25 @@ func TestApplyTxnExplicitRollbackIdempotent(t *testing.T) {
 		t.Fatalf("expected undo called exactly once, got %d", calls)
 	}
 }
+
+func TestApplyTxnRollbackUsesDetachedContextWhenCallerCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var tx Txn
+	undoSawLiveCtx := false
+
+	if err := tx.Do(ctx, "s0", func(context.Context) error { return nil }, func(rbCtx context.Context) error {
+		undoSawLiveCtx = rbCtx.Err() == nil
+		return nil
+	}); err != nil {
+		t.Fatalf("s0 failed: %v", err)
+	}
+	cancel()
+	errStep := errors.New("cancelled step failed")
+	err := tx.Do(ctx, "s1", func(context.Context) error { return errStep }, nil)
+	if !errors.Is(err, errStep) {
+		t.Fatalf("expected errStep, got %v", err)
+	}
+	if !undoSawLiveCtx {
+		t.Fatal("expected automatic rollback undo to receive detached non-cancelled context")
+	}
+}

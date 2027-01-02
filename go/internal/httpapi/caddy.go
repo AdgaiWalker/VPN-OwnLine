@@ -32,8 +32,7 @@ var (
 	bcryptCost       = 14
 	reloadCaddyFn    = defaultReloadCaddy
 	chownCaddyFileFn = func(path string) error {
-		chownRootGroup(path, "caddy")
-		return nil
+		return chownRootGroup(path, "caddy")
 	}
 	bcryptGenerateFn = func(pw []byte, cost int) ([]byte, error) {
 		return bcrypt.GenerateFromPassword(pw, cost)
@@ -45,29 +44,32 @@ func defaultReloadCaddy(ctx context.Context, dataDir string) error {
 		return nil
 	}
 	if _, err := exec.LookPath("systemctl"); err != nil {
-		return nil
+		return errors.New("systemctl unavailable")
 	}
 	if _, err := os.Stat("/etc/systemd/system/caddy.service"); err != nil {
 		if _, err2 := os.Stat("/lib/systemd/system/caddy.service"); err2 != nil {
-			return nil
+			return errors.New("caddy.service unavailable")
 		}
 	}
 	return provenance.VerifyLocalAndRunSystemctl(ctx, dataDir, "reload", "caddy")
 }
 
-func chownRootGroup(path, groupName string) {
+func chownRootGroup(path, groupName string) error {
 	if os.Geteuid() != 0 {
-		return
+		return nil
 	}
 	grp, err := user.LookupGroup(groupName)
 	if err != nil {
-		return
+		return fmt.Errorf("lookup group %s: %w", groupName, err)
 	}
 	gid, err := strconv.Atoi(grp.Gid)
 	if err != nil {
-		return
+		return fmt.Errorf("parse gid for group %s: %w", groupName, err)
 	}
-	_ = os.Chown(path, 0, gid)
+	if err := os.Chown(path, 0, gid); err != nil {
+		return fmt.Errorf("chown %s to root:%s: %w", path, groupName, err)
+	}
+	return nil
 }
 
 func inspectCaddyCredentials(cfg string) (domain, user, hash string, ok bool) {
@@ -82,8 +84,11 @@ func inspectCaddyCredentials(cfg string) (domain, user, hash string, ok bool) {
 
 func validateAndReloadCaddy(ctx context.Context, dataDir, caddyPath string, desired []byte) error {
 	dir := filepath.Dir(caddyPath)
-	return withServiceLockCtx(ctx, dir, func() error {
+	return withServiceLockCtx(ctx, dataDir, func() error {
 		prevBytes, hadPrevErr := os.ReadFile(caddyPath)
+		if hadPrevErr != nil && !errors.Is(hadPrevErr, os.ErrNotExist) {
+			return fmt.Errorf("read existing caddyfile: %w", hadPrevErr)
+		}
 		hadPrev := hadPrevErr == nil
 
 		tmp, err := os.CreateTemp(dir, ".ownline-caddy-*")
@@ -108,6 +113,7 @@ func validateAndReloadCaddy(ctx context.Context, dataDir, caddyPath string, desi
 		}
 
 		var tx core.Txn
+		var rollbackErr error
 		defer func() {
 			rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 			defer rbCancel()
@@ -122,11 +128,17 @@ func validateAndReloadCaddy(ctx context.Context, dataDir, caddyPath string, desi
 			if hadPrev {
 				restoreErr := store.AtomicWriteFileWithPrepare(caddyPath, prevBytes, 0o640, chownCaddyFileFn)
 				if restoreErr != nil {
+					rollbackErr = errors.Join(rollbackErr, restoreErr)
 					return restoreErr
 				}
-				return reloadCaddyFn(undoCtx, dataDir)
+				if rerr := reloadCaddyFn(undoCtx, dataDir); rerr != nil {
+					rollbackErr = errors.Join(rollbackErr, rerr)
+					return rerr
+				}
+				return nil
 			}
 			if remErr := os.Remove(caddyPath); remErr != nil && !errors.Is(remErr, os.ErrNotExist) {
+				rollbackErr = errors.Join(rollbackErr, remErr)
 				return remErr
 			}
 			return nil
@@ -137,6 +149,9 @@ func validateAndReloadCaddy(ctx context.Context, dataDir, caddyPath string, desi
 		if err := tx.Do(ctx, "reload_caddy", func(c context.Context) error {
 			return reloadCaddyFn(c, dataDir)
 		}, nil); err != nil {
+			if rollbackErr != nil {
+				return errors.Join(errStateReconcileRequired, fmt.Errorf("caddy reload failed and recovery failed: %w", err), rollbackErr)
+			}
 			return fmt.Errorf("caddy reload failed (rolled back): %w", err)
 		}
 		tx.Commit()

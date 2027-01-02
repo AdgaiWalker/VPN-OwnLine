@@ -308,20 +308,54 @@ func (s *Server) proxyBillingMaster(w http.ResponseWriter, ctx context.Context, 
 	s.writeBillingMasterResult(w, pc.Origin, action, resp, status, err)
 }
 
-func hasBillingForbiddenKey(body map[string]any) bool {
-	for k := range body {
-		if isBillingForbiddenKey(k) {
-			return true
-		}
+func hasBillingForbiddenValue(v any, depth int) bool {
+	if depth > 8 {
+		return true
 	}
-	if rule, ok := body["rule"].(map[string]any); ok {
-		for k := range rule {
-			if isBillingForbiddenKey(k) {
+	switch tv := v.(type) {
+	case map[string]any:
+		for k, item := range tv {
+			if isBillingForbiddenKey(k) || hasBillingForbiddenValue(item, depth+1) {
+				return true
+			}
+		}
+	case []any:
+		for _, item := range tv {
+			if hasBillingForbiddenValue(item, depth+1) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+func hasBillingForbiddenKey(body map[string]any) bool {
+	return hasBillingForbiddenValue(body, 0)
+}
+
+func stripBillingForbiddenValue(v any, depth int) any {
+	if depth > 8 {
+		return nil
+	}
+	switch tv := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(tv))
+		for k, item := range tv {
+			if isBillingForbiddenKey(k) {
+				continue
+			}
+			out[k] = stripBillingForbiddenValue(item, depth+1)
+		}
+		return out
+	case []any:
+		out := make([]any, len(tv))
+		for i, item := range tv {
+			out[i] = stripBillingForbiddenValue(item, depth+1)
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 func finiteFloatField(body map[string]any, key string) (float64, bool, bool) {
@@ -424,12 +458,9 @@ func (s *Server) writeBillingMasterResult(w http.ResponseWriter, origin, action 
 		s.writeBillingErr(w, http.StatusOK, code, billingErrorMsg(resp, fmt.Sprintf("总控面板返回 HTTP %d。", status)))
 		return
 	}
-	out := make(map[string]any, len(resp)+2)
-	for k, v := range resp {
-		if isBillingForbiddenKey(k) {
-			continue
-		}
-		out[k] = v
+	out, _ := stripBillingForbiddenValue(resp, 0).(map[string]any)
+	if out == nil {
+		out = make(map[string]any, 2)
 	}
 	out["ok"] = true
 	if _, exists := out["master_origin"]; !exists {

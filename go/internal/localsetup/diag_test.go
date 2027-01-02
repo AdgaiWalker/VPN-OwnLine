@@ -59,4 +59,47 @@ func TestRedactDiagDetailCoversAllNineSampleClasses(t *testing.T) {
 	if got["password"] != "[REDACTED]" {
 		t.Fatalf("expected secret key password to be [REDACTED], got %v", got["password"])
 	}
+
+	// Regression checks for semicolon passwords, short Bearer, full URLs, and api_key.
+	extra := RedactDiagDetail(map[string]any{
+		"semi1":   "password=;FAKE_CANARY",
+		"semi2":   "password=alpha;FAKE_CANARY",
+		"bearer":  "Authorization: Bearer x",
+		"api_key": "RAW_API_KEY_CANARY",
+		"sub":     "https://panel.invalid/s/tok",
+		"join":    "https://panel.invalid/join/tok123",
+		"keep":    "https://panel.invalid/join/agent/heartbeat",
+	})
+	extraRaw, _ := json.Marshal(extra)
+	for _, needle := range []string{"FAKE_CANARY", "Bearer x", "RAW_API_KEY_CANARY", "/s/tok", "tok123"} {
+		if strings.Contains(string(extraRaw), needle) {
+			t.Fatalf("RedactDiagDetail leaked %q: %s", needle, string(extraRaw))
+		}
+	}
+	if extra["keep"] != "https://panel.invalid/join/agent/heartbeat" {
+		t.Fatalf("heartbeat URL falsely redacted: %v", extra["keep"])
+	}
+}
+
+func TestValidateUXEpisodeChecksSurfacePlatformAndTriggers(t *testing.T) {
+	if _, err := ValidateUXEpisode(map[string]any{"episode": "setup_server", "outcome": "direct_hit", "surface": "bad_surface"}); err == nil {
+		t.Fatal("expected invalid surface error")
+	}
+	if _, err := ValidateUXEpisode(map[string]any{"episode": "setup_server", "outcome": "direct_hit", "platform": "bad_platform"}); err == nil {
+		t.Fatal("expected invalid platform error")
+	}
+	ep, err := ValidateUXEpisode(map[string]any{
+		"episode":  "setup_server",
+		"outcome":  "direct_hit",
+		"surface":  "local_setup",
+		"platform": "macos",
+		"triggers": []any{"missing_host_guide", "unknown_trigger"},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	tr, _ := ep["triggers"].([]string)
+	if len(tr) != 1 || tr[0] != "missing_host_guide" {
+		t.Fatalf("expected valid trigger preserved, got %+v", ep["triggers"])
+	}
 }

@@ -402,12 +402,21 @@ def check_event_registry_schema(root: Path, ctx: _RepoCtx | None = None) -> list
     if not c.exists(schema_rel):
         return [_err("event_registry_schema", schema_rel, f"Missing {schema_rel}")]
     import json
+
+    def _reject_dups(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        obj: dict[str, object] = {}
+        for k, v in pairs:
+            if k in obj:
+                raise ValueError(f"duplicate JSON key: {k!r}")
+            obj[k] = v
+        return obj
+
     try:
-        data = json.loads(c.text(schema_rel))
+        data = json.loads(c.text(schema_rel), object_pairs_hook=_reject_dups)
     except Exception as exc:
         return [_err("event_registry_schema", schema_rel, f"Invalid JSON in {schema_rel}: {exc}")]
-    if not isinstance(data, dict) or data.get("schema_version") != 1:
-        errors.append(_err("event_registry_schema", schema_rel, "schema_version must be 1"))
+    if not isinstance(data, dict) or not (type(data.get("schema_version")) is int and data.get("schema_version") == 1):
+        errors.append(_err("event_registry_schema", schema_rel, "schema_version must be integer 1"))
     sc_re = _rx(r"^[a-z][a-z0-9_]*$")
     for field in ("episodes", "outcomes", "triggers", "surfaces", "platforms", "friction_keys"):
         items = data.get(field) if isinstance(data, dict) else None

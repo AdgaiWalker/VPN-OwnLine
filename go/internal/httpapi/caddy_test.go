@@ -168,3 +168,53 @@ func TestHandlePostDomainChangeUpdatesDomainAndStripsTLSInternal(t *testing.T) {
 		t.Fatalf("expected IP site with tls internal:\n%s", cfgAfterIP)
 	}
 }
+
+func TestValidateAndReloadCaddyAbortsOnReadError(t *testing.T) {
+	origReload := reloadCaddyFn
+	reloadCaddyFn = func(context.Context, string) error {
+		t.Fatal("reload must not run when existing caddyfile cannot be read")
+		return nil
+	}
+	t.Cleanup(func() { reloadCaddyFn = origReload })
+
+	dir := t.TempDir()
+	// Directory at caddyPath triggers non-ENOENT read error (EISDIR).
+	caddyPath := filepath.Join(dir, "Caddyfile")
+	if err := os.Mkdir(caddyPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateAndReloadCaddy(context.Background(), dir, caddyPath, []byte("https://example.com { }")); err == nil {
+		t.Fatal("expected read error to abort")
+	}
+	fi, err := os.Stat(caddyPath)
+	if err != nil || !fi.IsDir() {
+		t.Fatalf("existing path must not be removed or replaced, err=%v", err)
+	}
+}
+
+func TestValidateAndReloadCaddySecondaryReloadFailureRequiresReconcile(t *testing.T) {
+	origReload := reloadCaddyFn
+	errReload := errors.New("reload boom")
+	reloadCalls := 0
+	reloadCaddyFn = func(context.Context, string) error {
+		reloadCalls++
+		return errReload
+	}
+	t.Cleanup(func() { reloadCaddyFn = origReload })
+
+	dir := t.TempDir()
+	caddyPath := filepath.Join(dir, "Caddyfile")
+	oldHash, _ := bcrypt.GenerateFromPassword([]byte("OldPass123456!"), bcrypt.MinCost)
+	original := render.RenderCanonicalCaddyfile("old.example.com", string(oldHash), "job1", false)
+	if err := os.WriteFile(caddyPath, []byte(original), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	desired := strings.ReplaceAll(original, "old.example.com", "new.example.com")
+	err := validateAndReloadCaddy(context.Background(), dir, caddyPath, []byte(desired))
+	if !errors.Is(err, errStateReconcileRequired) || !errors.Is(err, errReload) {
+		t.Fatalf("expected errStateReconcileRequired + errReload, got %v", err)
+	}
+	if reloadCalls != 2 {
+		t.Fatalf("expected 2 reload calls (apply + rollback), got %d", reloadCalls)
+	}
+}

@@ -24,27 +24,33 @@ import (
 const sharedServiceLockPath = "/run/ownline-service.lock"
 
 var (
-	singBoxCheckFn     = defaultSingBoxCheck
-	restartSingBoxFn   = defaultRestartSingBox
-	stopSingBoxFn      = defaultStopSingBox
-	chownSingBoxFileFn = func(path string) error {
-		chownRootGroup(path, "sing-box")
-		return nil
+	singBoxCheckFn        = defaultSingBoxCheck
+	restartSingBoxFn      = defaultRestartSingBox
+	verifySingBoxActiveFn = defaultVerifySingBoxActive
+	stopSingBoxFn         = defaultStopSingBox
+	chownSingBoxFileFn    = func(path string) error {
+		return chownRootGroup(path, "sing-box")
 	}
 	chownRootFileFn = func(path string) error {
-		if os.Geteuid() == 0 {
-			_ = os.Chown(path, 0, 0)
+		if os.Geteuid() != 0 {
+			return nil
 		}
-		return nil
+		return os.Chown(path, 0, 0)
 	}
 )
 
-func resolveServiceLockPath(configDir string) string {
+func resolveServiceLockPath(dataDir string) string {
 	if f, err := os.OpenFile(sharedServiceLockPath, os.O_CREATE|os.O_RDWR, 0o600); err == nil {
 		_ = f.Close()
 		return sharedServiceLockPath
 	}
-	return filepath.Join(configDir, ".ownline-service.lock")
+	// Derive the fallback lock from the installation dataDir so sing-box,
+	// Caddy, and /repair share one lock per installation without splitting
+	// across service subdirectories when /run is not writable.
+	if strings.TrimSpace(dataDir) != "" {
+		return filepath.Join(dataDir, ".ownline-service.lock")
+	}
+	return filepath.Join(os.TempDir(), "ownline-service.lock")
 }
 
 func withServiceLockCtx(ctx context.Context, configDir string, fn func() error) error {
@@ -90,6 +96,33 @@ func defaultControlSingBox(ctx context.Context, dataDir, action string) error {
 
 func defaultRestartSingBox(ctx context.Context, dataDir string) error {
 	return defaultControlSingBox(ctx, dataDir, "restart")
+}
+
+func defaultVerifySingBoxActive(ctx context.Context) error {
+	if os.Getenv("LADDER_SKIP_SYSTEMCTL") == "1" {
+		return nil
+	}
+	if _, err := exec.LookPath("systemctl"); err != nil {
+		return errors.New("systemctl unavailable")
+	}
+	if _, err := os.Stat("/etc/systemd/system/sing-box.service"); err != nil {
+		if _, err2 := os.Stat("/lib/systemd/system/sing-box.service"); err2 != nil {
+			return errors.New("sing-box.service unavailable")
+		}
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		err := exec.CommandContext(cctx, "systemctl", "is-active", "--quiet", "sing-box").Run()
+		cancel()
+		if err == nil {
+			return nil
+		}
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			return fmt.Errorf("sing-box failed active health check after restart: %w", err)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
 }
 
 func defaultStopSingBox(ctx context.Context, dataDir string) error {
@@ -227,17 +260,22 @@ func (s *Server) applyLocalSingBoxConfig(ctx context.Context) error {
 	sbDir := s.singBoxDirPath()
 	livePath := filepath.Join(sbDir, "config.json")
 	provPath := s.provenanceFilePath()
-	return withServiceLockCtx(ctx, sbDir, func() error {
+	return withServiceLockCtx(ctx, s.dataDir, func() error {
 		if err := provenance.VerifyLocal(s.dataDir, provPath, livePath); err != nil {
 			return err
 		}
 
-		// Ensure HY2 cert/key exist (RSA >= 2048) if any enabled local node is hysteria2.
+		// Stage HY2 cert/key pair before live swap so failures never leave half-written
+		// TLS material blocking subsequent retries.
+		var hy2CertPEM, hy2KeyPEM []byte
+		var hy2CrtPath, hy2KeyPath string
 		for _, n := range localNodes {
 			if strings.EqualFold(n.Type, "hysteria2") {
 				crtPath := filepath.Join(sbDir, "hy2.crt")
 				keyPath := filepath.Join(sbDir, "hy2.key")
-				if _, e1 := os.Stat(crtPath); e1 != nil {
+				_, e1 := os.Stat(crtPath)
+				_, e2 := os.Stat(keyPath)
+				if e1 != nil || e2 != nil {
 					sni := n.SNI
 					if sni == "" {
 						sni = "www.apple.com"
@@ -246,18 +284,64 @@ func (s *Server) applyLocalSingBoxConfig(ctx context.Context) error {
 					if cerr != nil {
 						return fmt.Errorf("generate hy2 cert: %w", cerr)
 					}
-					if err := store.AtomicWriteFile(crtPath, certPEM, 0o644); err != nil {
-						return err
-					}
-					if err := store.AtomicWriteFileWithPrepare(keyPath, keyPEM, 0o640, chownSingBoxFileFn); err != nil {
-						return err
-					}
+					hy2CrtPath, hy2KeyPath = crtPath, keyPath
+					hy2CertPEM, hy2KeyPEM = certPEM, keyPEM
 				}
 				break
 			}
 		}
 
 		// Stage and validate with real sing-box check -c before touching live config.
+		// If new HY2 material is pending, stage it into a temporary pair alongside config.
+		var hy2TxnUndo func(context.Context) error
+		if len(hy2CertPEM) > 0 && len(hy2KeyPEM) > 0 {
+			prevCrt, prevCrtErr := os.ReadFile(hy2CrtPath)
+			hadPrevCrt := prevCrtErr == nil
+			if prevCrtErr != nil && !errors.Is(prevCrtErr, os.ErrNotExist) {
+				return prevCrtErr
+			}
+			prevKey, prevKeyErr := os.ReadFile(hy2KeyPath)
+			hadPrevKey := prevKeyErr == nil
+			if prevKeyErr != nil && !errors.Is(prevKeyErr, os.ErrNotExist) {
+				return prevKeyErr
+			}
+			var hy2Tx core.Txn
+			if err := hy2Tx.Do(ctx, "write_hy2_crt", func(context.Context) error {
+				return store.AtomicWriteFile(hy2CrtPath, hy2CertPEM, 0o644)
+			}, func(context.Context) error {
+				if hadPrevCrt {
+					return store.AtomicWriteFile(hy2CrtPath, prevCrt, 0o644)
+				}
+				if remErr := os.Remove(hy2CrtPath); remErr != nil && !errors.Is(remErr, os.ErrNotExist) {
+					return remErr
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := hy2Tx.Do(ctx, "write_hy2_key", func(context.Context) error {
+				return store.AtomicWriteFileWithPrepare(hy2KeyPath, hy2KeyPEM, 0o640, chownSingBoxFileFn)
+			}, func(context.Context) error {
+				if hadPrevKey {
+					return store.AtomicWriteFileWithPrepare(hy2KeyPath, prevKey, 0o640, chownSingBoxFileFn)
+				}
+				if remErr := os.Remove(hy2KeyPath); remErr != nil && !errors.Is(remErr, os.ErrNotExist) {
+					return remErr
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+			hy2TxnUndo = func(rbCtx context.Context) error { return hy2Tx.Rollback(rbCtx) }
+			defer func() {
+				if hy2TxnUndo != nil {
+					rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+					defer rbCancel()
+					_ = hy2TxnUndo(rbCtx)
+				}
+			}()
+		}
+
 		stageFile, err := os.CreateTemp(sbDir, ".config.json.stage-*")
 		if err != nil {
 			return err
@@ -314,7 +398,11 @@ func (s *Server) applyLocalSingBoxConfig(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		return applySingBoxWithTxn(ctx, s.dataDir, livePath, provPath, prevCfg, prevProv, true, desiredBytes, append(dualManifest, '\n'), append(finalManifest, '\n'))
+		if err := applySingBoxWithTxn(ctx, s.dataDir, livePath, provPath, prevCfg, prevProv, true, desiredBytes, append(dualManifest, '\n'), append(finalManifest, '\n')); err != nil {
+			return err
+		}
+		hy2TxnUndo = nil
+		return nil
 	})
 }
 
@@ -348,7 +436,7 @@ func applySingBoxWithTxn(
 	// Step 0: register restart undo first so LIFO unwind restores live config and
 	// manifest before restarting sing-box on the recovered configuration.
 	if err := tx.Do(ctx, "arm_restart_rollback", nil, func(rbCtx context.Context) error {
-		if !restartAttempted {
+		if !restartAttempted || configRestoreErr != nil {
 			return nil
 		}
 		undoCtx, cancel := context.WithTimeout(context.WithoutCancel(rbCtx), 20*time.Second)
@@ -401,13 +489,17 @@ func applySingBoxWithTxn(
 		return err
 	}
 
-	// Step 3: restart sing-box.
+	// Step 3: restart sing-box and confirm it remains active before narrowing
+	// the dual-signed manifest (sing-box.service uses Type=simple).
 	if err := tx.Do(ctx, "restart_singbox", func(c context.Context) error {
 		restartAttempted = true
-		return restartSingBoxFn(c, dataDir)
+		if err := restartSingBoxFn(c, dataDir); err != nil {
+			return err
+		}
+		return verifySingBoxActiveFn(c)
 	}, nil); err != nil {
 		if configRestoreErr != nil || rollbackErr != nil {
-			return fmt.Errorf("%w: sing-box restart failed and recovery failed: %v", errStateReconcileRequired, err)
+			return errors.Join(errStateReconcileRequired, fmt.Errorf("sing-box restart failed and recovery failed: %w", err), rollbackErr)
 		}
 		return fmt.Errorf("sing-box restart failed (rolled back): %w", err)
 	}
@@ -417,7 +509,7 @@ func applySingBoxWithTxn(
 		return writeManifest(finalManifest)
 	}, nil); err != nil {
 		if configRestoreErr != nil || rollbackErr != nil {
-			return fmt.Errorf("%w: manifest commit failed and recovery failed: %v", errStateReconcileRequired, err)
+			return errors.Join(errStateReconcileRequired, fmt.Errorf("manifest commit failed and recovery failed: %w", err), rollbackErr)
 		}
 		return fmt.Errorf("manifest commit failed (rolled back): %w", err)
 	}

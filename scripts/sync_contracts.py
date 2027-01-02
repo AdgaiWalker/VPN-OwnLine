@@ -39,6 +39,23 @@ SYNC_VERSION_RE = re.compile(
 )
 
 
+def load_json_strict(text: str) -> object:
+    """Parse JSON while rejecting duplicate object keys."""
+    def _reject_dups(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        obj: dict[str, object] = {}
+        for k, v in pairs:
+            if k in obj:
+                raise ValueError(f"duplicate JSON key: {k!r}")
+            obj[k] = v
+        return obj
+
+    return json.loads(text, object_pairs_hook=_reject_dups)
+
+
+def _is_schema_version_one(val: object) -> bool:
+    return type(val) is int and val == 1
+
+
 def _validate_onboarding(data: dict) -> list[str]:
     errs = []
     for k in ("schema_version", "checked_at", "vps_options", "server_requirements", "webshare_isp", "clients", "custom_domain", "agent_brief"):
@@ -54,7 +71,7 @@ def _validate_onboarding(data: dict) -> list[str]:
 
 def _validate_errors(data: dict) -> list[str]:
     errs = []
-    if data.get("schema_version") != 1:
+    if not _is_schema_version_one(data.get("schema_version")):
         errs.append("errors.json schema_version must be 1")
     items = data.get("errors")
     if not isinstance(items, dict) or not items:
@@ -81,7 +98,7 @@ def _validate_errors(data: dict) -> list[str]:
 
 def _validate_ai_domains(data: dict) -> list[str]:
     errs = []
-    if data.get("schema_version") != 1:
+    if not _is_schema_version_one(data.get("schema_version")):
         errs.append("ai-domains.json schema_version must be 1")
     for k in ("keywords", "suffixes"):
         v = data.get(k)
@@ -100,7 +117,7 @@ def _validate_api_contract(text: str) -> list[str]:
 
 def _validate_password_policy(data: dict) -> list[str]:
     errs = []
-    if data.get("schema_version") != 1:
+    if not _is_schema_version_one(data.get("schema_version")):
         errs.append("password-policy.json schema_version must be 1")
     if not isinstance(data.get("min_length"), int) or data["min_length"] < 6:
         errs.append("password-policy.json min_length must be int >= 6")
@@ -115,7 +132,7 @@ def _validate_password_policy(data: dict) -> list[str]:
 
 def _validate_dependencies(data: dict) -> list[str]:
     errs = []
-    if data.get("schema_version") != 1:
+    if not _is_schema_version_one(data.get("schema_version")):
         errs.append("dependencies.json schema_version must be 1")
     comps = data.get("components")
     if not isinstance(comps, dict):
@@ -146,7 +163,7 @@ def _validate_dependencies(data: dict) -> list[str]:
 
 def _validate_ux_schema(data: dict) -> list[str]:
     errs = []
-    if data.get("schema_version") != 1:
+    if not _is_schema_version_one(data.get("schema_version")):
         errs.append("ux-schema.json schema_version must be 1")
     for k in ("episodes", "outcomes", "triggers", "surfaces", "platforms", "friction_keys"):
         v = data.get(k)
@@ -201,18 +218,26 @@ def validate_contracts() -> list[str]:
         raw = p.read_text(encoding="utf-8")
         if EMOJI_RE.search(raw):
             errs.append(f"contracts/{name} contains forbidden emoji")
-    if (CONTRACTS / "onboarding.json").is_file():
-        errs.extend(_validate_onboarding(json.loads((CONTRACTS / "onboarding.json").read_text(encoding="utf-8"))))
-    if (CONTRACTS / "errors.json").is_file():
-        errs.extend(_validate_errors(json.loads((CONTRACTS / "errors.json").read_text(encoding="utf-8"))))
-    if (CONTRACTS / "ai-domains.json").is_file():
-        errs.extend(_validate_ai_domains(json.loads((CONTRACTS / "ai-domains.json").read_text(encoding="utf-8"))))
-    if (CONTRACTS / "password-policy.json").is_file():
-        errs.extend(_validate_password_policy(json.loads((CONTRACTS / "password-policy.json").read_text(encoding="utf-8"))))
-    if (CONTRACTS / "dependencies.json").is_file():
-        errs.extend(_validate_dependencies(json.loads((CONTRACTS / "dependencies.json").read_text(encoding="utf-8"))))
-    if (CONTRACTS / "ux-schema.json").is_file():
-        errs.extend(_validate_ux_schema(json.loads((CONTRACTS / "ux-schema.json").read_text(encoding="utf-8"))))
+    json_validators = (
+        ("onboarding.json", _validate_onboarding),
+        ("errors.json", _validate_errors),
+        ("ai-domains.json", _validate_ai_domains),
+        ("password-policy.json", _validate_password_policy),
+        ("dependencies.json", _validate_dependencies),
+        ("ux-schema.json", _validate_ux_schema),
+    )
+    for name, validator in json_validators:
+        p = CONTRACTS / name
+        if p.is_file():
+            try:
+                parsed = load_json_strict(p.read_text(encoding="utf-8"))
+            except ValueError as exc:
+                errs.append(f"{name} invalid JSON: {exc}")
+                continue
+            if not isinstance(parsed, dict):
+                errs.append(f"{name} must be a JSON object")
+                continue
+            errs.extend(validator(parsed))
     if (CONTRACTS / "api-contract.yaml").is_file():
         errs.extend(_validate_api_contract((CONTRACTS / "api-contract.yaml").read_text(encoding="utf-8")))
     _, ver_errs = _load_version()

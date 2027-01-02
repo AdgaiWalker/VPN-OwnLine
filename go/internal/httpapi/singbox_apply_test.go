@@ -21,9 +21,12 @@ import (
 func TestToggleHY2AppliesSingBoxConfigAndRollsBackOnCheckFailure(t *testing.T) {
 	origCheck := singBoxCheckFn
 	origRestart := restartSingBoxFn
+	origVerify := verifySingBoxActiveFn
+	verifySingBoxActiveFn = func(context.Context) error { return nil }
 	t.Cleanup(func() {
 		singBoxCheckFn = origCheck
 		restartSingBoxFn = origRestart
+		verifySingBoxActiveFn = origVerify
 	})
 
 	dir := t.TempDir()
@@ -107,9 +110,12 @@ func TestToggleHY2AppliesSingBoxConfigAndRollsBackOnCheckFailure(t *testing.T) {
 func TestApplyLocalSingBoxConfigSurvivesRequestContextCancellation(t *testing.T) {
 	origCheck := singBoxCheckFn
 	origRestart := restartSingBoxFn
+	origVerify := verifySingBoxActiveFn
+	verifySingBoxActiveFn = func(context.Context) error { return nil }
 	t.Cleanup(func() {
 		singBoxCheckFn = origCheck
 		restartSingBoxFn = origRestart
+		verifySingBoxActiveFn = origVerify
 	})
 
 	dir := t.TempDir()
@@ -177,9 +183,12 @@ func TestApplyLocalSingBoxConfigSurvivesRequestContextCancellation(t *testing.T)
 func TestReconcileApplyDetectsDriftAndConvergesAndRepairRestarts(t *testing.T) {
 	origCheck := singBoxCheckFn
 	origRestart := restartSingBoxFn
+	origVerify := verifySingBoxActiveFn
+	verifySingBoxActiveFn = func(context.Context) error { return nil }
 	t.Cleanup(func() {
 		singBoxCheckFn = origCheck
 		restartSingBoxFn = origRestart
+		verifySingBoxActiveFn = origVerify
 	})
 	singBoxCheckFn = func(context.Context, string, string) error { return nil }
 	restarts := 0
@@ -266,10 +275,13 @@ func TestReconcileApplyDetectsDriftAndConvergesAndRepairRestarts(t *testing.T) {
 func TestEditNodeISPSyncsSiblingsAppliesSingBoxAndReportsControllable(t *testing.T) {
 	origCheck := singBoxCheckFn
 	origRestart := restartSingBoxFn
+	origVerify := verifySingBoxActiveFn
 	origExitProbe := exitProbeFn
+	verifySingBoxActiveFn = func(context.Context) error { return nil }
 	t.Cleanup(func() {
 		singBoxCheckFn = origCheck
 		restartSingBoxFn = origRestart
+		verifySingBoxActiveFn = origVerify
 		exitProbeFn = origExitProbe
 	})
 	exitProbeFn = func(context.Context, *core.ISPConfig) (string, []string) { return "", nil }
@@ -407,7 +419,12 @@ func seedOwnedConfig(t *testing.T, dir, sbDir string, config []byte) {
 
 func TestApplySingBoxWithTxnDeletesNewManifestOnRestartFailureAndPreservesModes(t *testing.T) {
 	origRestart := restartSingBoxFn
-	t.Cleanup(func() { restartSingBoxFn = origRestart })
+	origVerify := verifySingBoxActiveFn
+	verifySingBoxActiveFn = func(context.Context) error { return nil }
+	t.Cleanup(func() {
+		restartSingBoxFn = origRestart
+		verifySingBoxActiveFn = origVerify
+	})
 
 	dir := t.TempDir()
 	sbDir := filepath.Join(dir, "sing-box")
@@ -463,9 +480,210 @@ func TestApplySingBoxWithTxnDeletesNewManifestOnRestartFailureAndPreservesModes(
 		t.Fatalf("expected config.json mode 0640, got err=%v mode=%v", err, fi.Mode().Perm())
 	}
 
-	// Verify lock path resolution matches /run/ownline-service.lock or <configDir>/.ownline-service.lock.
+	// Verify lock path resolution matches /run/ownline-service.lock or <dataDir>/.ownline-service.lock.
 	lockPath := resolveServiceLockPath(sbDir)
 	if lockPath != sharedServiceLockPath && lockPath != filepath.Join(sbDir, ".ownline-service.lock") {
 		t.Fatalf("unexpected service lock path: %q", lockPath)
+	}
+}
+
+func TestApplySingBoxVerifyActiveFailureRollsBackBeforeNarrowing(t *testing.T) {
+	origRestart := restartSingBoxFn
+	origVerify := verifySingBoxActiveFn
+	t.Cleanup(func() {
+		restartSingBoxFn = origRestart
+		verifySingBoxActiveFn = origVerify
+	})
+
+	dir := t.TempDir()
+	sbDir := filepath.Join(dir, "sing-box")
+	if err := os.MkdirAll(sbDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	livePath := filepath.Join(sbDir, "config.json")
+	provPath := filepath.Join(sbDir, "prov.json")
+	prevCfg := []byte(`{"inbounds":[{"type":"vless"}]}`)
+	prevProv := []byte(`{"config_sha256":"old"}` + "\n")
+	desiredCfg := []byte(`{"inbounds":[{"type":"hysteria2"}]}`)
+	dualManifest := []byte(`{"config_sha256":"new","prev_config_sha256":"old"}` + "\n")
+	finalManifest := []byte(`{"config_sha256":"new"}` + "\n")
+	if err := os.WriteFile(livePath, prevCfg, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(provPath, prevProv, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	restarts := 0
+	restartSingBoxFn = func(context.Context, string) error { restarts++; return nil }
+	errInactive := errors.New("unit exited immediately")
+	verifySingBoxActiveFn = func(context.Context) error { return errInactive }
+
+	err := applySingBoxWithTxn(context.Background(), dir, livePath, provPath, prevCfg, prevProv, true, desiredCfg, dualManifest, finalManifest)
+	if !errors.Is(err, errInactive) {
+		t.Fatalf("expected errInactive, got %v", err)
+	}
+	if restarts != 2 {
+		t.Fatalf("expected initial restart + rollback restart (2), got %d", restarts)
+	}
+	gotCfg, _ := os.ReadFile(livePath)
+	gotProv, _ := os.ReadFile(provPath)
+	if !bytes.Equal(gotCfg, prevCfg) || !bytes.Equal(gotProv, prevProv) {
+		t.Fatalf("expected config and manifest rolled back, got cfg=%q prov=%q", string(gotCfg), string(gotProv))
+	}
+}
+
+func TestApplySingBoxConfigRestoreFailureSkipsSecondRestartAndRequiresReconcile(t *testing.T) {
+	origRestart := restartSingBoxFn
+	origVerify := verifySingBoxActiveFn
+	origChown := chownSingBoxFileFn
+	t.Cleanup(func() {
+		restartSingBoxFn = origRestart
+		verifySingBoxActiveFn = origVerify
+		chownSingBoxFileFn = origChown
+	})
+
+	dir := t.TempDir()
+	sbDir := filepath.Join(dir, "sing-box")
+	if err := os.MkdirAll(sbDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	livePath := filepath.Join(sbDir, "config.json")
+	provPath := filepath.Join(sbDir, "prov.json")
+	prevCfg := []byte(`{"inbounds":[{"type":"vless"}]}`)
+	prevProv := []byte(`{"config_sha256":"old"}` + "\n")
+	desiredCfg := []byte(`{"inbounds":[{"type":"hysteria2"}]}`)
+	dualManifest := []byte(`{"config_sha256":"new","prev_config_sha256":"old"}` + "\n")
+	finalManifest := []byte(`{"config_sha256":"new"}` + "\n")
+	if err := os.WriteFile(livePath, prevCfg, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(provPath, prevProv, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	chownCalls := 0
+	errRestoreChown := errors.New("simulated restore chown error")
+	chownSingBoxFileFn = func(string) error {
+		chownCalls++
+		if chownCalls >= 2 {
+			return errRestoreChown
+		}
+		return nil
+	}
+	restarts := 0
+	errRestart := errors.New("simulated restart boom")
+	restartSingBoxFn = func(context.Context, string) error {
+		restarts++
+		return errRestart
+	}
+	verifySingBoxActiveFn = func(context.Context) error { return nil }
+
+	err := applySingBoxWithTxn(context.Background(), dir, livePath, provPath, prevCfg, prevProv, true, desiredCfg, dualManifest, finalManifest)
+	if !errors.Is(err, errStateReconcileRequired) || !errors.Is(err, errRestart) || !errors.Is(err, errRestoreChown) {
+		t.Fatalf("expected joined errStateReconcileRequired + restart + restore err, got %v", err)
+	}
+	if restarts != 1 {
+		t.Fatalf("must skip recovery restart when config restore fails (expected 1 restart), got %d", restarts)
+	}
+	gotProv, _ := os.ReadFile(provPath)
+	if !bytes.Equal(gotProv, dualManifest) {
+		t.Fatalf("expected dualManifest preserved on restore failure, got %q", string(gotProv))
+	}
+}
+
+func TestApplySingBoxChownFailureAbortsBeforeReplacingConfig(t *testing.T) {
+	origRestart := restartSingBoxFn
+	origVerify := verifySingBoxActiveFn
+	origChown := chownSingBoxFileFn
+	t.Cleanup(func() {
+		restartSingBoxFn = origRestart
+		verifySingBoxActiveFn = origVerify
+		chownSingBoxFileFn = origChown
+	})
+
+	dir := t.TempDir()
+	sbDir := filepath.Join(dir, "sing-box")
+	if err := os.MkdirAll(sbDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	livePath := filepath.Join(sbDir, "config.json")
+	provPath := filepath.Join(sbDir, "prov.json")
+	prevCfg := []byte(`{"inbounds":[{"type":"vless"}]}`)
+	prevProv := []byte(`{"config_sha256":"old"}` + "\n")
+	desiredCfg := []byte(`{"inbounds":[{"type":"hysteria2"}]}`)
+	dualManifest := []byte(`{"config_sha256":"new","prev_config_sha256":"old"}` + "\n")
+	finalManifest := []byte(`{"config_sha256":"new"}` + "\n")
+	if err := os.WriteFile(livePath, prevCfg, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(provPath, prevProv, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	errChown := errors.New("lookup group sing-box failed")
+	chownSingBoxFileFn = func(string) error { return errChown }
+	restartSingBoxFn = func(context.Context, string) error { t.Fatal("restart must not run"); return nil }
+	verifySingBoxActiveFn = func(context.Context) error { return nil }
+
+	err := applySingBoxWithTxn(context.Background(), dir, livePath, provPath, prevCfg, prevProv, true, desiredCfg, dualManifest, finalManifest)
+	if !errors.Is(err, errChown) {
+		t.Fatalf("expected errChown, got %v", err)
+	}
+	gotCfg, _ := os.ReadFile(livePath)
+	if !bytes.Equal(gotCfg, prevCfg) {
+		t.Fatalf("expected original config untouched, got %q", string(gotCfg))
+	}
+}
+
+func TestApplyLocalSingBoxHY2RollbackRemovesNewCertAndKeyOnCheckFailure(t *testing.T) {
+	origCheck := singBoxCheckFn
+	origRestart := restartSingBoxFn
+	origVerify := verifySingBoxActiveFn
+	verifySingBoxActiveFn = func(context.Context) error { return nil }
+	t.Cleanup(func() {
+		singBoxCheckFn = origCheck
+		restartSingBoxFn = origRestart
+		verifySingBoxActiveFn = origVerify
+	})
+
+	dir := t.TempDir()
+	sbDir := filepath.Join(dir, "sing-box")
+	provPath := filepath.Join(dir, "prov.json")
+	t.Setenv("OWNLINE_SINGBOX_DIR", sbDir)
+	t.Setenv("OWNLINE_PROVENANCE_PATH", provPath)
+
+	secret, err := provenance.LoadMasterSecret(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.MkdirAll(sbDir, 0o755)
+	initCfg := []byte(`{"inbounds":[{"type":"vless","tls":{"reality":{"private_key":"cGFzc3dvcmQtc2VjcmV0LWtleS0xMjM0NTY3ODkwMTI"}}}]}`)
+	_ = os.WriteFile(filepath.Join(sbDir, "config.json"), initCfg, 0o640)
+	initManifest := provenance.SignProvenance("sv-local", provenance.ComputeConfigSHA256(initCfg), secret, 1700000000, "master")
+	mb, _ := json.Marshal(initManifest)
+	_ = os.WriteFile(provPath, mb, 0o600)
+
+	nm := core.NewNodeManager(dir)
+	_ = nm.Add(core.Node{
+		Name: "sv", Host: "198.51.100.10", Port: 443, Role: "exit", Type: "vless",
+		UUID: "11111111-1111-4111-8111-111111111111", PublicKey: "PUBKEY", ShortID: "abcd1234", SNI: "www.apple.com",
+		Local: true, Enabled: true, ProvenanceID: "sv-local",
+	})
+	_ = nm.Add(core.Node{
+		Name: "sv-hy2", Host: "198.51.100.10", Port: 443, Role: "exit", Type: "hysteria2",
+		Password: "hy2pw", SNI: "www.bing.com", Local: true, Enabled: true, ProvenanceID: "sv-local",
+	})
+	srv := NewServer(dir)
+	singBoxCheckFn = func(context.Context, string, string) error { return errors.New("check failed") }
+	restartSingBoxFn = func(context.Context, string) error { return nil }
+
+	if err := srv.applyLocalSingBoxConfig(context.Background()); err == nil {
+		t.Fatal("expected apply error when check fails")
+	}
+	for _, fn := range []string{"hy2.crt", "hy2.key"} {
+		if _, err := os.Stat(filepath.Join(sbDir, fn)); !os.IsNotExist(err) {
+			t.Fatalf("expected newly created %s removed on rollback, err=%v", fn, err)
+		}
 	}
 }

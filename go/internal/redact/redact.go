@@ -11,17 +11,19 @@ var (
 		repl string
 	}{
 		{regexp.MustCompile(`(?is)-----BEGIN [^-]+-----.*?(?:-----END [^-]+-----|$)`), "[REDACTED]"},
-		{regexp.MustCompile(`(?i)\b(Basic|Bearer)\s+[^\s"';,]{4,}`), "$1 [REDACTED]"},
+		{regexp.MustCompile(`(?i)\b(Basic|Bearer)\s+[^\s"']+`), "$1 [REDACTED]"},
 		{regexp.MustCompile(`(?i)curl\s+[^\r\n]*?/join/\S+[^\r\n]*`), "[REDACTED]"},
 		{regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^\s/@'"]+):([^\s/@'"]+)@`), "${1}[REDACTED]@"},
 		{regexp.MustCompile(`(^|[\s"'(\[{,;])([^\s:@'"/]{1,64}):([^\s:@'"/]{1,128})@([A-Za-z0-9.-]+:\d{1,5})\b`), "${1}[REDACTED]@${4}"},
 		{regexp.MustCompile(`\b((?:\d{1,3}\.){3}\d{1,3}|[A-Za-z0-9.-]+\.[A-Za-z]{2,}):(\d{1,5}):([^\s:'"]+):([^\s'"]+)`), "${1}:${2}:[REDACTED]"},
 		{regexp.MustCompile(`\bAKID[A-Za-z0-9]{10,}\b`), "[REDACTED]"},
 		{regexp.MustCompile(`(?i)\b(?:vless|vmess|ss|ssr|trojan|hysteria2|socks5h?)://[^\s"']+`), "[REDACTED]"},
+		{regexp.MustCompile(`https?://\S+/s/\S+`), "[REDACTED]"},
 		{regexp.MustCompile(`(/s/)[A-Za-z0-9._~%-]{6,}`), "${1}[REDACTED]"},
+		{regexp.MustCompile(`https?://\S+/join/(?:attach/|attach-binary/)?[A-Za-z0-9._~-]{6,}\S*`), "[REDACTED]"},
 		{regexp.MustCompile(`(/join/(?:attach/|attach-binary/)?)[A-Za-z0-9._~-]{6,}`), "${1}[REDACTED]"},
 		{regexp.MustCompile(`\b(?:vh|chk)_[A-Za-z0-9_-]+`), "[REDACTED]"},
-		{regexp.MustCompile(`(?i)((?:\\?["'])?(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub_token|agent_token|join[_-]token|api[_-]key|token)\b(?:\\?["'])?\s*[=:]\s*)(?:\\?["'])?([^\s,;'"}\]]{1,256})(?:\\?["'])?`), "${1}[REDACTED]"},
+		{regexp.MustCompile(`(?i)((?:\\?["'])?(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub_token|agent_token|join[_-]token|api[_-]?key|token)\b(?:\\?["'])?\s*[=:]\s*)(?:\\?"[^"\\]*(?:\\.[^"\\]*)*\\?"|'[^']*'|\S+)`), "${1}[REDACTED]"},
 	}
 
 	safeMetaKeys = map[string]bool{
@@ -34,6 +36,9 @@ var (
 		"token":         true,
 		"auth":          true,
 		"authorization": true,
+		"api_key":       true,
+		"api-key":       true,
+		"apikey":        true,
 		"join_token":    true,
 		"join-token":    true,
 		"agent_token":   true,

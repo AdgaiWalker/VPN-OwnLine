@@ -25,6 +25,9 @@ func TestRedactTextCoversAllSecretClasses(t *testing.T) {
 		{"vh_handle", "handle=vh_secretHandle123", "vh_secretHandle123"},
 		{"chk_handle", "tok=chk_secretCheck456", "chk_secretCheck456"},
 		{"api_key", "api_key=apikeycanary999", "apikeycanary999"},
+		{"password_leading_semi", "password=;FAKE_CANARY", "FAKE_CANARY"},
+		{"password_inner_semi", "password=alpha;FAKE_CANARY", "FAKE_CANARY"},
+		{"short_bearer", "Authorization: Bearer x", "Bearer x"},
 		{"join_hyphen_token", "join-token: joinhyphcanary888", "joinhyphcanary888"},
 		{"bearer", "Authorization: Bearer bearercanary777", "bearercanary777"},
 	}
@@ -37,7 +40,7 @@ func TestRedactTextCoversAllSecretClasses(t *testing.T) {
 		})
 	}
 
-	keep := "sub_token_restored=true /join/agent/heartbeat"
+	keep := "sub_token_restored=true /join/agent/heartbeat https://panel.invalid/join/agent/heartbeat"
 	if got := RedactText(keep); got != keep {
 		t.Fatalf("non-secret text falsely redacted: %q -> %q", keep, got)
 	}
@@ -47,6 +50,7 @@ func TestIsSecretKeyAndSafeMetaKeys(t *testing.T) {
 	secrets := []string{
 		"password", "ssh_password", "passwd", "passphrase", "private_key",
 		"secret", "secret_id", "secret_key", "token", "auth", "authorization",
+		"api_key", "api-key", "apikey",
 		"join_token", "join-token", "agent_token", "sub_token", "sub_url",
 		"cookie", "credential", "credentials", "proxy_url", "isp_proxy",
 		"raw_input", "vault_handle",

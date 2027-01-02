@@ -287,25 +287,32 @@ func (s *Server) handlePostRepair(w http.ResponseWriter, r *http.Request, body m
 			continue
 		}
 		cfgPath := filepath.Join(s.singBoxDirPath(), "config.json")
-		if cerr := singBoxCheckFn(r.Context(), s.singBoxDirPath(), cfgPath); cerr != nil {
+		var repairAfter string
+		var repairDetail string
+		var repairManual bool
+		err := withServiceLockCtx(r.Context(), s.dataDir, func() error {
+			if cerr := singBoxCheckFn(r.Context(), s.singBoxDirPath(), cfgPath); cerr != nil {
+				repairAfter = "config_error"
+				repairManual = true
+				repairDetail = cerr.Error()
+				return cerr
+			}
+			if rerr := restartSingBoxFn(r.Context(), s.dataDir); rerr != nil {
+				repairAfter = "restart_failed"
+				repairManual = true
+				repairDetail = rerr.Error()
+				return rerr
+			}
+			return nil
+		})
+		if err != nil {
 			results = append(results, map[string]any{
 				"name":            n.Name,
 				"ok":              false,
 				"before":          before,
-				"after":           "config_error",
-				"requires_manual": true,
-				"detail":          cerr.Error(),
-			})
-			continue
-		}
-		if rerr := restartSingBoxFn(r.Context(), s.dataDir); rerr != nil {
-			results = append(results, map[string]any{
-				"name":            n.Name,
-				"ok":              false,
-				"before":          before,
-				"after":           "restart_failed",
-				"requires_manual": true,
-				"detail":          rerr.Error(),
+				"after":           repairAfter,
+				"requires_manual": repairManual,
+				"detail":          repairDetail,
 			})
 			continue
 		}

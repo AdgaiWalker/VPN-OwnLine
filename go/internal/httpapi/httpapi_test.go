@@ -253,9 +253,21 @@ func TestExpandedControlPlaneEndpoints(t *testing.T) {
 		t.Fatalf("expected 400 on invalid ux episode, got %d", rec.Code)
 	}
 	rec = httptest.NewRecorder()
-	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/ux/episode", strings.NewReader(`{"episode":"connect_device","surface":"dashboard","platform":"macos","outcome":"direct_hit"}`)))
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/ux/episode", strings.NewReader(`{"episode":"connect_device","surface":"bad_surface","platform":"macos","outcome":"direct_hit"}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on invalid ux surface, got %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/ux/episode", strings.NewReader(`{"episode":"connect_device","surface":"dashboard","platform":"macos","outcome":"direct_hit","triggers":["missing_host_guide","unknown_trigger"]}`)))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 on valid ux episode, got %d: %s", rec.Code, rec.Body.String())
+	}
+	epBytes, err := os.ReadFile(filepath.Join(dir, "ux_episodes.jsonl"))
+	if err != nil {
+		t.Fatalf("read ux_episodes.jsonl: %v", err)
+	}
+	if !strings.Contains(string(epBytes), `"missing_host_guide"`) || strings.Contains(string(epBytes), `"unknown_trigger"`) {
+		t.Fatalf("expected valid trigger persisted and invalid filtered, got %s", string(epBytes))
 	}
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/ux/summary", nil))

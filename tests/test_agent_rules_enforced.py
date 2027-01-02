@@ -182,6 +182,52 @@ class AgentRulesEnforcedTests(unittest.TestCase):
             paths = {e["path"] for e in errs}
             self.assertEqual(paths, {"go/internal/ops/helper.go"})
 
+    def test_go_import_scanner_handles_adversarial_syntax(self):
+        from scripts import lint_go_invariants as lgi
+
+        target = lgi.HTTPAPI_IMPORT_PATH
+        cases = [
+            ("same_line", f'package p; import "{target}"\n', [target]),
+            ("block_comment_sep", f'package/*c*/p;import/*c*/"{target}"\n', [target]),
+            ("escaped_path", 'package p\nimport "\\x67ithub.com/AdgaiWalker/VPN-OwnLine/go/internal/httpapi"\n', [target]),
+            ("raw_multiline_after_decl", f'package p\nvar s = `\nimport "{target}"\n`\n', []),
+        ]
+        for name, src, expected in cases:
+            with self.subTest(name=name):
+                self.assertEqual(lgi._extract_go_imports(src), expected)
+
+    def test_ux_schema_rejects_bool_float_version_and_duplicate_keys(self):
+        from scripts import sync_contracts as sc
+
+        base = {
+            "episodes": ["setup_server"],
+            "outcomes": ["direct_hit"],
+            "triggers": ["missing_host_guide"],
+            "surfaces": ["dashboard"],
+            "platforms": ["macos"],
+            "friction_keys": ["retry"],
+        }
+        for bad_ver in (True, 1.0, "1", 2):
+            with self.subTest(schema_version=bad_ver):
+                data = dict(base, schema_version=bad_ver)
+                self.assertTrue(sc._validate_ux_schema(data))
+                with tempfile.TemporaryDirectory() as td:
+                    tmp = Path(td)
+                    (tmp / "contracts").mkdir()
+                    (tmp / "contracts" / "ux-schema.json").write_text(json.dumps(data), encoding="utf-8")
+                    errs = lri.check_event_registry_schema(tmp)
+                    self.assertTrue(any("schema_version" in e["message"] for e in errs), errs)
+
+        dup_json = '{"schema_version": 1, "schema_version": 1}'
+        with self.assertRaises(ValueError):
+            sc.load_json_strict(dup_json)
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            (tmp / "contracts").mkdir()
+            (tmp / "contracts" / "ux-schema.json").write_text(dup_json, encoding="utf-8")
+            errs = lri.check_event_registry_schema(tmp)
+            self.assertTrue(any("duplicate JSON key" in e["message"] for e in errs), errs)
+
 
 if __name__ == "__main__":
     unittest.main()

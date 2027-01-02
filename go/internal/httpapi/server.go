@@ -32,7 +32,7 @@ const MaxBodyBytes = 1_000_000
 
 var CurrentVersion = contracts.Version
 
-func initUXSchemaSets() (map[string]bool, map[string]bool, map[string]bool, map[string]bool, []string) {
+func initUXSchemaSets() (map[string]bool, map[string]bool, map[string]bool, map[string]bool, map[string]bool, []string) {
 	schema, err := contracts.LoadUXSchema()
 	if err != nil {
 		panic(fmt.Sprintf("load embedded ux-schema.json: %v", err))
@@ -44,10 +44,10 @@ func initUXSchemaSets() (map[string]bool, map[string]bool, map[string]bool, map[
 		}
 		return m
 	}
-	return toSet(schema.Episodes), toSet(schema.Surfaces), toSet(schema.Platforms), toSet(schema.Outcomes), schema.FrictionKeys
+	return toSet(schema.Episodes), toSet(schema.Surfaces), toSet(schema.Platforms), toSet(schema.Outcomes), toSet(schema.Triggers), schema.FrictionKeys
 }
 
-var uxEpisodeTypes, uxSurfaces, uxPlatforms, uxOutcomes, uxFrictionKeys = initUXSchemaSets()
+var uxEpisodeTypes, uxSurfaces, uxPlatforms, uxOutcomes, uxTriggers, uxFrictionKeys = initUXSchemaSets()
 
 type bootstrapCacheKey struct {
 	host               string
@@ -783,12 +783,22 @@ func (s *Server) handlePostUXEpisode(w http.ResponseWriter, body map[string]any)
 		return
 	}
 
+	triggers := []string{}
+	if rawTr, ok := body["triggers"].([]any); ok {
+		for _, item := range rawTr {
+			if s, ok := item.(string); ok && uxTriggers[s] {
+				triggers = append(triggers, s)
+			}
+		}
+	}
+
 	record := map[string]any{
 		"ts":       time.Now().UTC().Format(time.RFC3339),
 		"episode":  ep,
 		"surface":  surface,
 		"platform": platform,
 		"outcome":  outcome,
+		"triggers": triggers,
 	}
 	if err := appendBoundedJSONL(filepath.Join(s.dataDir, "ux_episodes.jsonl"), record, 500, 512*1024); err != nil {
 		writeErr(w, http.StatusInternalServerError, "failed to persist ux episode")
