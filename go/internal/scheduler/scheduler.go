@@ -57,8 +57,6 @@ type Scheduler struct {
 	nodes            *core.NodeManager
 	settings         *core.SettingsStore
 	fleetState       *core.FleetStateStore
-	billing          *core.BillingStore
-	telemetry        *core.TelemetryStore
 	agentTokens      *core.AgentTokenStore
 	events           *core.EventLogger
 	wg               sync.WaitGroup
@@ -99,8 +97,6 @@ func New(opts Options) *Scheduler {
 		nodes:            core.NewNodeManager(opts.DataDir),
 		settings:         core.NewSettingsStore(opts.DataDir),
 		fleetState:       core.NewFleetStateStore(opts.DataDir),
-		billing:          core.NewBillingStore(opts.DataDir),
-		telemetry:        core.NewTelemetryStore(opts.DataDir),
 		agentTokens:      core.NewAgentTokenStore(opts.DataDir),
 		events:           core.NewEventLogger(opts.DataDir),
 		agentOnlineState: make(map[string]bool),
@@ -501,7 +497,7 @@ func (s *Scheduler) sampleLocalTelemetry(ctx context.Context, nodes []core.Node,
 	defer s.localNicMu.Unlock()
 
 	host := strings.TrimSpace(localNode.Host)
-	rule, hasRule, err := s.billing.GetHost(host)
+	rule, hasRule, err := s.fleetState.GetBillingHost(host)
 	if err != nil {
 		log.Print("local billing rule load failed")
 		return false
@@ -640,13 +636,14 @@ func (s *Scheduler) RunUsageRefreshOnce(ctx context.Context) {
 	}
 	for _, n := range nodes {
 		if n.Local {
-			counters := core.ReadInterfaceTxCounters()
-			now := time.Now().UTC()
-			if err := core.BackfillSysstat(ctx, s.opts.DataDir, now, counters); err != nil {
-				log.Print("historical interface samples unavailable")
+			nicCounters := core.ReadInterfaceCounters()
+			txCounters := make(map[string]uint64, len(nicCounters))
+			for iface, c := range nicCounters {
+				txCounters[iface] = c.TxBytes
 			}
-			if err := core.RecordLocalTrafficSample(s.opts.DataDir, counters, now); err != nil {
-				log.Print("local traffic sample write failed")
+			now := time.Now().UTC()
+			if err := core.BackfillSysstat(ctx, s.opts.DataDir, now, txCounters); err != nil {
+				log.Print("historical interface samples unavailable")
 			}
 			break
 		}
@@ -771,22 +768,11 @@ func (s *Scheduler) RunUsageRefreshOnce(ctx context.Context) {
 	if latestDoc, lerr := s.fleetState.LoadAll(); lerr == nil {
 		updatedDoc = latestDoc
 	}
-	billingDoc := core.BillingDoc{Version: 1, Hosts: make(map[string]core.HostBillingRule, len(updatedDoc.Hosts))}
-	telDoc := core.TelemetryDoc{Version: 1, Hosts: make(map[string]core.HostTelemetry, len(updatedDoc.Hosts))}
-	for k, entry := range updatedDoc.Hosts {
-		if entry.Billing != nil {
-			billingDoc.Hosts[k] = *entry.Billing
-		}
-		if entry.Telemetry != nil {
-			telDoc.Hosts[k] = *entry.Telemetry
-		}
-	}
 	agentTokensDoc, _ := s.agentTokens.LoadAll()
 	fleet := core.BuildFleetMeterSnapshot(core.FleetMeterInput{
 		Now:            now,
 		Nodes:          nodes,
-		BillingDoc:     billingDoc,
-		TelDoc:         telDoc,
+		FleetDoc:       &updatedDoc,
 		Usage:          existing,
 		AgentTokensDoc: agentTokensDoc,
 		Threshold:      threshold,

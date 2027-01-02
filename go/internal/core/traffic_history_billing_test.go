@@ -12,17 +12,17 @@ func TestTrafficHistoryTelemetryAccumulationAndBackwardCompat(t *testing.T) {
 	day2 := day1.AddDate(0, 0, 1)
 
 	// Host A (local_nic) + Host B (agent) report multiple increments on day1.
-	if err := RecordTelemetryDaily(dir, "192.0.2.10", 1*BytesPerGiB, 2*BytesPerGiB, 2*BytesPerGiB, 0, "CNY", "local_nic", day1); err != nil {
+	if err := recordTelemetryDaily(dir, "192.0.2.10", 1*BytesPerGiB, 2*BytesPerGiB, 2*BytesPerGiB, 0, "CNY", "local_nic", day1); err != nil {
 		t.Fatalf("record host A #1: %v", err)
 	}
-	if err := RecordTelemetryDaily(dir, "192.0.2.10", 512<<20, 1*BytesPerGiB, 1*BytesPerGiB, 0, "CNY", "local_nic", day1.Add(time.Minute)); err != nil {
+	if err := recordTelemetryDaily(dir, "192.0.2.10", 512<<20, 1*BytesPerGiB, 1*BytesPerGiB, 0, "CNY", "local_nic", day1.Add(time.Minute)); err != nil {
 		t.Fatalf("record host A #2: %v", err)
 	}
 	// Case-insensitive host deduplication and invalid costDelta clamping.
-	if err := RecordTelemetryDaily(dir, "Relay.Example.COM", 2*BytesPerGiB, 1*BytesPerGiB, 3*BytesPerGiB, 0.36, "usd", "agent", day1); err != nil {
+	if err := recordTelemetryDaily(dir, "Relay.Example.COM", 2*BytesPerGiB, 1*BytesPerGiB, 3*BytesPerGiB, 0.36, "usd", "agent", day1); err != nil {
 		t.Fatalf("record host B #1: %v", err)
 	}
-	if err := RecordTelemetryDaily(dir, "relay.example.com", 0, 1*BytesPerGiB, 1*BytesPerGiB, math.NaN(), "USD", "agent", day1.Add(2*time.Minute)); err != nil {
+	if err := recordTelemetryDaily(dir, "relay.example.com", 0, 1*BytesPerGiB, 1*BytesPerGiB, math.NaN(), "USD", "agent", day1.Add(2*time.Minute)); err != nil {
 		t.Fatalf("record host B #2: %v", err)
 	}
 	// Cloud refresh on the same day must preserve accumulated telemetry fields on Host A.
@@ -34,7 +34,7 @@ func TestTrafficHistoryTelemetryAccumulationAndBackwardCompat(t *testing.T) {
 	}
 
 	// Day2 has only agent traffic.
-	if err := RecordTelemetryDaily(dir, "relay.example.com", 0, 4*BytesPerGiB, 4*BytesPerGiB, 0.48, "USD", "agent", day2); err != nil {
+	if err := recordTelemetryDaily(dir, "relay.example.com", 0, 4*BytesPerGiB, 4*BytesPerGiB, 0.48, "USD", "agent", day2); err != nil {
 		t.Fatalf("record day2: %v", err)
 	}
 
@@ -65,7 +65,7 @@ func TestTrafficStatsMultiHostTelemetryAndCloudHybrid(t *testing.T) {
 
 	// Host 1: Explicit package rule (CNY 30/mo) + local_nic telemetry (3 RX / 5 TX GiB, tx_only)
 	// alongside fresh cloud usage 120/500 GB. Per I16-B, explicit billing.json rules win.
-	bs := NewBillingStore(dir)
+	bs := newBillingTestStore(dir)
 	if _, err := bs.UpsertRule("192.0.2.10", HostBillingRule{
 		Mode:           BillingModePackage,
 		Direction:      DirectionTxOnly,
@@ -93,7 +93,7 @@ func TestTrafficStatsMultiHostTelemetryAndCloudHybrid(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ts := NewTelemetryStore(dir)
+	ts := newTelemetryTestStore(dir)
 	cnRule, _, _ := bs.GetHost("192.0.2.10")
 	usRule, _, _ := bs.GetHost("203.0.113.20")
 	if _, err := ts.ApplyHeartbeat(HeartbeatApplyInput{
@@ -114,7 +114,7 @@ func TestTrafficStatsMultiHostTelemetryAndCloudHybrid(t *testing.T) {
 	if err := RecordHostTraffic(dir, nodes[:1], map[string]map[string]any{"192.0.2.10": {"used": 120.0, "start": "2026-12-01"}}, now); err != nil {
 		t.Fatal(err)
 	}
-	if err := RecordTelemetryDaily(dir, "203.0.113.20", 2*BytesPerGiB, 4*BytesPerGiB, 6*BytesPerGiB, 0.60, "USD", "agent", now); err != nil {
+	if err := recordTelemetryDaily(dir, "203.0.113.20", 2*BytesPerGiB, 4*BytesPerGiB, 6*BytesPerGiB, 0.60, "USD", "agent", now); err != nil {
 		t.Fatal(err)
 	}
 
@@ -185,7 +185,7 @@ func TestRecordHostTrafficMixedAgentOrderingAndPoisonedPartialSelfHeal(t *testin
 	}
 
 	// Production order on Day 1: agent writes telemetry BEFORE Tencent Cloud snapshot runs.
-	if err := RecordTelemetryDaily(dir, agentHost, 9*BytesPerGiB, 9*BytesPerGiB, 9*BytesPerGiB, 0, "USD", "agent", day1); err != nil {
+	if err := recordTelemetryDaily(dir, agentHost, 9*BytesPerGiB, 9*BytesPerGiB, 9*BytesPerGiB, 0, "USD", "agent", day1); err != nil {
 		t.Fatalf("day1 agent telemetry: %v", err)
 	}
 	if err := RecordHostTraffic(dir, nodes, map[string]map[string]any{
@@ -195,7 +195,7 @@ func TestRecordHostTrafficMixedAgentOrderingAndPoisonedPartialSelfHeal(t *testin
 	}
 	// Production order on Day 2: agent writes 1.11 GiB BEFORE Tencent Cloud snapshot runs.
 	day2Bytes := int64(math.Round(1.11 * float64(BytesPerGiB)))
-	if err := RecordTelemetryDaily(dir, agentHost, day2Bytes, day2Bytes, day2Bytes, 0, "USD", "agent", day2); err != nil {
+	if err := recordTelemetryDaily(dir, agentHost, day2Bytes, day2Bytes, day2Bytes, 0, "USD", "agent", day2); err != nil {
 		t.Fatalf("day2 agent telemetry: %v", err)
 	}
 	if err := RecordHostTraffic(dir, nodes, map[string]map[string]any{
@@ -260,11 +260,11 @@ func TestRecordHostTrafficMixedAgentOrderingAndPoisonedPartialSelfHeal(t *testin
 		{Name: "sg", Host: cloudHostB, Role: "exit", Type: "vless", QuotaControlManaged: true, Enabled: true},
 		{Name: "or", Host: agentHost, Role: "exit", Type: "vless", Enabled: true},
 	}
-	_ = RecordTelemetryDaily(dir2, agentHost, BytesPerGiB, BytesPerGiB, BytesPerGiB, 0, "USD", "agent", day1)
+	_ = recordTelemetryDaily(dir2, agentHost, BytesPerGiB, BytesPerGiB, BytesPerGiB, 0, "USD", "agent", day1)
 	_ = RecordHostTraffic(dir2, twoCloudNodes, map[string]map[string]any{
 		cloudHost: {"used": 3.98, "start": "2026-12-01"},
 	}, day1.Add(time.Minute))
-	_ = RecordTelemetryDaily(dir2, agentHost, day2Bytes, day2Bytes, day2Bytes, 0, "USD", "agent", day2)
+	_ = recordTelemetryDaily(dir2, agentHost, day2Bytes, day2Bytes, day2Bytes, 0, "USD", "agent", day2)
 	_ = RecordHostTraffic(dir2, twoCloudNodes, map[string]map[string]any{
 		cloudHost:  {"used": 3.98, "start": "2026-12-01"},
 		cloudHostB: {"used": 10.0, "start": "2026-12-01"},

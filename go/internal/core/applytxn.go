@@ -10,7 +10,7 @@ import (
 const defaultRollbackTimeout = 20 * time.Second
 
 // Effect binds a side-effectful step with its explicit inverse operation.
-type Effect struct {
+type txnEffect struct {
 	Name string
 	Undo func(context.Context) error
 }
@@ -18,7 +18,7 @@ type Effect struct {
 // Txn executes side effects sequentially and unwinds all previously completed
 // effects in strict LIFO order whenever a later step fails or Commit is not called.
 type Txn struct {
-	effects    []Effect
+	effects    []txnEffect
 	committed  bool
 	rolledBack bool
 }
@@ -50,7 +50,7 @@ func (t *Txn) Do(ctx context.Context, name string, apply func(context.Context) e
 		}
 	}
 	if undo != nil {
-		t.effects = append(t.effects, Effect{Name: name, Undo: undo})
+		t.effects = append(t.effects, txnEffect{Name: name, Undo: undo})
 	}
 	return nil
 }

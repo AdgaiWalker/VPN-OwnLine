@@ -23,6 +23,8 @@ import (
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/contracts"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/guard"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/ops"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/provenance"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/sshkit"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
@@ -49,20 +51,17 @@ func initUXSchemaSets() (map[string]bool, map[string]bool, map[string]bool, map[
 
 var uxEpisodeTypes, uxSurfaces, uxPlatforms, uxOutcomes, uxTriggers, uxFrictionKeys = initUXSchemaSets()
 
-type bootstrapCacheKey struct {
-	host               string
-	user               string
+// stateVersionStamp captures the shared file-epoch and StatMeta snapshot
+// embedded across bootstrap, subscription, and device-route cache keys.
+type stateVersionStamp struct {
 	minuteBucket       int64
 	nodesEpoch         uint64
-	settingsEpoch      uint64
 	quotaSettingsEpoch uint64
 	fleetStateEpoch    uint64
 	agentTokensEpoch   uint64
 	remoteApplyEpoch   uint64
 	statusEpoch        uint64
-	dataDirMeta        store.FileMeta
 	nodesMeta          store.FileMeta
-	settingsMeta       store.FileMeta
 	quotaSettingsMeta  store.FileMeta
 	quotaPausedMeta    store.FileMeta
 	fleetStateMeta     store.FileMeta
@@ -71,23 +70,38 @@ type bootstrapCacheKey struct {
 	statusMeta         store.FileMeta
 }
 
+func (s *Server) currentStateVersionStamp() stateVersionStamp {
+	return stateVersionStamp{
+		minuteBucket:       time.Now().Unix() / 60,
+		nodesEpoch:         store.PathEpoch(s.nodesPath),
+		quotaSettingsEpoch: store.PathEpoch(s.quotaSettingsPath),
+		fleetStateEpoch:    store.PathEpoch(s.fleetState.Path()),
+		agentTokensEpoch:   store.PathEpoch(s.agentTokens.Path()),
+		remoteApplyEpoch:   store.PathEpoch(s.remoteApplyStatePath()),
+		statusEpoch:        store.PathEpoch(s.statusPath),
+		nodesMeta:          store.StatMeta(s.nodesPath),
+		quotaSettingsMeta:  store.StatMeta(s.quotaSettingsPath),
+		quotaPausedMeta:    store.StatMeta(guard.QuotaPausedPath),
+		fleetStateMeta:     store.StatMeta(s.fleetState.Path()),
+		agentTokensMeta:    store.StatMeta(s.agentTokens.Path()),
+		remoteApplyMeta:    store.StatMeta(s.remoteApplyStatePath()),
+		statusMeta:         store.StatMeta(s.statusPath),
+	}
+}
+
+type bootstrapCacheKey struct {
+	stateVersionStamp
+	host          string
+	user          string
+	settingsEpoch uint64
+	dataDirMeta   store.FileMeta
+	settingsMeta  store.FileMeta
+}
+
 type subFastCacheKey struct {
-	format             string
-	profile            string
-	minuteBucket       int64
-	nodesEpoch         uint64
-	quotaSettingsEpoch uint64
-	fleetStateEpoch    uint64
-	agentTokensEpoch   uint64
-	remoteApplyEpoch   uint64
-	statusEpoch        uint64
-	nodesMeta          store.FileMeta
-	quotaSettingsMeta  store.FileMeta
-	quotaPausedMeta    store.FileMeta
-	fleetStateMeta     store.FileMeta
-	agentTokensMeta    store.FileMeta
-	remoteApplyMeta    store.FileMeta
-	statusMeta         store.FileMeta
+	stateVersionStamp
+	format  string
+	profile string
 }
 
 type subFastCacheEntry struct {
@@ -111,21 +125,8 @@ type caddyUserCacheEntry struct {
 }
 
 type deviceRoutesCacheKey struct {
-	generation         string
-	minuteBucket       int64
-	nodesEpoch         uint64
-	quotaSettingsEpoch uint64
-	fleetStateEpoch    uint64
-	agentTokensEpoch   uint64
-	remoteApplyEpoch   uint64
-	statusEpoch        uint64
-	nodesMeta          store.FileMeta
-	quotaSettingsMeta  store.FileMeta
-	quotaPausedMeta    store.FileMeta
-	fleetStateMeta     store.FileMeta
-	agentTokensMeta    store.FileMeta
-	remoteApplyMeta    store.FileMeta
-	statusMeta         store.FileMeta
+	stateVersionStamp
+	generation string
 }
 
 type deviceRoutesCacheEntry struct {
@@ -145,8 +146,6 @@ type Server struct {
 	nodes             *core.NodeManager
 	settings          *core.SettingsStore
 	fleetState        *core.FleetStateStore
-	billing           *core.BillingStore
-	telemetry         *core.TelemetryStore
 	agentTokens       *core.AgentTokenStore
 	events            *core.EventLogger
 	publicRL          *rateLimiter
@@ -173,11 +172,8 @@ type Server struct {
 	jobs              map[string]*nodeJob
 	remoteSSHMu       sync.Mutex
 	remoteSSH         map[string]remoteSSHCred
-	nodeWriteSem      chan struct{}
-	diagSem           chan struct{}
-	diagMu            sync.Mutex
-	diagInFlight      map[string]bool
-	diagLastRun       map[string]time.Time
+	nodeWrite         *ops.NodeWriteGate
+	diag              *ops.DiagGate
 }
 
 func NewServer(dataDir string) *Server {
@@ -195,8 +191,6 @@ func NewServer(dataDir string) *Server {
 		nodes:             core.NewNodeManager(dataDir),
 		settings:          core.NewSettingsStore(dataDir),
 		fleetState:        core.NewFleetStateStore(dataDir),
-		billing:           core.NewBillingStore(dataDir),
-		telemetry:         core.NewTelemetryStore(dataDir),
 		agentTokens:       core.NewAgentTokenStore(dataDir),
 		events:            core.NewEventLogger(dataDir),
 		publicRL:          newRateLimiter(60, 60*time.Second),
@@ -209,10 +203,8 @@ func NewServer(dataDir string) *Server {
 		attachTokens:      newAttachTokenStore(),
 		tickets:           make(map[string]checkedTicket),
 		jobs:              make(map[string]*nodeJob),
-		nodeWriteSem:      make(chan struct{}, 1),
-		diagSem:           make(chan struct{}, 2),
-		diagInFlight:      make(map[string]bool),
-		diagLastRun:       make(map[string]time.Time),
+		nodeWrite:         ops.NewNodeWriteGate(),
+		diag:              ops.NewDiagGate(2),
 	}
 }
 
@@ -1003,6 +995,393 @@ func stringField(m map[string]any, key string) string {
 	return strings.TrimSpace(v)
 }
 
+type editMutationResult struct {
+	ispProvided     bool
+	runtimeAffected bool
+	appliedISP      *core.ISPConfig
+	appliedExitIP   string
+}
+
+func parseEditNodeISP(ctx context.Context, rawISP any) (*core.ISPConfig, string, error) {
+	if rawISP == nil || rawISP == "" {
+		return nil, "", nil
+	}
+	ispMap, ok := rawISP.(map[string]any)
+	if !ok {
+		return nil, "", core.ErrInvalidNode
+	}
+	ispType := strings.ToLower(strings.TrimSpace(stringField(ispMap, "type")))
+	if ispType == "" {
+		ispType = "socks"
+	}
+	if ispType != "socks" && ispType != "http" {
+		return nil, "", core.ErrInvalidNode
+	}
+	srv := strings.TrimSpace(stringField(ispMap, "server"))
+	if srv == "" || len(srv) > 253 || hasControlChars(srv) {
+		return nil, "", core.ErrInvalidNode
+	}
+	sp, ok := intFromAny(ispMap["server_port"], 0)
+	if !ok || sp < 1 || sp > 65535 {
+		return nil, "", core.ErrInvalidNode
+	}
+	user := stringField(ispMap, "username")
+	pass := stringField(ispMap, "password")
+	if hasControlChars(user) || hasControlChars(pass) {
+		return nil, "", core.ErrInvalidNode
+	}
+	udp, _ := ispMap["udp"].(bool)
+	aiOnly, _ := ispMap["ai_only"].(bool)
+	cfg := &core.ISPConfig{
+		Type:       ispType,
+		Server:     srv,
+		ServerPort: sp,
+		Username:   user,
+		Password:   pass,
+		UDP:        udp,
+		AIOnly:     aiOnly,
+	}
+	// Prefer the verified egress IP observed through the residential proxy;
+	// fall back to the ISP endpoint IP when probing is unavailable.
+	exitIP := ""
+	if net.ParseIP(srv) != nil {
+		exitIP = srv
+	}
+	if probed, _ := exitProbeFn(ctx, cfg); probed != "" {
+		exitIP = probed
+	}
+	return cfg, exitIP, nil
+}
+
+func applyNodeEditBasicFields(n *core.Node, body map[string]any) (bool, error) {
+	changed := false
+	if nn := stringField(body, "new_name"); nn != "" && nn != n.Name {
+		if len(nn) > 128 || hasControlChars(nn) {
+			return false, core.ErrInvalidNode
+		}
+		n.Name = nn
+		changed = true
+	}
+	if h := stringField(body, "host"); h != "" && h != n.Host {
+		if hasControlChars(h) {
+			return false, core.ErrInvalidNode
+		}
+		n.Host = h
+		changed = true
+	}
+	if rawPort, exists := body["port"]; exists {
+		p, ok := intFromAny(rawPort, n.Port)
+		if !ok || p < 1 || p > 65535 {
+			return false, core.ErrInvalidNode
+		}
+		if n.Port != p {
+			changed = true
+		}
+		n.Port = p
+	}
+	if role := stringField(body, "role"); role != "" {
+		switch role {
+		case "auto", "exit", "relay", "standalone":
+			if n.Role != role {
+				n.Role = role
+				changed = true
+			}
+		default:
+			return false, core.ErrInvalidNode
+		}
+	}
+	if _, exists := body["country"]; exists {
+		c := stringField(body, "country")
+		if len(c) > 64 || hasControlChars(c) {
+			return false, core.ErrInvalidNode
+		}
+		n.Country = c
+	}
+	if typ := stringField(body, "type"); typ != "" {
+		if n.Type != typ {
+			changed = true
+		}
+		n.Type = typ
+	}
+	if rawEn, exists := body["enabled"]; exists {
+		b, ok := rawEn.(bool)
+		if !ok {
+			return false, core.ErrInvalidNode
+		}
+		if n.Enabled != b {
+			changed = true
+		}
+		n.Enabled = b
+	}
+	if _, exists := body["display_name"]; exists {
+		if dn := stringField(body, "display_name"); dn != n.DisplayName {
+			n.DisplayName = dn
+			changed = true
+		}
+	}
+	if _, exists := body["sni"]; exists {
+		if nextSNI := stringField(body, "sni"); n.SNI != nextSNI {
+			n.SNI = nextSNI
+			changed = true
+		}
+	}
+	if _, exists := body["exit_country"]; exists {
+		if ec := stringField(body, "exit_country"); ec != n.ExitCountry {
+			n.ExitCountry = ec
+			changed = true
+		}
+	}
+	if _, exists := body["health"]; exists {
+		n.Health = stringField(body, "health")
+	}
+	rawExp, hasExp := body["expire_at"]
+	if !hasExp {
+		if lcMap, ok := body["lifecycle"].(map[string]any); ok {
+			rawExp, hasExp = lcMap["expire_at"]
+		}
+	}
+	if hasExp {
+		exp, ok := rawExp.(string)
+		if !ok {
+			return false, core.ErrInvalidNode
+		}
+		exp = strings.TrimSpace(exp)
+		if exp != "" {
+			if hasControlChars(exp) {
+				return false, core.ErrInvalidNode
+			}
+			if _, err := time.Parse("2006-01-02", exp); err != nil {
+				return false, core.ErrInvalidNode
+			}
+		}
+		n.ExpireAt = exp
+	}
+	return changed, nil
+}
+
+func applyNodeEditFields(ctx context.Context, n *core.Node, body map[string]any, siblingISP *core.ISPConfig, siblingExitIP string) (editMutationResult, error) {
+	var mut editMutationResult
+	changed, err := applyNodeEditBasicFields(n, body)
+	if err != nil {
+		return mut, err
+	}
+	mut.runtimeAffected = changed
+
+	if rawISP, exists := body["isp"]; exists {
+		cfg, exitIP, err := parseEditNodeISP(ctx, rawISP)
+		if err != nil {
+			return mut, err
+		}
+		mut.ispProvided = true
+		mut.runtimeAffected = true
+		n.ISP = cfg
+		n.ExitIP = exitIP
+		if cfg != nil {
+			cp := *cfg
+			mut.appliedISP = &cp
+		}
+		mut.appliedExitIP = exitIP
+		// ISP and WARP are mutually exclusive host egresses.
+		if n.WARPEnabled || n.WARP != nil {
+			n.WARPEnabled = false
+			if n.WARP != nil {
+				n.WARP["enabled"] = false
+			}
+		}
+	}
+	if rawAIOnly, exists := body["isp_ai_only"]; exists && !mut.ispProvided {
+		aiOnly, ok := rawAIOnly.(bool)
+		if !ok {
+			return mut, core.ErrInvalidNode
+		}
+		if n.ISP == nil && siblingISP != nil {
+			c := *siblingISP
+			n.ISP = &c
+			if n.ExitIP == "" {
+				n.ExitIP = siblingExitIP
+			}
+		}
+		if n.ISP == nil {
+			return mut, core.ErrInvalidNode
+		}
+		if n.ISP.AIOnly != aiOnly {
+			n.ISP.AIOnly = aiOnly
+			mut.runtimeAffected = true
+		}
+		mut.ispProvided = true
+		ispCopy := *n.ISP
+		mut.appliedISP = &ispCopy
+		mut.appliedExitIP = n.ExitIP
+	}
+	if rawNK, exists := body["newkey"]; exists {
+		if nk, ok := rawNK.(bool); ok && nk {
+			mut.runtimeAffected = true
+			if err := rotateNodeKeyMaterial(n); err != nil {
+				return mut, err
+			}
+		}
+	}
+	return mut, nil
+}
+
+func rotateNodeKeyMaterial(n *core.Node) error {
+	if n.Type == "hysteria2" {
+		b := make([]byte, 16)
+		if _, err := rand.Read(b); err != nil {
+			return err
+		}
+		n.Password = hex.EncodeToString(b)
+		return nil
+	}
+	u := make([]byte, 16)
+	if _, err := rand.Read(u); err != nil {
+		return err
+	}
+	u[6] = (u[6] & 0x0f) | 0x40
+	u[8] = (u[8] & 0x3f) | 0x80
+	n.UUID = fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", u[0:4], u[4:6], u[6:8], u[8:10], u[10:16])
+	sid := make([]byte, 8)
+	if _, err := rand.Read(sid); err != nil {
+		return err
+	}
+	n.ShortID = hex.EncodeToString(sid)
+	return nil
+}
+
+func syncEditedNodeSiblings(tx *core.NodeManager, origName string, updated core.Node, mut editMutationResult, prevNodes []core.Node) (runtimeChanged bool, errStatus int, errMsg string) {
+	if updated.Name != origName {
+		if _, hasCompanion, _ := tx.Get(origName + "-HY2"); hasCompanion {
+			newCompanion := updated.Name + "-HY2"
+			if _, cerr := tx.Edit(origName+"-HY2", func(cn *core.Node) error {
+				cn.Name = newCompanion
+				return nil
+			}); cerr != nil {
+				_, _ = tx.Edit(updated.Name, func(pn *core.Node) error {
+					pn.Name = origName
+					return nil
+				})
+				code := http.StatusBadRequest
+				if errors.Is(cerr, core.ErrNodeExists) {
+					code = http.StatusConflict
+				}
+				return false, code, "companion HY2 node rename failed: " + cerr.Error()
+			}
+			runtimeChanged = true
+		}
+	}
+	// Host-level residential ISP is shared by all managed protocol entries on the same host.
+	if mut.ispProvided && updated.Host != "" {
+		if all, lerr := tx.List(); lerr == nil {
+			changedSibling := false
+			for i := range all {
+				if all[i].Source != "external" && strings.EqualFold(strings.TrimSpace(all[i].Host), strings.TrimSpace(updated.Host)) && all[i].Name != updated.Name {
+					if all[i].WARPEnabled || all[i].WARP != nil {
+						all[i].WARPEnabled = false
+						if all[i].WARP != nil {
+							all[i].WARP["enabled"] = false
+						}
+						changedSibling = true
+					}
+					sameISP := (all[i].ISP == nil && mut.appliedISP == nil) ||
+						(all[i].ISP != nil && mut.appliedISP != nil && *all[i].ISP == *mut.appliedISP)
+					if !sameISP || all[i].ExitIP != mut.appliedExitIP {
+						if mut.appliedISP != nil {
+							ispCopy := *mut.appliedISP
+							all[i].ISP = &ispCopy
+						} else {
+							all[i].ISP = nil
+						}
+						all[i].ExitIP = mut.appliedExitIP
+						changedSibling = true
+					}
+				}
+			}
+			if changedSibling {
+				if serr := tx.SaveAll(all); serr != nil {
+					_ = tx.SaveAll(prevNodes)
+					return false, http.StatusInternalServerError, serr.Error()
+				}
+				runtimeChanged = true
+			}
+		}
+	}
+	return runtimeChanged, 0, ""
+}
+
+func (s *Server) syncEditedNodeRuntime(w http.ResponseWriter, r *http.Request, tx *core.NodeManager, prevNodes []core.Node, updated core.Node, oneTimeCred *remoteSSHCred, resp map[string]any) (string, bool) {
+	if updated.Local {
+		if aerr := s.applyLocalSingBoxConfig(r.Context()); aerr != nil {
+			rbErr := tx.SaveAll(prevNodes)
+			if rbErr != nil || errors.Is(aerr, errStateReconcileRequired) {
+				s.events.Log(core.EventLevelError, core.EventSrcControl, "node_edit_reconcile_required", updated.Host, fmt.Sprintf("name=%s err=%s rollback_err=%v", updated.Name, aerr.Error(), rbErr))
+				writeCodeErr(w, http.StatusInternalServerError, "state_reconcile_required", "sing-box apply failed; manual reconciliation required: "+aerr.Error())
+				return "", false
+			}
+			s.events.Log(core.EventLevelError, core.EventSrcControl, "node_edit_failed", updated.Host, fmt.Sprintf("name=%s rolled_back=true err=%s", updated.Name, aerr.Error()))
+			writeErr(w, http.StatusInternalServerError, "sing-box apply failed (nodes.json rolled back): "+aerr.Error())
+			return "", false
+		}
+		resp["config_sync"] = "applied_local"
+		return "applied_local", true
+	}
+	if s.hostSupportsConfigPull(updated.Host) {
+		rec, qerr := s.queueRemoteConfigPull(tx, updated.Host, remoteApplyModeForISP(updated.ISP))
+		if qerr != nil {
+			if rbErr := tx.SaveAll(prevNodes); rbErr != nil {
+				writeCodeErr(w, http.StatusInternalServerError, "state_reconcile_required", "failed to queue config pull and rollback failed: "+qerr.Error())
+				return "", false
+			}
+			writeErr(w, http.StatusInternalServerError, "failed to queue config pull (nodes.json rolled back): "+qerr.Error())
+			return "", false
+		}
+		resp["config_sync"] = "queued_pull"
+		resp["mode"] = "queued_pull"
+		resp["revision"] = rec.Revision
+		return "queued_pull", true
+	}
+	applied, aerr := s.applyRemoteHostConfig(r.Context(), tx, updated, oneTimeCred)
+	if aerr != nil {
+		var p *sshkit.Problem
+		if errors.As(aerr, &p) && (p.Code == "HOST_KEY_CONFIRMATION" || p.Code == "HOST_KEY_CHANGED") {
+			if rbErr := tx.SaveAll(prevNodes); rbErr != nil {
+				writeCodeErr(w, http.StatusConflict, "state_reconcile_required", "SSH fingerprint confirmation required and rollback failed")
+				return "", false
+			}
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"ok":            false,
+				"code":          p.Code,
+				"error":         p.Message,
+				"fingerprint":   p.Fingerprint,
+				"host_key_type": p.HostKeyType,
+			})
+			return "", false
+		}
+		rbErr := tx.SaveAll(prevNodes)
+		if rbErr != nil || errors.Is(aerr, errStateReconcileRequired) {
+			s.events.Log(core.EventLevelError, core.EventSrcControl, "node_edit_reconcile_required", updated.Host, fmt.Sprintf("name=%s err=%s rollback_err=%v", updated.Name, aerr.Error(), rbErr))
+			writeCodeErr(w, http.StatusBadGateway, "state_reconcile_required", "remote sing-box apply outcome uncertain; manual reconciliation required: "+aerr.Error())
+			return "", false
+		}
+		s.events.Log(core.EventLevelError, core.EventSrcControl, "node_edit_failed", updated.Host, fmt.Sprintf("name=%s rolled_back=true err=%s", updated.Name, aerr.Error()))
+		writeErr(w, http.StatusBadGateway, "remote sing-box apply failed (nodes.json rolled back): "+aerr.Error())
+		return "", false
+	}
+	if applied {
+		resp["config_sync"] = "applied_remote"
+		return "applied_remote", true
+	}
+	reason := "该远程节点的 SSH 凭据已不在当前进程内存中；请在下方提供一次性 SSH 凭据立即应用，或登录远端手动应用配置。建议升级远端 ownlined agent 以支持零 SSH 自动拉取。"
+	if perr := s.recordRemotePending(updated.Host, remoteApplyModeForISP(updated.ISP), reason); perr != nil {
+		s.events.Log(core.EventLevelError, core.EventSrcControl, "remote_pending_persist_failed", updated.Host, perr.Error())
+		writeCodeErr(w, http.StatusInternalServerError, "state_reconcile_required", "failed to persist remote pending state: "+perr.Error())
+		return "", false
+	}
+	resp["config_sync"] = "remote_manual_required"
+	resp["config_sync_reason"] = reason
+	resp["upgrade_agent_hint"] = "升级远端 ownlined agent 至支持 config_pull_v1 的版本后可免 SSH 自动生效"
+	return "remote_manual_required", true
+}
+
 func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body map[string]any, tx *core.NodeManager) {
 	name := stringField(body, "name")
 	if name == "" {
@@ -1014,8 +1393,6 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 		writeErr(w, 500, "cannot read nodes")
 		return
 	}
-	ispProvided := false
-	runtimeAffected := false
 	retryApply, _ := body["retry_apply"].(bool)
 	var siblingISP *core.ISPConfig
 	var siblingExitIP string
@@ -1029,233 +1406,11 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 			}
 		}
 	}
-	var appliedISP *core.ISPConfig
-	var appliedExitIP string
+	var mut editMutationResult
 	updated, err := tx.Edit(name, func(n *core.Node) error {
-		if nn := stringField(body, "new_name"); nn != "" && nn != n.Name {
-			if len(nn) > 128 || hasControlChars(nn) {
-				return core.ErrInvalidNode
-			}
-			n.Name = nn
-			runtimeAffected = true
-		}
-		if h := stringField(body, "host"); h != "" && h != n.Host {
-			if hasControlChars(h) {
-				return core.ErrInvalidNode
-			}
-			n.Host = h
-			runtimeAffected = true
-		}
-		if rawPort, exists := body["port"]; exists {
-			p, ok := intFromAny(rawPort, n.Port)
-			if !ok || p < 1 || p > 65535 {
-				return core.ErrInvalidNode
-			}
-			if n.Port != p {
-				runtimeAffected = true
-			}
-			n.Port = p
-		}
-		if role := stringField(body, "role"); role != "" {
-			switch role {
-			case "auto", "exit", "relay", "standalone":
-				if n.Role != role {
-					n.Role = role
-					runtimeAffected = true
-				}
-			default:
-				return core.ErrInvalidNode
-			}
-		}
-		if _, exists := body["country"]; exists {
-			c := stringField(body, "country")
-			if len(c) > 64 || hasControlChars(c) {
-				return core.ErrInvalidNode
-			}
-			n.Country = c
-		}
-		if typ := stringField(body, "type"); typ != "" {
-			if n.Type != typ {
-				runtimeAffected = true
-			}
-			n.Type = typ
-		}
-		if rawEn, exists := body["enabled"]; exists {
-			b, ok := rawEn.(bool)
-			if !ok {
-				return core.ErrInvalidNode
-			}
-			if n.Enabled != b {
-				runtimeAffected = true
-			}
-			n.Enabled = b
-		}
-		if _, exists := body["display_name"]; exists {
-			dn := stringField(body, "display_name")
-			if dn != n.DisplayName {
-				n.DisplayName = dn
-				runtimeAffected = true
-			}
-		}
-		if _, exists := body["sni"]; exists {
-			nextSNI := stringField(body, "sni")
-			if n.SNI != nextSNI {
-				runtimeAffected = true
-			}
-			n.SNI = nextSNI
-		}
-		if _, exists := body["exit_country"]; exists {
-			ec := stringField(body, "exit_country")
-			if ec != n.ExitCountry {
-				n.ExitCountry = ec
-				runtimeAffected = true
-			}
-		}
-		if _, exists := body["health"]; exists {
-			n.Health = stringField(body, "health")
-		}
-		rawExp, hasExp := body["expire_at"]
-		if !hasExp {
-			if lcMap, ok := body["lifecycle"].(map[string]any); ok {
-				rawExp, hasExp = lcMap["expire_at"]
-			}
-		}
-		if hasExp {
-			exp, ok := rawExp.(string)
-			if !ok {
-				return core.ErrInvalidNode
-			}
-			exp = strings.TrimSpace(exp)
-			if exp != "" {
-				if hasControlChars(exp) {
-					return core.ErrInvalidNode
-				}
-				if _, err := time.Parse("2006-01-02", exp); err != nil {
-					return core.ErrInvalidNode
-				}
-			}
-			n.ExpireAt = exp
-		}
-		if rawISP, exists := body["isp"]; exists {
-			ispProvided = true
-			runtimeAffected = true
-			if rawISP == nil || rawISP == "" {
-				n.ISP = nil
-				n.ExitIP = ""
-				appliedISP = nil
-				appliedExitIP = ""
-			} else if ispMap, ok := rawISP.(map[string]any); ok {
-				ispType := strings.ToLower(strings.TrimSpace(stringField(ispMap, "type")))
-				if ispType == "" {
-					ispType = "socks"
-				}
-				if ispType != "socks" && ispType != "http" {
-					return core.ErrInvalidNode
-				}
-				srv := strings.TrimSpace(stringField(ispMap, "server"))
-				if srv == "" || len(srv) > 253 || hasControlChars(srv) {
-					return core.ErrInvalidNode
-				}
-				sp, ok := intFromAny(ispMap["server_port"], 0)
-				if !ok || sp < 1 || sp > 65535 {
-					return core.ErrInvalidNode
-				}
-				user := stringField(ispMap, "username")
-				pass := stringField(ispMap, "password")
-				if hasControlChars(user) || hasControlChars(pass) {
-					return core.ErrInvalidNode
-				}
-				udp, _ := ispMap["udp"].(bool)
-				aiOnly, _ := ispMap["ai_only"].(bool)
-				n.ISP = &core.ISPConfig{
-					Type:       ispType,
-					Server:     srv,
-					ServerPort: sp,
-					Username:   user,
-					Password:   pass,
-					UDP:        udp,
-					AIOnly:     aiOnly,
-				}
-				// Prefer the verified egress IP observed through the residential proxy;
-				// fall back to the ISP endpoint IP when probing is unavailable.
-				exitIP := ""
-				if net.ParseIP(srv) != nil {
-					exitIP = srv
-				}
-				if probed, _ := exitProbeFn(r.Context(), n.ISP); probed != "" {
-					exitIP = probed
-				}
-				n.ExitIP = exitIP
-				ispCopy := *n.ISP
-				appliedISP = &ispCopy
-				appliedExitIP = n.ExitIP
-			} else {
-				return core.ErrInvalidNode
-			}
-			// ISP and WARP are mutually exclusive host egresses. Accepting an
-			// ISP edit on a node that used to have WARP used to leave
-			// warp_enabled=true behind. After later clearing the ISP, the
-			// renderer then routed traffic to an unverified WARP proxy and the
-			// node returned TLS_CONNECT failures. Changing the ISP takes over
-			// the egress choice; WARP must be re-enabled explicitly (with its
-			// live verification) if the operator wants it back.
-			if n.WARPEnabled || n.WARP != nil {
-				n.WARPEnabled = false
-				if n.WARP != nil {
-					n.WARP["enabled"] = false
-				}
-			}
-		}
-		if rawAIOnly, exists := body["isp_ai_only"]; exists && !ispProvided {
-			aiOnly, ok := rawAIOnly.(bool)
-			if !ok {
-				return core.ErrInvalidNode
-			}
-			if n.ISP == nil && siblingISP != nil {
-				c := *siblingISP
-				n.ISP = &c
-				if n.ExitIP == "" {
-					n.ExitIP = siblingExitIP
-				}
-			}
-			if n.ISP == nil {
-				return core.ErrInvalidNode
-			}
-			if n.ISP.AIOnly != aiOnly {
-				n.ISP.AIOnly = aiOnly
-				runtimeAffected = true
-			}
-			ispProvided = true
-			ispCopy := *n.ISP
-			appliedISP = &ispCopy
-			appliedExitIP = n.ExitIP
-		}
-		if rawNK, exists := body["newkey"]; exists {
-			if nk, ok := rawNK.(bool); ok && nk {
-				runtimeAffected = true
-				if n.Type == "hysteria2" {
-					b := make([]byte, 16)
-					if _, err := rand.Read(b); err != nil {
-						return err
-					}
-					n.Password = hex.EncodeToString(b)
-				} else {
-					u := make([]byte, 16)
-					if _, err := rand.Read(u); err != nil {
-						return err
-					}
-					u[6] = (u[6] & 0x0f) | 0x40
-					u[8] = (u[8] & 0x3f) | 0x80
-					n.UUID = fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", u[0:4], u[4:6], u[6:8], u[8:10], u[10:16])
-					sid := make([]byte, 8)
-					if _, err := rand.Read(sid); err != nil {
-						return err
-					}
-					n.ShortID = hex.EncodeToString(sid)
-				}
-			}
-		}
-		return nil
+		var e error
+		mut, e = applyNodeEditFields(r.Context(), n, body, siblingISP, siblingExitIP)
+		return e
 	})
 	if err != nil {
 		code := http.StatusBadRequest
@@ -1265,75 +1420,19 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 		writeErr(w, code, err.Error())
 		return
 	}
-	if updated.Name != name {
-		if _, hasCompanion, _ := tx.Get(name + "-HY2"); hasCompanion {
-			newCompanion := updated.Name + "-HY2"
-			if _, cerr := tx.Edit(name+"-HY2", func(cn *core.Node) error {
-				cn.Name = newCompanion
-				return nil
-			}); cerr != nil {
-				// Roll back the primary rename so names stay consistent.
-				_, _ = tx.Edit(updated.Name, func(pn *core.Node) error {
-					pn.Name = name
-					return nil
-				})
-				code := http.StatusBadRequest
-				if errors.Is(cerr, core.ErrNodeExists) {
-					code = http.StatusConflict
-				}
-				writeErr(w, code, "companion HY2 node rename failed: "+cerr.Error())
-				return
-			}
-			runtimeAffected = true
-		}
+	sibChanged, errCode, errMsg := syncEditedNodeSiblings(tx, name, updated, mut, prevNodes)
+	if errCode != 0 {
+		writeErr(w, errCode, errMsg)
+		return
 	}
-	// Host-level residential ISP is shared by all managed protocol entries
-	// (e.g. VLESS + HY2) on the same host. This includes SSH-managed remote
-	// nodes: both protocol records must describe the same egress before a
-	// host-level apply can render a consistent config.
-	if ispProvided && updated.Host != "" {
-		if all, lerr := tx.List(); lerr == nil {
-			changedSibling := false
-			for i := range all {
-				if all[i].Source != "external" && strings.EqualFold(strings.TrimSpace(all[i].Host), strings.TrimSpace(updated.Host)) && all[i].Name != updated.Name {
-					if all[i].WARPEnabled || all[i].WARP != nil {
-						all[i].WARPEnabled = false
-						if all[i].WARP != nil {
-							all[i].WARP["enabled"] = false
-						}
-						changedSibling = true
-					}
-					sameISP := (all[i].ISP == nil && appliedISP == nil) ||
-						(all[i].ISP != nil && appliedISP != nil && *all[i].ISP == *appliedISP)
-					if !sameISP || all[i].ExitIP != appliedExitIP {
-						if appliedISP != nil {
-							ispCopy := *appliedISP
-							all[i].ISP = &ispCopy
-						} else {
-							all[i].ISP = nil
-						}
-						all[i].ExitIP = appliedExitIP
-						changedSibling = true
-					}
-				}
-			}
-			if changedSibling {
-				if serr := tx.SaveAll(all); serr != nil {
-					_ = tx.SaveAll(prevNodes)
-					writeErr(w, http.StatusInternalServerError, serr.Error())
-					return
-				}
-				runtimeAffected = true
-			}
-		}
-	}
+	runtimeAffected := mut.runtimeAffected || sibChanged
 	// Build a request-private one-time SSH credential (never written to s.remoteSSH,
 	// never persisted, and never skips host-key fingerprint verification).
 	oneTimeCred := parseOneTimeSSHCred(body, updated)
 	if !runtimeAffected && (retryApply || (oneTimeCred != nil && !updated.Local && updated.Source != "external")) {
 		runtimeAffected = true
 	}
-	if !runtimeAffected && ispProvided && !updated.Local && updated.Source != "external" {
+	if !runtimeAffected && mut.ispProvided && !updated.Local && updated.Source != "external" {
 		if st, serr := s.loadRemoteApplyState(); serr == nil {
 			if rec, ok := st[remoteHostKey(updated.Host)]; ok && rec.PendingApply {
 				if _, hasCred := s.resolveRemoteCred(updated.Host, oneTimeCred); hasCred {
@@ -1345,77 +1444,10 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 	resp := map[string]any{"ok": true, "node": toPublicNodeView(updated)}
 	syncState := "unchanged"
 	if runtimeAffected {
-		if updated.Local {
-			if aerr := s.applyLocalSingBoxConfig(r.Context()); aerr != nil {
-				rbErr := tx.SaveAll(prevNodes)
-				if rbErr != nil || errors.Is(aerr, errStateReconcileRequired) {
-					s.events.Log(core.EventLevelError, core.EventSrcControl, "node_edit_reconcile_required", updated.Host, fmt.Sprintf("name=%s err=%s rollback_err=%v", updated.Name, aerr.Error(), rbErr))
-					writeCodeErr(w, http.StatusInternalServerError, "state_reconcile_required", "sing-box apply failed; manual reconciliation required: "+aerr.Error())
-					return
-				}
-				s.events.Log(core.EventLevelError, core.EventSrcControl, "node_edit_failed", updated.Host, fmt.Sprintf("name=%s rolled_back=true err=%s", updated.Name, aerr.Error()))
-				writeErr(w, http.StatusInternalServerError, "sing-box apply failed (nodes.json rolled back): "+aerr.Error())
-				return
-			}
-			syncState = "applied_local"
-			resp["config_sync"] = syncState
-		} else if s.hostSupportsConfigPull(updated.Host) {
-			rec, qerr := s.queueRemoteConfigPull(tx, updated.Host, remoteApplyModeForISP(updated.ISP))
-			if qerr != nil {
-				if rbErr := tx.SaveAll(prevNodes); rbErr != nil {
-					writeCodeErr(w, http.StatusInternalServerError, "state_reconcile_required", "failed to queue config pull and rollback failed: "+qerr.Error())
-					return
-				}
-				writeErr(w, http.StatusInternalServerError, "failed to queue config pull (nodes.json rolled back): "+qerr.Error())
-				return
-			}
-			syncState = "queued_pull"
-			resp["config_sync"] = syncState
-			resp["mode"] = "queued_pull"
-			resp["revision"] = rec.Revision
-		} else {
-			applied, aerr := s.applyRemoteHostConfig(r.Context(), tx, updated, oneTimeCred)
-			if aerr != nil {
-				var p *sshkit.Problem
-				if errors.As(aerr, &p) && (p.Code == "HOST_KEY_CONFIRMATION" || p.Code == "HOST_KEY_CHANGED") {
-					if rbErr := tx.SaveAll(prevNodes); rbErr != nil {
-						writeCodeErr(w, http.StatusConflict, "state_reconcile_required", "SSH fingerprint confirmation required and rollback failed")
-						return
-					}
-					writeJSON(w, http.StatusConflict, map[string]any{
-						"ok":            false,
-						"code":          p.Code,
-						"error":         p.Message,
-						"fingerprint":   p.Fingerprint,
-						"host_key_type": p.HostKeyType,
-					})
-					return
-				}
-				rbErr := tx.SaveAll(prevNodes)
-				if rbErr != nil || errors.Is(aerr, errStateReconcileRequired) {
-					s.events.Log(core.EventLevelError, core.EventSrcControl, "node_edit_reconcile_required", updated.Host, fmt.Sprintf("name=%s err=%s rollback_err=%v", updated.Name, aerr.Error(), rbErr))
-					writeCodeErr(w, http.StatusBadGateway, "state_reconcile_required", "remote sing-box apply outcome uncertain; manual reconciliation required: "+aerr.Error())
-					return
-				}
-				s.events.Log(core.EventLevelError, core.EventSrcControl, "node_edit_failed", updated.Host, fmt.Sprintf("name=%s rolled_back=true err=%s", updated.Name, aerr.Error()))
-				writeErr(w, http.StatusBadGateway, "remote sing-box apply failed (nodes.json rolled back): "+aerr.Error())
-				return
-			}
-			if applied {
-				syncState = "applied_remote"
-				resp["config_sync"] = syncState
-			} else {
-				syncState = "remote_manual_required"
-				reason := "该远程节点的 SSH 凭据已不在当前进程内存中；请在下方提供一次性 SSH 凭据立即应用，或登录远端手动应用配置。建议升级远端 ownlined agent 以支持零 SSH 自动拉取。"
-				if perr := s.recordRemotePending(updated.Host, remoteApplyModeForISP(updated.ISP), reason); perr != nil {
-					s.events.Log(core.EventLevelError, core.EventSrcControl, "remote_pending_persist_failed", updated.Host, perr.Error())
-					writeCodeErr(w, http.StatusInternalServerError, "state_reconcile_required", "failed to persist remote pending state: "+perr.Error())
-					return
-				}
-				resp["config_sync"] = syncState
-				resp["config_sync_reason"] = reason
-				resp["upgrade_agent_hint"] = "升级远端 ownlined agent 至支持 config_pull_v1 的版本后可免 SSH 自动生效"
-			}
+		var ok bool
+		syncState, ok = s.syncEditedNodeRuntime(w, r, tx, prevNodes, updated, oneTimeCred, resp)
+		if !ok {
+			return
 		}
 	} else {
 		resp["config_sync"] = syncState

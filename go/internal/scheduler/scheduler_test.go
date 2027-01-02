@@ -90,10 +90,10 @@ func TestUsageRefreshRealTencentAndQuotaBreakerAndNoFakeTSOnError(t *testing.T) 
 				"Response": map[string]any{
 					"TotalCount": 1,
 					"InstanceSet": []map[string]any{{
-						"InstanceId":       "lhins-test1",
-						"InstanceName":     "sv-box",
-						"InstanceState":    "RUNNING",
-						"PublicAddresses":  []string{"198.51.100.10"},
+						"InstanceId":      "lhins-test1",
+						"InstanceName":    "sv-box",
+						"InstanceState":   "RUNNING",
+						"PublicAddresses": []string{"198.51.100.10"},
 					}},
 				},
 			})

@@ -177,7 +177,7 @@ func displayDaily(dir string, now time.Time, cloud []TrafficDaily) ([]TrafficDai
 		incomplete := float64(v.Seconds) < span*0.95 || d == now.Format(time.DateOnly)
 		byDate[d] = TrafficDaily{Date: d, GB: math.Round(v.GB*100) / 100, Source: "sysstat", Baseline: incomplete}
 	}
-	for _, local := range LoadLocalTrafficDaily(dir, now, 371) {
+	for _, local := range loadLocalTrafficDaily(dir, now, 371) {
 		if old, ok := byDate[local.Date]; ok && (!old.Baseline || old.Source == "sysstat") {
 			continue
 		}

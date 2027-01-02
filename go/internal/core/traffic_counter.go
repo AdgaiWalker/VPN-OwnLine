@@ -15,7 +15,7 @@ const (
 	// CounterReboundActiveSamples bounds how many non-zero ticks a transient
 	// counter dip remembers its pre-drop high-water mark before concluding a
 	// permanent reset occurred.
-	CounterReboundActiveSamples = 30
+	counterReboundActiveSamples = 30
 
 	maxCounterResetValue int64 = 64 << 30 // 64 GiB sanity bound without uptime
 )
@@ -73,7 +73,7 @@ func (s *CounterTrackState) Advance(current uint64) uint64 {
 		if step > 0 {
 			s.ReboundSamples++
 		}
-		if s.ReboundSamples >= CounterReboundActiveSamples {
+		if s.ReboundSamples >= counterReboundActiveSamples {
 			var delta uint64
 			if current > s.ReboundBase {
 				delta = current - s.ReboundBase
@@ -103,7 +103,7 @@ func (s *CounterTrackState) ResetForReboot(current uint64) uint64 {
 
 // CounterDelta computes the increase between cumulative int64 counters when
 // uptime metadata is unavailable.
-func CounterDelta(current, previous int64) int64 {
+func counterDelta(current, previous int64) int64 {
 	if current < 0 || previous < 0 {
 		return 0
 	}
@@ -118,7 +118,7 @@ func CounterDelta(current, previous int64) int64 {
 
 // ComputeCounterDelta uses uptime drops (>5s) to distinguish real OS reboots
 // from NIC filter or driver jitter when a cumulative counter decreases.
-func ComputeCounterDelta(current, previous, currentUptime, previousUptime int64) int64 {
+func computeCounterDelta(current, previous, currentUptime, previousUptime int64) int64 {
 	if current < 0 || previous < 0 || currentUptime < 0 || previousUptime < 0 {
 		return 0
 	}
@@ -131,7 +131,7 @@ func ComputeCounterDelta(current, previous, currentUptime, previousUptime int64)
 		}
 		return 0
 	}
-	return CounterDelta(current, previous)
+	return counterDelta(current, previous)
 }
 
 func SaturatingAdd(a, b int64) int64 {
@@ -144,8 +144,25 @@ func SaturatingAdd(a, b int64) int64 {
 	return a + b
 }
 
-func EffectiveBytes(base, offset int64) int64 {
+func effectiveBytes(base, offset int64) int64 {
 	return max(SaturatingAdd(base, offset), 0)
+}
+
+func skipInterface(name string) bool {
+	if name == "lo" {
+		return true
+	}
+	// Virtual/tunnel interface exclusions (including Proxmox/Tailscale/Clash prefixes).
+	for _, prefix := range []string{
+		"docker", "veth", "br-", "virbr", "vmbr", "vnet", "vmnet", "vboxnet",
+		"tun", "tap", "wg", "tailscale", "kube", "cni", "flannel", "cali",
+		"nomad", "utun", "zt", "fw", "Meta",
+	} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // ReadInterfaceCounters reads both rx_bytes and tx_bytes for all real host

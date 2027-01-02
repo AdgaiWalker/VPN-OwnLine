@@ -246,7 +246,7 @@ func applyTelemetryDaily(doc *TrafficHistoryDoc, host string, rxDelta, txDelta, 
 // RecordTelemetryDaily atomically accumulates per-day per-host RX/TX/billed
 // byte deltas and incremental spend inside fleet_state.json while leaving
 // legacy cumulative Used readings intact.
-func RecordTelemetryDaily(dir, host string, rxDelta, txDelta, billedDelta int64, costDelta float64, currency, source string, now time.Time) error {
+func recordTelemetryDaily(dir, host string, rxDelta, txDelta, billedDelta int64, costDelta float64, currency, source string, now time.Time) error {
 	host = strings.TrimSpace(host)
 	if dir == "" || host == "" {
 		return nil
@@ -431,16 +431,6 @@ func TrafficStats(dir string, nodes []Node, usage map[string]any, threshold int,
 		Threshold:      threshold,
 	})
 	return trafficStatsWithSnapshot(dir, fleet, usage, threshold, now, daily)
-}
-
-// TrafficStatsWithSnapshot renders the /api/traffic/stats payload directly from a
-// precomputed FleetMeterSnapshot so callers avoid rebuilding fleet metering.
-func TrafficStatsWithSnapshot(dir string, fleet FleetMeterSnapshot, usage map[string]any, threshold int, now time.Time) map[string]any {
-	if now.IsZero() {
-		now = fleet.Now
-	}
-	now = normalizeUTCTime(now)
-	return trafficStatsWithSnapshot(dir, fleet, usage, threshold, now, LoadTrafficDaily(dir, now, 371))
 }
 
 // TrafficStatsWithHistory renders /api/traffic/stats from an already-loaded

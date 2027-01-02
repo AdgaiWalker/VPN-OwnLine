@@ -262,7 +262,9 @@ func TestPostEditNodeRemoteWithoutCredentialStaysManualAndSubHoldsUDP(t *testing
 
 	// Supplying one-time SSH credentials applies pending change and unlocks udp: true.
 	origRead, origWrite, origVerify := remoteReadSingBoxConfigFn, remoteWriteSingBoxConfigFn, remoteVerifyEgressFn
-	t.Cleanup(func() { remoteReadSingBoxConfigFn, remoteWriteSingBoxConfigFn, remoteVerifyEgressFn = origRead, origWrite, origVerify })
+	t.Cleanup(func() {
+		remoteReadSingBoxConfigFn, remoteWriteSingBoxConfigFn, remoteVerifyEgressFn = origRead, origWrite, origVerify
+	})
 	live := []byte(`{"inbounds":[{"type":"vless","tls":{"reality":{"private_key":"cGFzc3dvcmQtc2VjcmV0LWtleS0xMjM0NTY3ODkwMTI"}}}]}`)
 	var appliedCfg []byte
 	var verifySawAIOnly bool

@@ -94,7 +94,7 @@ func TestPBT_I21_FleetMeterClassificationInvariants(t *testing.T) {
 		nodes := make([]Node, 0, nHosts)
 		bHosts := map[string]HostBillingRule{}
 		tHosts := map[string]HostTelemetry{}
-		tokHosts := map[string]AgentTokenRecord{}
+		tokHosts := map[string]agentTokenRecord{}
 		usage := map[string]any{"_ts": now.Format(time.RFC3339)}
 		status := map[string]any{"_ts": now.Format(time.RFC3339)}
 
@@ -149,7 +149,7 @@ func TestPBT_I21_FleetMeterClassificationInvariants(t *testing.T) {
 				}
 			}
 			if agentReg {
-				tokHosts[host] = AgentTokenRecord{Host: host, TokenSHA256: "deadbeef"}
+				tokHosts[host] = agentTokenRecord{Host: host, TokenSHA256: "deadbeef"}
 			}
 		}
 
@@ -236,7 +236,7 @@ func TestPBT_I23_AutoAnchorCalibrationAllDirections(t *testing.T) {
 			PackageLimitGB: 512,
 			AutoPause:      true,
 		}
-		rule.Calibration = AutoAnchorCalibrationFromUsage(rule, rx, tx, usedGB, now)
+		rule.Calibration = autoAnchorCalibrationFromUsage(rule, rx, tx, usedGB, now)
 		ev := EvaluateBilling(rule, rx, tx, false, false)
 		if math.Abs(ev.BilledGB-usedGB) > 0.02 {
 			t.Fatalf("iter %d dir=%s rx=%d tx=%d usedGB=%.3f: got BilledGB=%.3f (cal=%+v)", iter, dir, rx, tx, usedGB, ev.BilledGB, rule.Calibration)
@@ -337,7 +337,7 @@ func TestFleetMeterCanAttachAgentWithPresavedRuleAndLegacyPolicy(t *testing.T) {
 		},
 		AgentTokensDoc: AgentTokenDoc{
 			Version: 1,
-			Hosts: map[string]AgentTokenRecord{
+			Hosts: map[string]agentTokenRecord{
 				ruleWithAgentHost: {Host: ruleWithAgentHost, TokenSHA256: "deadbeef"},
 			},
 		},

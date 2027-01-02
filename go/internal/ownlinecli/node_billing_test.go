@@ -92,9 +92,8 @@ func newCLIBillingFixture(t *testing.T, legacyHost string) *cliBillingFixture {
 	}
 
 	// Seed telemetry for jp-legacy-1 (2 GiB RX, 4 GiB TX, online right now).
-	tel := core.NewTelemetryStore(masterDir)
-	rule := core.DefaultBillingRule()
-	if _, err := tel.ApplyHeartbeat(core.HeartbeatApplyInput{
+	fs := core.NewFleetStateStore(masterDir)
+	if _, err := fs.ApplyHeartbeatTransaction(core.HeartbeatApplyInput{
 		Host:          legacyHost,
 		Source:        "agent",
 		Seq:           1,
@@ -102,7 +101,7 @@ func newCLIBillingFixture(t *testing.T, legacyHost string) *cliBillingFixture {
 		TxDeltaBytes:  4 * core.BytesPerGiB,
 		SingBoxActive: true,
 		BootID:        "boot-1",
-	}, rule, time.Now().UTC()); err != nil {
+	}, core.HeartbeatTransactionOptions{Now: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
 

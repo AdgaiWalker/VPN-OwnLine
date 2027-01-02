@@ -97,19 +97,8 @@ func (s *Server) deviceRoutes() (deviceRouteSet, error) {
 		return deviceRouteSet{}, errDeviceMissing
 	}
 	key := deviceRoutesCacheKey{
-		generation:         generation,
-		minuteBucket:       time.Now().Unix() / 60,
-		nodesEpoch:         store.PathEpoch(s.nodesPath),
-		quotaSettingsEpoch: store.PathEpoch(s.quotaSettingsPath),
-		fleetStateEpoch:    store.PathEpoch(s.fleetState.Path()),
-		agentTokensEpoch:   store.PathEpoch(s.agentTokens.Path()),
-		statusEpoch:        store.PathEpoch(s.statusPath),
-		nodesMeta:          store.StatMeta(s.nodesPath),
-		quotaSettingsMeta:  store.StatMeta(s.quotaSettingsPath),
-		quotaPausedMeta:    store.StatMeta(guard.QuotaPausedPath),
-		fleetStateMeta:     store.StatMeta(s.fleetState.Path()),
-		agentTokensMeta:    store.StatMeta(s.agentTokens.Path()),
-		statusMeta:         store.StatMeta(s.statusPath),
+		stateVersionStamp: s.currentStateVersionStamp(),
+		generation:        generation,
 	}
 	s.subCacheMu.RLock()
 	cached := s.deviceRoutesCache
@@ -132,15 +121,11 @@ func (s *Server) deviceRoutes() (deviceRouteSet, error) {
 		return routes, err
 	}
 	agentTokensDoc, _ := s.agentTokens.LoadAll()
-	billingDoc, telDoc, qState, usage := splitFleetStateDoc(fleetDoc)
 	snap := requestSnapshot{
 		now:            time.Now().UTC(),
 		nodes:          nodes,
-		usage:          usage,
+		fleetDoc:       fleetDoc,
 		status:         status,
-		qState:         qState,
-		billingDoc:     billingDoc,
-		telDoc:         telDoc,
 		agentTokensDoc: agentTokensDoc,
 		threshold:      s.quotaThreshold(),
 		hostPaused:     guard.IsQuotaPaused(),

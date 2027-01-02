@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/ops"
 )
 
 func TestEditNodeISPAIOnlyToggleAndSiblingSync(t *testing.T) {
@@ -141,22 +142,22 @@ func TestToggleHY2InheritsHostISP(t *testing.T) {
 }
 
 func TestNodeDiagnoseTriangleRoutingRateLimitAndRedaction(t *testing.T) {
-	origTrace := diagTraceURL
-	origDL := diagDownloadBaseURL
-	origKernel := diagReadKernelTuningFn
-	origAllowPriv := diagAllowPrivateForTest
-	origCooldown := diagHostCooldown
+	origTrace := ops.DiagTraceURL
+	origDL := ops.DiagDownloadBaseURL
+	origKernel := ops.ReadKernelTuningFn
+	origAllowPriv := ops.AllowPrivateDialForTest
+	origCooldown := ops.DiagHostCooldown
 	t.Cleanup(func() {
-		diagTraceURL = origTrace
-		diagDownloadBaseURL = origDL
-		diagReadKernelTuningFn = origKernel
-		diagAllowPrivateForTest = origAllowPriv
-		diagHostCooldown = origCooldown
+		ops.DiagTraceURL = origTrace
+		ops.DiagDownloadBaseURL = origDL
+		ops.ReadKernelTuningFn = origKernel
+		ops.AllowPrivateDialForTest = origAllowPriv
+		ops.DiagHostCooldown = origCooldown
 	})
-	diagAllowPrivateForTest = true
-	diagHostCooldown = 0
+	ops.AllowPrivateDialForTest = true
+	ops.DiagHostCooldown = 0
 
-	diagReadKernelTuningFn = func() *KernelTuningInfo {
+	ops.ReadKernelTuningFn = func() *KernelTuningInfo {
 		return &KernelTuningInfo{CongestionControl: "cubic", Qdisc: "fq_codel", RmemMax: 212992, BBRActive: false}
 	}
 
@@ -195,8 +196,8 @@ func TestNodeDiagnoseTriangleRoutingRateLimitAndRedaction(t *testing.T) {
 	ispURL, _ := url.Parse(ispTarget.URL)
 	_, socksPort := startFakeSOCKS5(t, "diaguser", "secret-diag-pw", ispURL.Host)
 
-	diagTraceURL = directSrv.URL + "/cdn-cgi/trace"
-	diagDownloadBaseURL = directSrv.URL + "/__down?bytes="
+	ops.DiagTraceURL = directSrv.URL + "/cdn-cgi/trace"
+	ops.DiagDownloadBaseURL = directSrv.URL + "/__down?bytes="
 
 	dir := t.TempDir()
 	s := NewServer(dir)
@@ -267,17 +268,20 @@ func TestDiagnoseLimitsDialPolicyAndRedaction(t *testing.T) {
 	if err := s.nodes.Add(core.Node{Name: "n1", Host: "198.51.100.1", Port: 443, Role: "exit", Type: "vless", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
-	s.diagSem <- struct{}{}
-	s.diagSem <- struct{}{}
+	relA, codeA, _, _ := s.acquireDiagSlot("198.51.100.10")
+	relB, codeB, _, _ := s.acquireDiagSlot("198.51.100.11")
+	if codeA != 0 || codeB != 0 {
+		t.Fatalf("failed to saturate diag slots: %d %d", codeA, codeB)
+	}
 	if rec := doJSONReq(t, s, http.MethodPost, "/api/node/diagnose", nil, map[string]any{"name": "n1"}); rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("expected 429 when diag concurrency full, got %d", rec.Code)
 	}
-	<-s.diagSem
-	<-s.diagSem
+	relA()
+	relB()
 
-	origCooldown := diagHostCooldown
-	t.Cleanup(func() { diagHostCooldown = origCooldown })
-	diagHostCooldown = 10 * time.Second
+	origCooldown := ops.DiagHostCooldown
+	t.Cleanup(func() { ops.DiagHostCooldown = origCooldown })
+	ops.DiagHostCooldown = 10 * time.Second
 	release, code, _, _ := s.acquireDiagSlot("198.51.100.1")
 	if code != 0 {
 		t.Fatalf("first slot acquire failed: %d", code)
@@ -294,37 +298,42 @@ func TestDiagnoseLimitsDialPolicyAndRedaction(t *testing.T) {
 	// 2. Dial policy blocks loopback, RFC1918, CGNAT, reserved, and cloud metadata.
 	d := &net.Dialer{Timeout: time.Second}
 	for _, blocked := range []string{"127.0.0.1:80", "169.254.169.254:80", "10.0.0.1:80", "100.64.0.1:80", "198.18.0.1:80", "240.0.0.1:80", "0.0.0.0:80"} {
-		if _, err := dialWithPolicy(context.Background(), d, "tcp", blocked, false); err == nil {
+		if _, err := ops.DialWithPolicy(context.Background(), d, "tcp", blocked, false); err == nil {
 			t.Fatalf("expected dial policy to block %s", blocked)
 		}
 	}
-	if _, err := dialWithPolicy(context.Background(), d, "tcp", "169.254.169.254:80", true); err == nil {
+	if _, err := ops.DialWithPolicy(context.Background(), d, "tcp", "169.254.169.254:80", true); err == nil {
 		t.Fatal("expected metadata link-local to be blocked even when allowPrivate=true")
 	}
 
-	// 3. probeTCPReachability counts only actual dial attempts when ctx is already cancelled.
+	// 3. ProbeTCPReachability counts only actual dial attempts when ctx is already cancelled.
 	cctx, ccancel := context.WithCancel(context.Background())
 	ccancel()
-	tleg := probeTCPReachability(cctx, "198.51.100.1", "vless", 443, 3)
+	tleg := ops.ProbeTCPReachability(cctx, "198.51.100.1", "vless", 443, 3)
 	if tleg.Planned != 3 || tleg.Attempted != 0 || tleg.Succeeded != 0 {
 		t.Fatalf("cancelled TCP probe must report planned=3 attempted=0 succeeded=0, got %+v", tleg)
 	}
 
-	// 4. probeISPExitIPOnce enforces dialWithPolicy (rejects loopback/CGNAT in production mode).
-	origAllowPriv := diagAllowPrivateForTest
-	t.Cleanup(func() { diagAllowPrivateForTest = origAllowPriv })
-	diagAllowPrivateForTest = false
-	if _, err := probeISPExitIPOnce(context.Background(), &core.ISPConfig{Type: "socks", Server: "100.64.0.1", ServerPort: 1080}, "https://api.ipify.org"); err == nil {
-		t.Fatal("expected probeISPExitIPOnce to reject CGNAT address under dial policy")
+	// 4. ProbeISPExitIPDetailed enforces DialWithPolicy (rejects loopback/CGNAT in production mode).
+	origAllowPriv := ops.AllowPrivateDialForTest
+	origEndpoints := ops.ExitProbeEndpoints
+	t.Cleanup(func() {
+		ops.AllowPrivateDialForTest = origAllowPriv
+		ops.ExitProbeEndpoints = origEndpoints
+	})
+	ops.AllowPrivateDialForTest = false
+	ops.ExitProbeEndpoints = []string{"https://api.ipify.org"}
+	if ip, attempts := ops.ProbeISPExitIPDetailed(context.Background(), &core.ISPConfig{Type: "socks", Server: "100.64.0.1", ServerPort: 1080}); ip != "" || !strings.Contains(strings.Join(attempts, " "), "dial policy") {
+		t.Fatalf("expected ProbeISPExitIPDetailed to reject CGNAT address under dial policy, got ip=%q attempts=%v", ip, attempts)
 	}
 
-	// 3. HTTP proxy error redaction returns fixed category and scrubs encoded/base64 credentials.
+	// 5. HTTP proxy error redaction returns fixed category and scrubs encoded/base64 credentials.
 	isp := &core.ISPConfig{Type: "http", Username: "u+1", Password: "p/w=secret"}
 	rawErr := errors.New("proxy response 407 user=" + url.QueryEscape(isp.Username) + " pass=" + url.QueryEscape(isp.Password) + " basic=" + base64.StdEncoding.EncodeToString([]byte(isp.Username+":"+isp.Password)))
-	if got := redactDiagErr(rawErr, isp); got != "proxy auth failed" {
+	if got := ops.RedactDiagErr(rawErr, isp); got != "proxy auth failed" {
 		t.Fatalf("expected safe fixed HTTP proxy error, got %q", got)
 	}
-	scrubbed := redactProbeDiag(rawErr.Error(), isp)
+	scrubbed := ops.RedactProbeDiag(rawErr.Error(), isp)
 	if strings.Contains(scrubbed, url.QueryEscape(isp.Password)) || strings.Contains(scrubbed, base64.StdEncoding.EncodeToString([]byte(isp.Username+":"+isp.Password))) {
 		t.Fatalf("encoded or base64 credentials leaked after redactProbeDiag: %q", scrubbed)
 	}
@@ -352,7 +361,7 @@ func TestSOCKS5DialContextCancelsSilentProxy(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	_, derr := socks5DialContext(ctx, ln.Addr().String(), "", "", "198.51.100.1:443")
+	_, derr := ops.SOCKS5DialContext(ctx, ln.Addr().String(), "", "", "198.51.100.1:443")
 	if derr == nil {
 		t.Fatal("expected error from silent SOCKS5 proxy on ctx timeout")
 	}
@@ -456,7 +465,7 @@ func TestClassifyNetworkDiagnosisTruthTable(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			v := classifyNetworkDiagnosis(&tc.res)
+			v := ops.ClassifyNetworkDiagnosis(&tc.res)
 			if v.Code != tc.wantCode || v.Severity != tc.wantSev {
 				t.Fatalf("got (%s, %s), want (%s, %s) summary=%q", v.Code, v.Severity, tc.wantCode, tc.wantSev, v.Summary)
 			}
@@ -518,7 +527,7 @@ func TestPBT_ClassifyNetworkDiagnosisInvariants(t *testing.T) {
 				SteadyMbps:  float64(rng.Intn(200)),
 			}
 		}
-		v := classifyNetworkDiagnosis(res)
+		v := ops.ClassifyNetworkDiagnosis(res)
 		if v.Code == "" || v.Summary == "" {
 			t.Fatalf("iter %d: empty code or summary: %+v", i, v)
 		}

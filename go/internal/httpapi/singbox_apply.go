@@ -19,6 +19,7 @@ import (
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/guard"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/ops"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/provenance"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/providers"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/render"
@@ -1007,35 +1008,16 @@ func (s *Server) withNodeWrite(w http.ResponseWriter, fn func(*core.NodeManager)
 }
 
 func (s *Server) withNodeWriteCtx(w http.ResponseWriter, r *http.Request, fn func(*core.NodeManager)) {
-	if err := r.Context().Err(); err != nil {
-		return
-	}
-	waitCtx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-	defer cancel()
-	if s.nodeWriteSem != nil {
-		select {
-		case s.nodeWriteSem <- struct{}{}:
-			defer func() { <-s.nodeWriteSem }()
-		case <-waitCtx.Done():
-			if r.Context().Err() != nil {
-				return
-			}
-			writeErr(w, http.StatusServiceUnavailable, "another node operation is in progress")
-			return
-		}
-		if r.Context().Err() != nil {
-			return
-		}
-	}
-	err := s.nodes.WithExclusiveCtx(waitCtx, func(tx *core.NodeManager) error {
-		if r.Context().Err() != nil {
-			return r.Context().Err()
-		}
+	err := s.nodeWrite.WithExclusive(r.Context(), s.nodes, func(tx *core.NodeManager) error {
 		fn(tx)
 		return nil
 	})
 	if err != nil {
 		if r.Context().Err() != nil {
+			return
+		}
+		if errors.Is(err, ops.ErrNodeWriteBusy) {
+			writeErr(w, http.StatusServiceUnavailable, err.Error())
 			return
 		}
 		if errors.Is(err, context.DeadlineExceeded) {

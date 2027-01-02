@@ -18,8 +18,8 @@ func round4f(v float64) float64 { return math.Round(v*10000) / 10000 }
 
 func (s *Server) replayPendingBillingSettlements(snap *requestSnapshot) bool {
 	hasPending := false
-	for _, tel := range snap.telDoc.Hosts {
-		if tel.PendingSettlement != nil {
+	for _, entry := range snap.fleetDoc.Hosts {
+		if entry.Telemetry != nil && entry.Telemetry.PendingSettlement != nil {
 			hasPending = true
 			break
 		}
@@ -39,11 +39,8 @@ func (s *Server) buildBillingPayloadFrom(snap requestSnapshot) (map[string]any, 
 	if snap.nodesErr != nil {
 		return nil, snap.nodesErr
 	}
-	if snap.billingErr != nil {
-		return nil, snap.billingErr
-	}
-	if snap.telErr != nil {
-		return nil, snap.telErr
+	if snap.fleetErr != nil {
+		return nil, snap.fleetErr
 	}
 	fleet := snap.fleetMeter()
 	hostsOut := make(map[string]any, len(fleet.Order))
@@ -109,11 +106,10 @@ func (s *Server) buildBillingPayload(now time.Time) (map[string]any, error) {
 		now = time.Now().UTC()
 	}
 	snap := s.loadRequestSnapshot(now)
-	if snap.telErr == nil && s.replayPendingBillingSettlements(&snap) {
+	if snap.fleetErr == nil && s.replayPendingBillingSettlements(&snap) {
 		if fleetDoc, ferr := s.fleetState.LoadAll(); ferr == nil {
-			snap.billingDoc, snap.telDoc, snap.qState, snap.usage = splitFleetStateDoc(fleetDoc)
-			snap.trafficHistory = fleetDoc.TrafficHistory
-			snap.billingErr, snap.telErr, snap.qStateErr, snap.usageErr = nil, nil, nil, nil
+			snap.fleetDoc = fleetDoc
+			snap.fleetErr = nil
 		}
 		snap.fleetReady = false
 	}

@@ -23,7 +23,7 @@ func TestPBT_P8_I10_AnchoredTopupLiveness(t *testing.T) {
 
 	for i := 0; i < 200; i++ {
 		dir := t.TempDir()
-		bs := NewBillingStore(dir)
+		bs := newBillingTestStore(dir)
 		host := fmt.Sprintf("203.0.113.%d", 1+(i%200))
 		minStop := 1.0
 		historicalSpend := 50.0 + float64(rng.Intn(45000))/100.0
@@ -69,7 +69,7 @@ func TestPBT_P8_I10_AnchoredTopupLiveness(t *testing.T) {
 	}
 
 	// Invalid arguments must fail without mutating state.
-	bs := NewBillingStore(t.TempDir())
+	bs := newBillingTestStore(t.TempDir())
 	for _, bad := range []struct{ amt, cost float64 }{
 		{0, 1}, {-5, 1}, {math.NaN(), 1}, {math.Inf(1), 1}, {5, -1}, {5, math.NaN()}, {5, math.Inf(1)},
 	} {
@@ -89,8 +89,8 @@ func TestPBT_P8_I11_CrashAtomicIdempotentRollover(t *testing.T) {
 
 	for i := 0; i < 60; i++ {
 		dir := t.TempDir()
-		bs := NewBillingStore(dir)
-		ts := NewTelemetryStore(dir)
+		bs := newBillingTestStore(dir)
+		ts := newTelemetryTestStore(dir)
 		host := fmt.Sprintf("203.0.113.%d", 1+(i%200))
 		unitPrice := 0.05 + float64(rng.Intn(40))/100.0
 		freeTier := float64(rng.Intn(3))
@@ -105,7 +105,7 @@ func TestPBT_P8_I11_CrashAtomicIdempotentRollover(t *testing.T) {
 			BalanceAnchor:  BalanceAnchor{Amount: startBal, CostAtAnchor: anchorCost},
 			FreeTierGB:     freeTier,
 			UnitPricePerGB: unitPrice,
-			Calibration:    TrafficCalibration{OffsetTxBytes: int64(rng.Intn(3)) * BytesPerGiB},
+			Calibration:    trafficCalibration{OffsetTxBytes: int64(rng.Intn(3)) * BytesPerGiB},
 			AutoPause:      true,
 		}
 		if _, err := bs.UpsertRule(host, rule, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)); err != nil {
@@ -119,7 +119,7 @@ func TestPBT_P8_I11_CrashAtomicIdempotentRollover(t *testing.T) {
 		epBefore := store.PathEpoch(ts.Path())
 		r1, err := ts.ApplyHeartbeatWithBreaker(HeartbeatApplyInput{
 			Host: host, Source: "agent", Seq: 1, RxDeltaBytes: rx, TxDeltaBytes: tx, SingBoxActive: true,
-		}, rule, t1, func(prevTripped bool, h HostTelemetry, closed *ClosedCycleSnapshot) (string, string, bool) {
+		}, rule, t1, func(prevTripped bool, h HostTelemetry, closed *closedCycleSnapshot) (string, string, bool) {
 			if closed != nil {
 				t.Fatalf("iter %d: unexpected rollover on initial heartbeat", i)
 			}
@@ -139,7 +139,7 @@ func TestPBT_P8_I11_CrashAtomicIdempotentRollover(t *testing.T) {
 		t2 := time.Date(2027, 1, 1, 0, 1, 0, 0, time.UTC)
 		r2, err := ts.ApplyHeartbeatWithBreaker(HeartbeatApplyInput{
 			Host: host, Source: "agent", Seq: 2, RxDeltaBytes: 100, TxDeltaBytes: 200, SingBoxActive: true,
-		}, rule, t2, func(prevTripped bool, h HostTelemetry, closed *ClosedCycleSnapshot) (string, string, bool) {
+		}, rule, t2, func(prevTripped bool, h HostTelemetry, closed *closedCycleSnapshot) (string, string, bool) {
 			if closed == nil {
 				t.Fatalf("iter %d: expected rollover snapshot", i)
 			}
@@ -182,7 +182,7 @@ func TestPBT_P8_I11_CrashAtomicIdempotentRollover(t *testing.T) {
 		if afterRule.BalanceAnchor.CostAtAnchor != 0 || afterRule.BalanceAnchor.SettledCycleID != ps.CycleID {
 			t.Fatalf("iter %d: post-settlement anchor mismatch: %+v", i, afterRule.BalanceAnchor)
 		}
-		if afterRule.Calibration != (TrafficCalibration{}) {
+		if afterRule.Calibration != (trafficCalibration{}) {
 			t.Fatalf("iter %d: calibration not reset after rollover: %+v", i, afterRule.Calibration)
 		}
 
@@ -234,12 +234,12 @@ func TestPBT_P8_I12_ReboundCounterConservation(t *testing.T) {
 	if stReset.Rebound != 1000 || stReset.ReboundBase != 10 || stReset.ReboundSamples != 0 {
 		t.Fatalf("double-dip state mismatch: %+v", stReset)
 	}
-	for k := 1; k < CounterReboundActiveSamples; k++ {
+	for k := 1; k < counterReboundActiveSamples; k++ {
 		if d := stReset.Advance(10 + uint64(k*5)); d != 0 {
 			t.Fatalf("tick %d before confirmation emitted %d, want 0", k, d)
 		}
 	}
-	lastVal := uint64(10 + CounterReboundActiveSamples*5)
+	lastVal := uint64(10 + counterReboundActiveSamples*5)
 	if d := stReset.Advance(lastVal); d != lastVal-10 {
 		t.Fatalf("confirmation tick emitted %d, want %d", d, lastVal-10)
 	}
@@ -265,7 +265,7 @@ func TestPBT_P8_I12_ReboundCounterConservation(t *testing.T) {
 		if d := tr.Advance(dip); d != 0 {
 			t.Fatalf("iter %d: dip emitted %d", i, d)
 		}
-		steps := 1 + rng.Intn(CounterReboundActiveSamples-2)
+		steps := 1 + rng.Intn(counterReboundActiveSamples-2)
 		cur := dip
 		for s := 0; s < steps; s++ {
 			if cur+1 >= hwm {
@@ -321,7 +321,7 @@ func TestPBT_P8_I13_DualSlotTokenRotation(t *testing.T) {
 		}
 
 		// Rotate again with an issuance timestamp older than grace -> t2 must be expired.
-		expiredAt := now.Add(-DefaultAgentTokenGrace - time.Second)
+		expiredAt := now.Add(-defaultAgentTokenGrace - time.Second)
 		t3, err := as.Issue(host, expiredAt)
 		if err != nil {
 			t.Fatal(err)
@@ -378,7 +378,7 @@ func TestPBT_P8_I14B_MidCycleRateChangeNonRetroactive(t *testing.T) {
 
 	for i := 0; i < 200; i++ {
 		dir := t.TempDir()
-		bs := NewBillingStore(dir)
+		bs := newBillingTestStore(dir)
 		host := "203.0.113.55"
 		cycleID := "2026-11-01T00:00:00Z"
 
@@ -390,7 +390,7 @@ func TestPBT_P8_I14B_MidCycleRateChangeNonRetroactive(t *testing.T) {
 			BalanceAnchor:  BalanceAnchor{Amount: 20.0 + float64(rng.Intn(50)), CostAtAnchor: float64(rng.Intn(300)) / 100.0, SettledCycleID: cycleID},
 			FreeTierGB:     float64(rng.Intn(3)),
 			UnitPricePerGB: 0.05 + float64(rng.Intn(30))/100.0,
-			Calibration:    TrafficCalibration{OffsetRxBytes: int64(rng.Intn(2)) * BytesPerGiB, OffsetTxBytes: int64(rng.Intn(2)) * BytesPerGiB},
+			Calibration:    trafficCalibration{OffsetRxBytes: int64(rng.Intn(2)) * BytesPerGiB, OffsetTxBytes: int64(rng.Intn(2)) * BytesPerGiB},
 			AutoPause:      true,
 		}
 		saved0, err := bs.UpsertRule(host, initRule, now)
@@ -447,7 +447,7 @@ func TestPBT_P8_I14B_MidCycleRateChangeNonRetroactive(t *testing.T) {
 	// Non-rate rule updates (AutoPause/WarnPct/MinBalanceStop) after an anchored topup
 	// must preserve BalanceAnchor when omitted or when CostAtAnchor is sent as zero.
 	dir := t.TempDir()
-	bs := NewBillingStore(dir)
+	bs := newBillingTestStore(dir)
 	host := "203.0.113.77"
 	cycleID := "2026-11-01T00:00:00Z"
 	base := HostBillingRule{

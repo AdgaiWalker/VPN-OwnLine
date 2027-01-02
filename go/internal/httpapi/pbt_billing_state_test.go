@@ -302,22 +302,35 @@ func TestPBTBillingStateMachine(t *testing.T) {
 					MinBalanceStop: 1.0,
 					AutoPause:      true,
 				}
-				if _, err := s.billing.UpsertRule(host, rule, nov); err != nil {
+				if _, _, _, err := s.fleetState.UpsertBillingRuleTransaction(host, rule, false, nov); err != nil {
 					t.Fatal(err)
 				}
 				// Seed cycle 2026-11 with 5 GiB TX ($5 total, $3 unsettled since CostAtAnchor=$2).
-				if _, err := s.telemetry.ApplyHeartbeatWithBreaker(core.HeartbeatApplyInput{
+				if _, err := s.fleetState.ApplyHeartbeatTransaction(core.HeartbeatApplyInput{
 					Host: host, Source: "agent", Seq: 1, TxDeltaBytes: 5 * core.BytesPerGiB, SingBoxActive: true,
-				}, rule, nov, nil); err != nil {
+				}, core.HeartbeatTransactionOptions{Now: nov}); err != nil {
 					t.Fatal(err)
 				}
-				// Simulate crash right after telemetry.json rolled over to 2026-12 (billing.json NOT settled yet).
-				if _, err := s.telemetry.ApplyHeartbeatWithBreaker(core.HeartbeatApplyInput{
-					Host: host, Source: "agent", Seq: 2, TxDeltaBytes: 1 * core.BytesPerGiB, SingBoxActive: true,
-				}, rule, dec, nil); err != nil {
+				// Simulate crash right after telemetry rolled over to 2026-12 (set PendingSettlement explicitly).
+				if _, err := s.fleetState.Update(func(doc *core.FleetStateDoc) error {
+					entry := doc.Hosts[host]
+					if entry.Telemetry == nil {
+						entry.Telemetry = &core.HostTelemetry{Host: host}
+					}
+					tCopy := *entry.Telemetry
+					decUTC := dec.UTC()
+					tCopy.CycleStartAt = &decUTC
+					tCopy.CycleRxBytes = 0
+					tCopy.CycleTxBytes = 0
+					tCopy.LastSeq = 2
+					tCopy.PendingSettlement = &core.PendingCycleSettlement{CycleID: "2026-11-01T00:00:00Z", ClosedCycleCost: 5.0}
+					entry.Telemetry = &tCopy
+					doc.Hosts[host] = entry
+					return nil
+				}); err != nil {
 					t.Fatal(err)
 				}
-				telMid, _, _ := s.telemetry.GetHost(host)
+				telMid, _, _ := s.fleetState.GetTelemetryHost(host)
 				if telMid.PendingSettlement == nil {
 					t.Fatal("expected PendingSettlement persisted after rollover")
 				}
@@ -342,8 +355,8 @@ func TestPBTBillingStateMachine(t *testing.T) {
 						t.Fatalf("second GET /api/billing failed: %d", code)
 					}
 				}
-				afterRule, _, _ := s.billing.GetHost(host)
-				afterTel, _, _ := s.telemetry.GetHost(host)
+				afterRule, _, _ := s.fleetState.GetBillingHost(host)
+				afterTel, _, _ := s.fleetState.GetTelemetryHost(host)
 				if afterTel.PendingSettlement != nil {
 					t.Fatalf("PendingSettlement must be cleared after replay, got %+v", afterTel.PendingSettlement)
 				}
@@ -474,9 +487,9 @@ func TestPBTBillingStateMachine(t *testing.T) {
 					t.Fatalf("step %d heartbeat failed: %d", step, code)
 				}
 			case 1: // Topup
-				amt := float64(rng.Intn(15)+5)
-				beforeRule, _, _ := s.billing.GetHost(hostA)
-				beforeTel, _, _ := s.telemetry.GetHost(hostA)
+				amt := float64(rng.Intn(15) + 5)
+				beforeRule, _, _ := s.fleetState.GetBillingHost(hostA)
+				beforeTel, _, _ := s.fleetState.GetTelemetryHost(hostA)
 				beforeBal := beforeRule.BalanceAnchor.Amount - (core.ComputePrepaidCycleCost(beforeRule, beforeTel.CycleRxBytes, beforeTel.CycleTxBytes) - beforeRule.BalanceAnchor.CostAtAnchor)
 				code, resp := doTestJSON(t, s, http.MethodPost, "/api/billing/topup", map[string]any{
 					"host": hostA, "amount": amt, "note": fmt.Sprintf("pbt-%d", step),
@@ -496,8 +509,8 @@ func TestPBTBillingStateMachine(t *testing.T) {
 					t.Fatalf("step %d calibrate failed: %d %+v", step, code, resp)
 				}
 			case 3: // RuleRateChange (I14-B: remaining balance must be preserved)
-				beforeRule, _, _ := s.billing.GetHost(hostA)
-				beforeTel, _, _ := s.telemetry.GetHost(hostA)
+				beforeRule, _, _ := s.fleetState.GetBillingHost(hostA)
+				beforeTel, _, _ := s.fleetState.GetTelemetryHost(hostA)
 				beforeCost := core.ComputePrepaidCycleCost(beforeRule, beforeTel.CycleRxBytes, beforeTel.CycleTxBytes)
 				beforeRem := beforeRule.BalanceAnchor.Amount - (beforeCost - beforeRule.BalanceAnchor.CostAtAnchor)
 				newRate := float64(rng.Intn(10)+1) * 0.10
@@ -528,8 +541,8 @@ func TestPBTBillingStateMachine(t *testing.T) {
 					"pbt-a": map[string]any{"ok": false, "reason": "port"},
 				})
 			case 5: // CycleRolloverCrashReplay
-				curRule, _, _ := s.billing.GetHost(hostA)
-				curTel, _, _ := s.telemetry.GetHost(hostA)
+				curRule, _, _ := s.fleetState.GetBillingHost(hostA)
+				curTel, _, _ := s.fleetState.GetTelemetryHost(hostA)
 				if curTel.PendingSettlement == nil {
 					cycleID := fmt.Sprintf("2026-%02d-01T00:00:00Z", (step%12)+1)
 					ps := &core.PendingCycleSettlement{CycleID: cycleID, ClosedCycleCost: 1.25}
@@ -548,7 +561,7 @@ func TestPBTBillingStateMachine(t *testing.T) {
 					if code, _ := doTestJSON(t, s, http.MethodGet, "/api/billing", nil); code != http.StatusOK {
 						t.Fatalf("step %d replay billing failed: %d", step, code)
 					}
-					afterRule, _, _ := s.billing.GetHost(hostA)
+					afterRule, _, _ := s.fleetState.GetBillingHost(hostA)
 					wantAmt := math.Round((beforeAmt-(1.25-beforeCostAt))*10000) / 10000
 					if math.Abs(afterRule.BalanceAnchor.Amount-wantAmt) > 0.001 {
 						t.Fatalf("step %d rollover settlement mismatch: got=%.4f want=%.4f", step, afterRule.BalanceAnchor.Amount, wantAmt)
@@ -614,16 +627,16 @@ func BenchmarkBootstrap100Hosts(b *testing.B) {
 		if _, err := s.agentTokens.Issue(host, now); err != nil {
 			b.Fatal(err)
 		}
-		if _, err := s.billing.UpsertRule(host, core.HostBillingRule{
+		if _, _, _, err := s.fleetState.UpsertBillingRuleTransaction(host, core.HostBillingRule{
 			Mode: core.BillingModePrepaid, Direction: core.DirectionTxOnly, Currency: "USD",
 			Cycle:         core.CycleConfig{Mode: core.CycleModeMonthly, ResetDay: 1, Timezone: "UTC"},
 			BalanceAnchor: core.BalanceAnchor{Amount: 50.0}, UnitPricePerGB: 0.10, MinBalanceStop: 1.0, AutoPause: true,
-		}, now); err != nil {
+		}, false, now); err != nil {
 			b.Fatal(err)
 		}
-		if _, err := s.telemetry.ApplyHeartbeatWithBreaker(core.HeartbeatApplyInput{
+		if _, err := s.fleetState.ApplyHeartbeatTransaction(core.HeartbeatApplyInput{
 			Host: host, Source: "agent", Seq: 1, TxDeltaBytes: int64(i+1) * core.BytesPerGiB, SingBoxActive: true,
-		}, core.DefaultBillingRule(), now, nil); err != nil {
+		}, core.HeartbeatTransactionOptions{Now: now}); err != nil {
 			b.Fatal(err)
 		}
 	}

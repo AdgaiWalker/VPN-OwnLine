@@ -1,7 +1,9 @@
 package core
 
 import (
+	"bytes"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -58,5 +60,40 @@ func TestSysstatFillsMissingDaysWithoutChangingBilling(t *testing.T) {
 	multi := TrafficStats(dir, append(nodes, Node{Host: "remote"}), usage, 90, now)
 	if len(multi["daily"].([]TrafficDaily)) != 2 || multi["daily_source"] != "cloud_api" {
 		t.Fatal("single-host estimate mixed into fleet total")
+	}
+}
+
+func TestDisplayDailyMergesLegacyTrafficLocalReadOnly(t *testing.T) {
+	now := time.Date(2026, 12, 19, 17, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	const gb = uint64(1e9)
+	if err := recordLocalTrafficSample(dir, map[string]uint64{"eth0": 10 * gb}, now.AddDate(0, 0, -2)); err != nil {
+		t.Fatal(err)
+	}
+	if err := recordLocalTrafficSample(dir, map[string]uint64{"eth0": 14 * gb}, now.AddDate(0, 0, -1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := recordLocalTrafficSample(dir, map[string]uint64{"eth0": 17 * gb}, now.AddDate(0, 0, -1)); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(localTrafficPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodes := []Node{{Local: true, Host: "local"}}
+	stats := TrafficStats(dir, nodes, map[string]any{}, 85, now)
+	days := stats["daily"].([]TrafficDaily)
+	found := false
+	for _, d := range days {
+		if d.Date == "2026-12-18" && d.Source == "local_tx" && d.GB == 7 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected legacy traffic_local.json day 2026-12-18 (7 GB) merged read-only, got %+v", days)
+	}
+	after, err := os.ReadFile(localTrafficPath(dir))
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("traffic_local.json must stay untouched on read")
 	}
 }

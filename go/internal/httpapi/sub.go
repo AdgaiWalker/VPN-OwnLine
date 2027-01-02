@@ -226,18 +226,12 @@ func computeUserInfoHeaderFromFleet(nodes []core.Node, fleet core.FleetMeterSnap
 
 func (s *Server) computeUserInfoHeader(nodes []core.Node, usage map[string]any) string {
 	fleetDoc, _ := s.fleetState.LoadAll()
-	billingDoc, telDoc, qState, fleetUsage := splitFleetStateDoc(fleetDoc)
-	if usage == nil {
-		usage = fleetUsage
-	}
 	agentTokensDoc, _ := s.agentTokens.LoadAll()
 	fleet := core.BuildFleetMeterSnapshot(core.FleetMeterInput{
 		Now:            time.Now().UTC(),
 		Nodes:          nodes,
-		BillingDoc:     billingDoc,
-		TelDoc:         telDoc,
+		FleetDoc:       &fleetDoc,
 		Usage:          usage,
-		QuotaState:     qState,
 		AgentTokensDoc: agentTokensDoc,
 		Threshold:      s.quotaThreshold(),
 		HostPaused:     guard.IsQuotaPaused(),
@@ -246,8 +240,8 @@ func (s *Server) computeUserInfoHeader(nodes []core.Node, usage map[string]any) 
 }
 
 func (s *Server) subscriptionNodesFrom(snap *requestSnapshot) ([]core.Node, error) {
-	if snap.qStateErr != nil {
-		return nil, snap.qStateErr
+	if snap.fleetErr != nil {
+		return nil, snap.fleetErr
 	}
 	fleet := snap.fleetMeter()
 	blocked, failed := map[string]bool{}, map[string]bool{}
@@ -271,23 +265,14 @@ func (s *Server) subscriptionNodesFrom(snap *requestSnapshot) ([]core.Node, erro
 
 func (s *Server) subscriptionNodes(nodes []core.Node, usage, status map[string]any) ([]core.Node, error) {
 	fleetDoc, fleetErr := s.fleetState.LoadAll()
-	billingDoc, telDoc, qState, fleetUsage := splitFleetStateDoc(fleetDoc)
-	if usage == nil {
-		usage = fleetUsage
-	}
 	agentTokensDoc, _ := s.agentTokens.LoadAll()
 	snap := requestSnapshot{
 		now:            time.Now().UTC(),
 		nodes:          nodes,
-		usage:          usage,
-		usageErr:       fleetErr,
+		fleetDoc:       fleetDoc,
+		fleetErr:       fleetErr,
+		usageOverride:  usage,
 		status:         status,
-		qState:         qState,
-		qStateErr:      fleetErr,
-		billingDoc:     billingDoc,
-		billingErr:     fleetErr,
-		telDoc:         telDoc,
-		telErr:         fleetErr,
 		agentTokensDoc: agentTokensDoc,
 		threshold:      s.quotaThreshold(),
 		hostPaused:     guard.IsQuotaPaused(),
@@ -297,22 +282,9 @@ func (s *Server) subscriptionNodes(nodes []core.Node, usage, status map[string]a
 
 func (s *Server) buildSubFastCacheKey(format, profile string) subFastCacheKey {
 	return subFastCacheKey{
-		format:             format,
-		profile:            profile,
-		minuteBucket:       time.Now().Unix() / 60,
-		nodesEpoch:         store.PathEpoch(s.nodesPath),
-		quotaSettingsEpoch: store.PathEpoch(s.quotaSettingsPath),
-		fleetStateEpoch:    store.PathEpoch(s.fleetState.Path()),
-		agentTokensEpoch:   store.PathEpoch(s.agentTokens.Path()),
-		remoteApplyEpoch:   store.PathEpoch(s.remoteApplyStatePath()),
-		statusEpoch:        store.PathEpoch(s.statusPath),
-		nodesMeta:          store.StatMeta(s.nodesPath),
-		quotaSettingsMeta:  store.StatMeta(s.quotaSettingsPath),
-		quotaPausedMeta:    store.StatMeta(guard.QuotaPausedPath),
-		fleetStateMeta:     store.StatMeta(s.fleetState.Path()),
-		agentTokensMeta:    store.StatMeta(s.agentTokens.Path()),
-		remoteApplyMeta:    store.StatMeta(s.remoteApplyStatePath()),
-		statusMeta:         store.StatMeta(s.statusPath),
+		stateVersionStamp: s.currentStateVersionStamp(),
+		format:            format,
+		profile:           profile,
 	}
 }
 
@@ -415,19 +387,12 @@ func (s *Server) handleGetSubscription(w http.ResponseWriter, r *http.Request) {
 	fleetDoc, fleetErr := s.fleetState.LoadAll()
 	status, _ := store.LoadJSON(s.statusPath, map[string]any{})
 	agentTokensDoc, _ := s.agentTokens.LoadAll()
-	billingDoc, telDoc, qState, usage := splitFleetStateDoc(fleetDoc)
 	snap := requestSnapshot{
 		now:            time.Now().UTC(),
 		nodes:          all,
-		usage:          usage,
-		usageErr:       fleetErr,
+		fleetDoc:       fleetDoc,
+		fleetErr:       fleetErr,
 		status:         status,
-		qState:         qState,
-		qStateErr:      fleetErr,
-		billingDoc:     billingDoc,
-		billingErr:     fleetErr,
-		telDoc:         telDoc,
-		telErr:         fleetErr,
 		agentTokensDoc: agentTokensDoc,
 		threshold:      s.quotaThreshold(),
 		hostPaused:     guard.IsQuotaPaused(),

@@ -69,9 +69,10 @@ func (s *e2eService) ConfigSHA256() string { return "e2e-sha256" }
 
 // TestE2ECrossComponentMultiNodeBillingAndDualBreaker exercises the real full
 // offline chain together with zero mocked HTTP handlers:
-//   Scheduler (local NIC) + nodeagent.Agent (real HTTP heartbeat) ->
-//   httpapi.Server (/join/agent/heartbeat, /api/billing/*, /api/bootstrap, /s/<token>) ->
-//   prepaid trip + relay cascade + Subscription-Userinfo + topup recovery + offline local guard.
+//
+//	Scheduler (local NIC) + nodeagent.Agent (real HTTP heartbeat) ->
+//	httpapi.Server (/join/agent/heartbeat, /api/billing/*, /api/bootstrap, /s/<token>) ->
+//	prepaid trip + relay cascade + Subscription-Userinfo + topup recovery + offline local guard.
 func TestE2ECrossComponentMultiNodeBillingAndDualBreaker(t *testing.T) {
 	dir := t.TempDir()
 	const (

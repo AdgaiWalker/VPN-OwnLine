@@ -145,7 +145,7 @@ func TestPBT_F2_StatefulTopologyInvariants(t *testing.T) {
 			}
 			checkInvariants(step, "UnbindRelay")
 		case 3: // AutoPairRelay
-			_, _ = nm.AutoPairRelay()
+			_, _ = nm.autoPairRelay()
 			checkInvariants(step, "AutoPairRelay")
 		case 4: // ToggleWARP
 			if len(nodes) > 0 {

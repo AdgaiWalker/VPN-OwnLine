@@ -193,7 +193,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | Baseline | PR #15 | `b2c8c83` | `53256681346` | `9 / 57`（G 组 8 + P1-14） | 文档 5 项审理已闭环 | `2027-01-02` | `BASELINE_LOCKED` |
 | Phase 1 | PR #16 | `3430f6c` | `53275998127` | `14 / 14`（+ G 组 `8 / 8`） | Codex 14 轮审理：R1–R5 关闭全部架构/事务/锁/systemd/TLS/SSOT 问题；R6–R14 纯文本混合引号对抗 fuzzing 按用户决策（方案 A）划界收敛 | `2027-01-02` | `MERGED` |
-| Phase 2 | 待开 PR（`refactor/phase2-config-pull-v1`） | `c82a403` | 待回填 | `14 / 14` | Codex R1–R3 逐项修复闭环（含 R4 原子锁/tag 优先水合/JSON 证书路径收口） | `2027-01-02` | `READY_FOR_PR_MERGE` |
+| Phase 2 | PR #17 | `04f1678` | `53282163362` | `14 / 14` | Codex R1–R3 逐项修复闭环（含原子锁/tag 优先水合/JSON 证书路径收口） | `2027-01-02` | `MERGED` |
 | Phase 3A | TBD | TBD | TBD | `0 / 8` | TBD | TBD | `NOT_STARTED` |
 | Phase 3B | TBD | TBD | TBD | `0 / 7` | TBD | TBD | `NOT_STARTED` |
 | Release (`v1.6.0`) | TBD | TBD | TBD | `0 / 6` | TBD | TBD | `NOT_STARTED` |

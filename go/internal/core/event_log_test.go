@@ -34,7 +34,7 @@ func TestEventLoggerSchemaRedactionAndPerms(t *testing.T) {
 	dir := t.TempDir()
 	logger := NewEventLogger(dir)
 	fixed := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
-	logger.SetNowFunc(func() time.Time { return fixed })
+	logger.setNowFunc(func() time.Time { return fixed })
 
 	secretMsg := strings.Join([]string{
 		"Bearer abcdef0123456789",
@@ -116,7 +116,7 @@ func TestEventLoggerDedupAndReset(t *testing.T) {
 	dir := t.TempDir()
 	logger := NewEventLogger(dir)
 	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
-	logger.SetNowFunc(func() time.Time { return now })
+	logger.setNowFunc(func() time.Time { return now })
 
 	logger.LogDedup(10*time.Minute, EventLevelWarn, EventSrcAgent, "heartbeat_auth_failed", "1.2.3.4", "bad token")
 	now = now.Add(2 * time.Minute)

@@ -12,19 +12,19 @@ func TestLocalTrafficDailyUsesCumulativeCounterContinuity(t *testing.T) {
 	day := func(d int) time.Time { return time.Date(2026, 12, d, 9, 0, 0, 0, time.UTC) }
 	// Day 1 baseline (partial), day 2 full delta from day 1 last counter.
 	const gb = uint64(1e9)
-	if err := RecordLocalTrafficSample(dir, map[string]uint64{"eth0": 100 * gb}, day(1)); err != nil {
+	if err := recordLocalTrafficSample(dir, map[string]uint64{"eth0": 100 * gb}, day(1)); err != nil {
 		t.Fatal(err)
 	}
-	if err := RecordLocalTrafficSample(dir, map[string]uint64{"eth0": 150 * gb}, day(1)); err != nil {
+	if err := recordLocalTrafficSample(dir, map[string]uint64{"eth0": 150 * gb}, day(1)); err != nil {
 		t.Fatal(err)
 	}
-	if err := RecordLocalTrafficSample(dir, map[string]uint64{"eth0": 200 * gb}, day(2)); err != nil {
+	if err := recordLocalTrafficSample(dir, map[string]uint64{"eth0": 200 * gb}, day(2)); err != nil {
 		t.Fatal(err)
 	}
-	if err := RecordLocalTrafficSample(dir, map[string]uint64{"eth0": 206 * gb}, day(2)); err != nil {
+	if err := recordLocalTrafficSample(dir, map[string]uint64{"eth0": 206 * gb}, day(2)); err != nil {
 		t.Fatal(err)
 	}
-	daily := LoadLocalTrafficDaily(dir, day(2), 371)
+	daily := loadLocalTrafficDaily(dir, day(2), 371)
 	if len(daily) != 2 {
 		t.Fatalf("expected 2 recorded days, got %+v", daily)
 	}
@@ -43,9 +43,9 @@ func TestLocalTrafficDailyUsesCumulativeCounterContinuity(t *testing.T) {
 func TestLocalTrafficDailyHandlesCounterReset(t *testing.T) {
 	dir := t.TempDir()
 	day := func(d int) time.Time { return time.Date(2026, 12, d, 9, 0, 0, 0, time.UTC) }
-	_ = RecordLocalTrafficSample(dir, map[string]uint64{"eth0": 5e9}, day(1))
-	_ = RecordLocalTrafficSample(dir, map[string]uint64{"eth0": 1e8}, day(2))
-	daily := LoadLocalTrafficDaily(dir, day(2), 371)
+	_ = recordLocalTrafficSample(dir, map[string]uint64{"eth0": 5e9}, day(1))
+	_ = recordLocalTrafficSample(dir, map[string]uint64{"eth0": 1e8}, day(2))
+	daily := loadLocalTrafficDaily(dir, day(2), 371)
 	if len(daily) != 2 {
 		t.Fatalf("expected 2 days, got %+v", daily)
 	}
@@ -61,12 +61,15 @@ func TestInterfaceCountersAreDecimal(t *testing.T) {
 		if err := os.MkdirAll(folder, 0700); err != nil {
 			t.Fatal(err)
 		}
+		if err := os.WriteFile(filepath.Join(folder, "rx_bytes"), []byte("1\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(filepath.Join(folder, "tx_bytes"), []byte(content), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	got := readInterfaceTxCounters(dir)
-	if len(got) != 2 || got["eth0"] != 7 || got["eth1"] != 123456789123456789 {
+	got := readInterfaceCounters(dir)
+	if len(got) != 2 || got["eth0"].TxBytes != 7 || got["eth1"].TxBytes != 123456789123456789 {
 		t.Fatalf("bad counters: %v", got)
 	}
 }
@@ -74,13 +77,13 @@ func TestLocalTrafficRebootAndPartialInterfaces(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Now()
 	sample := func(at time.Time, counters map[string]uint64) {
-		if err := RecordLocalTrafficSample(dir, counters, at); err != nil {
+		if err := recordLocalTrafficSample(dir, counters, at); err != nil {
 			t.Fatal(err)
 		}
 	}
 	sample(now, map[string]uint64{"eth0": 5e9})
 	sample(now, map[string]uint64{"eth0": 1e8})
-	first := LoadLocalTrafficDaily(dir, now, 371)
+	first := loadLocalTrafficDaily(dir, now, 371)
 	if len(first) != 1 || first[0].GB != 0 || !first[0].Baseline {
 		t.Fatalf("unexpected rollover: %v", first)
 	}
@@ -88,7 +91,7 @@ func TestLocalTrafficRebootAndPartialInterfaces(t *testing.T) {
 	sample(tomorrow, map[string]uint64{"eth0": 1.1e9, "eth1": 1e9})
 	sample(tomorrow, map[string]uint64{"eth0": 2.1e9, "eth1": 3e9})
 	for i := 0; i < 32; i++ {
-		got := LoadLocalTrafficDaily(dir, tomorrow, 371)
+		got := loadLocalTrafficDaily(dir, tomorrow, 371)
 		if len(got) != 2 || got[1].GB != 4 || !got[1].Baseline {
 			t.Fatalf("expected 4 GB, partial: %v", got)
 		}

@@ -115,7 +115,7 @@ func runP15Conservation(t *testing.T, tzName string) {
 			}
 			expectedBalance = targetBal
 		case 3: // Mid-cycle rate change (must not retroactively reprice or drop SettledCycleID)
-			rule, _, err := srv.billing.GetHost(host)
+			rule, _, err := srv.fleetState.GetBillingHost(host)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -131,14 +131,14 @@ func runP15Conservation(t *testing.T, tzName string) {
 			}
 		}
 
-		rule, ok, err := srv.billing.GetHost(host)
+		rule, ok, err := srv.fleetState.GetBillingHost(host)
 		if err != nil || !ok {
 			t.Fatalf("step %d get billing: ok=%v err=%v", step, ok, err)
 		}
 		if rule.BalanceAnchor.SettledCycleID != lastSettledID {
 			t.Fatalf("step %d: SettledCycleID lost! got %q want %q", step, rule.BalanceAnchor.SettledCycleID, lastSettledID)
 		}
-		tel, _, err := srv.telemetry.GetHost(host)
+		tel, _, err := srv.fleetState.GetTelemetryHost(host)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -196,14 +196,14 @@ func TestPBT_P15_AtomicBillingAndRolloverConservation(t *testing.T) {
 			t.Fatal("expected ClosedCycle across month boundary after stale gap")
 		}
 		expectedSettled := rollRes.ClosedCycle.CycleStartAt.UTC().Format(time.RFC3339)
-		rule, ok, err := srv.billing.GetHost(host)
+		rule, ok, err := srv.fleetState.GetBillingHost(host)
 		if err != nil || !ok {
 			t.Fatalf("get billing: ok=%v err=%v", ok, err)
 		}
 		if rule.BalanceAnchor.SettledCycleID != expectedSettled {
 			t.Fatalf("SettledCycleID mismatch: got %q want %q", rule.BalanceAnchor.SettledCycleID, expectedSettled)
 		}
-		tel, _, err := srv.telemetry.GetHost(host)
+		tel, _, err := srv.fleetState.GetTelemetryHost(host)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -221,8 +221,8 @@ func TestPBT_P15_AtomicBillingAndRolloverConservation(t *testing.T) {
 		}, core.HeartbeatTransactionOptions{Now: afterGap.Add(2 * time.Minute), EvalBreaker: true, SyncQuotaState: true}); err != nil {
 			t.Fatal(err)
 		}
-		rule, _, _ = srv.billing.GetHost(host)
-		tel, _, _ = srv.telemetry.GetHost(host)
+		rule, _, _ = srv.fleetState.GetBillingHost(host)
+		tel, _, _ = srv.fleetState.GetTelemetryHost(host)
 		curCost = core.ComputePrepaidCycleCost(rule, tel.CycleRxBytes, tel.CycleTxBytes)
 		actualFinal := rule.BalanceAnchor.Amount - (curCost - rule.BalanceAnchor.CostAtAnchor)
 		if math.Abs(actualFinal-97.0) > 1e-3 {
@@ -298,14 +298,14 @@ func TestPBT_P15_AtomicBillingAndRolloverConservation(t *testing.T) {
 		}()
 		wg.Wait()
 
-		finalRule, ok, err := cSrv.billing.GetHost(cHost)
+		finalRule, ok, err := cSrv.fleetState.GetBillingHost(cHost)
 		if err != nil || !ok {
 			t.Fatalf("failed reading final billing rule: ok=%v err=%v", ok, err)
 		}
 		if finalRule.BalanceAnchor.SettledCycleID == "" {
 			t.Fatalf("SettledCycleID was cleared under concurrent rollover stress: %+v", finalRule.BalanceAnchor)
 		}
-		finalTel, _, err := cSrv.telemetry.GetHost(cHost)
+		finalTel, _, err := cSrv.fleetState.GetTelemetryHost(cHost)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -11,7 +11,7 @@ import (
 func TestCycleBoundsMonthlyClampingAndFixedDays(t *testing.T) {
 	cfg := CycleConfig{Mode: CycleModeMonthly, ResetDay: 31, ResetTime: "00:00:00", Timezone: "UTC"}
 	at := time.Date(2026, 2, 15, 12, 0, 0, 0, time.UTC)
-	start, end, err := CycleBounds(cfg, at)
+	start, end, err := cycleBounds(cfg, at)
 	if err != nil {
 		t.Fatalf("CycleBounds error: %v", err)
 	}
@@ -24,7 +24,7 @@ func TestCycleBoundsMonthlyClampingAndFixedDays(t *testing.T) {
 	// Fixed 30-day cycle anchored on Jan 10, 2026.
 	anchor := time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC)
 	fixedCfg := CycleConfig{Mode: CycleModeFixedDays, IntervalDays: 30, AnchorAt: &anchor, Timezone: "UTC"}
-	s2, e2, err := CycleBounds(fixedCfg, time.Date(2026, 2, 20, 8, 0, 0, 0, time.UTC))
+	s2, e2, err := cycleBounds(fixedCfg, time.Date(2026, 2, 20, 8, 0, 0, 0, time.UTC))
 	if err != nil {
 		t.Fatalf("fixed_days CycleBounds error: %v", err)
 	}
@@ -76,7 +76,7 @@ func TestReadInterfaceCountersAndVirtualFilter(t *testing.T) {
 
 func TestBillingStoreCalibrationTopupAndCycleSettlement(t *testing.T) {
 	dir := t.TempDir()
-	bs := NewBillingStore(dir)
+	bs := newBillingTestStore(dir)
 	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
 
 	rule := HostBillingRule{
@@ -127,7 +127,7 @@ func TestBillingStoreCalibrationTopupAndCycleSettlement(t *testing.T) {
 
 func TestTelemetryStoreIdempotencyRolloverAndAgentTokenIsolation(t *testing.T) {
 	dir := t.TempDir()
-	ts := NewTelemetryStore(dir)
+	ts := newTelemetryTestStore(dir)
 	as := NewAgentTokenStore(dir)
 	now := time.Date(2026, 12, 31, 23, 58, 0, 0, time.UTC)
 
@@ -177,7 +177,7 @@ func TestTelemetryStoreIdempotencyRolloverAndAgentTokenIsolation(t *testing.T) {
 
 func TestTimezoneShiftPreservesCycle(t *testing.T) {
 	dir := t.TempDir()
-	ts := NewTelemetryStore(dir)
+	ts := newTelemetryTestStore(dir)
 	host := "203.0.113.20"
 
 	// Initial cycle in UTC: [2026-12-01T00:00Z, 2027-01-01T00:00Z).

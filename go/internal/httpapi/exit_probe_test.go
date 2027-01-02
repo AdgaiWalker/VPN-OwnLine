@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/ops"
 )
 
 // startFakeSOCKS5 runs a minimal SOCKS5 server requiring user/pass auth that
@@ -120,24 +121,24 @@ func TestProbeISPExitIPThroughSOCKS5(t *testing.T) {
 
 	_, socksPort := startFakeSOCKS5(t, "user1", "pass1", echoURL.Host)
 
-	origEndpoints := exitProbeEndpoints
-	origAllowPriv := diagAllowPrivateForTest
+	origEndpoints := ops.ExitProbeEndpoints
+	origAllowPriv := ops.AllowPrivateDialForTest
 	t.Cleanup(func() {
-		exitProbeEndpoints = origEndpoints
-		diagAllowPrivateForTest = origAllowPriv
+		ops.ExitProbeEndpoints = origEndpoints
+		ops.AllowPrivateDialForTest = origAllowPriv
 	})
-	diagAllowPrivateForTest = true
-	exitProbeEndpoints = []string{echo.URL + "/ip"}
+	ops.AllowPrivateDialForTest = true
+	ops.ExitProbeEndpoints = []string{echo.URL + "/ip"}
 
 	isp := &core.ISPConfig{Type: "socks", Server: "127.0.0.1", ServerPort: socksPort, Username: "user1", Password: "pass1"}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if got := probeISPExitIP(ctx, isp); got != "203.0.113.55" {
+	if got := ops.ProbeISPExitIP(ctx, isp); got != "203.0.113.55" {
 		t.Fatalf("SOCKS5 probe got %q, want 203.0.113.55", got)
 	}
 
 	bad := &core.ISPConfig{Type: "socks", Server: "127.0.0.1", ServerPort: socksPort, Username: "user1", Password: "wrong"}
-	if got := probeISPExitIP(ctx, bad); got != "" {
+	if got := ops.ProbeISPExitIP(ctx, bad); got != "" {
 		t.Fatalf("bad credentials must yield empty exit IP, got %q", got)
 	}
 }
@@ -153,19 +154,19 @@ func TestProbeISPExitIPThroughHTTPProxy(t *testing.T) {
 	host, portStr, _ := net.SplitHostPort(pu.Host)
 	port, _ := strconv.Atoi(portStr)
 
-	origEndpoints := exitProbeEndpoints
-	origAllowPriv := diagAllowPrivateForTest
+	origEndpoints := ops.ExitProbeEndpoints
+	origAllowPriv := ops.AllowPrivateDialForTest
 	t.Cleanup(func() {
-		exitProbeEndpoints = origEndpoints
-		diagAllowPrivateForTest = origAllowPriv
+		ops.ExitProbeEndpoints = origEndpoints
+		ops.AllowPrivateDialForTest = origAllowPriv
 	})
-	diagAllowPrivateForTest = true
-	exitProbeEndpoints = []string{"http://ip-echo.invalid/ip"}
+	ops.AllowPrivateDialForTest = true
+	ops.ExitProbeEndpoints = []string{"http://ip-echo.invalid/ip"}
 
 	isp := &core.ISPConfig{Type: "http", Server: host, ServerPort: port}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if got := probeISPExitIP(ctx, isp); got != "203.0.113.66" {
+	if got := ops.ProbeISPExitIP(ctx, isp); got != "203.0.113.66" {
 		t.Fatalf("HTTP proxy probe got %q, want 203.0.113.66", got)
 	}
 }

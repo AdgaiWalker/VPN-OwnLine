@@ -14,23 +14,6 @@ import (
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
 )
 
-type cachedFleetDoc struct {
-	meta store.FileMeta
-	doc  FleetStateDoc
-}
-
-var (
-	fleetCacheMu sync.RWMutex
-	fleetCache   = make(map[string]cachedFleetDoc)
-)
-
-func fleetCacheKey(path string) string {
-	if abs, err := filepath.Abs(path); err == nil {
-		return abs
-	}
-	return path
-}
-
 func cloneAnyMap(src map[string]any) map[string]any {
 	if src == nil {
 		return nil
@@ -105,7 +88,7 @@ func cloneFleetStateDoc(src FleetStateDoc) FleetStateDoc {
 		out.Hosts[k] = cp
 	}
 	if src.Migration != nil {
-		m := FleetStateMigrationMeta{
+		m := fleetStateMigrationMeta{
 			SchemaVersion: src.Migration.SchemaVersion,
 			MigratedAt:    src.Migration.MigratedAt,
 		}
@@ -120,53 +103,9 @@ func cloneFleetStateDoc(src FleetStateDoc) FleetStateDoc {
 	return out
 }
 
-func storeFleetCache(path string, meta store.FileMeta, doc FleetStateDoc) {
-	if !store.RawCacheSupported() {
-		return
-	}
-	if !meta.Exists {
-		invalidateFleetCache(path)
-		return
-	}
-	key := fleetCacheKey(path)
-	cp := cloneFleetStateDoc(doc)
-	fleetCacheMu.Lock()
-	if len(fleetCache) >= 64 {
-		clear(fleetCache)
-	}
-	fleetCache[key] = cachedFleetDoc{meta: meta, doc: cp}
-	fleetCacheMu.Unlock()
-}
+const fleetStateSchemaVersion = 1
 
-func loadFleetCache(path string) (FleetStateDoc, bool) {
-	if !store.RawCacheSupported() {
-		return emptyFleetStateDoc(), false
-	}
-	meta := store.StatMeta(path)
-	if !meta.Exists {
-		invalidateFleetCache(path)
-		return emptyFleetStateDoc(), false
-	}
-	key := fleetCacheKey(path)
-	fleetCacheMu.RLock()
-	cached, ok := fleetCache[key]
-	fleetCacheMu.RUnlock()
-	if !ok || cached.meta != meta {
-		return emptyFleetStateDoc(), false
-	}
-	return cloneFleetStateDoc(cached.doc), true
-}
-
-func invalidateFleetCache(path string) {
-	key := fleetCacheKey(path)
-	fleetCacheMu.Lock()
-	delete(fleetCache, key)
-	fleetCacheMu.Unlock()
-}
-
-const FleetStateSchemaVersion = 1
-
-func FleetStatePath(dataDir string) string {
+func fleetStatePath(dataDir string) string {
 	return filepath.Join(dataDir, "fleet_state.json")
 }
 
@@ -183,8 +122,8 @@ type FleetQuotaState struct {
 	Reasons map[string]string `json:"reasons,omitempty"`
 }
 
-// FleetStateMigrationMeta records one-time legacy import provenance.
-type FleetStateMigrationMeta struct {
+// fleetStateMigrationMeta records one-time legacy import provenance.
+type fleetStateMigrationMeta struct {
 	SchemaVersion int               `json:"schema_version"`
 	MigratedAt    string            `json:"migrated_at,omitempty"`
 	Sources       map[string]string `json:"sources,omitempty"`
@@ -198,7 +137,7 @@ type FleetStateDoc struct {
 	QuotaState     FleetQuotaState           `json:"quota_state"`
 	CloudUsage     map[string]any            `json:"cloud_usage,omitempty"`
 	TrafficHistory TrafficHistoryDoc         `json:"traffic_history,omitempty"`
-	Migration      *FleetStateMigrationMeta  `json:"migration,omitempty"`
+	Migration      *fleetStateMigrationMeta  `json:"migration,omitempty"`
 }
 
 // HeartbeatTransactionOptions controls optional side effects inside
@@ -214,7 +153,7 @@ type HeartbeatTransactionOptions struct {
 type HeartbeatTransactionResult struct {
 	Telemetry        HostTelemetry
 	Deduped          bool
-	ClosedCycle      *ClosedCycleSnapshot
+	ClosedCycle      *closedCycleSnapshot
 	Eval             BillingStatus
 	QuotaChanged     bool
 	Recovered        bool
@@ -228,25 +167,80 @@ type HeartbeatTransactionResult struct {
 
 // FleetStateStore manages fleet_state.json atomically (0600, flock + temp + fsync + rename).
 type FleetStateStore struct {
-	dataDir string
-	path    string
+	dataDir    string
+	path       string
+	cacheMu    sync.RWMutex
+	cacheValid bool
+	cacheEpoch uint64
+	cacheMeta  store.FileMeta
+	cacheDoc   FleetStateDoc
+}
+
+func (s *FleetStateStore) storeFleetCache(meta store.FileMeta, doc FleetStateDoc) {
+	if !store.RawCacheSupported() {
+		return
+	}
+	if !meta.Exists {
+		s.invalidateFleetCache()
+		return
+	}
+	epoch := store.PathEpoch(s.path)
+	cp := cloneFleetStateDoc(doc)
+	s.cacheMu.Lock()
+	s.cacheValid = true
+	s.cacheEpoch = epoch
+	s.cacheMeta = meta
+	s.cacheDoc = cp
+	s.cacheMu.Unlock()
+}
+
+func (s *FleetStateStore) loadFleetCache() (FleetStateDoc, bool) {
+	if !store.RawCacheSupported() {
+		return emptyFleetStateDoc(), false
+	}
+	meta := store.StatMeta(s.path)
+	if !meta.Exists {
+		s.invalidateFleetCache()
+		return emptyFleetStateDoc(), false
+	}
+	epoch := store.PathEpoch(s.path)
+	s.cacheMu.RLock()
+	valid := s.cacheValid && s.cacheEpoch == epoch && s.cacheMeta == meta
+	var cp FleetStateDoc
+	if valid {
+		cp = cloneFleetStateDoc(s.cacheDoc)
+	}
+	s.cacheMu.RUnlock()
+	if !valid {
+		return emptyFleetStateDoc(), false
+	}
+	return cp, true
+}
+
+func (s *FleetStateStore) invalidateFleetCache() {
+	s.cacheMu.Lock()
+	s.cacheValid = false
+	s.cacheEpoch = 0
+	s.cacheMeta = store.FileMeta{}
+	s.cacheDoc = FleetStateDoc{}
+	s.cacheMu.Unlock()
 }
 
 func NewFleetStateStore(dataDir string) *FleetStateStore {
 	return &FleetStateStore{
 		dataDir: dataDir,
-		path:    FleetStatePath(dataDir),
+		path:    fleetStatePath(dataDir),
 	}
 }
 
-func (s *FleetStateStore) DataDir() string            { return s.dataDir }
+func (s *FleetStateStore) dataDirPath() string        { return s.dataDir }
 func (s *FleetStateStore) Path() string               { return s.path }
 func (s *FleetStateStore) TransitionLockPath() string { return s.path + ".transition" }
 func (s *FleetStateStore) HasFleetStateFile() bool    { return store.StatMeta(s.path).Exists }
 
 func emptyFleetStateDoc() FleetStateDoc {
 	return FleetStateDoc{
-		Version: FleetStateSchemaVersion,
+		Version: fleetStateSchemaVersion,
 		Hosts:   map[string]FleetStateHost{},
 		QuotaState: FleetQuotaState{
 			Stopped: []string{},
@@ -271,7 +265,7 @@ func readLegacyJSONFile[T any](path string, fallback T) (T, bool, error) {
 
 func copyBillingRule(r HostBillingRule) HostBillingRule {
 	if len(r.Topups) > 0 {
-		cp := make([]TopupRecord, len(r.Topups))
+		cp := make([]topupRecord, len(r.Topups))
 		copy(cp, r.Topups)
 		r.Topups = cp
 	}
@@ -280,7 +274,7 @@ func copyBillingRule(r HostBillingRule) HostBillingRule {
 
 func copyHostTelemetry(t HostTelemetry) HostTelemetry {
 	if len(t.ClosedCycles) > 0 {
-		cp := make([]ClosedCycleSnapshot, len(t.ClosedCycles))
+		cp := make([]closedCycleSnapshot, len(t.ClosedCycles))
 		copy(cp, t.ClosedCycles)
 		t.ClosedCycles = cp
 	}
@@ -474,7 +468,7 @@ func settleRuleClosedCycle(rule *HostBillingRule, cycleID string, closedCycleCos
 	if cycleID != "" {
 		rule.BalanceAnchor.SettledCycleID = cycleID
 	}
-	rule.Calibration = TrafficCalibration{}
+	rule.Calibration = trafficCalibration{}
 	rule.UpdatedAt = ts
 	return true
 }
@@ -505,9 +499,9 @@ func normalizeFleetState(doc *FleetStateDoc, now time.Time, validateRules bool, 
 	}
 	now = now.UTC()
 	if doc.Version == 0 {
-		doc.Version = FleetStateSchemaVersion
+		doc.Version = fleetStateSchemaVersion
 	}
-	if doc.Version != FleetStateSchemaVersion {
+	if doc.Version != fleetStateSchemaVersion {
 		return fmt.Errorf("unsupported fleet_state version %d", doc.Version)
 	}
 
@@ -532,12 +526,12 @@ func normalizeFleetState(doc *FleetStateDoc, now time.Time, validateRules bool, 
 		if entry.Billing != nil {
 			rule := normalizeBillingRule(copyBillingRule(*entry.Billing))
 			if validateRules {
-				if err := ValidateBillingRule(rule); err != nil {
+				if err := validateBillingRule(rule); err != nil {
 					return fmt.Errorf("host %s: %w", k, err)
 				}
 			}
-			if len(rule.Topups) > MaxTopupHistory {
-				rule.Topups = rule.Topups[len(rule.Topups)-MaxTopupHistory:]
+			if len(rule.Topups) > maxTopupHistory {
+				rule.Topups = rule.Topups[len(rule.Topups)-maxTopupHistory:]
 			}
 			outEntry.Billing = &rule
 		}
@@ -546,8 +540,8 @@ func normalizeFleetState(doc *FleetStateDoc, now time.Time, validateRules bool, 
 			if strings.TrimSpace(tel.Host) == "" {
 				tel.Host = strings.TrimSpace(rawKey)
 			}
-			if len(tel.ClosedCycles) > MaxClosedCycleSnapshots {
-				tel.ClosedCycles = tel.ClosedCycles[len(tel.ClosedCycles)-MaxClosedCycleSnapshots:]
+			if len(tel.ClosedCycles) > maxClosedCycleSnapshots {
+				tel.ClosedCycles = tel.ClosedCycles[len(tel.ClosedCycles)-maxClosedCycleSnapshots:]
 			}
 			outEntry.Telemetry = &tel
 		}
@@ -702,8 +696,8 @@ func (s *FleetStateStore) migrateLegacyFromDisk(now time.Time) (FleetStateDoc, b
 	if err := normalizeFleetState(&doc, now, false, true); err != nil {
 		return emptyFleetStateDoc(), false, err
 	}
-	doc.Migration = &FleetStateMigrationMeta{
-		SchemaVersion: FleetStateSchemaVersion,
+	doc.Migration = &fleetStateMigrationMeta{
+		SchemaVersion: fleetStateSchemaVersion,
 		MigratedAt:    now.Format(time.RFC3339),
 		Sources:       sources,
 	}
@@ -733,7 +727,7 @@ func (s *FleetStateStore) ensureMigratedAndLoad() (FleetStateDoc, error) {
 			if werr := store.WriteJSONLocked(abs, migrated); werr != nil {
 				return werr
 			}
-			storeFleetCache(abs, store.StatMeta(abs), migrated)
+			s.storeFleetCache(store.StatMeta(abs), migrated)
 		}
 		out = migrated
 		return nil
@@ -744,9 +738,9 @@ func (s *FleetStateStore) ensureMigratedAndLoad() (FleetStateDoc, error) {
 	return out, nil
 }
 
-// EnsureMigrated idempotently imports any existing legacy state files into
+// ensureMigrated idempotently imports any existing legacy state files into
 // fleet_state.json without altering legacy files on disk.
-func (s *FleetStateStore) EnsureMigrated() error {
+func (s *FleetStateStore) ensureMigrated() error {
 	_, exists, err := store.LoadJSONExisting(s.path, FleetStateDoc{})
 	if err != nil {
 		return err
@@ -761,7 +755,7 @@ func (s *FleetStateStore) EnsureMigrated() error {
 // LoadAll returns the fleet state using a StatMeta-validated decoded snapshot cache
 // when fleet_state.json exists, or double-checked locking with auto-migration when absent.
 func (s *FleetStateStore) LoadAll() (FleetStateDoc, error) {
-	if cached, hit := loadFleetCache(s.path); hit {
+	if cached, hit := s.loadFleetCache(); hit {
 		return cached, nil
 	}
 	meta := store.StatMeta(s.path)
@@ -774,11 +768,11 @@ func (s *FleetStateStore) LoadAll() (FleetStateDoc, error) {
 			return emptyFleetStateDoc(), nerr
 		}
 		if afterMeta := store.StatMeta(s.path); afterMeta.Exists && afterMeta == meta {
-			storeFleetCache(s.path, afterMeta, doc)
+			s.storeFleetCache(afterMeta, doc)
 		}
 		return doc, nil
 	}
-	invalidateFleetCache(s.path)
+	s.invalidateFleetCache()
 	return s.ensureMigratedAndLoad()
 }
 
@@ -810,7 +804,7 @@ func (s *FleetStateStore) Update(fn func(*FleetStateDoc) error) (FleetStateDoc, 
 		if err := store.WriteJSONLocked(abs, cur); err != nil {
 			return err
 		}
-		storeFleetCache(abs, store.StatMeta(abs), cur)
+		s.storeFleetCache(store.StatMeta(abs), cur)
 		out = cloneFleetStateDoc(cur)
 		return nil
 	})
@@ -832,13 +826,49 @@ func (s *FleetStateStore) ReplaceAll(doc FleetStateDoc, now time.Time) (FleetSta
 		if err := store.WriteJSONLocked(abs, doc); err != nil {
 			return err
 		}
-		storeFleetCache(abs, store.StatMeta(abs), doc)
+		s.storeFleetCache(store.StatMeta(abs), doc)
 		return nil
 	})
 	if err != nil {
 		return emptyFleetStateDoc(), err
 	}
 	return cloneFleetStateDoc(doc), nil
+}
+
+// GetBillingHost returns the normalized billing rule for one host directly from
+// fleet_state.json without going through a wrapper store.
+func (s *FleetStateStore) GetBillingHost(host string) (HostBillingRule, bool, error) {
+	key := billingHostKey(host)
+	if key == "" {
+		return DefaultBillingRule(), false, nil
+	}
+	doc, err := s.LoadAll()
+	if err != nil {
+		return DefaultBillingRule(), false, err
+	}
+	entry, ok := doc.Hosts[key]
+	if !ok || entry.Billing == nil {
+		return DefaultBillingRule(), false, nil
+	}
+	return normalizeBillingRule(copyBillingRule(*entry.Billing)), true, nil
+}
+
+// GetTelemetryHost returns the telemetry snapshot for one host directly from
+// fleet_state.json without going through a wrapper store.
+func (s *FleetStateStore) GetTelemetryHost(host string) (HostTelemetry, bool, error) {
+	key := billingHostKey(host)
+	if key == "" {
+		return HostTelemetry{}, false, nil
+	}
+	doc, err := s.LoadAll()
+	if err != nil {
+		return HostTelemetry{}, false, err
+	}
+	entry, ok := doc.Hosts[key]
+	if !ok || entry.Telemetry == nil {
+		return HostTelemetry{}, false, nil
+	}
+	return copyHostTelemetry(*entry.Telemetry), true, nil
 }
 
 func (s *FleetStateStore) GetQuotaState() (FleetQuotaState, error) {
@@ -888,7 +918,7 @@ func (s *FleetStateStore) UpdateQuotaState(fn func(*FleetQuotaState) error) (Fle
 		if err := store.WriteJSONLocked(abs, cur); err != nil {
 			return err
 		}
-		storeFleetCache(abs, store.StatMeta(abs), cur)
+		s.storeFleetCache(store.StatMeta(abs), cur)
 		out = cloneQuotaStateForMutate(cur.QuotaState)
 		return nil
 	})
@@ -922,7 +952,7 @@ func (s *FleetStateStore) SetCloudUsage(usage map[string]any) error {
 	return err
 }
 
-func (s *FleetStateStore) UpdateCloudUsage(fn func(cur map[string]any) (map[string]any, error)) (map[string]any, error) {
+func (s *FleetStateStore) updateCloudUsage(fn func(cur map[string]any) (map[string]any, error)) (map[string]any, error) {
 	var out map[string]any
 	_, err := s.Update(func(doc *FleetStateDoc) error {
 		cur := doc.CloudUsage
@@ -994,7 +1024,7 @@ func (s *FleetStateStore) ReplayPendingSettlements(now time.Time) (bool, error) 
 func (s *FleetStateStore) ApplyHeartbeatTransaction(in HeartbeatApplyInput, opts HeartbeatTransactionOptions) (HeartbeatTransactionResult, error) {
 	key := billingHostKey(in.Host)
 	if key == "" {
-		return HeartbeatTransactionResult{}, ErrInvalidAgentHost
+		return HeartbeatTransactionResult{}, errInvalidAgentHost
 	}
 	now := opts.Now
 	if now.IsZero() {
@@ -1172,7 +1202,7 @@ func (s *FleetStateStore) ExportLegacyFiles(archiveFleetState bool) error {
 			return err
 		}
 		if archived {
-			invalidateFleetCache(s.path)
+			s.invalidateFleetCache()
 			return s.writeLegacySnapshot(latest)
 		}
 		return nil
@@ -1232,7 +1262,7 @@ func (s *FleetStateStore) UpsertBillingRuleTransaction(host string, rule HostBil
 		return HostBillingRule{}, BillingStatus{}, false, ErrBillingHostMissing
 	}
 	norm := normalizeBillingRule(copyBillingRule(rule))
-	if err := ValidateBillingRule(norm); err != nil {
+	if err := validateBillingRule(norm); err != nil {
 		return HostBillingRule{}, BillingStatus{}, false, err
 	}
 	if now.IsZero() {
@@ -1252,7 +1282,7 @@ func (s *FleetStateStore) UpsertBillingRuleTransaction(host string, rule HostBil
 			cycleRx = entry.Telemetry.CycleRxBytes
 			cycleTx = entry.Telemetry.CycleTxBytes
 		}
-		if entry.Billing == nil && autoAnchorFromUsage && norm.Calibration == (TrafficCalibration{}) && doc.CloudUsage != nil {
+		if entry.Billing == nil && autoAnchorFromUsage && norm.Calibration == (trafficCalibration{}) && doc.CloudUsage != nil {
 			row, ok := doc.CloudUsage[host].(map[string]any)
 			if !ok {
 				if r, ok2 := doc.CloudUsage[key].(map[string]any); ok2 {
@@ -1265,7 +1295,7 @@ func (s *FleetStateStore) UpsertBillingRuleTransaction(host string, rule HostBil
 				if uOK && tOK &&
 					!math.IsNaN(uVal) && !math.IsInf(uVal, 0) && uVal > 0 &&
 					!math.IsNaN(tVal) && !math.IsInf(tVal, 0) && tVal > 0 {
-					norm.Calibration = AutoAnchorCalibrationFromUsage(norm, cycleRx, cycleTx, uVal, now)
+					norm.Calibration = autoAnchorCalibrationFromUsage(norm, cycleRx, cycleTx, uVal, now)
 				}
 			}
 		}
