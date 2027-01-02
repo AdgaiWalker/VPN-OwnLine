@@ -14,15 +14,15 @@
 
 ### 1.1 总计 57 项原子级验收条目
 
-| 分组 | 覆盖范围 | 原子条目数 | 当前状态（`refactor/phase3b-local-control-plane`） | 阻断级别 |
+| 分组 | 覆盖范围 | 原子条目数 | 当前状态（`main` 收官验收） | 阻断级别 |
 | :--- | :--- | ---: | :--- | :--- |
 | **G** | 全局零停机与契约冻结红线（`AC-G01` ~ `AC-G08`） | 8 | `8 PASS`（每阶段必重验） | 强制阻断（不可豁免） |
 | **P1** | 断 `installer->httpapi` + `ApplyTxn` + 三处 SSOT + 前端拆分（`AC-P1-01` ~ `AC-P1-14`） | 14 | `14 PASS`（PR #16 已合并） | 合并阻断 |
 | **P2** | `nodeagent` `config_pull_v1` 声明式拉取与混合舰队（`AC-P2-01` ~ `AC-P2-14`） | 14 | `14 PASS`（PR #17 已合并） | 合并阻断 |
 | **P3A** | 服务端 `ops`/`panel`/`core` 收拢与停写双轨（`AC-P3A-01` ~ `AC-P3A-08`） | 8 | `8 PASS`（PR #18 已合并） | 合并阻断 |
-| **P3B** | 本机控制面收拢与消除镜像层（`AC-P3B-01` ~ `AC-P3B-07`） | 7 | `7 PASS` | 合并阻断 |
-| **REL** | 收官对抗审查、发版与生产灰度（`AC-REL-01` ~ `AC-REL-06`） | 6 | `6 PENDING_RELEASE` | 发版/上线阻断 |
-| **合计** | 全周期端到端验收矩阵 | **57** | **51 PASS / 0 BASELINE_FAIL / 6 PENDING_RELEASE** | **零豁免执行** |
+| **P3B** | 本机控制面收拢与消除镜像层（`AC-P3B-01` ~ `AC-P3B-07`） | 7 | `7 PASS`（PR #19 已合并） | 合并阻断 |
+| **REL** | 收官对抗审查、发版与生产灰度（`AC-REL-01` ~ `AC-REL-06`） | 6 | `1 PASS / 5 PENDING_RELEASE` | 发版/上线阻断 |
+| **合计** | 全周期端到端验收矩阵 | **57** | **52 PASS / 0 BASELINE_FAIL / 5 PENDING_RELEASE** | **零豁免执行** |
 
 ### 1.2 判定规则（二元化，拒绝模糊口径）
 
@@ -208,12 +208,28 @@
 
 | ID | 验收项 | 可执行验证命令 / 检查方式 | 二元通过标准（Oracle） | 基线 |
 | :--- | :--- | :--- | :--- | :--- |
-| `AC-REL-01` | 独立对抗性 Review | 启动只读 Codex `gpt-6.2-sol` (`xhigh`) 全量审查重构后 diff | `0 P0`、`0 P1`；全部发现项形成闭环记录 | `PENDING_RELEASE` |
+| `AC-REL-01` | 独立对抗性 Review | 启动只读 Codex `gpt-6.2-sol` (`xhigh`) 全量审查重构后 diff | `0 P0`、`0 P1`；全部发现项形成闭环记录 | `PASS` |
 | `AC-REL-02` | 单文件发版递增 `v1.6.0` | 仅修改根 `VERSION` + `python3 scripts/sync_contracts.py --sync` + 重建同步 | 人工改动版本源数 = `1`，`test_upgrade_script_safety.py` 与 `TZ=UTC ./scripts/test.sh` 全绿 | `PENDING_RELEASE` |
 | `AC-REL-03` | 6 资产 Release CD 与校验清单 | `gh release view v1.6.0 --json assets` | 全部 6 项资产齐全（Linux/macOS/Windows 安装器、`ownlined` amd64/arm64、`SHA256SUMS.txt`），CD 6/6 全绿 | `PENDING_RELEASE` |
 | `AC-REL-04` | `v.goodloop.si` 原子升级与历史保留 | 用户显式确认后走面板一键升级（含 20s 自动回滚机制） | 升级后版本显示 `v1.6.0`；硅谷 + 俄勒冈 `2/2` 计量在线；52 周热力图历史天数零减少 | `PENDING_RELEASE` |
 | `AC-REL-05` | 俄勒冈远端零 SSH `ai_only` 切换实测 | 面板点击「一键切为仅 AI 分流」 | 返回 `queued_pull`，不弹 SSH 密码或 host-key 弹窗，**`<= 15s` 内自动收敛**并回传新 `ConfigSHA256` / `AppliedTemplateSHA256` | `PENDING_RELEASE` |
 | `AC-REL-06` | 线上三段链路诊断与分流验真 | 面板运行「链路诊断」+ AI/非 AI 出口对比 | 诊断正常返回且无泄漏；AI 域名走 Webshare 住宅出口，非 AI 流量走俄勒冈直连，热 RTT 较此前全局模式（`~406ms`）显著回落 | `PENDING_RELEASE` |
+
+### 7.1 `AC-REL-01` 收官全量对抗审查证据（`b2c8c83..9d6eea7` -> PR #20）
+
+- **审查范围与结论**：对全部 4 个工程阶段（PR #16、#17、#18、#19）执行只读 Codex `gpt-6.2-sol`（`xhigh`）全量对抗审查（`codex-review-final-rel01.md`），首轮结果 **`0 P0 / 3 P1 / 5 P2 / 0 P3`**。
+- **全部 3 项 P1 闭环（PR #20，Merge SHA `3af7220`，CI Run `53290131334`，6/6 全绿、0 告警）**：
+  1. **`config_pull_v1` 监听就绪校验与配额暂停 `staged` 状态**：新增 `ApplyStatusStaged = "staged"`、`PersistedState.StagedConfig` 与 `SystemdConfigApplier.VerifyReadyFn`（真实 systemd 模式下探测 TCP 入站监听端口与活跃状态）；配额暂停期落盘上报 `staged` 而非提前宣告收敛；主控 `reconcileRemotePullOnHeartbeat` 仅在 `SingBoxActive && !QuotaPaused` 且非 `staged` 时清除 `PendingApply`。
+  2. **REALITY 私钥按身份匹配并校验 X25519 公钥**：新增 `DesiredConfigBundle.ExpectedRealityPublicKeys`（源自 `core.Node.PublicKey`），`hydrateRealityPrivateKey` 按 `expectedPub` -> `UUID` -> `port` -> 同 UUID 的 `tag` 严格优先级匹配（单入站且无 `expectedPub` 时保留兜底），并在 `expectedPub` 非空时校验推导出的 X25519 公钥一致性，杜绝首个入站禁用/重排后误借用位置 tag 私钥。
+  3. **`internal/redact` 预脱敏代理凭据防 JSON 切分**：将 `scheme://user:pass@`、`user:pass@host:port`、`host:port:user:pass` 与代理 URI 规则提至 `preJSONProxyRules`，在自由文本按内嵌 JSON 切分前执行脱敏，防止密码中含方括号/花括号片段穿透至 `feedback.jsonl`；已补充单测与 HTTP 契约测试（`tests/contract/test_http_contract.py`）。
+- **验证证据（PR #20）**：`TZ=UTC ./scripts/test.sh` `103 checks/tests passed in 38.81s`（`0 failed`）；`Asia/Shanghai` 与 `America/Los_Angeles` Go `-race`（`nodeagent`/`httpapi`/`redact`）全部 `PASS`；三平台 `CGO_ENABLED=0` 交叉编译 `CROSS-COMPILE OK`。
+- **5 项 P2 已知后续跟进项（按用户策略不在本轮过度打磨，记录备查）**：
+  1. `agent --once` 与守护进程并发 tick 时在服务锁外读取/校验 `Revision`（后续可移入共享锁内重验）。
+  2. `SystemdConfigApplier` 回滚时若恢复配置失败仍可能尝试重启并上报 `rolled_back`（后续可细分 `reconcile_required`）。
+  3. 陈旧 `config_pull_v1` 能力记录在 agent 离线时抑制显式 SSH 回退（后续可加能力新鲜度校验）。
+  4. 空闲节点 60s 轮询定时器下，入队变更未必在首跳即达到 `<= 15s` 收敛文案承诺（待 `AC-REL-05` 实测校准）。
+  5. `scripts/sync_contracts.py` 可进一步校验 `public_routes`/`authenticated_routes` 分类归属与 `HEAD` 别名。
+- **生产红线声明**：`AC-REL-02 ~ AC-REL-06` 需用户显式确认后方可执行 `v1.6.0` 发版 tag 推送与 `https://v.goodloop.si/` 线上灰度升级；全工程周期内**未连接、未修改**生产环境（`AC-G08`）。
 
 ---
 
@@ -225,5 +241,6 @@
 | Phase 1 | PR #16 | `3430f6c` | `53275998127` | `14 / 14`（+ G 组 `8 / 8`） | Codex 14 轮审理：R1–R5 关闭全部架构/事务/锁/systemd/TLS/SSOT 问题；R6–R14 纯文本混合引号对抗 fuzzing 按用户决策（方案 A）划界收敛 | `2027-01-02` | `MERGED` |
 | Phase 2 | PR #17 | `04f1678` | `53282163362` | `14 / 14` | Codex R1–R3 逐项修复闭环（含原子锁/tag 优先水合/JSON 证书路径收口） | `2027-01-02` | `MERGED` |
 | Phase 3A | PR #18 | `3ff5350` | `53286397328` | `8 / 8` | Codex R1–R2 全部 P0/P1/P2/P3 逐项闭环并补充回归测试（`remote_apply.go` 按 `AC-P3A-08` 保留兼容） | `2027-01-02` | `MERGED` |
-| Phase 3B | PR #19 (pending merge) | TBD | TBD | `7 / 7` | Codex R1 (`0 P0 / 0 P1 / 3 P2 / 1 P3`) 全部 P2 已修复并补充回归测试 | `2027-01-02` | `IN_REVIEW` |
-| Release (`v1.6.0`) | TBD | TBD | TBD | `0 / 6` | TBD | TBD | `NOT_STARTED` |
+| Phase 3B | PR #19 | `dfceaf0` | `53288747824` | `7 / 7` | Codex R1 (`0 P0 / 0 P1 / 3 P2 / 1 P3`) 全部 P2 已修复并补充回归测试 | `2027-01-02` | `MERGED` |
+| `AC-REL-01` P1 Hardening | PR #20 | `3af7220` | `53290131334` | `1 / 1`（`AC-REL-01`） | Codex 全量审查 (`0 P0 / 3 P1 / 5 P2 / 0 P3`) 全部 3 P1 已修复验证，5 P2 记录为后续跟进 | `2027-01-02` | `MERGED` |
+| Release (`v1.6.0`) | TBD | TBD | TBD | `1 / 6`（`AC-REL-01 PASS`；`AC-REL-02..06 PENDING_USER_CONFIRMATION`） | 待用户显式确认后发版 `v1.6.0` 与灰度 `v.goodloop.si` | `2027-01-02` | `PENDING_USER_CONFIRMATION` |
