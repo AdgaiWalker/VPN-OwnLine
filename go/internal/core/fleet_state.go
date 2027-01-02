@@ -758,8 +758,7 @@ func (s *FleetStateStore) LoadAll() (FleetStateDoc, error) {
 	if cached, hit := s.loadFleetCache(); hit {
 		return cached, nil
 	}
-	meta := store.StatMeta(s.path)
-	doc, exists, err := store.LoadJSONExisting(s.path, FleetStateDoc{})
+	doc, meta, exists, err := store.LoadJSONExistingWithMeta(s.path, FleetStateDoc{})
 	if err != nil {
 		return emptyFleetStateDoc(), err
 	}
@@ -767,8 +766,8 @@ func (s *FleetStateStore) LoadAll() (FleetStateDoc, error) {
 		if nerr := normalizeFleetState(&doc, time.Now().UTC(), false, false); nerr != nil {
 			return emptyFleetStateDoc(), nerr
 		}
-		if afterMeta := store.StatMeta(s.path); afterMeta.Exists && afterMeta == meta {
-			s.storeFleetCache(afterMeta, doc)
+		if meta.Exists && store.StatMeta(s.path) == meta {
+			s.storeFleetCache(meta, doc)
 		}
 		return doc, nil
 	}

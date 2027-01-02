@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -218,5 +219,30 @@ func TestPostPingRefreshesVerifiedExitIP(t *testing.T) {
 	list, _ = srv.nodes.List()
 	if list[0].ExitIP != "168.158.185.30" {
 		t.Fatalf("failed probe must keep previous ExitIP, got %q", list[0].ExitIP)
+	}
+}
+
+func TestExitProbeRedactionLongestFirstAndFixedHTTPErrors(t *testing.T) {
+	isp := &core.ISPConfig{Type: "http", Server: "127.0.0.1", ServerPort: 1, Username: "ab+c", Password: "p/w=secret"}
+	encPass := url.QueryEscape(isp.Password)
+	encUser := url.QueryEscape(isp.Username)
+	raw := "proxy err raw=" + isp.Password + " enc=" + encPass + " user=" + encUser
+	got := ops.RedactProbeDiag(raw, isp)
+	for _, leak := range []string{isp.Password, encPass, encUser, "%2F", "%3D", "%2B"} {
+		if strings.Contains(got, leak) {
+			t.Fatalf("credential fragment %q leaked in RedactProbeDiag: %q", leak, got)
+		}
+	}
+	origEndpoints := ops.ExitProbeEndpoints
+	origAllowPriv := ops.AllowPrivateDialForTest
+	t.Cleanup(func() {
+		ops.ExitProbeEndpoints = origEndpoints
+		ops.AllowPrivateDialForTest = origAllowPriv
+	})
+	ops.AllowPrivateDialForTest = true
+	ops.ExitProbeEndpoints = []string{"http://ip-echo.invalid/ip"}
+	ip, attempts := ops.ProbeISPExitIPDetailed(context.Background(), isp)
+	if ip != "" || len(attempts) != 1 || !strings.Contains(attempts[0], "proxy connection refused") {
+		t.Fatalf("expected fixed HTTP proxy error category, got ip=%q attempts=%v", ip, attempts)
 	}
 }

@@ -228,18 +228,22 @@ func BuildFleetMeterSnapshot(in FleetMeterInput) FleetMeterSnapshot {
 	nowUTC := now.UTC()
 
 	if in.FleetDoc != nil {
-		if len(in.BillingDoc.Hosts) == 0 && len(in.TelDoc.Hosts) == 0 {
+		if in.BillingDoc.Hosts == nil {
 			bHosts := make(map[string]HostBillingRule, len(in.FleetDoc.Hosts))
-			tHosts := make(map[string]HostTelemetry, len(in.FleetDoc.Hosts))
 			for k, entry := range in.FleetDoc.Hosts {
 				if entry.Billing != nil {
 					bHosts[k] = *entry.Billing
 				}
+			}
+			in.BillingDoc = BillingDoc{Version: 1, Hosts: bHosts}
+		}
+		if in.TelDoc.Hosts == nil {
+			tHosts := make(map[string]HostTelemetry, len(in.FleetDoc.Hosts))
+			for k, entry := range in.FleetDoc.Hosts {
 				if entry.Telemetry != nil {
 					tHosts[k] = *entry.Telemetry
 				}
 			}
-			in.BillingDoc = BillingDoc{Version: 1, Hosts: bHosts}
 			in.TelDoc = TelemetryDoc{Version: 1, Hosts: tHosts}
 		}
 		if in.Usage == nil {

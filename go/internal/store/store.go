@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -29,9 +30,9 @@ type refMutex struct {
 const lockShards = 256
 
 var (
-	pathMuGuard sync.Mutex
-	pathMutexes = make(map[string]*refMutex)
-	pathEpochs  [lockShards]atomic.Uint64
+	pathMuGuard      sync.Mutex
+	pathMutexes      = make(map[string]*refMutex)
+	pathEpochs       [lockShards]atomic.Uint64
 	rawCacheMu       sync.RWMutex
 	rawCache         = make(map[string]cachedRawEntry)
 	writeEpoch       atomic.Uint64
@@ -123,6 +124,29 @@ func invalidateRawCache(absPath string) {
 	rawCacheMu.Lock()
 	delete(rawCache, absPath)
 	rawCacheMu.Unlock()
+}
+
+func sameFileStamp(a, b os.FileInfo) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	da, ia, ma, sa := fileStamp(a)
+	db, ib, mb, sb := fileStamp(b)
+	return da == db && ia == ib && ma == mb && sa == sb
+}
+
+func fileMetaFromInfo(fi os.FileInfo) FileMeta {
+	if fi == nil {
+		return FileMeta{}
+	}
+	dev, ino, mtimeNS, size := fileStamp(fi)
+	return FileMeta{
+		Exists:  true,
+		Dev:     dev,
+		Ino:     ino,
+		MtimeNS: mtimeNS,
+		Size:    size,
+	}
 }
 
 func storeRawCache(absPath string, fi os.FileInfo, raw []byte) {
@@ -405,12 +429,13 @@ func writeAtomic(abs string, value any) error {
 	if err := os.Chmod(tmpName, mode); err != nil {
 		return err
 	}
+	tmpFI, tmpStatErr := os.Stat(tmpName)
 	if err := os.Rename(tmpName, abs); err != nil {
 		return err
 	}
 	cleanup = false
-	if fi, serr := os.Stat(abs); serr == nil {
-		storeRawCache(abs, fi, raw)
+	if absFI, serr := os.Stat(abs); serr == nil && tmpStatErr == nil && sameFileStamp(tmpFI, absFI) {
+		storeRawCache(abs, absFI, raw)
 	} else {
 		invalidateRawCache(abs)
 	}
@@ -437,23 +462,44 @@ func DecodeJSON[T any](raw []byte, fallback T) (T, error) {
 
 // ReadJSONExistingLocked reads and strictly decodes abs while the caller holds WithFileLock on abs.
 // Returns (fallback, false, nil) only when the file does not exist on disk.
+// Bytes and FileInfo are bound to the same open file descriptor and the pathname is
+// revalidated before publishing into rawCache so concurrent external replacements
+// cannot poison the cache with stale bytes under a newer inode stamp.
 func ReadJSONExistingLocked[T any](abs string, fallback T) (T, bool, error) {
-	raw, err := os.ReadFile(abs)
+	parsed, _, exists, err := readJSONExistingLockedWithMeta(abs, fallback)
+	return parsed, exists, err
+}
+
+func readJSONExistingLockedWithMeta[T any](abs string, fallback T) (T, FileMeta, bool, error) {
+	f, err := os.Open(abs)
 	if os.IsNotExist(err) {
 		invalidateRawCache(abs)
-		return fallback, false, nil
+		return fallback, FileMeta{}, false, nil
 	}
 	if err != nil {
-		return fallback, true, err
+		return fallback, FileMeta{}, true, err
+	}
+	fi, ferr := f.Stat()
+	if ferr != nil {
+		_ = f.Close()
+		return fallback, FileMeta{}, true, ferr
+	}
+	raw, rerr := io.ReadAll(f)
+	_ = f.Close()
+	if rerr != nil {
+		return fallback, FileMeta{}, true, rerr
 	}
 	parsed, derr := decodeJSON(raw, fallback)
 	if derr != nil {
-		return fallback, true, derr
+		return fallback, FileMeta{}, true, derr
 	}
-	if fi, serr := os.Stat(abs); serr == nil {
+	meta := fileMetaFromInfo(fi)
+	if curFI, serr := os.Stat(abs); serr == nil && sameFileStamp(fi, curFI) {
 		storeRawCache(abs, fi, raw)
+		return parsed, meta, true, nil
 	}
-	return parsed, true, nil
+	invalidateRawCache(abs)
+	return parsed, FileMeta{}, true, nil
 }
 
 // WriteJSONLocked atomically writes value to abs while the caller holds WithFileLock on abs.
@@ -507,12 +553,12 @@ func readJSON[T any](path string, fallback T) (T, error) {
 	return decodeJSON(raw, fallback)
 }
 
-// LoadJSONExisting reads path using a stat-validated (dev, ino, mtime, size) in-memory cache
-// on hits and reports whether the file exists on disk.
-func LoadJSONExisting[T any](path string, fallback T) (T, bool, error) {
+// LoadJSONExistingWithMeta reads path and returns the FileMeta bound to the
+// exact open file descriptor (zeroed if the pathname raced with replacement).
+func LoadJSONExistingWithMeta[T any](path string, fallback T) (T, FileMeta, bool, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
-		return fallback, false, err
+		return fallback, FileMeta{}, false, err
 	}
 	if rawCacheSupported {
 		if fi, serr := os.Stat(abs); serr == nil {
@@ -522,25 +568,34 @@ func LoadJSONExisting[T any](path string, fallback T) (T, bool, error) {
 			rawCacheMu.RUnlock()
 			if ok && e.dev == dev && e.ino == ino && e.mtimeNS == mtimeNS && e.size == size {
 				parsed, derr := decodeJSON(e.raw, fallback)
-				return parsed, true, derr
+				return parsed, fileMetaFromInfo(fi), true, derr
 			}
 		} else if os.IsNotExist(serr) {
 			invalidateRawCache(abs)
-			return fallback, false, nil
+			return fallback, FileMeta{}, false, nil
 		}
 	}
 
 	out := fallback
+	var meta FileMeta
 	exists := false
 	err = withLock(abs, func(lockedAbs string) error {
-		parsed, ok, rerr := ReadJSONExistingLocked(lockedAbs, fallback)
+		parsed, m, ok, rerr := readJSONExistingLockedWithMeta(lockedAbs, fallback)
 		exists = ok
+		meta = m
 		if rerr != nil {
 			return rerr
 		}
 		out = parsed
 		return nil
 	})
+	return out, meta, exists, err
+}
+
+// LoadJSONExisting reads path using a stat-validated (dev, ino, mtime, size) in-memory cache
+// on hits and reports whether the file exists on disk.
+func LoadJSONExisting[T any](path string, fallback T) (T, bool, error) {
+	out, _, exists, err := LoadJSONExistingWithMeta(path, fallback)
 	return out, exists, err
 }
 

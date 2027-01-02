@@ -21,9 +21,13 @@ const (
 )
 
 // NetCounter holds cumulative RX and TX byte counters for one network interface.
+// RxMissing/TxMissing default to false (both directions valid) so zero-value
+// struct literals remain backward-compatible.
 type NetCounter struct {
-	RxBytes uint64 `json:"rx_bytes"`
-	TxBytes uint64 `json:"tx_bytes"`
+	RxBytes   uint64 `json:"rx_bytes"`
+	TxBytes   uint64 `json:"tx_bytes"`
+	RxMissing bool   `json:"-"`
+	TxMissing bool   `json:"-"`
 }
 
 // CounterTrackState tracks one monotonic kernel byte counter while guarding
@@ -187,15 +191,23 @@ func readInterfaceCounters(root string) map[string]NetCounter {
 		}
 		rxRaw, rxErr := os.ReadFile(filepath.Join(root, name, "statistics", "rx_bytes"))
 		txRaw, txErr := os.ReadFile(filepath.Join(root, name, "statistics", "tx_bytes"))
-		if rxErr != nil || txErr != nil {
+		nc := NetCounter{RxMissing: true, TxMissing: true}
+		if rxErr == nil {
+			if rx, e1 := strconv.ParseUint(strings.TrimSpace(string(rxRaw)), 10, 64); e1 == nil {
+				nc.RxBytes = rx
+				nc.RxMissing = false
+			}
+		}
+		if txErr == nil {
+			if tx, e2 := strconv.ParseUint(strings.TrimSpace(string(txRaw)), 10, 64); e2 == nil {
+				nc.TxBytes = tx
+				nc.TxMissing = false
+			}
+		}
+		if nc.RxMissing && nc.TxMissing {
 			continue
 		}
-		rx, e1 := strconv.ParseUint(strings.TrimSpace(string(rxRaw)), 10, 64)
-		tx, e2 := strconv.ParseUint(strings.TrimSpace(string(txRaw)), 10, 64)
-		if e1 != nil || e2 != nil {
-			continue
-		}
-		out[name] = NetCounter{RxBytes: rx, TxBytes: tx}
+		out[name] = nc
 	}
 	return out
 }

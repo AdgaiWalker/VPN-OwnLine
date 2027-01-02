@@ -565,8 +565,20 @@ func trafficStatsWithSnapshot(dir string, fleet FleetMeterSnapshot, usage map[st
 		default:
 			source = "telemetry"
 		}
-	} else if hasLocal && len(byHost) == 1 {
-		daily, source = displayDaily(dir, now, daily)
+	}
+	if hasLocal && len(byHost) == 1 {
+		merged, mergedSource := displayDaily(dir, now, daily)
+		if len(merged) > len(daily) {
+			daily = merged
+			if hasTelDaily {
+				source = "mixed"
+			} else {
+				source = mergedSource
+			}
+		} else if !hasTelDaily {
+			daily = merged
+			source = mergedSource
+		}
 	}
 
 	var today any

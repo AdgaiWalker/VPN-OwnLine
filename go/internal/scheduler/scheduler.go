@@ -537,6 +537,9 @@ func (s *Scheduler) sampleLocalTelemetry(ctx context.Context, nodes []core.Node,
 
 	var rxDelta, txDelta int64
 	for iface, c := range sample.Counters {
+		if c.RxMissing || c.TxMissing {
+			continue
+		}
 		rxTrack := next.Rx[iface]
 		txTrack := next.Tx[iface]
 		if confirmedReboot {
@@ -639,6 +642,9 @@ func (s *Scheduler) RunUsageRefreshOnce(ctx context.Context) {
 			nicCounters := core.ReadInterfaceCounters()
 			txCounters := make(map[string]uint64, len(nicCounters))
 			for iface, c := range nicCounters {
+				if c.TxMissing {
+					continue
+				}
 				txCounters[iface] = c.TxBytes
 			}
 			now := time.Now().UTC()

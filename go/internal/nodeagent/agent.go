@@ -212,6 +212,9 @@ func (a *Agent) sampleIntoState(st *PersistedState) (rxDelta, txDelta int64, boo
 	}
 	var sumRx, sumTx uint64
 	for name, cur := range counters {
+		if cur.RxMissing || cur.TxMissing {
+			continue
+		}
 		trk := st.Interfaces[name]
 		if trk == nil {
 			trk = &NICTrackState{}

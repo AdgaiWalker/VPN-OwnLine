@@ -817,4 +817,39 @@ func TestFleetStatePerInstanceCacheInvalidation(t *testing.T) {
 	if err != nil || len(d2Ext.QuotaState.Stopped) != 2 || d2Ext.QuotaState.Stopped[1] != "198.51.100.4" {
 		t.Fatalf("s2 failed to observe external overwrite: %+v err=%v", d2Ext.QuotaState, err)
 	}
+
+	// Concurrent external atomic replacements must never publish stale bytes under a newer inode stamp.
+	stop := make(chan struct{})
+	started := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			tmp := s1.Path() + ".exttmp"
+			ip := fmt.Sprintf("198.51.100.%d", 10+(i%50))
+			payload := fmt.Appendf(nil, `{"version":1,"hosts":{},"quota_state":{"stopped_ips":[%q]}}`+"\n", ip)
+			if err := os.WriteFile(tmp, payload, 0o600); err == nil {
+				_ = os.Rename(tmp, s1.Path())
+				if i == 0 {
+					close(started)
+				}
+			}
+		}
+	}()
+	<-started
+	for i := 0; i < 40; i++ {
+		if d, err := s1.LoadAll(); err != nil || len(d.QuotaState.Stopped) != 1 || !strings.HasPrefix(d.QuotaState.Stopped[0], "198.51.100.") {
+			close(stop)
+			wg.Wait()
+			t.Fatalf("concurrent external replace yielded inconsistent doc: %+v err=%v", d.QuotaState, err)
+		}
+	}
+	close(stop)
+	wg.Wait()
 }

@@ -371,3 +371,57 @@ func TestFleetMeterCanAttachAgentWithPresavedRuleAndLegacyPolicy(t *testing.T) {
 		t.Fatalf("legacy unmetered host invariants broken: %+v", legacy)
 	}
 }
+
+func TestBuildFleetMeterSnapshotMixedFleetDocHydration(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	host := "198.51.100.88"
+	fleetDoc := FleetStateDoc{
+		Version: 1,
+		Hosts: map[string]FleetStateHost{
+			host: {
+				Billing: &HostBillingRule{
+					Mode: BillingModePackage, Direction: DirectionTxOnly, Currency: "USD",
+					Cycle: DefaultCycleConfig(), PackageLimitGB: 100, AutoPause: true,
+				},
+				Telemetry: &HostTelemetry{
+					Host: host, Source: "agent", LastSeq: 2, CycleTxBytes: 5 * BytesPerGiB,
+					LastSeenAt: now.Format(time.RFC3339), SingBoxActive: true,
+				},
+			},
+		},
+	}
+	nodes := []Node{{Name: "mix", Host: host, Port: 443, Role: "exit", Type: "vless", Enabled: true}}
+
+	// Case 1: explicit BillingDoc must NOT suppress TelDoc hydration from FleetDoc.
+	s1 := BuildFleetMeterSnapshot(FleetMeterInput{
+		Now:        now,
+		Nodes:      nodes,
+		FleetDoc:   &fleetDoc,
+		BillingDoc: BillingDoc{Version: 1, Hosts: map[string]HostBillingRule{host: *fleetDoc.Hosts[host].Billing}},
+	})
+	if !s1.Hosts[host].MeterOnline || s1.Hosts[host].Status.EffectiveTxBytes != 5*BytesPerGiB {
+		t.Fatalf("explicit BillingDoc suppressed TelDoc hydration: %+v", s1.Hosts[host])
+	}
+
+	// Case 2: explicit TelDoc must NOT suppress BillingDoc hydration from FleetDoc.
+	s2 := BuildFleetMeterSnapshot(FleetMeterInput{
+		Now:      now,
+		Nodes:    nodes,
+		FleetDoc: &fleetDoc,
+		TelDoc:   TelemetryDoc{Version: 1, Hosts: map[string]HostTelemetry{host: *fleetDoc.Hosts[host].Telemetry}},
+	})
+	if s2.Hosts[host].Rule.PackageLimitGB != 100 {
+		t.Fatalf("explicit TelDoc suppressed BillingDoc hydration: %+v", s2.Hosts[host])
+	}
+
+	// Case 3: explicit empty map {} must override FleetDoc (not be replaced).
+	s3 := BuildFleetMeterSnapshot(FleetMeterInput{
+		Now:        now,
+		Nodes:      nodes,
+		FleetDoc:   &fleetDoc,
+		BillingDoc: BillingDoc{Version: 1, Hosts: map[string]HostBillingRule{}},
+	})
+	if s3.Hosts[host].RuleConfigured {
+		t.Fatalf("explicit empty BillingDoc.Hosts map was overwritten by FleetDoc: %+v", s3.Hosts[host])
+	}
+}

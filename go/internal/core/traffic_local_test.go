@@ -69,7 +69,10 @@ func TestInterfaceCountersAreDecimal(t *testing.T) {
 		}
 	}
 	got := readInterfaceCounters(dir)
-	if len(got) != 2 || got["eth0"].TxBytes != 7 || got["eth1"].TxBytes != 123456789123456789 {
+	if len(got) != 3 ||
+		got["eth0"].TxBytes != 7 || got["eth0"].TxMissing || got["eth0"].RxMissing ||
+		got["eth1"].TxBytes != 123456789123456789 || got["eth1"].TxMissing || got["eth1"].RxMissing ||
+		!got["eth2"].TxMissing || got["eth2"].RxMissing {
 		t.Fatalf("bad counters: %v", got)
 	}
 }

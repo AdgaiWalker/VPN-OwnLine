@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -49,7 +50,13 @@ func ProbeISPExitIPDetailed(ctx context.Context, isp *core.ISPConfig) (string, [
 	for _, ep := range ExitProbeEndpoints {
 		ip, err := probeISPExitIPOnce(ctx, isp, ep)
 		if err != nil {
-			attempts = append(attempts, truncateProbeDiag(RedactProbeDiag(ep+": "+err.Error(), isp), 160))
+			errMsg := err.Error()
+			if strings.EqualFold(strings.TrimSpace(isp.Type), "http") {
+				errMsg = RedactDiagErr(err, isp)
+			} else {
+				errMsg = RedactProbeDiag(errMsg, isp)
+			}
+			attempts = append(attempts, truncateProbeDiag(ep+": "+errMsg, 160))
 			continue
 		}
 		attempts = append(attempts, ep+": ok "+ip)
@@ -72,6 +79,7 @@ func RedactProbeDiag(s string, isp *core.ISPConfig) string {
 	if isp.Username != "" || isp.Password != "" {
 		candidates = append(candidates, base64.StdEncoding.EncodeToString([]byte(isp.Username+":"+isp.Password)))
 	}
+	sort.Slice(candidates, func(i, j int) bool { return len(candidates[i]) > len(candidates[j]) })
 	for _, secret := range candidates {
 		if secret != "" {
 			s = strings.ReplaceAll(s, secret, "***")

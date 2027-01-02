@@ -1248,64 +1248,95 @@ func rotateNodeKeyMaterial(n *core.Node) error {
 	return nil
 }
 
-func syncEditedNodeSiblings(tx *core.NodeManager, origName string, updated core.Node, mut editMutationResult, prevNodes []core.Node) (runtimeChanged bool, errStatus int, errMsg string) {
-	if updated.Name != origName {
-		if _, hasCompanion, _ := tx.Get(origName + "-HY2"); hasCompanion {
-			newCompanion := updated.Name + "-HY2"
-			if _, cerr := tx.Edit(origName+"-HY2", func(cn *core.Node) error {
-				cn.Name = newCompanion
-				return nil
-			}); cerr != nil {
-				_, _ = tx.Edit(updated.Name, func(pn *core.Node) error {
-					pn.Name = origName
-					return nil
-				})
-				code := http.StatusBadRequest
-				if errors.Is(cerr, core.ErrNodeExists) {
-					code = http.StatusConflict
-				}
-				return false, code, "companion HY2 node rename failed: " + cerr.Error()
-			}
-			runtimeChanged = true
+func applyEditNodeSlice(ctx context.Context, cur []core.Node, origName string, body map[string]any) ([]core.Node, core.Node, editMutationResult, int, error) {
+	idx := -1
+	for i := range cur {
+		if strings.EqualFold(strings.TrimSpace(cur[i].Name), strings.TrimSpace(origName)) {
+			idx = i
+			break
 		}
 	}
-	// Host-level residential ISP is shared by all managed protocol entries on the same host.
-	if mut.ispProvided && updated.Host != "" {
-		if all, lerr := tx.List(); lerr == nil {
-			changedSibling := false
-			for i := range all {
-				if all[i].Source != "external" && strings.EqualFold(strings.TrimSpace(all[i].Host), strings.TrimSpace(updated.Host)) && all[i].Name != updated.Name {
-					if all[i].WARPEnabled || all[i].WARP != nil {
-						all[i].WARPEnabled = false
-						if all[i].WARP != nil {
-							all[i].WARP["enabled"] = false
-						}
-						changedSibling = true
-					}
-					sameISP := (all[i].ISP == nil && mut.appliedISP == nil) ||
-						(all[i].ISP != nil && mut.appliedISP != nil && *all[i].ISP == *mut.appliedISP)
-					if !sameISP || all[i].ExitIP != mut.appliedExitIP {
-						if mut.appliedISP != nil {
-							ispCopy := *mut.appliedISP
-							all[i].ISP = &ispCopy
-						} else {
-							all[i].ISP = nil
-						}
-						all[i].ExitIP = mut.appliedExitIP
-						changedSibling = true
-					}
-				}
-			}
-			if changedSibling {
-				if serr := tx.SaveAll(all); serr != nil {
-					_ = tx.SaveAll(prevNodes)
-					return false, http.StatusInternalServerError, serr.Error()
-				}
-				runtimeChanged = true
+	if idx < 0 {
+		return cur, core.Node{}, editMutationResult{}, http.StatusNotFound, core.ErrNodeNotFound
+	}
+	var siblingISP *core.ISPConfig
+	var siblingExitIP string
+	if cur[idx].ISP == nil && cur[idx].Host != "" {
+		for _, cand := range cur {
+			if cand.Source != "external" && strings.EqualFold(strings.TrimSpace(cand.Host), strings.TrimSpace(cur[idx].Host)) && cand.ISP != nil && strings.TrimSpace(cand.ISP.Server) != "" {
+				c := *cand.ISP
+				siblingISP = &c
+				siblingExitIP = cand.ExitIP
+				break
 			}
 		}
 	}
-	return runtimeChanged, 0, ""
+	next := append([]core.Node(nil), cur...)
+	candidate := next[idx]
+	mut, err := applyNodeEditFields(ctx, &candidate, body, siblingISP, siblingExitIP)
+	if err != nil {
+		return cur, core.Node{}, mut, http.StatusBadRequest, err
+	}
+	if strings.TrimSpace(candidate.Name) == "" || strings.TrimSpace(candidate.Host) == "" {
+		return cur, core.Node{}, mut, http.StatusBadRequest, core.ErrInvalidNode
+	}
+	if err := candidate.ValidateExitMode(); err != nil {
+		return cur, core.Node{}, mut, http.StatusBadRequest, err
+	}
+	for i := range next {
+		if i != idx && strings.EqualFold(strings.TrimSpace(next[i].Name), strings.TrimSpace(candidate.Name)) {
+			return cur, core.Node{}, mut, http.StatusConflict, core.ErrInvalidNode
+		}
+	}
+	next[idx] = candidate
+
+	if candidate.Name != cur[idx].Name {
+		compOld := cur[idx].Name + "-HY2"
+		compNew := candidate.Name + "-HY2"
+		compIdx := -1
+		for i := range next {
+			if i != idx && strings.EqualFold(strings.TrimSpace(next[i].Name), strings.TrimSpace(compOld)) {
+				compIdx = i
+				break
+			}
+		}
+		if compIdx >= 0 {
+			for i := range next {
+				if i != compIdx && strings.EqualFold(strings.TrimSpace(next[i].Name), strings.TrimSpace(compNew)) {
+					return cur, core.Node{}, mut, http.StatusConflict, fmt.Errorf("companion HY2 node rename failed: %w", core.ErrNodeExists)
+				}
+			}
+			next[compIdx].Name = compNew
+			mut.runtimeAffected = true
+		}
+	}
+	if mut.ispProvided && candidate.Host != "" {
+		for i := range next {
+			if i == idx || next[i].Source == "external" || !strings.EqualFold(strings.TrimSpace(next[i].Host), strings.TrimSpace(candidate.Host)) {
+				continue
+			}
+			if next[i].WARPEnabled || next[i].WARP != nil {
+				next[i].WARPEnabled = false
+				if next[i].WARP != nil {
+					next[i].WARP["enabled"] = false
+				}
+				mut.runtimeAffected = true
+			}
+			sameISP := (next[i].ISP == nil && mut.appliedISP == nil) ||
+				(next[i].ISP != nil && mut.appliedISP != nil && *next[i].ISP == *mut.appliedISP)
+			if !sameISP || next[i].ExitIP != mut.appliedExitIP {
+				if mut.appliedISP != nil {
+					ispCopy := *mut.appliedISP
+					next[i].ISP = &ispCopy
+				} else {
+					next[i].ISP = nil
+				}
+				next[i].ExitIP = mut.appliedExitIP
+				mut.runtimeAffected = true
+			}
+		}
+	}
+	return next, candidate, mut, 0, nil
 }
 
 func (s *Server) syncEditedNodeRuntime(w http.ResponseWriter, r *http.Request, tx *core.NodeManager, prevNodes []core.Node, updated core.Node, oneTimeCred *remoteSSHCred, resp map[string]any) (string, bool) {
@@ -1394,38 +1425,25 @@ func (s *Server) handlePostEditNode(w http.ResponseWriter, r *http.Request, body
 		return
 	}
 	retryApply, _ := body["retry_apply"].(bool)
-	var siblingISP *core.ISPConfig
-	var siblingExitIP string
-	if targetNode, found, _ := tx.Get(name); found && targetNode.ISP == nil && targetNode.Host != "" {
-		for _, cand := range prevNodes {
-			if cand.Source != "external" && strings.EqualFold(strings.TrimSpace(cand.Host), strings.TrimSpace(targetNode.Host)) && cand.ISP != nil && strings.TrimSpace(cand.ISP.Server) != "" {
-				c := *cand.ISP
-				siblingISP = &c
-				siblingExitIP = cand.ExitIP
-				break
-			}
-		}
-	}
-	var mut editMutationResult
-	updated, err := tx.Edit(name, func(n *core.Node) error {
+	var (
+		updated core.Node
+		mut     editMutationResult
+		errCode int
+	)
+	_, err := tx.Update(func(cur []core.Node) ([]core.Node, error) {
+		var next []core.Node
 		var e error
-		mut, e = applyNodeEditFields(r.Context(), n, body, siblingISP, siblingExitIP)
-		return e
+		next, updated, mut, errCode, e = applyEditNodeSlice(r.Context(), cur, name, body)
+		return next, e
 	})
 	if err != nil {
-		code := http.StatusBadRequest
-		if errors.Is(err, core.ErrNodeNotFound) {
-			code = http.StatusNotFound
+		if errCode == 0 {
+			errCode = http.StatusBadRequest
 		}
-		writeErr(w, code, err.Error())
+		writeErr(w, errCode, err.Error())
 		return
 	}
-	sibChanged, errCode, errMsg := syncEditedNodeSiblings(tx, name, updated, mut, prevNodes)
-	if errCode != 0 {
-		writeErr(w, errCode, errMsg)
-		return
-	}
-	runtimeAffected := mut.runtimeAffected || sibChanged
+	runtimeAffected := mut.runtimeAffected
 	// Build a request-private one-time SSH credential (never written to s.remoteSSH,
 	// never persisted, and never skips host-key fingerprint verification).
 	oneTimeCred := parseOneTimeSSHCred(body, updated)

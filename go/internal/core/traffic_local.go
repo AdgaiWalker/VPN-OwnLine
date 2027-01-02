@@ -130,6 +130,9 @@ func readInterfaceTxCounters() map[string]uint64 {
 	counters := ReadInterfaceCounters()
 	out := make(map[string]uint64, len(counters))
 	for name, c := range counters {
+		if c.TxMissing {
+			continue
+		}
 		out[name] = c.TxBytes
 	}
 	return out

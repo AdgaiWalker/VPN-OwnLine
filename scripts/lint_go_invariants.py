@@ -32,6 +32,8 @@ NO_NET_HTTP_PREFIXES = (
 )
 OPS_CLIENT_ONLY_PREFIXES = (
     "go/internal/ops/",
+    "go/internal/netdiag/",
+    "go/internal/dataplane/",
     "go/internal/providers/",
     "go/internal/installer/",
     "go/internal/upgrader/",
@@ -39,8 +41,56 @@ OPS_CLIENT_ONLY_PREFIXES = (
     "go/internal/nodeagent/",
     "go/internal/scheduler/",
 )
-HTTP_SERVER_SYMBOL_RE = re.compile(
-    r"\bhttp\.(?:ResponseWriter|Handler|HandlerFunc|ServeMux|ListenAndServe|ListenAndServeTLS|Serve|Server)\b"
+ALLOWED_HTTP_CLIENT_SYMBOLS = frozenset({
+    "Client",
+    "Transport",
+    "Request",
+    "Response",
+    "Header",
+    "RoundTripper",
+    "Cookie",
+    "NoBody",
+    "DefaultTransport",
+    "DefaultClient",
+    "ErrUseLastResponse",
+    "ProxyURL",
+    "ProxyFromEnvironment",
+    "NewRequest",
+    "NewRequestWithContext",
+    "ParseTime",
+    "TimeFormat",
+    "StatusText",
+    "CanonicalHeaderKey",
+    "MethodGet",
+    "MethodHead",
+    "MethodPost",
+    "MethodPut",
+    "MethodPatch",
+    "MethodDelete",
+    "MethodOptions",
+    "StatusOK",
+    "StatusCreated",
+    "StatusAccepted",
+    "StatusNoContent",
+    "StatusPartialContent",
+    "StatusMovedPermanently",
+    "StatusFound",
+    "StatusNotModified",
+    "StatusBadRequest",
+    "StatusUnauthorized",
+    "StatusForbidden",
+    "StatusNotFound",
+    "StatusMethodNotAllowed",
+    "StatusConflict",
+    "StatusTooManyRequests",
+    "StatusInternalServerError",
+    "StatusBadGateway",
+    "StatusServiceUnavailable",
+    "StatusGatewayTimeout",
+    "StatusMultipleChoices",
+})
+GO_COMMENT_OR_STR_RE = re.compile(
+    r"//[^\n]*|/\*[\s\S]*?\*/|`[^`]*`|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'"
 )
 GO_SIMPLE_ESCAPES = {
     "a": "\a",
@@ -162,51 +212,69 @@ def _tokenize_go_header(src: str) -> list[tuple[str, str]]:
     return tokens
 
 
-def _extract_go_imports(src: str) -> list[str]:
-    """Parse Go import paths strictly from the package/import header."""
+def _extract_go_import_bindings(src: str) -> list[tuple[str | None, str]]:
+    """Parse Go import (alias, path) bindings strictly from the package/import header.
+
+    alias is:
+      - None for unaliased imports (default package base name),
+      - "." for dot imports,
+      - "_" for blank imports,
+      - the explicit identifier otherwise.
+    """
     toks = _tokenize_go_header(src)
     idx = 0
     n = len(toks)
-    # Require and skip `package <ident>`.
     if idx + 1 >= n or toks[idx] != ("ident", "package") or toks[idx + 1][0] != "ident":
         return []
     idx += 2
     if idx < n and toks[idx][0] == ";":
         idx += 1
 
-    imports: list[str] = []
+    bindings: list[tuple[str | None, str]] = []
     while idx < n:
         kind, val = toks[idx]
         if kind == ";":
             idx += 1
             continue
         if (kind, val) != ("ident", "import"):
-            # Stop at the first non-import top-level declaration (const/var/type/func/etc.).
             break
         idx += 1
         if idx < n and toks[idx][0] == "(":
             idx += 1
             while idx < n and toks[idx][0] != ")":
-                tk, _tv = toks[idx]
+                tk, tv = toks[idx]
                 if tk == ";":
                     idx += 1
                     continue
+                alias: str | None = None
                 if tk in ("ident", "."):
+                    alias = tv
                     idx += 1
                 if idx < n and toks[idx][0] == "str":
-                    imports.append(_unquote_go_string(toks[idx][1]))
+                    bindings.append((alias, _unquote_go_string(toks[idx][1])))
                     idx += 1
                 else:
                     idx += 1
             if idx < n and toks[idx][0] == ")":
                 idx += 1
         else:
+            alias = None
             if idx < n and toks[idx][0] in ("ident", "."):
+                alias = toks[idx][1]
                 idx += 1
             if idx < n and toks[idx][0] == "str":
-                imports.append(_unquote_go_string(toks[idx][1]))
+                bindings.append((alias, _unquote_go_string(toks[idx][1])))
                 idx += 1
-    return imports
+    return bindings
+
+
+def _extract_go_imports(src: str) -> list[str]:
+    """Parse Go import paths strictly from the package/import header."""
+    return [path for _, path in _extract_go_import_bindings(src)]
+
+
+def _strip_go_comments_and_strings(src: str) -> str:
+    return GO_COMMENT_OR_STR_RE.sub(" ", src)
 
 
 def run_checks(root: Path = ROOT) -> list[str]:
@@ -248,7 +316,8 @@ def run_checks(root: Path = ROOT) -> list[str]:
             errs.append(f'[zero_cgo] {rel} must not import "C"')
         if GO_SECRET_LOG_RE.search(txt):
             errs.append(f"[credentials_no_raw_secret_log] {rel} logs raw secret identifier")
-        imports = _extract_go_imports(txt)
+        bindings = _extract_go_import_bindings(txt)
+        imports = [p for _, p in bindings]
         if not rel.startswith(HTTPAPI_IMPORT_ALLOWED_PREFIXES):
             for imp in imports:
                 if imp == HTTPAPI_IMPORT_PATH or imp.startswith(HTTPAPI_IMPORT_PATH + "/"):
@@ -261,10 +330,27 @@ def run_checks(root: Path = ROOT) -> list[str]:
                 f"[ops_no_http_server_coupling] {rel} must not import net/http"
             )
         if rel.startswith(OPS_CLIENT_ONLY_PREFIXES):
-            if HTTP_SERVER_SYMBOL_RE.search(txt):
-                errs.append(
-                    f"[ops_no_http_server_coupling] {rel} must not reference net/http server handler/listener types"
-                )
+            http_aliases = []
+            for alias, imp in bindings:
+                if imp != "net/http":
+                    continue
+                if alias == ".":
+                    errs.append(
+                        f"[ops_no_http_server_coupling] {rel} must not dot-import net/http"
+                    )
+                elif alias == "_":
+                    continue
+                else:
+                    http_aliases.append(alias or "http")
+            if http_aliases:
+                code_only = _strip_go_comments_and_strings(txt)
+                for alias in http_aliases:
+                    for m in re.finditer(rf"\b{re.escape(alias)}\.([A-Za-z_]\w*)\b", code_only):
+                        sym = m.group(1)
+                        if sym not in ALLOWED_HTTP_CLIENT_SYMBOLS:
+                            errs.append(
+                                f"[ops_no_http_server_coupling] {rel} references disallowed net/http symbol {alias}.{sym}"
+                            )
 
     return errs
 
