@@ -72,7 +72,55 @@ var (
 	}
 	jsonSecretKeyRe     = regexp.MustCompile(`(?i)^(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)$`)
 	sensitiveKVAssignRe = regexp.MustCompile(`(?i)(?:\\?["'])?(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)\b(?:\\?["'])?[ \t\r\n\f\v]*[=:][ \t\r\n\f\v]*`)
+	preKVRuleIndices    = []int{0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11}
 )
+
+func findPreKVSecretSpans(s string) [][2]int {
+	var spans [][2]int
+	for _, idx := range preKVRuleIndices {
+		for _, m := range redactRules[idx].re.FindAllStringIndex(s, -1) {
+			spans = append(spans, [2]int{m[0], m[1]})
+		}
+	}
+	if len(spans) <= 1 {
+		return spans
+	}
+	sort.Slice(spans, func(i, j int) bool {
+		if spans[i][0] != spans[j][0] {
+			return spans[i][0] < spans[j][0]
+		}
+		return spans[i][1] < spans[j][1]
+	})
+	merged := spans[:1]
+	for _, sp := range spans[1:] {
+		last := &merged[len(merged)-1]
+		if sp[0] <= last[1] {
+			if sp[1] > last[1] {
+				last[1] = sp[1]
+			}
+			continue
+		}
+		merged = append(merged, sp)
+	}
+	return merged
+}
+
+func findLastUnescapedDQuote(s string) int {
+	last := -1
+	bs := 0
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if ch == '\\' {
+			bs++
+			continue
+		}
+		if ch == '"' && bs%2 == 0 {
+			last = i
+		}
+		bs = 0
+	}
+	return last
+}
 
 // RedactMapKeys inserts visited map entries deterministically without allowing
 // redacted keys to overwrite literal keys or collide with one another.
@@ -238,7 +286,7 @@ type bracketFrame struct {
 	ch  byte
 }
 
-func findBalancedJSONEnd(s string, start int, memo []int) int {
+func findBalancedJSONEnd(s string, start int, memo []int, lastDQuote int) int {
 	if start >= len(s) || (s[start] != '{' && s[start] != '[') {
 		return -1
 	}
@@ -263,7 +311,22 @@ func findBalancedJSONEnd(s string, start int, memo []int) int {
 			continue
 		}
 		switch ch {
+		case '\\':
+			if memo != nil {
+				for _, f := range stack {
+					memo[f.pos] = -1
+				}
+			}
+			return -1
 		case '"':
+			if j >= lastDQuote {
+				if memo != nil {
+					for _, f := range stack {
+						memo[f.pos] = -1
+					}
+				}
+				return -1
+			}
 			inStr = true
 		case '{', '[':
 			stack = append(stack, bracketFrame{pos: j, ch: ch})
@@ -309,18 +372,21 @@ func findBalancedEscapedJSONEnd(s string, start int, memo []int) int {
 	}
 	stack := []bracketFrame{{pos: start, ch: s[start]}}
 	inEscStr := false
+	bs := 0
 	for j := start + 1; j < len(s); j++ {
 		ch := s[j]
+		if ch == '\\' {
+			bs++
+			continue
+		}
 		if ch == '"' {
-			bs := 0
-			for k := j - 1; k >= start && s[k] == '\\'; k-- {
-				bs++
-			}
 			if bs%4 == 1 {
 				inEscStr = !inEscStr
 			}
+			bs = 0
 			continue
 		}
+		bs = 0
 		if inEscStr {
 			continue
 		}
@@ -455,25 +521,61 @@ func buildLineTableFromMarks(s string, isTok []bool) *quoteLineTable {
 	return &quoteLineTable{isTok: isTok, next: next, remCount: remCount}
 }
 
-func (qt *quoteTables) singleQuotePairClose(idx int) int {
-	if qt.squote == nil {
-		n := len(qt.s)
-		isTok := make([]bool, n)
-		for i := 0; i < n; i++ {
-			if qt.s[i] == '\'' {
-				isTok[i] = true
-			}
-		}
-		qt.squote = buildLineTableFromMarks(qt.s, isTok)
-	}
-	return qt.squote.pairClose(idx)
+func isFieldBoundary(b byte) bool {
+	return isSpaceByte(b) || b == ',' || b == ';' || b == '}' || b == ']' || b == ')'
 }
 
-func (qt *quoteTables) ensureDoubleAndEsc() {
-	if qt.dquote != nil {
+func isASCIIKeyByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+}
+
+func precededByFieldAssign(s string, openPos int) bool {
+	p := openPos - 1
+	for p >= 0 && (s[p] == ' ' || s[p] == '\t') {
+		p--
+	}
+	if p < 0 || (s[p] != '=' && s[p] != ':') {
+		return false
+	}
+	sep := s[p]
+	p--
+	for p >= 0 && (s[p] == ' ' || s[p] == '\t') {
+		p--
+	}
+	var keyQuote byte
+	if sep == ':' && p >= 0 && (s[p] == '\'' || s[p] == '"') {
+		keyQuote = s[p]
+		p--
+	}
+	keyEnd := p
+	for p >= 0 && isASCIIKeyByte(s[p]) {
+		p--
+	}
+	if p == keyEnd {
+		return false
+	}
+	if keyQuote != 0 {
+		if p < 0 || s[p] != keyQuote {
+			return false
+		}
+		p--
+		if keyQuote == '"' && p >= 0 && s[p] == '\\' {
+			p--
+		}
+	}
+	if p < 0 {
+		return true
+	}
+	b := s[p]
+	return b == '\n' || b == '\r' || isSpaceByte(b) || b == ',' || b == ';' || b == '{' || b == '[' || b == '('
+}
+
+func (qt *quoteTables) ensureAll() {
+	if qt.squote != nil {
 		return
 	}
 	n := len(qt.s)
+	sTok := make([]bool, n)
 	dTok := make([]bool, n)
 	eTok := make([]bool, n)
 	bs := 0
@@ -487,7 +589,9 @@ func (qt *quoteTables) ensureDoubleAndEsc() {
 			bs++
 			continue
 		}
-		if ch == '"' {
+		if ch == '\'' {
+			sTok[i] = true
+		} else if ch == '"' {
 			if bs%2 == 0 {
 				dTok[i] = true
 			} else if bs%4 == 1 {
@@ -496,21 +600,66 @@ func (qt *quoteTables) ensureDoubleAndEsc() {
 		}
 		bs = 0
 	}
+	rawS := buildLineTableFromMarks(qt.s, sTok)
+	rawD := buildLineTableFromMarks(qt.s, dTok)
+	rawE := buildLineTableFromMarks(qt.s, eTok)
+
+	for i := 0; i < n; i++ {
+		if sTok[i] && precededByFieldAssign(qt.s, i) {
+			q := rawS.next[i]
+			if q >= 0 && (q+1 == n || isFieldBoundary(qt.s[q+1])) {
+				for k := i + 1; k < q; k++ {
+					dTok[k] = false
+					eTok[k] = false
+				}
+				i = q
+			}
+		}
+	}
+	for i := 0; i < n; i++ {
+		if dTok[i] && precededByFieldAssign(qt.s, i) {
+			q := rawD.next[i]
+			if q >= 0 && (q+1 == n || isFieldBoundary(qt.s[q+1])) {
+				for k := i + 1; k < q; k++ {
+					sTok[k] = false
+				}
+				i = q
+			}
+		}
+	}
+	for i := 0; i < n; i++ {
+		if eTok[i] && i > 0 && qt.s[i-1] == '\\' && precededByFieldAssign(qt.s, i-1) {
+			q := rawE.next[i]
+			if q >= 0 && (q+1 == n || isFieldBoundary(qt.s[q+1])) {
+				for k := i + 1; k < q; k++ {
+					sTok[k] = false
+				}
+				i = q
+			}
+		}
+	}
+
+	qt.squote = buildLineTableFromMarks(qt.s, sTok)
 	qt.dquote = buildLineTableFromMarks(qt.s, dTok)
 	qt.esc = buildLineTableFromMarks(qt.s, eTok)
 }
 
+func (qt *quoteTables) singleQuotePairClose(idx int) int {
+	qt.ensureAll()
+	return qt.squote.pairClose(idx)
+}
+
 func (qt *quoteTables) doubleQuotePairClose(idx int) int {
-	qt.ensureDoubleAndEsc()
+	qt.ensureAll()
 	return qt.dquote.pairClose(idx)
 }
 
 func (qt *quoteTables) escQuotePairClose(quoteIdx int) int {
-	qt.ensureDoubleAndEsc()
+	qt.ensureAll()
 	return qt.esc.pairClose(quoteIdx)
 }
 
-func consumeSensitiveKVValue(s string, pos int, quotedColon bool, jsonMemo, escMemo []int, hasBracket, hasEscQuote bool, qt *quoteTables) (int, bool) {
+func consumeSensitiveKVValue(s string, pos int, quotedColon bool, jsonMemo, escMemo []int, hasBracket, hasEscQuote bool, lastDQuote int, qt *quoteTables) (int, bool) {
 	n := len(s)
 	j := pos
 	if j < n {
@@ -534,6 +683,18 @@ func consumeSensitiveKVValue(s string, pos int, quotedColon bool, jsonMemo, escM
 				return n, false
 			}
 			j = closed + 1
+			if quotedColon && j < n && (s[j] == ',' || s[j] == '}' || s[j] == ']') {
+				return j, true
+			}
+		}
+	}
+	if j == pos && j < n && hasBracket && (s[j] == '{' || s[j] == '[') {
+		end := findBalancedJSONEnd(s, j, jsonMemo, lastDQuote)
+		if end == -1 && hasEscQuote {
+			end = findBalancedEscapedJSONEnd(s, j, escMemo)
+		}
+		if end != -1 {
+			j = end
 			if quotedColon && j < n && (s[j] == ',' || s[j] == '}' || s[j] == ']') {
 				return j, true
 			}
@@ -588,7 +749,7 @@ func consumeSensitiveKVValue(s string, pos int, quotedColon bool, jsonMemo, escM
 			j++
 		case '{', '[':
 			if hasBracket && (j == pos || atValueStart) {
-				if end := findBalancedJSONEnd(s, j, jsonMemo); end != -1 {
+				if end := findBalancedJSONEnd(s, j, jsonMemo, lastDQuote); end != -1 {
 					j = end
 					continue
 				}
@@ -619,14 +780,33 @@ func redactTextDepth(s string, depth int) string {
 	}
 	hasBracket := strings.ContainsAny(s, "{[")
 	kvMatches := sensitiveKVAssignRe.FindAllStringIndex(s, -1)
+	if len(kvMatches) > 0 {
+		preKVSpans := findPreKVSecretSpans(s)
+		if len(preKVSpans) > 0 {
+			filtered := kvMatches[:0]
+			sp := 0
+			for _, m := range kvMatches {
+				for sp < len(preKVSpans) && preKVSpans[sp][1] <= m[0] {
+					sp++
+				}
+				if sp < len(preKVSpans) && preKVSpans[sp][0] <= m[0] && m[0] < preKVSpans[sp][1] {
+					continue
+				}
+				filtered = append(filtered, m)
+			}
+			kvMatches = filtered
+		}
+	}
 	if !hasBracket && len(kvMatches) == 0 {
 		return redactRegexRules(s)
 	}
 	var b strings.Builder
 	hasEscQuote := strings.Contains(s, `\"`)
 	var jsonMemo, escMemo []int
+	lastDQuote := -1
 	if hasBracket {
 		jsonMemo = make([]int, len(s))
+		lastDQuote = findLastUnescapedDQuote(s)
 		if hasEscQuote {
 			escMemo = make([]int, len(s))
 		}
@@ -644,11 +824,11 @@ func redactTextDepth(s string, depth int) string {
 		if k < len(kvMatches) && i == kvMatches[k][0] {
 			valStart := kvMatches[k][1]
 			isQuotedColon := (s[i] == '"' || s[i] == '\'' || strings.HasPrefix(s[i:], `\"`)) && strings.Contains(s[i:valStart], ":")
-			valEnd, stoppedAtDelim := consumeSensitiveKVValue(s, valStart, isQuotedColon, jsonMemo, escMemo, hasBracket, hasEscQuote, qt)
+			valEnd, stoppedAtDelim := consumeSensitiveKVValue(s, valStart, isQuotedColon, jsonMemo, escMemo, hasBracket, hasEscQuote, lastDQuote, qt)
 			for !stoppedAtDelim && k+1 < len(kvMatches) && kvMatches[k+1][0] < valEnd {
 				k++
 				if kvMatches[k][1] >= valEnd {
-					nextEnd, nextStopped := consumeSensitiveKVValue(s, kvMatches[k][1], false, jsonMemo, escMemo, hasBracket, hasEscQuote, qt)
+					nextEnd, nextStopped := consumeSensitiveKVValue(s, kvMatches[k][1], false, jsonMemo, escMemo, hasBracket, hasEscQuote, lastDQuote, qt)
 					if nextEnd > valEnd {
 						valEnd = nextEnd
 						stoppedAtDelim = nextStopped
@@ -685,7 +865,7 @@ func redactTextDepth(s string, depth int) string {
 		if s[i] == '{' || s[i] == '[' {
 			matchedEnd := -1
 			matchedRedacted := ""
-			if end := findBalancedJSONEnd(s, i, jsonMemo); end != -1 {
+			if end := findBalancedJSONEnd(s, i, jsonMemo, lastDQuote); end != -1 {
 				if redacted, ok := tryRedactJSONDepth(s[i:end], depth+1); ok {
 					matchedEnd = end
 					matchedRedacted = redacted

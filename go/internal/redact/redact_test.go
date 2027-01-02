@@ -236,6 +236,12 @@ func TestRedactTextCoversAllSecretClasses(t *testing.T) {
 		{`password=alpha"FAKE_1 FAKE_CANARY="[123] end`, `password=[REDACTED] end`},
 		{`password=alpha\" status=\"ready\" retries=3 context=[1]`, `password=[REDACTED] status=\"ready\" retries=3 context=[1]`},
 		{`password=alpha" status = "ready" retries=3 context=[1]`, `password=[REDACTED] status = "ready" retries=3 context=[1]`},
+		{`Authorization: Bearer FAKE_BEARER_password==`, `Authorization: Bearer [REDACTED]`},
+		{`Authorization: Bearer FAKE_BEARER_password== context=[1]`, `Authorization: Bearer [REDACTED] context=[1]`},
+		{`password=alpha"FAKE_1 FAKE_CANARY"[123] note='5"'`, `password=[REDACTED] note='5"'`},
+		{`password=don't status="it's ready"`, `password=[REDACTED] status="it's ready"`},
+		{`password=don't status=\"it's ready\"`, `password=[REDACTED] status=\"it's ready\"`},
+		{`resp="password":[1,2],"status":"ready" retries=3 context=[1]`, `resp="password":[REDACTED],"status":"ready" retries=3 context=[1]`},
 	} {
 		if got := RedactText(tc.input); got != tc.want {
 			t.Fatalf("bracket password redaction mismatch: input=%q got=%q want=%q", tc.input, got, tc.want)
@@ -271,6 +277,7 @@ func TestRedactTextUnclosedBracketsAreLinearTime(t *testing.T) {
 		{"mismatched_tail", 2000, 20000, func(n int) string { return strings.Repeat("[", n) + "}" }},
 		{"status_prefix", 2000, 20000, func(n int) string { return "status=" + strings.Repeat("[", n) }},
 		{"escaped_quote_line", 500, 5000, func(n int) string { return strings.Repeat("password=x\\\\\\\" ", n) + "context=[1]" }},
+		{"escaped_bracket_string", 500, 5000, func(n int) string { return "status=[\"" + strings.Repeat("[\\\"", n) }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
