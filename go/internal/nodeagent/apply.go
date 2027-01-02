@@ -8,22 +8,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
-	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/dataplane"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/provenance"
-	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
 	"golang.org/x/crypto/curve25519"
 )
-
-const sharedServiceLockPath = "/run/ownline-service.lock"
 
 // ApplyOptions controls runtime flags when applying a DesiredConfigBundle.
 type ApplyOptions struct {
@@ -37,7 +31,7 @@ type ConfigApplier interface {
 }
 
 // SystemdConfigApplier validates, hydrates, atomically swaps, and rolls back
-// managed sing-box configs using core.Txn and the shared service flock.
+// managed sing-box configs using dataplane.ApplySingBoxConfig and the shared service flock.
 type SystemdConfigApplier struct {
 	Host           string
 	ConfigPath     string
@@ -61,63 +55,6 @@ func NewSystemdConfigApplier(cfg Config) *SystemdConfigApplier {
 		ProvenancePath: cfg.ProvenancePath,
 		LockPath:       cfg.LockPath,
 	}
-}
-
-func resolveAgentServiceLockPath(explicit, configPath string) string {
-	if p := strings.TrimSpace(explicit); p != "" {
-		return p
-	}
-	if f, err := os.OpenFile(sharedServiceLockPath, os.O_CREATE|os.O_RDWR, 0o600); err == nil {
-		_ = f.Close()
-		return sharedServiceLockPath
-	}
-	if dir := filepath.Dir(strings.TrimSpace(configPath)); dir != "" && dir != "." {
-		return filepath.Join(dir, ".ownline-service.lock")
-	}
-	return filepath.Join(os.TempDir(), "ownline-service.lock")
-}
-
-func defaultAgentChownRootGroup(path, groupName string) error {
-	if os.Geteuid() != 0 {
-		return nil
-	}
-	grp, err := user.LookupGroup(groupName)
-	if err != nil {
-		return fmt.Errorf("lookup group %s: %w", groupName, err)
-	}
-	gid, err := strconv.Atoi(grp.Gid)
-	if err != nil {
-		return fmt.Errorf("parse gid for group %s: %w", groupName, err)
-	}
-	if err := os.Chown(path, 0, gid); err != nil {
-		return fmt.Errorf("chown %s to root:%s: %w", path, groupName, err)
-	}
-	return nil
-}
-
-func defaultAgentChownRoot(path string) error {
-	if os.Geteuid() != 0 {
-		return nil
-	}
-	return os.Chown(path, 0, 0)
-}
-
-func defaultAgentSingBoxCheck(ctx context.Context, cfgPath string) error {
-	bin := "/opt/sing-box/sing-box"
-	if _, err := os.Stat(bin); err != nil {
-		if p, lerr := exec.LookPath("sing-box"); lerr == nil {
-			bin = p
-		} else {
-			return errors.New("sing-box binary unavailable")
-		}
-	}
-	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(cctx, bin, "check", "-c", cfgPath).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("sing-box check failed: %s", strings.TrimSpace(string(out)))
-	}
-	return nil
 }
 
 func defaultAgentRestartSingBox(ctx context.Context) error {
@@ -180,66 +117,6 @@ func deriveRealityPublicKey(privB64 string) (string, error) {
 		return "", err
 	}
 	return base64.RawURLEncoding.EncodeToString(pub), nil
-}
-
-func extractTCPListenPorts(cfgBytes []byte) []int {
-	var doc map[string]any
-	if err := json.Unmarshal(cfgBytes, &doc); err != nil {
-		return nil
-	}
-	seen := map[int]bool{}
-	var ports []int
-	ibs, _ := doc["inbounds"].([]any)
-	for _, item := range ibs {
-		m, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		typ, _ := m["type"].(string)
-		switch strings.ToLower(strings.TrimSpace(typ)) {
-		case "vless", "vmess", "trojan", "mixed", "socks", "http":
-			if p := extractInboundPort(m); p > 0 && p <= 65535 && !seen[p] {
-				seen[p] = true
-				ports = append(ports, p)
-			}
-		}
-	}
-	return ports
-}
-
-func verifySingBoxListenersReady(ctx context.Context, cfgJSON []byte, isActiveFn func(context.Context) bool) error {
-	ports := extractTCPListenPorts(cfgJSON)
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		if !isActiveFn(ctx) {
-			return errors.New("sing-box not active during readiness check")
-		}
-		allReady := true
-		var lastErr error
-		for _, p := range ports {
-			conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", p), 200*time.Millisecond)
-			if err != nil {
-				allReady = false
-				lastErr = fmt.Errorf("listener 127.0.0.1:%d not ready: %w", p, err)
-				break
-			}
-			_ = conn.Close()
-		}
-		if allReady {
-			if !isActiveFn(ctx) {
-				return errors.New("sing-box exited after listener probe")
-			}
-			return nil
-		}
-		if time.Now().After(deadline) {
-			return lastErr
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(150 * time.Millisecond):
-		}
-	}
 }
 
 func hydrateRealityPrivateKey(templateCfg, liveCfg []byte, expectedPubKeys map[int]string) ([]byte, error) {
@@ -395,51 +272,6 @@ func (a *SystemdConfigApplier) failReport(rev int64, diskSHA, status string, err
 	}
 }
 
-type hy2TLSRef struct {
-	crtPath string
-	keyPath string
-	sni     string
-}
-
-func extractAllHY2TLSPaths(cfgBytes []byte) []hy2TLSRef {
-	var doc map[string]any
-	if err := json.Unmarshal(cfgBytes, &doc); err != nil {
-		return nil
-	}
-	seen := map[string]bool{}
-	var out []hy2TLSRef
-	ibs, _ := doc["inbounds"].([]any)
-	for _, item := range ibs {
-		m, isMap := item.(map[string]any)
-		if !isMap {
-			continue
-		}
-		typ, _ := m["type"].(string)
-		if !strings.EqualFold(strings.TrimSpace(typ), "hysteria2") {
-			continue
-		}
-		tlsMap, _ := m["tls"].(map[string]any)
-		cp, _ := tlsMap["certificate_path"].(string)
-		kp, _ := tlsMap["key_path"].(string)
-		sn, _ := tlsMap["server_name"].(string)
-		cp = strings.TrimSpace(cp)
-		kp = strings.TrimSpace(kp)
-		if cp == "" || kp == "" {
-			continue
-		}
-		if strings.TrimSpace(sn) == "" {
-			sn = "www.apple.com"
-		}
-		dedup := cp + "|" + kp
-		if seen[dedup] {
-			continue
-		}
-		seen[dedup] = true
-		out = append(out, hy2TLSRef{crtPath: cp, keyPath: kp, sni: strings.TrimSpace(sn)})
-	}
-	return out
-}
-
 func (a *SystemdConfigApplier) Apply(ctx context.Context, bundle DesiredConfigBundle, opts ApplyOptions) ApplyReport {
 	if bundle.Revision <= 0 {
 		return a.failReport(bundle.Revision, opts.CurrentDiskSHA, ApplyStatusFailed, errors.New("invalid bundle revision"))
@@ -490,9 +322,9 @@ func (a *SystemdConfigApplier) Apply(ctx context.Context, bundle DesiredConfigBu
 		}
 	}
 
-	lockPath := resolveAgentServiceLockPath(a.LockPath, a.ConfigPath)
+	lockPath := dataplane.ResolveServiceLockPathExplicit(a.LockPath, filepath.Dir(strings.TrimSpace(a.ConfigPath)))
 	var report ApplyReport
-	lockErr := store.WithFileLockCtx(ctx, strings.TrimSuffix(lockPath, ".lock"), func(string) error {
+	lockErr := dataplane.WithLockPathCtx(ctx, lockPath, func() error {
 		prevCfg, cfgErr := os.ReadFile(a.ConfigPath)
 		hadPrevCfg := cfgErr == nil
 		if cfgErr != nil && !os.IsNotExist(cfgErr) {
@@ -524,7 +356,9 @@ func (a *SystemdConfigApplier) Apply(ctx context.Context, bundle DesiredConfigBu
 
 		checkFn := a.CheckFn
 		if checkFn == nil {
-			checkFn = defaultAgentSingBoxCheck
+			checkFn = func(c context.Context, cfgPath string) error {
+				return dataplane.DefaultSingBoxCheck(c, "", cfgPath)
+			}
 		}
 		restartFn := a.RestartFn
 		if restartFn == nil {
@@ -536,220 +370,69 @@ func (a *SystemdConfigApplier) Apply(ctx context.Context, bundle DesiredConfigBu
 		}
 		chownCfgFn := a.ChownConfigFn
 		if chownCfgFn == nil {
-			chownCfgFn = func(p string) error { return defaultAgentChownRootGroup(p, "sing-box") }
+			chownCfgFn = func(p string) error { return dataplane.ChownRootGroup(p, "sing-box") }
 		}
 		chownRootFn := a.ChownRootFn
 		if chownRootFn == nil {
-			chownRootFn = defaultAgentChownRoot
+			chownRootFn = dataplane.ChownRoot
 		}
 
-		// Stage HY2 self-signed cert/key pairs when missing on disk so first-time
-		// HY2 enable (including multi-HY2 hosts) passes sing-box check atomically.
-		type stagedHY2Pair struct {
-			crtPath    string
-			keyPath    string
-			certPEM    []byte
-			keyPEM     []byte
-			hadPrevCrt bool
-			hadPrevKey bool
-			prevCrt    []byte
-			prevKey    []byte
-		}
-		var hy2Pairs []stagedHY2Pair
-		checkCfg := finalCfg
-		for _, ref := range extractAllHY2TLSPaths(finalCfg) {
-			_, e1 := os.Stat(ref.crtPath)
-			_, e2 := os.Stat(ref.keyPath)
-			if e1 != nil || e2 != nil {
-				certPEM, keyPEM, cerr := core.GenerateSelfSignedCertPEM(ref.sni)
-				if cerr != nil {
-					report = a.failReport(bundle.Revision, diskSHA, ApplyStatusFailed, fmt.Errorf("generate hy2 cert: %w", cerr))
-					return nil
-				}
-				p := stagedHY2Pair{
-					crtPath: ref.crtPath,
-					keyPath: ref.keyPath,
-					certPEM: certPEM,
-					keyPEM:  keyPEM,
-				}
-				if b, rerr := os.ReadFile(p.crtPath); rerr == nil {
-					p.hadPrevCrt = true
-					p.prevCrt = b
-				}
-				if b, rerr := os.ReadFile(p.keyPath); rerr == nil {
-					p.hadPrevKey = true
-					p.prevKey = b
-				}
-				hy2Pairs = append(hy2Pairs, p)
-			}
-		}
-
-		cfgDir := filepath.Dir(a.ConfigPath)
-		if mkErr := os.MkdirAll(cfgDir, 0o755); mkErr != nil {
-			report = a.failReport(bundle.Revision, diskSHA, ApplyStatusRolledBack, mkErr)
-			return nil
-		}
-		for _, pair := range hy2Pairs {
-			tmpCrt, cerr := os.CreateTemp(cfgDir, ".hy2.crt.stage-*")
-			if cerr != nil {
-				report = a.failReport(bundle.Revision, diskSHA, ApplyStatusRolledBack, cerr)
-				return nil
-			}
-			tmpCrtPath := tmpCrt.Name()
-			_ = tmpCrt.Close()
-			defer os.Remove(tmpCrtPath)
-			if werr := store.AtomicWriteFile(tmpCrtPath, pair.certPEM, 0o644); werr != nil {
-				report = a.failReport(bundle.Revision, diskSHA, ApplyStatusRolledBack, werr)
-				return nil
-			}
-			tmpKey, kerr := os.CreateTemp(cfgDir, ".hy2.key.stage-*")
-			if kerr != nil {
-				report = a.failReport(bundle.Revision, diskSHA, ApplyStatusRolledBack, kerr)
-				return nil
-			}
-			tmpKeyPath := tmpKey.Name()
-			_ = tmpKey.Close()
-			defer os.Remove(tmpKeyPath)
-			if werr := store.AtomicWriteFile(tmpKeyPath, pair.keyPEM, 0o600); werr != nil {
-				report = a.failReport(bundle.Revision, diskSHA, ApplyStatusRolledBack, werr)
-				return nil
-			}
-			oldCrtLit, _ := json.Marshal(pair.crtPath)
-			newCrtLit, _ := json.Marshal(tmpCrtPath)
-			oldKeyLit, _ := json.Marshal(pair.keyPath)
-			newKeyLit, _ := json.Marshal(tmpKeyPath)
-			checkCfg = bytes.ReplaceAll(checkCfg, oldCrtLit, newCrtLit)
-			checkCfg = bytes.ReplaceAll(checkCfg, oldKeyLit, newKeyLit)
-		}
-
-		// Pre-disk sing-box check: failures never touch live files or restart sing-box.
-		tmp, terr := os.CreateTemp(cfgDir, ".config.pull.*.json")
-		if terr != nil {
-			report = a.failReport(bundle.Revision, diskSHA, ApplyStatusRolledBack, terr)
-			return nil
-		}
-		tmpPath := tmp.Name()
-		defer os.Remove(tmpPath)
-		if _, werr := tmp.Write(checkCfg); werr != nil {
-			_ = tmp.Close()
-			report = a.failReport(bundle.Revision, diskSHA, ApplyStatusRolledBack, werr)
-			return nil
-		}
-		if cerr := tmp.Chmod(0o640); cerr != nil {
-			_ = tmp.Close()
-			report = a.failReport(bundle.Revision, diskSHA, ApplyStatusRolledBack, cerr)
-			return nil
-		}
-		if cerr := tmp.Close(); cerr != nil {
-			report = a.failReport(bundle.Revision, diskSHA, ApplyStatusRolledBack, cerr)
-			return nil
-		}
-		if cerr := checkFn(ctx, tmpPath); cerr != nil {
-			report = a.failReport(bundle.Revision, diskSHA, ApplyStatusRolledBack, cerr)
+		hy2Pairs, herr := dataplane.StageMissingHY2Pairs(finalCfg)
+		if herr != nil {
+			report = a.failReport(bundle.Revision, diskSHA, ApplyStatusFailed, herr)
 			return nil
 		}
 
-		var tx core.Txn
-		defer func() {
-			rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-			defer rbCancel()
-			_ = tx.Rollback(rbCtx)
-		}()
-
-		var restartAttempted bool
-		// Step 0: arm restart rollback FIRST so LIFO unwind restores manifest,
-		// config.json, and HY2 TLS material BEFORE restarting sing-box on prevCfg.
-		err := tx.Do(ctx, "arm_restart_rollback", nil, func(rbCtx context.Context) error {
-			if !restartAttempted {
-				return nil
-			}
-			if rerr := restartFn(rbCtx); rerr != nil {
-				return rerr
-			}
-			if !isActiveFn(rbCtx) {
-				return errors.New("sing-box not active after rollback restart")
-			}
-			return nil
-		})
-
-		restoreFile := func(path string, prev []byte, had bool, mode os.FileMode, prep func(string) error) error {
-			if had {
-				return store.AtomicWriteFileWithPrepare(path, prev, mode, prep)
-			}
-			if rerr := os.Remove(path); rerr != nil && !os.IsNotExist(rerr) {
-				return rerr
-			}
-			return nil
-		}
-
-		for idx, pair := range hy2Pairs {
-			p := pair
-			if err == nil {
-				err = tx.Do(ctx, fmt.Sprintf("write_hy2_crt_%d", idx), func(context.Context) error {
-					return store.AtomicWriteFileWithPrepare(p.crtPath, p.certPEM, 0o644, chownCfgFn)
-				}, func(context.Context) error {
-					return restoreFile(p.crtPath, p.prevCrt, p.hadPrevCrt, 0o644, chownCfgFn)
-				})
-			}
-			if err == nil {
-				err = tx.Do(ctx, fmt.Sprintf("write_hy2_key_%d", idx), func(context.Context) error {
-					return store.AtomicWriteFileWithPrepare(p.keyPath, p.keyPEM, 0o640, chownCfgFn)
-				}, func(context.Context) error {
-					return restoreFile(p.keyPath, p.prevKey, p.hadPrevKey, 0o640, chownCfgFn)
-				})
-			}
-		}
-
-		if err == nil {
-			err = tx.Do(ctx, "write_config", func(context.Context) error {
-				return store.AtomicWriteFileWithPrepare(a.ConfigPath, finalCfg, 0o640, chownCfgFn)
-			}, func(context.Context) error {
-				return restoreFile(a.ConfigPath, prevCfg, hadPrevCfg, 0o640, chownCfgFn)
-			})
-		}
-
-		if err == nil {
-			err = tx.Do(ctx, "write_manifest", func(context.Context) error {
-				return store.AtomicWriteFileWithPrepare(a.ProvenancePath, bundle.ManifestJSON, 0o600, chownRootFn)
-			}, func(context.Context) error {
-				return restoreFile(a.ProvenancePath, prevManifest, hadPrevManifest, 0o600, chownRootFn)
-			})
-		}
-
-		if err == nil && !opts.QuotaPaused {
-			err = tx.Do(ctx, "restart_and_verify", func(c context.Context) error {
-				restartAttempted = true
-				if rerr := restartFn(c); rerr != nil {
-					return rerr
-				}
+		var verifyReadyFn func(context.Context, []byte) error
+		switch {
+		case a.VerifyReadyFn != nil:
+			verifyReadyFn = func(c context.Context, cfgJSON []byte) error {
 				if !isActiveFn(c) {
 					return errors.New("sing-box not active after restart")
 				}
-				if a.VerifyReadyFn != nil {
-					return a.VerifyReadyFn(c, finalCfg)
+				return a.VerifyReadyFn(c, cfgJSON)
+			}
+		case a.RestartFn == nil:
+			verifyReadyFn = func(c context.Context, cfgJSON []byte) error {
+				if a.IsActiveFn != nil && !a.IsActiveFn(c) {
+					return errors.New("sing-box not active after restart")
 				}
-				if a.RestartFn == nil {
-					return verifySingBoxListenersReady(c, finalCfg, isActiveFn)
-				}
+				return dataplane.DefaultVerifySingBoxActive(c, "/proc", cfgJSON, opts.QuotaPaused)
+			}
+		default:
+			verifyReadyFn = func(c context.Context, _ []byte) error {
 				if !isActiveFn(c) {
-					return errors.New("sing-box exited during readiness check")
+					return errors.New("sing-box not active after restart")
 				}
 				return nil
-			}, nil)
+			}
 		}
 
+		err := dataplane.ApplySingBoxConfig(ctx, dataplane.SingBoxApplySpec{
+			ConfigPath:      a.ConfigPath,
+			ProvenancePath:  a.ProvenancePath,
+			PrevConfig:      prevCfg,
+			HadPrevConfig:   hadPrevCfg,
+			PrevManifest:    prevManifest,
+			HadPrevManifest: hadPrevManifest,
+			DesiredConfig:   finalCfg,
+			FinalManifest:   bundle.ManifestJSON,
+			HY2Pairs:        hy2Pairs,
+			SkipRestart:     opts.QuotaPaused,
+			QuotaPaused:     opts.QuotaPaused,
+			RollbackTimeout: 30 * time.Second,
+			CheckFn:         checkFn,
+			RestartFn:       restartFn,
+			VerifyReadyFn:   verifyReadyFn,
+			ChownConfigFn:   chownCfgFn,
+			ChownCertFn:     chownCfgFn,
+			ChownRootFn:     chownRootFn,
+		})
 		if err != nil {
-			rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-			rbErr := tx.Rollback(rbCtx)
-			rbCancel()
-			if rbErr != nil {
-				err = errors.Join(err, fmt.Errorf("rollback error: %w", rbErr))
-			}
 			report = a.failReport(bundle.Revision, diskSHA, ApplyStatusRolledBack, err)
 			return nil
 		}
 
-		tx.Commit()
 		status := ApplyStatusApplied
 		if opts.QuotaPaused {
 			status = ApplyStatusStaged

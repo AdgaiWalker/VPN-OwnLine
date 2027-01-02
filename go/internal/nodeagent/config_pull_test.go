@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/dataplane"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/provenance"
 )
 
@@ -279,7 +280,7 @@ func TestSystemdConfigApplierRealityHydrationSecurityAndRollback(t *testing.T) {
 	if err != nil || provInfo.Mode().Perm() != 0o600 {
 		t.Fatalf("expected provenance mode 0600, got %v err=%v", provInfo.Mode().Perm(), err)
 	}
-	if got := resolveAgentServiceLockPath("", filepath.Join(dir, "config.json")); !strings.HasSuffix(got, ".ownline-service.lock") && got != sharedServiceLockPath {
+	if got := dataplane.ResolveServiceLockPathExplicit("", dir); !strings.HasSuffix(got, ".ownline-service.lock") && got != dataplane.SharedServiceLockPath {
 		t.Fatalf("unexpected resolved lock path: %s", got)
 	}
 }

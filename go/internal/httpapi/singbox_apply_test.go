@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/dataplane"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/guard"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/provenance"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
@@ -914,12 +915,12 @@ func TestParseExpectedEndpointsCoversTCPAndUDP(t *testing.T) {
 		{"type":"shadowsocks","network":"udp","listen":"127.0.0.1","listen_port":9000},
 		{"type":"mixed","listen":"[::1]","listen_port":1080}
 	]}`)
-	got := parseExpectedEndpoints(cfg)
-	want := []expectedEndpoint{
-		{proto: "tcp", listen: "0.0.0.0", port: 443},
-		{proto: "udp", listen: "::", port: 8443},
-		{proto: "udp", listen: "127.0.0.1", port: 9000},
-		{proto: "tcp", listen: "::1", port: 1080},
+	got := dataplane.ParseExpectedEndpoints(cfg)
+	want := []dataplane.ExpectedEndpoint{
+		{Proto: "tcp", Listen: "0.0.0.0", Port: 443},
+		{Proto: "udp", Listen: "::", Port: 8443},
+		{Proto: "udp", Listen: "127.0.0.1", Port: 9000},
+		{Proto: "tcp", Listen: "::1", Port: 1080},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("expected %+v, got %+v", want, got)
@@ -972,19 +973,19 @@ func TestVerifyPIDOwnsEndpointsTCPUDPAndWrongPID(t *testing.T) {
 	}
 
 	okDial := func(string) error { return nil }
-	if err := verifyPIDOwnsEndpoints(procRoot, 100, []expectedEndpoint{{proto: "tcp", port: 443}, {proto: "udp", port: 8443}}, okDial); err != nil {
+	if err := dataplane.VerifyPIDOwnsEndpoints(procRoot, 100, []dataplane.ExpectedEndpoint{{Proto: "tcp", Port: 443}, {Proto: "udp", Port: 8443}}, okDial); err != nil {
 		t.Fatalf("expected pid 100 to own tcp:443 and udp:8443, got %v", err)
 	}
-	if err := verifyPIDOwnsEndpoints(procRoot, 100, []expectedEndpoint{{proto: "udp", port: 8443}}, okDial); err != nil {
+	if err := dataplane.VerifyPIDOwnsEndpoints(procRoot, 100, []dataplane.ExpectedEndpoint{{Proto: "udp", Port: 8443}}, okDial); err != nil {
 		t.Fatalf("expected pid 100 to pass HY2-only udp:8443, got %v", err)
 	}
-	if err := verifyPIDOwnsEndpoints(procRoot, 100, []expectedEndpoint{{proto: "tcp", listen: "127.0.0.1", port: 1080}}, okDial); err == nil {
+	if err := dataplane.VerifyPIDOwnsEndpoints(procRoot, 100, []dataplane.ExpectedEndpoint{{Proto: "tcp", Listen: "127.0.0.1", Port: 1080}}, okDial); err == nil {
 		t.Fatal("expected bind IP mismatch (10.0.0.2 vs 127.0.0.1) to fail")
 	}
-	if err := verifyPIDOwnsEndpoints(procRoot, 300, []expectedEndpoint{{proto: "tcp", port: 443}}, okDial); err == nil {
+	if err := dataplane.VerifyPIDOwnsEndpoints(procRoot, 300, []dataplane.ExpectedEndpoint{{Proto: "tcp", Port: 443}}, okDial); err == nil {
 		t.Fatal("expected pid 300 without tcp:443 socket to fail even when another PID listens on 443")
 	}
-	if err := verifyPIDOwnsEndpoints(procRoot, 200, []expectedEndpoint{{proto: "udp", port: 8443}}, okDial); err == nil {
+	if err := dataplane.VerifyPIDOwnsEndpoints(procRoot, 200, []dataplane.ExpectedEndpoint{{Proto: "udp", Port: 8443}}, okDial); err == nil {
 		t.Fatal("expected pid 200 without udp:8443 socket to fail for HY2-only config")
 	}
 }
@@ -1039,16 +1040,16 @@ func TestVerifyPIDOwnsEndpointsWildcardRejectsLoopbackOnly(t *testing.T) {
 		}
 	}
 	okDial := func(string) error { return nil }
-	if err := verifyPIDOwnsEndpoints(procRoot, 100, []expectedEndpoint{{proto: "tcp", listen: "0.0.0.0", port: 443}}, okDial); err == nil {
+	if err := dataplane.VerifyPIDOwnsEndpoints(procRoot, 100, []dataplane.ExpectedEndpoint{{Proto: "tcp", Listen: "0.0.0.0", Port: 443}}, okDial); err == nil {
 		t.Fatal("wildcard 0.0.0.0 must reject loopback-only 127.0.0.1:443/TCP")
 	}
-	if err := verifyPIDOwnsEndpoints(procRoot, 100, []expectedEndpoint{{proto: "udp", listen: "::", port: 8443}}, okDial); err == nil {
+	if err := dataplane.VerifyPIDOwnsEndpoints(procRoot, 100, []dataplane.ExpectedEndpoint{{Proto: "udp", Listen: "::", Port: 8443}}, okDial); err == nil {
 		t.Fatal("wildcard :: must reject loopback-only 127.0.0.1:8443/UDP")
 	}
-	if err := verifyPIDOwnsEndpoints(procRoot, 300, []expectedEndpoint{{proto: "udp", listen: "::", port: 8443}}, okDial); err == nil {
+	if err := dataplane.VerifyPIDOwnsEndpoints(procRoot, 300, []dataplane.ExpectedEndpoint{{Proto: "udp", Listen: "::", Port: 8443}}, okDial); err == nil {
 		t.Fatal("wildcard :: must reject IPv6 loopback-only [::1]:8443/UDP")
 	}
-	if err := verifyPIDOwnsEndpoints(procRoot, 200, []expectedEndpoint{{proto: "udp", listen: "::", port: 8443}}, okDial); err != nil {
+	if err := dataplane.VerifyPIDOwnsEndpoints(procRoot, 200, []dataplane.ExpectedEndpoint{{Proto: "udp", Listen: "::", Port: 8443}}, okDial); err != nil {
 		t.Fatalf("wildcard :: must accept [::]:8443/UDP, got %v", err)
 	}
 	// UID fallback must dial [::1] when 127.0.0.1 fails for :: TCP listeners.
@@ -1079,7 +1080,7 @@ func TestVerifyPIDOwnsEndpointsWildcardRejectsLoopbackOnly(t *testing.T) {
 			}
 			return errors.New("ipv4 refused")
 		}
-		if err := verifyPIDOwnsEndpoints(procRoot, 400, []expectedEndpoint{{proto: "tcp", listen: "::", port: 443}}, ipv6OnlyDial); err != nil {
+		if err := dataplane.VerifyPIDOwnsEndpoints(procRoot, 400, []dataplane.ExpectedEndpoint{{Proto: "tcp", Listen: "::", Port: 443}}, ipv6OnlyDial); err != nil {
 			t.Fatalf("expected :: UID fallback to succeed on [::1]:443, got %v (dialed=%v)", err, dialed)
 		}
 		if len(dialed) != 2 || dialed[0] != "127.0.0.1:443" || dialed[1] != "[::1]:443" {
@@ -1126,13 +1127,13 @@ func TestVerifyPIDOwnsEndpointsDefaultAdminPermFallbackUsesUIDAndDial(t *testing
 	}
 
 	okDial := func(string) error { return nil }
-	if err := verifyPIDOwnsEndpoints(procRoot, 100, []expectedEndpoint{{proto: "tcp", port: 443}, {proto: "udp", port: 8443}}, okDial); err != nil {
+	if err := dataplane.VerifyPIDOwnsEndpoints(procRoot, 100, []dataplane.ExpectedEndpoint{{Proto: "tcp", Port: 443}, {Proto: "udp", Port: 8443}}, okDial); err != nil {
 		t.Fatalf("expected UID fallback to accept healthy uid=998 tcp:443 + udp:8443, got %v", err)
 	}
-	if err := verifyPIDOwnsEndpoints(procRoot, 100, []expectedEndpoint{{proto: "tcp", port: 8080}}, okDial); err == nil {
+	if err := dataplane.VerifyPIDOwnsEndpoints(procRoot, 100, []dataplane.ExpectedEndpoint{{Proto: "tcp", Port: 8080}}, okDial); err == nil {
 		t.Fatal("expected UID fallback to reject tcp:8080 owned by uid 0 even if dial succeeds")
 	}
-	if err := verifyPIDOwnsEndpoints(procRoot, 100, []expectedEndpoint{{proto: "tcp", port: 443}}, func(string) error { return errors.New("refused") }); err == nil {
+	if err := dataplane.VerifyPIDOwnsEndpoints(procRoot, 100, []dataplane.ExpectedEndpoint{{Proto: "tcp", Port: 443}}, func(string) error { return errors.New("refused") }); err == nil {
 		t.Fatal("expected UID fallback to reject tcp:443 when dial fails")
 	}
 }
@@ -1168,7 +1169,7 @@ func TestVerifySingBoxReadyFailsWhenListenerLostBeforeRecheck(t *testing.T) {
 		return "active", "running", 100, nil
 	}
 	cfg := []byte(`{"inbounds":[{"type":"vless","listen":"0.0.0.0","listen_port":443}]}`)
-	err := verifySingBoxReady(context.Background(), procRoot, cfg, 10*time.Millisecond, query, func(string) error { return nil })
+	err := dataplane.VerifySingBoxReady(context.Background(), procRoot, cfg, 10*time.Millisecond, query, func(string) error { return nil })
 	if calls < 2 {
 		t.Fatalf("expected stability re-check call (calls >= 2), got %d", calls)
 	}
