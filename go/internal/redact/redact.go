@@ -36,7 +36,7 @@ var (
 		// 3. Single-quoted dict key 'key': value (preserves valid Python/JS single-quoted literal).
 		{regexp.MustCompile(`(?i)('(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)'\s*:\s*)(?:'[^']*'[^\s,}\]]*|[^\s,}\]]+)`), `${1}'[REDACTED]'`},
 		// 4. General KV (= with optional quoted key, or unquoted key + :) — fail-closed tail consumption.
-		{regexp.MustCompile(`(?i)((?:\\?["'])?(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)\b(?:\\?["'])?\s*=\s*|(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)\b\s*:\s*)(?:\\?"[^"\\]*(?:\\.[^"\\]*)*\\?"\S*|'[^']*'\S*|\S+)`), `${1}[REDACTED]`},
+		{regexp.MustCompile(`(?i)((?:\\?["'])?(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)\b(?:\\?["'])?[ \t\r\n\f\v]*=[ \t\r\n\f\v]*|(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)\b[ \t\r\n\f\v]*:[ \t\r\n\f\v]*)(?:\\?"[^"\\]*(?:\\.[^"\\]*)*\\?"[^ \t\r\n\f\v]*|'[^']*'[^ \t\r\n\f\v]*|[^ \t\r\n\f\v]+)`), `${1}[REDACTED]`},
 	}
 
 	safeMetaKeys = map[string]bool{
@@ -71,7 +71,7 @@ var (
 		"cookie", "credential", "sub_token", "proxy_url", "isp_proxy", "raw_input",
 	}
 	jsonSecretKeyRe     = regexp.MustCompile(`(?i)^(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)$`)
-	sensitiveKVAssignRe = regexp.MustCompile(`(?i)(?:\\?["'])?(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)\b(?:\\?["'])?\s*[=:]\s*`)
+	sensitiveKVAssignRe = regexp.MustCompile(`(?i)(?:\\?["'])?(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)\b(?:\\?["'])?[ \t\r\n\f\v]*[=:][ \t\r\n\f\v]*`)
 )
 
 // RedactMapKeys inserts visited map entries deterministically without allowing
@@ -346,63 +346,105 @@ func isSpaceByte(b byte) bool {
 	return b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == '\f' || b == '\v'
 }
 
-func consumeSensitiveKVValue(s string, pos int, jsonMemo, escMemo []int, hasEscQuote bool) int {
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func isApostropheContraction(s string, idx int) bool {
+	if idx <= 0 || idx >= len(s) || s[idx] != '\'' || !isASCIIAlpha(s[idx-1]) {
+		return false
+	}
+	end := idx + 1
+	for end < len(s) && end-idx <= 3 && isASCIIAlpha(s[end]) {
+		end++
+	}
+	if end == idx+1 || (end < len(s) && !isSpaceByte(s[end])) {
+		return false
+	}
+	switch strings.ToLower(s[idx+1 : end]) {
+	case "t", "s", "m", "d", "ll", "re", "ve":
+		return true
+	default:
+		return false
+	}
+}
+
+func consumeSensitiveKVValue(s string, pos int, quotedColon bool, jsonMemo, escMemo []int, hasEscQuote bool) int {
 	n := len(s)
 	j := pos
 	for j < n && !isSpaceByte(s[j]) {
+		if quotedColon && (s[j] == ',' || s[j] == '}' || s[j] == ']') {
+			break
+		}
 		atValueStart := j == pos || s[j-1] == '=' || s[j-1] == ':'
+		validClosingQuote := func(closePos int) bool {
+			return atValueStart || (closePos > 0 && s[closePos-1] != '=' && s[closePos-1] != ':')
+		}
 		switch s[j] {
 		case '\'':
-			if atValueStart {
-				if closeOff := strings.IndexByte(s[j+1:], '\''); closeOff >= 0 {
-					j = j + 1 + closeOff + 1
+			if atValueStart || !isApostropheContraction(s, j) {
+				end := j + 1
+				found := -1
+				for end < n && s[end] != '\n' && s[end] != '\r' {
+					if s[end] == '\'' {
+						found = end
+						break
+					}
+					end++
+				}
+				if found >= 0 && validClosingQuote(found) {
+					j = found + 1
 					continue
 				}
 			}
 			j++
 		case '"':
-			if atValueStart {
-				end := j + 1
-				escaped := false
-				for end < n {
-					if escaped {
-						escaped = false
-						end++
-						continue
-					}
-					if s[end] == '\\' {
-						escaped = true
-						end++
-						continue
-					}
-					if s[end] == '"' {
-						end++
-						break
-					}
+			end := j + 1
+			escaped := false
+			found := -1
+			for end < n && s[end] != '\n' && s[end] != '\r' {
+				if escaped {
+					escaped = false
 					end++
+					continue
 				}
-				j = end
+				if s[end] == '\\' {
+					escaped = true
+					end++
+					continue
+				}
+				if s[end] == '"' {
+					found = end
+					break
+				}
+				end++
+			}
+			if found >= 0 && validClosingQuote(found) {
+				j = found + 1
 				continue
 			}
 			j++
 		case '\\':
-			if atValueStart && j+1 < n && s[j+1] == '"' {
+			if j+1 < n && s[j+1] == '"' {
 				end := j + 2
-				for end < n {
+				found := -1
+				for end < n && s[end] != '\n' && s[end] != '\r' {
 					if s[end] == '"' {
 						bs := 0
 						for k := end - 1; k >= j && s[k] == '\\'; k-- {
 							bs++
 						}
 						if bs%4 == 1 {
-							end++
+							found = end
 							break
 						}
 					}
 					end++
 				}
-				j = end
-				continue
+				if found >= 0 && validClosingQuote(found) {
+					j = found + 1
+					continue
+				}
 			}
 			j++
 		case '{', '[':
@@ -458,11 +500,12 @@ func redactTextDepth(s string, depth int) string {
 		// bracket suffixes, quoted spaces, and chained structured values never split.
 		if k < len(kvMatches) && i == kvMatches[k][0] {
 			valStart := kvMatches[k][1]
-			valEnd := consumeSensitiveKVValue(s, valStart, jsonMemo, escMemo, hasEscQuote)
-			for k+1 < len(kvMatches) && kvMatches[k+1][0] < valEnd {
+			isQuotedColon := (s[i] == '"' || s[i] == '\'' || strings.HasPrefix(s[i:], `\"`)) && strings.Contains(s[i:valStart], ":")
+			valEnd := consumeSensitiveKVValue(s, valStart, isQuotedColon, jsonMemo, escMemo, hasEscQuote)
+			for !isQuotedColon && k+1 < len(kvMatches) && kvMatches[k+1][0] < valEnd {
 				k++
 				if kvMatches[k][1] >= valEnd {
-					if nextEnd := consumeSensitiveKVValue(s, kvMatches[k][1], jsonMemo, escMemo, hasEscQuote); nextEnd > valEnd {
+					if nextEnd := consumeSensitiveKVValue(s, kvMatches[k][1], false, jsonMemo, escMemo, hasEscQuote); nextEnd > valEnd {
 						valEnd = nextEnd
 					}
 				}
@@ -470,7 +513,20 @@ func redactTextDepth(s string, depth int) string {
 			if valEnd > valStart {
 				b.WriteString(redactRegexRules(s[proseStart:i]))
 				b.WriteString(redactRegexRules(s[i:valStart]))
-				b.WriteString("[REDACTED]")
+				if isQuotedColon {
+					switch {
+					case s[i] == '"' && s[valStart] == '"':
+						b.WriteString(`"[REDACTED]"`)
+					case strings.HasPrefix(s[i:], `\"`) && strings.HasPrefix(s[valStart:], `\"`):
+						b.WriteString(`\"[REDACTED]\"`)
+					case s[i] == '\'' && s[valStart] == '\'':
+						b.WriteString(`'[REDACTED]'`)
+					default:
+						b.WriteString("[REDACTED]")
+					}
+				} else {
+					b.WriteString("[REDACTED]")
+				}
 				i = valEnd
 				proseStart = valEnd
 				k++
