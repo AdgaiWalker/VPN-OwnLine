@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { BrandMark, Icon } from "../kit";
 import { translate } from "../sdk";
 import { activeModal, hasUpdate, healthSummary, opsOpen, scene, user } from "./state";
@@ -35,7 +35,7 @@ export function Topbar() {
     if (hasNativePopover()) setSupportsPopover(true);
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const menu = menuRef.current;
     if (!supportsPopover || !menu) return;
     menu.removeAttribute("hidden");

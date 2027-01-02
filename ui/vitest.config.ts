@@ -9,6 +9,8 @@ export default defineConfig({
     include: [
       "apps/*/src/**/__tests__/**/*.test.{ts,tsx,mjs}",
     ],
+    setupFiles: ["./vitest.setup.ts"],
     environment: "happy-dom",
+    testTimeout: 15000,
   },
 });

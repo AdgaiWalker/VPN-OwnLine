@@ -12,6 +12,10 @@ from concurrent.futures import ThreadPoolExecutor
 root, py = sys.argv[1], sys.argv[2]
 os.chdir(root); t0 = time.perf_counter()
 
+cpus = os.cpu_count() or 4
+go_p = max(1, min(4, cpus // 2))
+vitest_workers = max(1, min(4, cpus // 2))
+
 SLOW_FIRST = {
     "tests/test_delivery_check.py": 0,
     "tests/test_go_installer.py": 1,
@@ -33,14 +37,14 @@ if os.path.isdir("ui/node_modules") and shutil.which("node"):
     jobs.append((2, "ui/ -> web/ entries sync", ["node", "ui/scripts/build_entries.mjs", "--check"], "one"))
     if shutil.which("pnpm"):
         jobs.append((2, "pnpm --dir ui typecheck", ["pnpm", "--dir", "ui", "typecheck"], "one"))
-        jobs.append((2, "pnpm --dir ui test (vitest)", ["pnpm", "--dir", "ui", "test"], "one"))
+        jobs.append((2, "pnpm --dir ui test (vitest)", ["pnpm", "--dir", "ui", "exec", "vitest", "run", f"--maxWorkers={vitest_workers}"], "one"))
 if os.path.isfile("scripts/sync_contracts.py"): jobs.append((2, "contracts -> go/ui sync", [py, "scripts/sync_contracts.py", "--check"], "one"))
 if os.path.isfile("scripts/sync_embed.py"): jobs.append((2, "web/deploy -> go embed sync", [py, "scripts/sync_embed.py", "--check"], "one"))
 if os.path.isfile("scripts/zero_drift.py") and os.path.isfile("zero-drift.toml"): jobs.append((2, "zero-drift -> links/state/adr", [py, "scripts/zero_drift.py", "check"], "one"))
 if os.path.isfile("scripts/lint_repo_invariants.py"): jobs.append((2, "lint-invariants -> code/security/seams", [py, "scripts/lint_repo_invariants.py"], "one"))
 if os.path.isfile("scripts/lint_go_invariants.py"): jobs.append((2, "lint-go-invariants -> go/ui/contracts", [py, "scripts/lint_go_invariants.py"], "one"))
 if os.path.isfile("go/go.mod") and shutil.which("go"):
-    go_cmd = ["go", "test", "-mod=vendor", "-race", "./..."] if os.path.isdir("go/vendor") else ["go", "test", "-race", "./..."]
+    go_cmd = ["go", "test", "-mod=vendor", "-race", f"-p={go_p}", "./..."] if os.path.isdir("go/vendor") else ["go", "test", "-race", f"-p={go_p}", "./..."]
     jobs.append((2, "go test -mod=vendor -race ./...", go_cmd, "go"))
 if JS_TESTS and shutil.which("node"): jobs.append((2, "tests/*.test.js", ["node", "--test", *JS_TESTS], "js"))
 sh_cmd = "set -eu\n" + "\n".join(f'/bin/bash -n "{f}"' for f in SH_FILES) + '\nFORWARD_ARGS=(); /bin/bash -c \'set -eu; args=("${FORWARD_ARGS[@]+"${FORWARD_ARGS[@]}"}"); echo ${#args[@]}\' >/dev/null\n'
@@ -76,7 +80,7 @@ def _run(j):
         n = len(re.findall(r"^ok\s+", out, re.M))
     return (st, lbl, p.returncode, n, out)
 
-workers = min(len(jobs), max(4, os.cpu_count() or 4))
+workers = min(len(jobs), max(2, cpus))
 results = [None] * len(jobs)
 with ThreadPoolExecutor(max_workers=workers) as ex:
     for fut, idx in {ex.submit(_run, jobs[i]): i for i in sorted(range(len(jobs)), key=lambda i: _prio(jobs[i]))}.items():
