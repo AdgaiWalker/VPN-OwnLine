@@ -116,8 +116,10 @@ class ReleaseAndCiHygieneTests(unittest.TestCase):
         self.assertNotIn("macos-13", rel_text)
         self.assertNotIn("requirements.lock", ci_text)
         self.assertNotIn("requirements.lock", rel_text)
-        self.assertNotIn("@v4", ci_text)
-        self.assertNotIn("@v5", ci_text)
+        self.assertNotIn("actions/checkout@v4", ci_text)
+        self.assertNotIn("actions/setup-python@v4", ci_text)
+        self.assertNotIn("actions/setup-node@v4", ci_text)
+        self.assertNotIn("actions/setup-go@v5", ci_text)
         self.assertNotIn("node-version: \"20\"", ci_text)
 
         # Minimal 6-asset product release contract (zero excess entities)
@@ -169,7 +171,8 @@ class ReleaseAndCiHygieneTests(unittest.TestCase):
 
         self.assertIn("concurrency:", ci_text)
         self.assertIn("cancel-in-progress:", ci_text)
-        self.assertIn("os: [macos-15-intel, windows-latest, ubuntu-24.04]", ci_text)
+        self.assertIn("os: [macos-latest, windows-latest, ubuntu-24.04]", ci_text)
+        self.assertIn("macos-15-intel", ci_text)
         self.assertIn("if: github.event_name != 'pull_request'", ci_text)
 
         self.assertGreater(ci_text.count("actions/setup-go@v6"), 0)

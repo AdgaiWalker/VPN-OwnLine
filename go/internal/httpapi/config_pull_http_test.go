@@ -68,10 +68,13 @@ func TestConfigPullEndToEndMixedFleetZeroSSH(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Guard: SSH functions MUST NOT be called for config_pull_v1 node.
+	// Guard: SSH functions and external exit probe MUST NOT hit network for config_pull_v1 test.
+	origProbe := exitProbeFn
 	origRead := remoteReadSingBoxConfigFn
 	origWrite := remoteWriteSingBoxConfigFn
+	exitProbeFn = func(context.Context, *core.ISPConfig) (string, []string) { return "", nil }
 	defer func() {
+		exitProbeFn = origProbe
 		remoteReadSingBoxConfigFn = origRead
 		remoteWriteSingBoxConfigFn = origWrite
 	}()
