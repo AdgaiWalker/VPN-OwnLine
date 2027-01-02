@@ -28,16 +28,39 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: "12.15.0"
+
+      - name: Get pnpm Store Directory
+        id: pnpm-store
+        shell: bash
+        run: echo "dir=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache pnpm Store
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.dir }}
+          key: pnpm-linux-${{ hashFiles('ui/pnpm-lock.yaml') }}
+          restore-keys: pnpm-linux-
+
       - name: Install UI Workspace Dependencies (pnpm)
-        run: |
-          npm install -g pnpm@12.15.0
-          pnpm --dir ui install --frozen-lockfile
+        run: pnpm --dir ui install --frozen-lockfile
 
       - name: Set up Go 1.27
         uses: actions/setup-go@v6
         with:
           go-version: "1.27"
           cache: false
+
+      - name: Cache Go Build Cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/go-build
+          key: go-build-linux-${{ runner.arch }}-${{ hashFiles('go/go.sum', 'go/internal/**/*.go', 'go/cmd/**/*.go') }}
+          restore-keys: |
+            go-build-linux-${{ runner.arch }}-
 
       - name: Run Test Gate (Must Pass 100%)
         run: |
@@ -46,7 +69,6 @@ jobs:
 
   standalone-installers:
     name: Build Pure Go Installer (${{ matrix.label }})
-    needs: quality-gate
     runs-on: ${{ matrix.os }}
     env:
       PYTHONUTF8: "1"
@@ -56,7 +78,7 @@ jobs:
       matrix:
         include:
           - label: macOS
-            os: macos-15-intel
+            os: macos-latest
             target: "darwin/universal"
             artifact: "dist-installer/OwnLine-Setup-macOS.zip"
           - label: Windows
@@ -77,6 +99,17 @@ jobs:
         with:
           go-version: "1.27"
           cache: false
+
+      - name: Cache Go Build Cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/Library/Caches/go-build
+            ~/AppData/Local/go-build
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go/go.sum', 'go/internal/**/*.go', 'go/cmd/**/*.go') }}
+          restore-keys: |
+            go-build-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v7
@@ -114,7 +147,6 @@ jobs:
 
   control-plane-binaries:
     name: Build Pure Static Control Plane (ownlined linux amd64/arm64)
-    needs: quality-gate
     runs-on: ubuntu-latest
 
     steps:
@@ -127,6 +159,14 @@ jobs:
           go-version: "1.27"
           cache: false
 
+      - name: Cache Go Build Cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/go-build
+          key: go-build-linux-${{ runner.arch }}-${{ hashFiles('go/go.sum', 'go/internal/**/*.go', 'go/cmd/**/*.go') }}
+          restore-keys: |
+            go-build-linux-${{ runner.arch }}-
+
       - name: Build & Verify Static Reproducible ownlined Binaries
         run: |
           APP_VERSION=$(tr -d '[:space:]' < VERSION)
@@ -136,10 +176,16 @@ jobs:
           fi
           LDFLAGS="-s -w -X github.com/AdgaiWalker/VPN-OwnLine/go/internal/contracts.Version=${APP_VERSION}"
           mkdir -p dist-ownlined
-          (cd go && \
-            GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOPROXY=off go build -mod=vendor -trimpath -buildvcs=false -ldflags="${LDFLAGS}" -o ../dist-ownlined/ownlined-linux-amd64 ./cmd/ownlined && \
-            GOOS=linux GOARCH=arm64 CGO_ENABLED=0 GOPROXY=off go build -mod=vendor -trimpath -buildvcs=false -ldflags="${LDFLAGS}" -o ../dist-ownlined/ownlined-linux-arm64 ./cmd/ownlined && \
-            GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOPROXY=off go build -mod=vendor -trimpath -buildvcs=false -ldflags="${LDFLAGS}" -o /tmp/ownlined-repro-check ./cmd/ownlined)
+          (
+            cd go
+            GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOPROXY=off go build -mod=vendor -trimpath -buildvcs=false -ldflags="${LDFLAGS}" -o ../dist-ownlined/ownlined-linux-amd64 ./cmd/ownlined &
+            p1=$!
+            GOOS=linux GOARCH=arm64 CGO_ENABLED=0 GOPROXY=off go build -mod=vendor -trimpath -buildvcs=false -ldflags="${LDFLAGS}" -o ../dist-ownlined/ownlined-linux-arm64 ./cmd/ownlined &
+            p2=$!
+            GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOPROXY=off go build -mod=vendor -trimpath -buildvcs=false -ldflags="${LDFLAGS}" -o /tmp/ownlined-repro-check ./cmd/ownlined &
+            p3=$!
+            wait "$p1" "$p2" "$p3"
+          )
           chmod 755 dist-ownlined/ownlined-linux-amd64 dist-ownlined/ownlined-linux-arm64
           H1=$(sha256sum dist-ownlined/ownlined-linux-amd64 | awk '{print $1}')
           H2=$(sha256sum /tmp/ownlined-repro-check | awk '{print $1}')

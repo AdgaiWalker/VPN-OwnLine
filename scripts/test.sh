@@ -6,7 +6,7 @@ cd "$ROOT"
 PYTHON_BIN="python3"; [ -x "$ROOT/.venv/bin/python" ] && PYTHON_BIN="$ROOT/.venv/bin/python"
 
 exec "$PYTHON_BIN" - "$ROOT" "$PYTHON_BIN" <<'PYEOF'
-import glob, os, re, shutil, subprocess, sys, threading, time
+import atexit, glob, os, re, shutil, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
 
 root, py = sys.argv[1], sys.argv[2]
@@ -15,6 +15,38 @@ os.chdir(root); t0 = time.perf_counter()
 cpus = os.cpu_count() or 4
 go_p = max(1, min(4, cpus // 2))
 vitest_workers = max(1, min(4, cpus // 2))
+skip_ui = os.environ.get("OWNLINE_SKIP_UI", "") == "1"
+skip_go = os.environ.get("OWNLINE_SKIP_GO", "") == "1"
+
+# Pre-build Go contract binaries once so Python contract suites reuse them
+# instead of invoking separate `go build` subprocesses.
+prebuilt_dir = os.environ.get("OWNLINE_TEST_BIN_DIR", "").strip()
+created_bin_dir = None
+if not prebuilt_dir and not skip_go and os.path.isfile("go/go.mod") and shutil.which("go"):
+    created_bin_dir = tempfile.mkdtemp(prefix="ownline-test-bins-")
+    atexit.register(lambda d=created_bin_dir: shutil.rmtree(d, ignore_errors=True))
+    prebuilt_dir = created_bin_dir
+    suffix = ".exe" if os.name == "nt" else ""
+    mod_args = ["-mod=vendor"] if os.path.isdir("go/vendor") else []
+    build_env = dict(os.environ, CGO_ENABLED="0", GOPROXY="off")
+
+    def _prebuild(cmd_name: str):
+        out = os.path.join(prebuilt_dir, f"{cmd_name}{suffix}")
+        res = subprocess.run(
+            ["go", "build", *mod_args, "-o", out, f"./cmd/{cmd_name}"],
+            cwd=os.path.join(root, "go"),
+            env=build_env,
+            capture_output=True,
+            text=True,
+        )
+        return cmd_name, res.returncode, res.stderr or res.stdout
+
+    with ThreadPoolExecutor(max_workers=2) as bex:
+        build_results = list(bex.map(_prebuild, ("ownline", "ownlined")))
+    for name, rc, err in build_results:
+        if rc != 0:
+            print(f" [FAIL] pre-build ./cmd/{name} failed (rc={rc}):\n{err}", file=sys.stderr)
+            sys.exit(1)
 
 SLOW_FIRST = {
     "tests/test_delivery_check.py": 0,
@@ -33,7 +65,7 @@ FAST_UT = (
 )
 
 jobs = [(1, f, [py, "-c", FAST_UT, f], "py") for f in PY_TESTS]
-if os.path.isdir("ui/node_modules") and shutil.which("node"):
+if not skip_ui and os.path.isdir("ui/node_modules") and shutil.which("node"):
     jobs.append((2, "ui/ -> web/ entries sync", ["node", "ui/scripts/build_entries.mjs", "--check"], "one"))
     if shutil.which("pnpm"):
         jobs.append((2, "pnpm --dir ui typecheck", ["pnpm", "--dir", "ui", "typecheck"], "one"))
@@ -43,7 +75,7 @@ if os.path.isfile("scripts/sync_embed.py"): jobs.append((2, "web/deploy -> go em
 if os.path.isfile("scripts/zero_drift.py") and os.path.isfile("zero-drift.toml"): jobs.append((2, "zero-drift -> links/state/adr", [py, "scripts/zero_drift.py", "check"], "one"))
 if os.path.isfile("scripts/lint_repo_invariants.py"): jobs.append((2, "lint-invariants -> code/security/seams", [py, "scripts/lint_repo_invariants.py"], "one"))
 if os.path.isfile("scripts/lint_go_invariants.py"): jobs.append((2, "lint-go-invariants -> go/ui/contracts", [py, "scripts/lint_go_invariants.py"], "one"))
-if os.path.isfile("go/go.mod") and shutil.which("go"):
+if not skip_go and os.path.isfile("go/go.mod") and shutil.which("go"):
     go_cmd = ["go", "test", "-mod=vendor", "-race", f"-p={go_p}", "./..."] if os.path.isdir("go/vendor") else ["go", "test", "-race", f"-p={go_p}", "./..."]
     jobs.append((2, "go test -mod=vendor -race ./...", go_cmd, "go"))
 if JS_TESTS and shutil.which("node"): jobs.append((2, "tests/*.test.js", ["node", "--test", *JS_TESTS], "js"))
@@ -63,7 +95,14 @@ def _prio(j):
 
 def _run(j):
     st, lbl, cmd, mode = j
-    env = dict(os.environ, GOPROXY="off") if mode == "go" else (dict(os.environ, NODE_NO_WARNINGS="1") if mode == "js" else None)
+    if mode == "go":
+        env = dict(os.environ, GOPROXY="off")
+    elif mode == "js":
+        env = dict(os.environ, NODE_NO_WARNINGS="1")
+    elif mode == "py" and prebuilt_dir:
+        env = dict(os.environ, OWNLINE_TEST_BIN_DIR=prebuilt_dir)
+    else:
+        env = None
     cwd = os.path.join(root, "go") if mode == "go" else None
     if lbl in {"ui/ -> web/ entries sync", "lint-invariants -> code/security/seams", "lint-go-invariants -> go/ui/contracts"}:
         with BUILD_SCAN_LOCK:

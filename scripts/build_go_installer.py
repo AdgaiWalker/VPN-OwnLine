@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import http.client
 import json
@@ -177,8 +178,12 @@ def build_flat_release(*, goos: str, goarch: str, version: str, out_dir: Path) -
         if goos == "darwin" and goarch == "universal":
             arm_bin = tp / "ownline-setup-arm64"
             amd_bin = tp / "ownline-setup-amd64"
-            _go_build("./cmd/ownline-setup", arm_bin, goos="darwin", goarch="arm64", ldflags=_version_ldflags(version))
-            _go_build("./cmd/ownline-setup", amd_bin, goos="darwin", goarch="amd64", ldflags=_version_ldflags(version))
+            ldflags = _version_ldflags(version)
+            with ThreadPoolExecutor(max_workers=2) as ex:
+                f_arm = ex.submit(_go_build, "./cmd/ownline-setup", arm_bin, goos="darwin", goarch="arm64", ldflags=ldflags)
+                f_amd = ex.submit(_go_build, "./cmd/ownline-setup", amd_bin, goos="darwin", goarch="amd64", ldflags=ldflags)
+                f_arm.result()
+                f_amd.result()
             app_dir = tp / "OwnLine-Setup.app"
             gui_bin = app_dir / "Contents" / "MacOS" / "OwnLine-Setup"
             plist = app_dir / "Contents" / "Info.plist"
@@ -346,8 +351,11 @@ def check_reproducible_build() -> dict:
     ldflags = _version_ldflags(version)
     with tempfile.TemporaryDirectory(prefix="ownline-repro-1-") as d1, tempfile.TemporaryDirectory(prefix="ownline-repro-2-") as d2:
         b1, b2 = Path(d1) / "ownline-setup", Path(d2) / "ownline-setup"
-        _go_build("./cmd/ownline-setup", b1, goos=goos, goarch=goarch, ldflags=ldflags)
-        _go_build("./cmd/ownline-setup", b2, goos=goos, goarch=goarch, ldflags=ldflags)
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            f1 = ex.submit(_go_build, "./cmd/ownline-setup", b1, goos=goos, goarch=goarch, ldflags=ldflags)
+            f2 = ex.submit(_go_build, "./cmd/ownline-setup", b2, goos=goos, goarch=goarch, ldflags=ldflags)
+            f1.result()
+            f2.result()
         h1, h2 = hashlib.sha256(b1.read_bytes()).hexdigest(), hashlib.sha256(b2.read_bytes()).hexdigest()
         if h1 != h2:
             raise AssertionError(f"non-reproducible Go build: {h1} != {h2}")

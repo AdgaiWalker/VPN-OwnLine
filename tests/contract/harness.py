@@ -25,10 +25,16 @@ def _ensure_go_bin(cmd_name: str) -> Path:
     global _GO_TEMP_DIR
     if cmd_name in _GO_BIN_CACHE and _GO_BIN_CACHE[cmd_name].is_file():
         return _GO_BIN_CACHE[cmd_name]
+    suffix = ".exe" if os.name == "nt" else ""
+    prebuilt_dir = os.environ.get("OWNLINE_TEST_BIN_DIR", "").strip()
+    if prebuilt_dir:
+        candidate = Path(prebuilt_dir) / f"{cmd_name}{suffix}"
+        if candidate.is_file() and (os.name == "nt" or os.access(candidate, os.X_OK)):
+            _GO_BIN_CACHE[cmd_name] = candidate
+            return candidate
     if _GO_TEMP_DIR is None:
         _GO_TEMP_DIR = Path(tempfile.mkdtemp(prefix="ownline-go-contract-"))
         atexit.register(lambda d=_GO_TEMP_DIR: shutil.rmtree(d, ignore_errors=True))
-    suffix = ".exe" if os.name == "nt" else ""
     out = _GO_TEMP_DIR / f"{cmd_name}{suffix}"
     env = dict(os.environ, CGO_ENABLED="0", GOPROXY="off")
     build_cmd = ["go", "build"]
