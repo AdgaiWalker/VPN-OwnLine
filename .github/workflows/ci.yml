@@ -58,13 +58,17 @@ jobs:
               *) DOCS_ONLY=false ;;
             esac
             case "$f" in
-              ui/*|web/*|contracts/*|VERSION|.github/workflows/*|scripts/sync_embed.py|scripts/sync_contracts.py|scripts/test.sh)
+              ui/*|web/*|contracts/*|VERSION|.github/workflows/*|scripts/sync_embed.py|scripts/sync_contracts.py|scripts/test.sh|tests/*.test.js)
                 RUN_UI=true
                 ;;
             esac
             case "$f" in
               go/*|contracts/*|VERSION|deploy/*|scripts/*|tests/*|.github/workflows/*)
                 RUN_GO=true
+                ;;
+            esac
+            case "$f" in
+              go/internal/store/*|go/internal/localsetup/*|go/internal/sshkit/*|go/internal/vault/*|go/internal/skillreg/*|go/internal/ownlinecli/*|go/internal/agent/*|go/internal/installer/*|go/internal/contracts/*|go/internal/redact/*|go/internal/assets/*|go/cmd/ownline/*|go/cmd/ownline-setup/*|go/go.mod|go/go.sum|contracts/*|VERSION|scripts/build_go_installer.py|tests/contract/test_cli_contract.py|tests/contract/test_local_setup_contract.py|tests/test_go_installer.py|tests/test_onboarding_and_coldstart.py|.github/workflows/*)
                 RUN_CROSS=true
                 ;;
             esac
@@ -86,17 +90,138 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Run Static Invariants & Docs Harness
+      - name: Run Static Invariants, Docs & Hygiene Harness
         run: |
           python scripts/sync_contracts.py --check
           python scripts/sync_embed.py --check
           python scripts/zero_drift.py check
           python scripts/lint_repo_invariants.py
           python scripts/lint_go_invariants.py
-          python -m unittest tests/test_docs_harness.py
+          python -m unittest tests/test_docs_harness.py tests/test_agent_rules_enforced.py tests/test_onboarding_and_coldstart.py
 
-  quality-gate:
-    name: Run Quality Gate (3.12)
+  go-server-race:
+    name: Go Server Tests (-race)
+    needs: changes
+    if: needs.changes.outputs.run_go == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      - name: Set up Go 1.27
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.27"
+          cache: false
+
+      - name: Restore Go Build Cache (PR)
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/go-build
+          key: go-build-linux-${{ runner.arch }}-${{ hashFiles('go/go.sum') }}
+          restore-keys: go-build-linux-${{ runner.arch }}-
+
+      - name: Cache Go Build Cache (main)
+        if: github.event_name != 'pull_request'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/go-build
+          key: go-build-linux-${{ runner.arch }}-${{ hashFiles('go/go.sum') }}
+          restore-keys: go-build-linux-${{ runner.arch }}-
+
+      - name: Pre-build ownlined Once & Run Server Go -race Suite
+        shell: bash
+        run: |
+          BIN_DIR="$RUNNER_TEMP/ownline-test-bins"
+          mkdir -p "$BIN_DIR"
+          cd go
+          CGO_ENABLED=0 GOPROXY=off go build -mod=vendor -o "$BIN_DIR/ownlined" ./cmd/ownlined
+          OWNLINE_TEST_BIN_DIR="$BIN_DIR" TZ=UTC GOPROXY=off go test -mod=vendor -race ./internal/core/... ./internal/httpapi/... ./internal/nodeagent/... ./internal/dataplane/... ./internal/scheduler/... ./internal/redact/... ./internal/ops/... ./internal/render/... ./internal/provenance/... ./internal/guard/... ./internal/upgrader/... ./internal/installer/... ./internal/contracts/... ./internal/assets/... ./cmd/ownlined/...
+
+  go-local-and-multitz:
+    name: Go Local (-race) & Multi-TZ
+    needs: changes
+    if: needs.changes.outputs.run_go == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      - name: Set up Go 1.27
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.27"
+          cache: false
+
+      - name: Restore Go Build Cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/go-build
+          key: go-build-linux-${{ runner.arch }}-${{ hashFiles('go/go.sum') }}
+          restore-keys: go-build-linux-${{ runner.arch }}-
+
+      - name: Run Local Go -race Suite & Multi-TZ Regression
+        shell: bash
+        run: |
+          cd go
+          TZ=UTC GOPROXY=off go test -mod=vendor -race ./internal/store/... ./internal/localsetup/... ./internal/sshkit/... ./internal/vault/... ./internal/skillreg/... ./internal/ownlinecli/... ./internal/agent/... ./cmd/ownline/... ./cmd/ownline-setup/...
+          TZ=Asia/Shanghai GOPROXY=off go test -mod=vendor -race ./internal/core/... ./internal/httpapi/... ./internal/scheduler/... ./cmd/ownlined/... &
+          p1=$!
+          TZ=America/Los_Angeles GOPROXY=off go test -mod=vendor ./internal/core/... ./internal/httpapi/... ./internal/scheduler/... &
+          p2=$!
+          wait "$p1"
+          wait "$p2"
+
+  ui-and-js:
+    name: UI Typecheck, Vitest & JS Tests
+    needs: changes
+    if: needs.changes.outputs.run_ui == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Cache ui/node_modules
+        id: nm-cache
+        uses: actions/cache@v4
+        with:
+          path: ui/node_modules
+          key: ui-nm-linux-${{ runner.arch }}-${{ hashFiles('ui/pnpm-lock.yaml') }}
+
+      - name: Set up pnpm (on cache miss)
+        if: steps.nm-cache.outputs.cache-hit != 'true'
+        uses: pnpm/action-setup@v4
+        with:
+          version: "12.15.0"
+
+      - name: Install UI Workspace Dependencies (on cache miss)
+        if: steps.nm-cache.outputs.cache-hit != 'true'
+        run: pnpm --dir ui install --frozen-lockfile
+
+      - name: Run UI Sync, Typecheck, Vitest & JS Tests in Parallel
+        shell: bash
+        run: |
+          node ui/scripts/build_entries.mjs --check &
+          p1=$!
+          ./ui/node_modules/.bin/tsc -p ui/apps/web/tsconfig.json --noEmit &
+          p2=$!
+          (cd ui && ./node_modules/.bin/vitest run --maxWorkers=2) &
+          p3=$!
+          NODE_NO_WARNINGS=1 node --test tests/*.test.js &
+          p4=$!
+          wait "$p1"
+          wait "$p2"
+          wait "$p3"
+          wait "$p4"
+
+  python-contracts:
+    name: Python Contracts & Shell Syntax
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
@@ -109,62 +234,66 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Set up Node.js 22
-        uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-
-      - name: Set up pnpm
-        if: needs.changes.outputs.run_ui == 'true'
-        uses: pnpm/action-setup@v4
-        with:
-          version: "12.15.0"
-
-      - name: Get pnpm Store Directory
-        if: needs.changes.outputs.run_ui == 'true'
-        id: pnpm-store
-        shell: bash
-        run: echo "dir=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
-
-      - name: Cache pnpm Store
-        if: needs.changes.outputs.run_ui == 'true'
-        uses: actions/cache@v4
-        with:
-          path: ${{ steps.pnpm-store.outputs.dir }}
-          key: pnpm-linux-${{ hashFiles('ui/pnpm-lock.yaml') }}
-          restore-keys: pnpm-linux-
-
-      - name: Install UI Workspace Dependencies (pnpm)
-        if: needs.changes.outputs.run_ui == 'true'
-        run: pnpm --dir ui install --frozen-lockfile
-
       - name: Set up Go 1.27
         uses: actions/setup-go@v6
         with:
           go-version: "1.27"
           cache: false
 
-      - name: Cache Go Build Cache
-        uses: actions/cache@v4
+      - name: Restore Go Build Cache
+        uses: actions/cache/restore@v4
         with:
           path: ~/.cache/go-build
-          key: go-build-linux-${{ runner.arch }}-${{ hashFiles('go/go.sum', 'go/internal/**/*.go', 'go/cmd/**/*.go') }}
-          restore-keys: |
-            go-build-linux-${{ runner.arch }}-
+          key: go-build-linux-${{ runner.arch }}-${{ hashFiles('go/go.sum') }}
+          restore-keys: go-build-linux-${{ runner.arch }}-
 
-      - name: Run Full Offline Quality Gate
-        env:
-          OWNLINE_SKIP_UI: ${{ needs.changes.outputs.run_ui == 'true' && '0' || '1' }}
+      - name: Pre-build Contract Binaries, Run Python Suites & Shell Checks
+        shell: bash
         run: |
-          chmod +x scripts/test.sh
-          ./scripts/test.sh
-
-      - name: Run Multi-Timezone Go Regression Gate (CST & PST)
-        if: needs.changes.outputs.run_go == 'true'
-        run: |
-          cd go
-          TZ=Asia/Shanghai GOPROXY=off go test -mod=vendor -race ./internal/core/... ./internal/httpapi/... ./internal/scheduler/... ./cmd/ownlined/...
-          TZ=America/Los_Angeles GOPROXY=off go test -mod=vendor ./internal/core/... ./internal/httpapi/... ./internal/scheduler/...
+          BIN_DIR="$RUNNER_TEMP/ownline-test-bins"
+          mkdir -p "$BIN_DIR"
+          (
+            cd go
+            CGO_ENABLED=0 GOPROXY=off go build -mod=vendor -o "$BIN_DIR/ownline" ./cmd/ownline &
+            p1=$!
+            CGO_ENABLED=0 GOPROXY=off go build -mod=vendor -o "$BIN_DIR/ownlined" ./cmd/ownlined &
+            p2=$!
+            wait "$p1"
+            wait "$p2"
+          )
+          OWNLINE_TEST_BIN_DIR="$BIN_DIR" python - <<'PYEOF'
+          import glob, os, subprocess, sys
+          from concurrent.futures import ThreadPoolExecutor
+          suites = [
+              "tests/contract/test_http_contract.py",
+              "tests/contract/test_cli_contract.py",
+              "tests/contract/test_local_setup_contract.py",
+              "tests/test_delivery_check.py",
+              "tests/test_phase4_ops_tools.py",
+              "tests/test_reset_admin_password.py",
+              "tests/test_safe_uninstall.py",
+              "tests/test_upgrade_script_safety.py",
+              "tests/test_upstream_deps.py",
+          ]
+          def run_one(path):
+              p = subprocess.run([sys.executable, "-m", "unittest", path], capture_output=True, text=True)
+              return path, p.returncode, p.stdout + p.stderr
+          failed = False
+          with ThreadPoolExecutor(max_workers=4) as ex:
+              for path, rc, out in ex.map(run_one, suites):
+                  print(f"[{'PASS' if rc == 0 else 'FAIL'}] {path}")
+                  if rc != 0:
+                      print(out)
+                      failed = True
+          if failed:
+              sys.exit(1)
+          PYEOF
+          for f in deploy/*.sh scripts/*.sh scripts/ops/*.sh; do
+            [ -f "$f" ] || continue
+            /bin/bash -n "$f"
+          done
+          FORWARD_ARGS=()
+          /bin/bash -c 'set -eu; args=("${FORWARD_ARGS[@]+"${FORWARD_ARGS[@]}"}"); echo ${#args[@]}' >/dev/null
 
   python-compat:
     name: Python Compatibility (${{ matrix.python-version }})
@@ -184,13 +313,9 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Run Python Unit & Invariant Compatibility Checks
+      - name: Run Python Unit Compatibility Checks
         run: |
-          python scripts/sync_contracts.py --check
-          python scripts/zero_drift.py check
-          python scripts/lint_repo_invariants.py
-          python scripts/lint_go_invariants.py
-          python -m unittest tests/test_agent_rules_enforced.py tests/test_delivery_check.py tests/test_docs_harness.py tests/test_onboarding_and_coldstart.py tests/test_phase4_ops_tools.py tests/test_reset_admin_password.py tests/test_safe_uninstall.py tests/test_upgrade_script_safety.py tests/test_upstream_deps.py
+          python -m unittest tests/test_delivery_check.py tests/test_phase4_ops_tools.py tests/test_reset_admin_password.py tests/test_safe_uninstall.py tests/test_upgrade_script_safety.py tests/test_upstream_deps.py
 
   local-engine-cross-platform:
     name: Local Engine Cross-Platform (${{ matrix.os }})
@@ -220,16 +345,27 @@ jobs:
           go-version: "1.27"
           cache: false
 
-      - name: Cache Go Build Cache
+      - name: Restore Go Build Cache (PR)
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/Library/Caches/go-build
+            ~/AppData/Local/go-build
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go/go.sum') }}
+          restore-keys: go-build-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Cache Go Build Cache (main)
+        if: github.event_name != 'pull_request'
         uses: actions/cache@v4
         with:
           path: |
             ~/.cache/go-build
             ~/Library/Caches/go-build
             ~/AppData/Local/go-build
-          key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go/go.sum', 'go/internal/**/*.go', 'go/cmd/**/*.go') }}
-          restore-keys: |
-            go-build-${{ runner.os }}-${{ runner.arch }}-
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go/go.sum') }}
+          restore-keys: go-build-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Pre-build ownline CLI Binary Once
         shell: bash
@@ -255,21 +391,16 @@ jobs:
           cd go
           CGO_ENABLED=0 GOPROXY=off go test -mod=vendor ./internal/store/... ./internal/localsetup/... ./internal/sshkit/... ./internal/vault/... ./internal/skillreg/... ./internal/ownlinecli/... ./cmd/ownline/... ./cmd/ownline-setup/...
 
-      - name: Run Cross-Platform Contract, Installer & Docs Gate
+      - name: Run Cross-Platform Contract & Installer Gate
         run: |
-          python -m unittest tests/contract/test_cli_contract.py tests/contract/test_local_setup_contract.py tests/test_go_installer.py tests/test_onboarding_and_coldstart.py tests/test_docs_harness.py
+          python -m unittest tests/contract/test_cli_contract.py tests/contract/test_local_setup_contract.py tests/test_go_installer.py
 
-      - name: Smoke Test Local CLI & Zero-Drift Gate
+      - name: Smoke Test Local CLI & Build Pure Go Standalone Installer
         shell: bash
         run: |
           "$OWNLINE_TEST_BIN_DIR/ownline" doctor --json > /dev/null
           "$OWNLINE_TEST_BIN_DIR/ownline" plan --list --json > /dev/null
           python scripts/build_go_installer.py --check-stage
-          python scripts/zero_drift.py check --json > /dev/null
-          python scripts/lint_repo_invariants.py --json > /dev/null
-
-      - name: Build Pure Go Standalone Installer & Smoke Test
-        run: |
           python scripts/build_go_installer.py --build --version ci --out-dir dist-ci
           python scripts/build_go_installer.py --smoke dist-ci
 
@@ -300,9 +431,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/Library/Caches/go-build
-          key: go-build-macOS-X64-${{ hashFiles('go/go.sum', 'go/internal/**/*.go', 'go/cmd/**/*.go') }}
-          restore-keys: |
-            go-build-macOS-X64-
+          key: go-build-macOS-X64-${{ hashFiles('go/go.sum') }}
+          restore-keys: go-build-macOS-X64-
 
       - name: Pre-build ownline CLI Binary Once
         shell: bash
@@ -318,9 +448,9 @@ jobs:
           cd go
           GOPROXY=off go test -mod=vendor -race ./internal/store/... ./internal/localsetup/... ./internal/sshkit/... ./internal/vault/... ./internal/skillreg/... ./internal/ownlinecli/... ./cmd/ownline/... ./cmd/ownline-setup/...
 
-      - name: Run Cross-Platform Contract, Installer & Docs Gate
+      - name: Run Cross-Platform Contract & Installer Gate
         run: |
-          python -m unittest tests/contract/test_cli_contract.py tests/contract/test_local_setup_contract.py tests/test_go_installer.py tests/test_onboarding_and_coldstart.py tests/test_docs_harness.py
+          python -m unittest tests/contract/test_cli_contract.py tests/contract/test_local_setup_contract.py tests/test_go_installer.py
 
       - name: Build Pure Go Standalone Installer & Smoke Test
         run: |

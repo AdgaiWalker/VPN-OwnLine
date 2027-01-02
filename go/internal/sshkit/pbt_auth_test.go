@@ -10,6 +10,9 @@ import (
 	"fmt"
 	"math"
 	mrand "math/rand/v2"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -39,11 +42,23 @@ func generateTestOpenSSHPEMs(t *testing.T) (edPEM, ecPEM, encEDPEM string, encPa
 	ecPEM = string(pem.EncodeToMemory(ecBlock))
 
 	encPass = "PbtEncPass#2026"
-	encBlock, err := ssh.MarshalPrivateKeyWithPassphrase(edPriv, "pbt-enc-ed", []byte(encPass))
-	if err != nil {
-		t.Fatal(err)
+	if keygenBin, kerr := exec.LookPath("ssh-keygen"); kerr == nil {
+		kf := filepath.Join(t.TempDir(), "id_ed25519_enc")
+		if out, err := exec.Command(keygenBin, "-q", "-t", "ed25519", "-a", "1", "-N", encPass, "-C", "pbt-enc-ed", "-f", kf).CombinedOutput(); err == nil {
+			if raw, rerr := os.ReadFile(kf); rerr == nil {
+				encEDPEM = string(raw)
+			}
+		} else {
+			t.Logf("ssh-keygen fallback: %v (%s)", err, strings.TrimSpace(string(out)))
+		}
 	}
-	encEDPEM = string(pem.EncodeToMemory(encBlock))
+	if encEDPEM == "" {
+		encBlock, err := ssh.MarshalPrivateKeyWithPassphrase(edPriv, "pbt-enc-ed", []byte(encPass))
+		if err != nil {
+			t.Fatal(err)
+		}
+		encEDPEM = string(pem.EncodeToMemory(encBlock))
+	}
 	return edPEM, ecPEM, encEDPEM, encPass
 }
 
@@ -381,15 +396,18 @@ func TestPBTBuildAuthMethodsAndParsePrivateKey(t *testing.T) {
 		}
 
 		// Ensure ssh.ParsePrivateKey parity does not panic either.
+		// For encrypted passphrase trials (kind == 4), buildAuthMethods invokes
+		// ssh.ParsePrivateKeyWithPassphrase directly so avoid running bcrypt_pbkdf twice.
 		var parseErr error
-		if passphrase != "" {
-			_, parseErr = ssh.ParsePrivateKeyWithPassphrase([]byte(badKey), []byte(passphrase))
-		} else {
+		if passphrase == "" {
 			_, parseErr = ssh.ParsePrivateKey([]byte(badKey))
 		}
 		_, err := buildAuthMethods(Credentials{PrivateKey: badKey, Passphrase: passphrase})
-		if (parseErr != nil) != (err != nil) {
+		if passphrase == "" && (parseErr != nil) != (err != nil) {
 			t.Fatalf("trial %d: buildAuthMethods error parity mismatch: parseErr=%v authErr=%v", i, parseErr, err)
+		}
+		if passphrase != "" && err == nil {
+			t.Fatalf("trial %d: expected wrong passphrase %q to fail", i, passphrase)
 		}
 		if err != nil {
 			var p *Problem

@@ -10,9 +10,11 @@ permissions:
   contents: write
 
 jobs:
-  quality-gate:
-    name: Run Full Offline Quality Gate
+  quality-gate-go:
+    name: Run Go & Python Offline Gate
     runs-on: ubuntu-latest
+    env:
+      OWNLINE_SKIP_UI: "1"
 
     steps:
       - name: Checkout Code
@@ -23,49 +25,69 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Set up Node.js 22
-        uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: "12.15.0"
-
-      - name: Get pnpm Store Directory
-        id: pnpm-store
-        shell: bash
-        run: echo "dir=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
-
-      - name: Cache pnpm Store
-        uses: actions/cache@v4
-        with:
-          path: ${{ steps.pnpm-store.outputs.dir }}
-          key: pnpm-linux-${{ hashFiles('ui/pnpm-lock.yaml') }}
-          restore-keys: pnpm-linux-
-
-      - name: Install UI Workspace Dependencies (pnpm)
-        run: pnpm --dir ui install --frozen-lockfile
-
       - name: Set up Go 1.27
         uses: actions/setup-go@v6
         with:
           go-version: "1.27"
           cache: false
 
-      - name: Cache Go Build Cache
-        uses: actions/cache@v4
+      - name: Restore Go Build Cache
+        uses: actions/cache/restore@v4
         with:
           path: ~/.cache/go-build
-          key: go-build-linux-${{ runner.arch }}-${{ hashFiles('go/go.sum', 'go/internal/**/*.go', 'go/cmd/**/*.go') }}
-          restore-keys: |
-            go-build-linux-${{ runner.arch }}-
+          key: go-build-linux-${{ runner.arch }}-${{ hashFiles('go/go.sum') }}
+          restore-keys: go-build-linux-${{ runner.arch }}-
 
-      - name: Run Test Gate (Must Pass 100%)
+      - name: Run Go & Python Test Gate (Must Pass 100%)
         run: |
           chmod +x scripts/test.sh
           ./scripts/test.sh
+
+  quality-gate-ui:
+    name: Run UI & JS Offline Gate
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Cache ui/node_modules
+        id: nm-cache
+        uses: actions/cache@v4
+        with:
+          path: ui/node_modules
+          key: ui-nm-linux-${{ runner.arch }}-${{ hashFiles('ui/pnpm-lock.yaml') }}
+
+      - name: Set up pnpm (on cache miss)
+        if: steps.nm-cache.outputs.cache-hit != 'true'
+        uses: pnpm/action-setup@v4
+        with:
+          version: "12.15.0"
+
+      - name: Install UI Workspace Dependencies (on cache miss)
+        if: steps.nm-cache.outputs.cache-hit != 'true'
+        run: pnpm --dir ui install --frozen-lockfile
+
+      - name: Run UI Sync, Typecheck, Vitest & JS Tests in Parallel
+        shell: bash
+        run: |
+          node ui/scripts/build_entries.mjs --check &
+          p1=$!
+          ./ui/node_modules/.bin/tsc -p ui/apps/web/tsconfig.json --noEmit &
+          p2=$!
+          (cd ui && ./node_modules/.bin/vitest run --maxWorkers=2) &
+          p3=$!
+          NODE_NO_WARNINGS=1 node --test tests/*.test.js &
+          p4=$!
+          wait "$p1"
+          wait "$p2"
+          wait "$p3"
+          wait "$p4"
 
   standalone-installers:
     name: Build Pure Go Installer (${{ matrix.label }})
@@ -208,8 +230,8 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [quality-gate, standalone-installers, control-plane-binaries]
-    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.quality-gate.result == 'success' && needs.standalone-installers.result == 'success' && needs.control-plane-binaries.result == 'success' }}
+    needs: [quality-gate-go, quality-gate-ui, standalone-installers, control-plane-binaries]
+    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.quality-gate-go.result == 'success' && needs.quality-gate-ui.result == 'success' && needs.standalone-installers.result == 'success' && needs.control-plane-binaries.result == 'success' }}
     runs-on: ubuntu-latest
 
     steps:

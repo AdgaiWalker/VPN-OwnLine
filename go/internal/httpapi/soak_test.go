@@ -21,6 +21,7 @@ import (
 )
 
 func TestOwnlinedAcceleratedSoak(t *testing.T) {
+	t.Parallel()
 	durSec := 3
 	if raw := os.Getenv("OWNLINE_SOAK_SECONDS"); raw != "" {
 		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
