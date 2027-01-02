@@ -1,12 +1,46 @@
 package localsetup
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
+	"net/url"
 	"path/filepath"
+	"regexp"
+	"strings"
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/agent"
 )
+
+var validVaultRequestID = regexp.MustCompile(`^vr_[0-9a-f]{32}$`)
+
+type memoryResponseWriter struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (m *memoryResponseWriter) Header() http.Header {
+	if m.header == nil {
+		m.header = make(http.Header)
+	}
+	return m.header
+}
+
+func (m *memoryResponseWriter) WriteHeader(code int) {
+	if m.status == 0 {
+		m.status = code
+	}
+}
+
+func (m *memoryResponseWriter) Write(p []byte) (int, error) {
+	if m.status == 0 {
+		m.status = http.StatusOK
+	}
+	return m.body.Write(p)
+}
 
 func installStep(step, jobID string) string {
 	if jobID != "" && !agent.ValidJobID(jobID) {
@@ -40,10 +74,6 @@ func intField(m map[string]any, k string) int {
 	}
 }
 
-func (s *Server) workflowStateInfo() StateInfo {
-	return StateInfo{Origin: s.Guard.Origin, Port: s.Port(), Token: s.Guard.Token}
-}
-
 func (s *Server) workflowJobsDir() string {
 	sp := s.statePath
 	if sp == "" {
@@ -52,11 +82,68 @@ func (s *Server) workflowJobsDir() string {
 	return filepath.Join(filepath.Dir(sp), "jobs")
 }
 
-// workflowControl embeds agent.LoopbackControl and routes node-add operations
-// directly to *Server without a separate mirror adapter or callback factory.
+// workflowControl implements agent.Control and node-add execution directly
+// against *Server in-process without opening a TCP loopback connection.
 type workflowControl struct {
-	agent.LoopbackControl
 	srv *Server
+}
+
+func (w workflowControl) OpenVault(requestID string) bool {
+	if w.srv == nil || w.srv.Guard == nil || w.srv.openLocal == nil || !validVaultRequestID.MatchString(requestID) {
+		return false
+	}
+	w.srv.openLocal(w.srv.Guard.Origin + "/vault?req=" + url.QueryEscape(requestID))
+	return true
+}
+
+func (w workflowControl) Request(ctx context.Context, path string, body map[string]any) (int, map[string]any) {
+	if w.srv == nil || w.srv.Guard == nil || w.srv.Guard.Token == "" || !strings.HasPrefix(path, "/api/") {
+		return 0, nil
+	}
+	u, err := url.Parse(w.srv.Guard.Origin + path)
+	if err != nil || u.Scheme != "http" || u.Host != w.srv.Guard.Host || !strings.HasPrefix(u.Path, "/api/") {
+		return 0, nil
+	}
+	method := http.MethodGet
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return 0, nil
+		}
+		method = http.MethodPost
+		reader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), reader)
+	if err != nil {
+		return 0, nil
+	}
+	if ctx.Err() != nil {
+		return 0, nil
+	}
+	req.RemoteAddr = w.srv.Guard.Host
+	req.Host = w.srv.Guard.Host
+	req.Header.Set("Cookie", w.srv.Guard.CookieName()+"="+w.srv.Guard.Token)
+	if body != nil {
+		req.Header.Set("Origin", w.srv.Guard.Origin)
+		req.Header.Set("Content-Type", "application/json")
+	}
+	rw := &memoryResponseWriter{}
+	w.srv.ServeHTTP(rw, req)
+	status := rw.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	var data map[string]any
+	if json.NewDecoder(io.LimitReader(&rw.body, 1<<20)).Decode(&data) != nil || data == nil {
+		return 0, nil
+	}
+	if u.Path == "/api/vault/request" && status == http.StatusCreated {
+		if id, _ := data["request_id"].(string); validVaultRequestID.MatchString(id) {
+			w.OpenVault(id)
+		}
+	}
+	return status, data
 }
 
 func (w workflowControl) CheckMasterForNodeAdd(ctx context.Context, panelHandle, nodeName string) (agent.MasterCheckResult, error) {
@@ -82,10 +169,7 @@ func (w workflowControl) ClearVaultHandle(handle string) {
 }
 
 func (s *Server) newWorkflowService() *agent.Service {
-	ctrl := workflowControl{
-		LoopbackControl: agent.LoopbackControl{State: s.workflowStateInfo(), OpenBrowser: s.openLocal},
-		srv:             s,
-	}
+	ctrl := workflowControl{srv: s}
 	svc := agent.NewService(s.Version, ctrl)
 	svc.Jobs.Dir = s.workflowJobsDir()
 	return svc
