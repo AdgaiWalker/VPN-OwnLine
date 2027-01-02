@@ -404,3 +404,68 @@ func seedOwnedConfig(t *testing.T, dir, sbDir string, config []byte) {
 		t.Fatal(err)
 	}
 }
+
+func TestApplySingBoxWithTxnDeletesNewManifestOnRestartFailureAndPreservesModes(t *testing.T) {
+	origRestart := restartSingBoxFn
+	t.Cleanup(func() { restartSingBoxFn = origRestart })
+
+	dir := t.TempDir()
+	sbDir := filepath.Join(dir, "sing-box")
+	if err := os.MkdirAll(sbDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	livePath := filepath.Join(sbDir, "config.json")
+	provPath := filepath.Join(sbDir, "prov.json")
+	prevCfg := []byte(`{"inbounds":[{"type":"vless"}]}`)
+	desiredCfg := []byte(`{"inbounds":[{"type":"vless"},{"type":"hysteria2"}]}`)
+	dualManifest := []byte(`{"config_sha256":"new","prev_config_sha256":"old"}` + "\n")
+	finalManifest := []byte(`{"config_sha256":"new"}` + "\n")
+	if err := os.WriteFile(livePath, prevCfg, 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	restarts := 0
+	restartSingBoxFn = func(context.Context, string) error {
+		restarts++
+		if restarts == 1 {
+			return errors.New("simulated restart failure")
+		}
+		return nil
+	}
+
+	err := applySingBoxWithTxn(context.Background(), dir, livePath, provPath, prevCfg, nil, false, desiredCfg, dualManifest, finalManifest)
+	if err == nil {
+		t.Fatal("expected error when restart fails")
+	}
+	if restarts != 2 {
+		t.Fatalf("expected initial restart + rollback restart (2 calls), got %d", restarts)
+	}
+	gotCfg, err := os.ReadFile(livePath)
+	if err != nil || !bytes.Equal(gotCfg, prevCfg) {
+		t.Fatalf("expected live config rolled back to prevCfg, got %q err=%v", string(gotCfg), err)
+	}
+	if fi, err := os.Stat(livePath); err != nil || fi.Mode().Perm() != 0o640 {
+		t.Fatalf("expected config.json mode 0640, got err=%v mode=%v", err, fi.Mode().Perm())
+	}
+	if _, err := os.Stat(provPath); !os.IsNotExist(err) {
+		t.Fatalf("expected newly created manifest deleted on rollback, got err=%v", err)
+	}
+
+	// Verify success path writes 0640 config and 0600 manifest.
+	restartSingBoxFn = func(context.Context, string) error { return nil }
+	if err := applySingBoxWithTxn(context.Background(), dir, livePath, provPath, prevCfg, nil, false, desiredCfg, dualManifest, finalManifest); err != nil {
+		t.Fatalf("expected success on retry, got %v", err)
+	}
+	if fi, err := os.Stat(provPath); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("expected manifest mode 0600, got err=%v mode=%v", err, fi.Mode().Perm())
+	}
+	if fi, err := os.Stat(livePath); err != nil || fi.Mode().Perm() != 0o640 {
+		t.Fatalf("expected config.json mode 0640, got err=%v mode=%v", err, fi.Mode().Perm())
+	}
+
+	// Verify lock path resolution matches /run/ownline-service.lock or <configDir>/.ownline-service.lock.
+	lockPath := resolveServiceLockPath(sbDir)
+	if lockPath != sharedServiceLockPath && lockPath != filepath.Join(sbDir, ".ownline-service.lock") {
+		t.Fatalf("unexpected service lock path: %q", lockPath)
+	}
+}

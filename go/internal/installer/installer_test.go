@@ -17,7 +17,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/httpapi"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/render"
 )
 
 func TestParseArgsAndSetupStdin(t *testing.T) {
@@ -156,7 +156,7 @@ func TestVerifyFileHashAndExtractTarGzFile(t *testing.T) {
 }
 
 func TestCanonicalCaddyfileStealthInvariants(t *testing.T) {
-	cfg := httpapi.RenderCanonicalCaddyfile("v.example.com", "$2a$10$hash", "job123", false)
+	cfg := render.RenderCanonicalCaddyfile("v.example.com", "$2a$10$hash", "job123", false)
 	for _, want := range []string{"handle_errors {", "header -Server", "handle_path /api/*", "# ownline-managed-password-v1"} {
 		if !strings.Contains(cfg, want) {
 			t.Fatalf("canonical Caddyfile missing %q", want)

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/render"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -49,7 +50,7 @@ func TestPBT_P20_CaddyfileCRLFIPv6AtomicChownAndLockFreeBcrypt(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			cfg := RenderCanonicalCaddyfile("panel.example.com", string(oldHash), "job-p20", false)
+			cfg := render.RenderCanonicalCaddyfile("panel.example.com", string(oldHash), "job-p20", false)
 			if tc.crlf {
 				cfg = strings.ReplaceAll(cfg, "\n", "\r\n")
 			}
@@ -87,7 +88,7 @@ func TestPBT_P20_CaddyfileCRLFIPv6AtomicChownAndLockFreeBcrypt(t *testing.T) {
 		dir := t.TempDir()
 		caddyPath := filepath.Join(dir, "Caddyfile")
 		oldHash, _ := bcrypt.GenerateFromPassword([]byte("OldPass!123"), bcrypt.MinCost)
-		initial := RenderCanonicalCaddyfile("old.example.com", string(oldHash), "job-rb", false)
+		initial := render.RenderCanonicalCaddyfile("old.example.com", string(oldHash), "job-rb", false)
 		if err := os.WriteFile(caddyPath, []byte(initial), 0o640); err != nil {
 			t.Fatal(err)
 		}
@@ -129,7 +130,7 @@ func TestPBT_P20_CaddyfileCRLFIPv6AtomicChownAndLockFreeBcrypt(t *testing.T) {
 		caddyPath := filepath.Join(dir, "Caddyfile")
 		oldPass := "OldPass!LockFree"
 		oldHash, _ := bcrypt.GenerateFromPassword([]byte(oldPass), bcrypt.MinCost)
-		if err := os.WriteFile(caddyPath, []byte(RenderCanonicalCaddyfile("panel.example.com", string(oldHash), "job-lf", false)), 0o640); err != nil {
+		if err := os.WriteFile(caddyPath, []byte(render.RenderCanonicalCaddyfile("panel.example.com", string(oldHash), "job-lf", false)), 0o640); err != nil {
 			t.Fatal(err)
 		}
 		chownCaddyFileFn = func(string) error { return nil }
@@ -185,7 +186,7 @@ func TestPBT_P20_CaddyfileCRLFIPv6AtomicChownAndLockFreeBcrypt(t *testing.T) {
 		reloadCaddyFn = func(context.Context, string) error { return nil }
 
 		oldHash, _ := bcrypt.GenerateFromPassword([]byte("Pass!123456"), bcrypt.MinCost)
-		initial := RenderCanonicalCaddyfile("panel.example.com", string(oldHash), "job-v6", false)
+		initial := render.RenderCanonicalCaddyfile("panel.example.com", string(oldHash), "job-v6", false)
 		if !strings.Contains(initial, "@pubjson path /status.json /servers.json /usage.json /quota.json /traffic_stats.json") {
 			t.Fatalf("RenderCanonicalCaddyfile @pubjson missing /traffic_stats.json:\n%s", initial)
 		}

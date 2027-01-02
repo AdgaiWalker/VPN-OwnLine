@@ -14,6 +14,7 @@ import (
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/nodeagent"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/render"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
 )
 
@@ -491,7 +492,7 @@ func TestFleetStateDevicesParityAndExternalInvalidation(t *testing.T) {
 }
 
 func TestCaddySensitiveFleetStateAndExportLegacyCLI(t *testing.T) {
-	cfg := RenderCanonicalCaddyfile("panel.example.com", "$2a$14$dummyhash", "job1", false)
+	cfg := render.RenderCanonicalCaddyfile("panel.example.com", "$2a$14$dummyhash", "job1", false)
 	if !strings.Contains(cfg, "@sensitive path /tc.json /nodes.json /fleet_state.json /retired-nodes-*.json") {
 		t.Fatalf("Caddy @sensitive missing /fleet_state.json:\n%s", cfg)
 	}

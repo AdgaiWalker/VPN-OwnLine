@@ -28,8 +28,8 @@ import (
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/contracts"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
-	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/httpapi"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/provenance"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/render"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/upgrader"
 	"golang.org/x/crypto/bcrypt"
@@ -867,7 +867,7 @@ func publishCaddyfileAtomic(ctx context.Context, dataDir, caddyPath, domain, pas
 	if err := store.AtomicWriteFile(markerPath, []byte("1\n"), 0o600); err != nil {
 		return err
 	}
-	rendered := httpapi.RenderCanonicalCaddyfile(domain, passHash, setupJob, tlsInternal)
+	rendered := render.RenderCanonicalCaddyfile(domain, passHash, setupJob, tlsInternal)
 	dir := filepath.Dir(caddyPath)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
