@@ -1,6 +1,7 @@
 package redact
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -31,6 +32,9 @@ func TestRedactTextCoversAllSecretClasses(t *testing.T) {
 		{"password_quoted_semi", "password='Alpha1234';FAKE_CANARY", "FAKE_CANARY"},
 		{"password_quoted_comma", "password='Alpha1234',FAKE_CANARY", "FAKE_CANARY"},
 		{"password_dquoted_semi", `password="Alpha1234";FAKE_CANARY`, "FAKE_CANARY"},
+		{"password_dquoted_key_eq", `"password"=FAKE_CANARY`, "FAKE_CANARY"},
+		{"password_squoted_dict", `{'password': 'FAKE_CANARY'}`, "FAKE_CANARY"},
+		{"password_squoted_dict_multi", `{'password': 'FAKE_CANARY', 'ok': true}`, "FAKE_CANARY"},
 		{"short_bearer", "Authorization: Bearer x", "Bearer x"},
 		{"join_hyphen_token", "join-token: joinhyphcanary888", "joinhyphcanary888"},
 		{"bearer", "Authorization: Bearer bearercanary777", "bearercanary777"},
@@ -51,8 +55,13 @@ func TestRedactTextCoversAllSecretClasses(t *testing.T) {
 	if got := RedactText(`password='alpha beta'; next`); got != `password=[REDACTED] next` {
 		t.Fatalf("expected fail-closed redaction preserving next token, got %q", got)
 	}
-	if got := RedactText(`{"password":"secret_canary","ok":true}`); got != `{"password":[REDACTED],"ok":true}` {
-		t.Fatalf("expected JSON structure preserved, got %q", got)
+	jsonOut := RedactText(`{"password":"secret_canary","ok":true}`)
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(jsonOut), &parsed); err != nil {
+		t.Fatalf("redacted JSON is not valid JSON: %q err=%v", jsonOut, err)
+	}
+	if parsed["password"] != "[REDACTED]" || parsed["ok"] != true {
+		t.Fatalf("unexpected redacted JSON payload: %+v (raw=%q)", parsed, jsonOut)
 	}
 }
 

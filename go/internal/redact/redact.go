@@ -23,10 +23,14 @@ var (
 		{regexp.MustCompile(`https?://\S+/join/(?:attach/|attach-binary/)?[A-Za-z0-9._~-]{6,}\S*`), "[REDACTED]"},
 		{regexp.MustCompile(`(/join/(?:attach/|attach-binary/)?)[A-Za-z0-9._~-]{6,}`), "${1}[REDACTED]"},
 		{regexp.MustCompile(`\b(?:vh|chk)_[A-Za-z0-9_-]+`), "[REDACTED]"},
-		// Quoted JSON / escaped-JSON key-value (preserves structural commas/braces).
-		{regexp.MustCompile(`(?i)(\\?"(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)\\?"\s*:\s*)(?:\\?"[^"\\]*(?:\\.[^"\\]*)*\\?"|\S+)`), "${1}[REDACTED]"},
-		// Unquoted KV / shell / log assignment (fail-closed: consumes full non-whitespace tail even after quotes).
-		{regexp.MustCompile(`(?i)((?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)\b\s*[=:]\s*)(?:\\?"[^"\\]*(?:\\.[^"\\]*)*\\?"\S*|'[^']*'\S*|\S+)`), "${1}[REDACTED]"},
+		// 1. Unescaped JSON double-quoted key-value (preserves valid JSON).
+		{regexp.MustCompile(`(?i)("(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)"\s*:\s*)(?:"[^"\\]*(?:\\.[^"\\]*)*"|[^,\s\}\]]+)`), `${1}"[REDACTED]"`},
+		// 2. Escaped JSON \"key\": value (preserves escaped JSON).
+		{regexp.MustCompile(`(?i)(\\"(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)\\"\s*:\s*)(?:\\"[^"\\]*(?:\\.[^"\\]*)*\\"|[^,\s\}\]]+)`), `${1}\"[REDACTED]\"`},
+		// 3. Single-quoted dict key 'key': value (preserves valid Python/JS single-quoted literal).
+		{regexp.MustCompile(`(?i)('(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)'\s*:\s*)(?:'[^']*'[^\s,}\]]*|[^\s,}\]]+)`), `${1}'[REDACTED]'`},
+		// 4. General KV (= with optional quoted key, or unquoted key + :) — fail-closed tail consumption.
+		{regexp.MustCompile(`(?i)((?:\\?["'])?(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)\b(?:\\?["'])?\s*=\s*|(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)\b\s*:\s*)(?:\\?"[^"\\]*(?:\\.[^"\\]*)*\\?"\S*|'[^']*'\S*|\S+)`), `${1}[REDACTED]`},
 	}
 
 	safeMetaKeys = map[string]bool{

@@ -777,12 +777,10 @@ func TestApplySingBoxHY2PreservedOnConfigRestoreFailure(t *testing.T) {
 
 func TestWithServiceLockCtxSerializesConcurrentCallers(t *testing.T) {
 	dir := t.TempDir()
-	secondAttempting := make(chan struct{})
-	enteredSecond := make(chan struct{})
 	releaseFirst := make(chan struct{})
 	firstLocked := make(chan struct{})
+	errCh := make(chan error, 1)
 
-	errCh := make(chan error, 2)
 	go func() {
 		errCh <- withServiceLockCtx(context.Background(), dir, func() error {
 			close(firstLocked)
@@ -791,25 +789,30 @@ func TestWithServiceLockCtxSerializesConcurrentCallers(t *testing.T) {
 		})
 	}()
 	<-firstLocked
-	go func() {
-		close(secondAttempting)
-		errCh <- withServiceLockCtx(context.Background(), dir, func() error {
-			close(enteredSecond)
-			return nil
-		})
-	}()
-	<-secondAttempting
-	select {
-	case <-enteredSecond:
+
+	// Deterministic contention check: a second caller with a short deadline must
+	// actually wait on the held lock and fail with context.DeadlineExceeded.
+	waitCtx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+	err := withServiceLockCtx(waitCtx, dir, func() error {
 		t.Fatal("second caller bypassed held service lock")
-	case <-time.After(150 * time.Millisecond):
+		return nil
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded while lock held, got %v", err)
 	}
+
 	close(releaseFirst)
-	<-enteredSecond
-	for i := 0; i < 2; i++ {
-		if err := <-errCh; err != nil {
-			t.Fatalf("lock caller %d failed: %v", i, err)
-		}
+	if err := <-errCh; err != nil {
+		t.Fatalf("first lock caller failed: %v", err)
+	}
+
+	enteredThird := false
+	if err := withServiceLockCtx(context.Background(), dir, func() error {
+		enteredThird = true
+		return nil
+	}); err != nil || !enteredThird {
+		t.Fatalf("expected lock acquirable after release, entered=%v err=%v", enteredThird, err)
 	}
 }
 
@@ -909,14 +912,14 @@ func TestParseExpectedEndpointsCoversTCPAndUDP(t *testing.T) {
 		{"type":"vless","listen":"0.0.0.0","listen_port":443},
 		{"type":"hysteria2","listen":"::","listen_port":8443},
 		{"type":"shadowsocks","network":"udp","listen":"127.0.0.1","listen_port":9000},
-		{"type":"mixed","listen":"127.0.0.1","listen_port":1080}
+		{"type":"mixed","listen":"[::1]","listen_port":1080}
 	]}`)
 	got := parseExpectedEndpoints(cfg)
 	want := []expectedEndpoint{
-		{proto: "tcp", port: 443},
-		{proto: "udp", port: 8443},
-		{proto: "udp", port: 9000},
-		{proto: "tcp", port: 1080},
+		{proto: "tcp", listen: "", port: 443},
+		{proto: "udp", listen: "", port: 8443},
+		{proto: "udp", listen: "127.0.0.1", port: 9000},
+		{proto: "tcp", listen: "::1", port: 1080},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("expected %+v, got %+v", want, got)
@@ -933,16 +936,18 @@ func TestVerifyPIDOwnsEndpointsTCPUDPAndWrongPID(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(procRoot, "net"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// TCP 443 = 0x01BB, state 0A (LISTEN); inode 1001 owned by pid 100, inode 9999 owned by pid 200.
+	// TCP 443 (0x01BB) wildcard LISTEN owned by pid 100 (inode 1001) & pid 200 (inode 9999);
+	// TCP 1080 (0x0438) bound to 10.0.0.2 (0200000A) owned by pid 100 (inode 1003).
 	tcpTable := strings.Join([]string{
 		"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
-		"   0: 00000000:01BB 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1001 1 0 100 0",
+		"   0: 00000000:01BB 00000000:0000 0A 00000000:00000000 00:00000000 00000000   998        0 1001 1 0 100 0",
 		"   1: 00000000:01BB 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 9999 1 0 100 0",
+		"   2: 0200000A:0438 00000000:0000 0A 00000000:00000000 00:00000000 00000000   998        0 1003 1 0 100 0",
 	}, "\n") + "\n"
-	// UDP 8443 = 0x20FB, state 07; inode 1002 owned by pid 100.
+	// UDP 8443 = 0x20FB, state 07; inode 1002 owned by pid 100 (uid 998).
 	udpTable := strings.Join([]string{
 		"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
-		"   0: 00000000:20FB 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 1002 2 0 0",
+		"   0: 00000000:20FB 00000000:0000 07 00000000:00000000 00:00000000 00000000   998        0 1002 2 0 0",
 	}, "\n") + "\n"
 	if err := os.WriteFile(filepath.Join(procRoot, "net", "tcp"), []byte(tcpTable), 0o600); err != nil {
 		t.Fatal(err)
@@ -951,7 +956,7 @@ func TestVerifyPIDOwnsEndpointsTCPUDPAndWrongPID(t *testing.T) {
 		t.Fatal(err)
 	}
 	for pid, inodes := range map[string][]string{
-		"100": {"1001", "1002"},
+		"100": {"1001", "1002", "1003"},
 		"200": {"9999"},
 		"300": {},
 	} {
@@ -966,17 +971,160 @@ func TestVerifyPIDOwnsEndpointsTCPUDPAndWrongPID(t *testing.T) {
 		}
 	}
 
-	if err := verifyPIDOwnsEndpoints(procRoot, 100, []expectedEndpoint{{proto: "tcp", port: 443}, {proto: "udp", port: 8443}}); err != nil {
+	okDial := func(string) error { return nil }
+	if err := verifyPIDOwnsEndpoints(procRoot, 100, []expectedEndpoint{{proto: "tcp", port: 443}, {proto: "udp", port: 8443}}, okDial); err != nil {
 		t.Fatalf("expected pid 100 to own tcp:443 and udp:8443, got %v", err)
 	}
-	if err := verifyPIDOwnsEndpoints(procRoot, 100, []expectedEndpoint{{proto: "udp", port: 8443}}); err != nil {
+	if err := verifyPIDOwnsEndpoints(procRoot, 100, []expectedEndpoint{{proto: "udp", port: 8443}}, okDial); err != nil {
 		t.Fatalf("expected pid 100 to pass HY2-only udp:8443, got %v", err)
 	}
-	if err := verifyPIDOwnsEndpoints(procRoot, 300, []expectedEndpoint{{proto: "tcp", port: 443}}); err == nil {
+	if err := verifyPIDOwnsEndpoints(procRoot, 100, []expectedEndpoint{{proto: "tcp", listen: "127.0.0.1", port: 1080}}, okDial); err == nil {
+		t.Fatal("expected bind IP mismatch (10.0.0.2 vs 127.0.0.1) to fail")
+	}
+	if err := verifyPIDOwnsEndpoints(procRoot, 300, []expectedEndpoint{{proto: "tcp", port: 443}}, okDial); err == nil {
 		t.Fatal("expected pid 300 without tcp:443 socket to fail even when another PID listens on 443")
 	}
-	if err := verifyPIDOwnsEndpoints(procRoot, 200, []expectedEndpoint{{proto: "udp", port: 8443}}); err == nil {
+	if err := verifyPIDOwnsEndpoints(procRoot, 200, []expectedEndpoint{{proto: "udp", port: 8443}}, okDial); err == nil {
 		t.Fatal("expected pid 200 without udp:8443 socket to fail for HY2-only config")
+	}
+}
+
+func TestVerifyPIDOwnsEndpointsDefaultAdminPermFallbackUsesUIDAndDial(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("chmod 0000 permission fallback test requires non-root")
+	}
+	procRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(procRoot, "net"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fdDir := filepath.Join(procRoot, "100", "fd")
+	if err := os.MkdirAll(fdDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(fdDir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(fdDir, 0o755) })
+
+	if err := os.WriteFile(filepath.Join(procRoot, "100", "status"), []byte("Name:\tsing-box\nUid:\t998\t998\t998\t998\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// TCP 443 owned by uid 998, TCP 8080 (0x1F90) owned by uid 0.
+	tcpTable := strings.Join([]string{
+		"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+		"   0: 00000000:01BB 00000000:0000 0A 00000000:00000000 00:00000000 00:00000000   998        0 1001 1 0 100 0",
+		"   1: 00000000:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00:00000000     0        0 1004 1 0 100 0",
+	}, "\n") + "\n"
+	udpTable := strings.Join([]string{
+		"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+		"   0: 00000000:20FB 00000000:0000 07 00000000:00000000 00:00000000 00:00000000   998        0 1002 2 0 0",
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(procRoot, "net", "tcp"), []byte(tcpTable), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(procRoot, "net", "udp"), []byte(udpTable), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	okDial := func(string) error { return nil }
+	if err := verifyPIDOwnsEndpoints(procRoot, 100, []expectedEndpoint{{proto: "tcp", port: 443}, {proto: "udp", port: 8443}}, okDial); err != nil {
+		t.Fatalf("expected UID fallback to accept healthy uid=998 tcp:443 + udp:8443, got %v", err)
+	}
+	if err := verifyPIDOwnsEndpoints(procRoot, 100, []expectedEndpoint{{proto: "tcp", port: 8080}}, okDial); err == nil {
+		t.Fatal("expected UID fallback to reject tcp:8080 owned by uid 0 even if dial succeeds")
+	}
+	if err := verifyPIDOwnsEndpoints(procRoot, 100, []expectedEndpoint{{proto: "tcp", port: 443}}, func(string) error { return errors.New("refused") }); err == nil {
+		t.Fatal("expected UID fallback to reject tcp:443 when dial fails")
+	}
+}
+
+func TestVerifySingBoxReadyFailsWhenListenerLostBeforeRecheck(t *testing.T) {
+	procRoot := t.TempDir()
+	netDir := filepath.Join(procRoot, "net")
+	fdDir := filepath.Join(procRoot, "100", "fd")
+	if err := os.MkdirAll(netDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(fdDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("socket:[1001]", filepath.Join(fdDir, "0")); err != nil {
+		t.Fatal(err)
+	}
+	tcpPath := filepath.Join(netDir, "tcp")
+	tcpWithSocket := "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n" +
+		"   0: 00000000:01BB 00000000:0000 0A 00000000:00000000 00:00000000 00000000   998        0 1001 1 0 100 0\n"
+	tcpEmpty := "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+	if err := os.WriteFile(tcpPath, []byte(tcpWithSocket), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	calls := 0
+	query := func(context.Context) (string, string, int, error) {
+		calls++
+		if calls >= 2 {
+			// Simulate the same PID dropping its listener right before stability re-check.
+			_ = os.WriteFile(tcpPath, []byte(tcpEmpty), 0o600)
+		}
+		return "active", "running", 100, nil
+	}
+	cfg := []byte(`{"inbounds":[{"type":"vless","listen":"0.0.0.0","listen_port":443}]}`)
+	err := verifySingBoxReady(context.Background(), procRoot, cfg, 10*time.Millisecond, query, func(string) error { return nil })
+	if calls < 2 {
+		t.Fatalf("expected stability re-check call (calls >= 2), got %d", calls)
+	}
+	if err == nil || (!strings.Contains(err.Error(), "stability re-check") && !strings.Contains(err.Error(), "does not own tcp port 443")) {
+		t.Fatalf("expected failure when listener lost before stability re-check, got %v", err)
+	}
+}
+
+func TestApplySingBoxWriteConfigFailureWithHY2RollbackFailureRequiresReconcile(t *testing.T) {
+	origChown := chownSingBoxFileFn
+	t.Cleanup(func() { chownSingBoxFileFn = origChown })
+
+	dir := t.TempDir()
+	sbDir := filepath.Join(dir, "sing-box")
+	if err := os.MkdirAll(sbDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	livePath := filepath.Join(sbDir, "config.json")
+	provPath := filepath.Join(sbDir, "prov.json")
+	crtPath := filepath.Join(sbDir, "hy2.crt")
+	keyPath := filepath.Join(sbDir, "hy2.key")
+	prevCfg := []byte(`{"inbounds":[{"type":"vless"}]}`)
+	prevProv := []byte(`{"config_sha256":"old"}` + "\n")
+	if err := os.WriteFile(livePath, prevCfg, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(provPath, prevProv, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(crtPath, []byte("OLD_CRT"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, []byte("OLD_KEY"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	errWriteCfg := errors.New("write_config chown boom")
+	errUndoKey := errors.New("hy2.key rollback chown boom")
+	calls := 0
+	chownSingBoxFileFn = func(string) error {
+		calls++
+		switch calls {
+		case 1:
+			return nil // write_hy2_key succeeds
+		case 2:
+			return errWriteCfg // write_config fails
+		default:
+			return errUndoKey // write_hy2_key rollback fails
+		}
+	}
+
+	hy2 := &hy2TLSPair{crtPath: crtPath, keyPath: keyPath, certPEM: []byte("NEW_CRT"), keyPEM: []byte("NEW_KEY")}
+	err := applySingBoxWithTxnHY2(context.Background(), dir, livePath, provPath, prevCfg, prevProv, true, prevCfg, prevProv, prevProv, hy2)
+	if !errors.Is(err, errStateReconcileRequired) || !errors.Is(err, errWriteCfg) || !errors.Is(err, errUndoKey) {
+		t.Fatalf("expected errStateReconcileRequired + writeCfg + undoKey, got %v", err)
 	}
 }
 

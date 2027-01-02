@@ -3,9 +3,11 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -101,8 +103,16 @@ func defaultRestartSingBox(ctx context.Context, dataDir string) error {
 }
 
 type expectedEndpoint struct {
-	proto string
+	proto  string
+	listen string
+	port   int
+}
+
+type procNetSocket struct {
+	ip    net.IP
 	port  int
+	uid   int
+	inode string
 }
 
 func parseExpectedEndpoints(cfgBytes []byte) []expectedEndpoint {
@@ -110,6 +120,7 @@ func parseExpectedEndpoints(cfgBytes []byte) []expectedEndpoint {
 		Inbounds []struct {
 			Type       string `json:"type"`
 			Network    string `json:"network"`
+			Listen     string `json:"listen"`
 			ListenPort int    `json:"listen_port"`
 		} `json:"inbounds"`
 	}
@@ -128,7 +139,11 @@ func parseExpectedEndpoints(cfgBytes []byte) []expectedEndpoint {
 		if typ == "hysteria2" || typ == "tuic" || netw == "udp" {
 			proto = "udp"
 		}
-		ep := expectedEndpoint{proto: proto, port: ib.ListenPort}
+		listen := strings.Trim(strings.TrimSpace(ib.Listen), "[]")
+		if listen == "0.0.0.0" || listen == "::" {
+			listen = ""
+		}
+		ep := expectedEndpoint{proto: proto, listen: listen, port: ib.ListenPort}
 		if !seen[ep] {
 			seen[ep] = true
 			eps = append(eps, ep)
@@ -137,8 +152,33 @@ func parseExpectedEndpoints(cfgBytes []byte) []expectedEndpoint {
 	return eps
 }
 
-func parseProcNetPorts(content string, requireListen bool) map[string]int {
-	ports := map[string]int{}
+func parseProcNetHexIP(hexIP string) net.IP {
+	raw, err := hex.DecodeString(hexIP)
+	if err != nil {
+		return nil
+	}
+	if len(raw) == 4 {
+		return net.IPv4(raw[3], raw[2], raw[1], raw[0])
+	}
+	if len(raw) == 16 {
+		ip := make(net.IP, 16)
+		for w := 0; w < 4; w++ {
+			off := w * 4
+			ip[off] = raw[off+3]
+			ip[off+1] = raw[off+2]
+			ip[off+2] = raw[off+1]
+			ip[off+3] = raw[off]
+		}
+		if v4 := ip.To4(); v4 != nil {
+			return v4
+		}
+		return ip
+	}
+	return nil
+}
+
+func parseProcNetSockets(content string, requireListen bool) []procNetSocket {
+	out := make([]procNetSocket, 0)
 	for idx, line := range strings.Split(content, "\n") {
 		if idx == 0 {
 			continue
@@ -159,39 +199,93 @@ func parseProcNetPorts(content string, requireListen bool) map[string]int {
 		if err != nil || p <= 0 || p > 65535 {
 			continue
 		}
+		uid, uerr := strconv.Atoi(fields[7])
+		if uerr != nil || uid < 0 {
+			continue
+		}
 		inode := fields[9]
 		if inode == "" || inode == "0" {
 			continue
 		}
-		ports[inode] = int(p)
+		out = append(out, procNetSocket{
+			ip:    parseProcNetHexIP(fields[1][:colon]),
+			port:  int(p),
+			uid:   uid,
+			inode: inode,
+		})
 	}
-	return ports
+	return out
 }
 
-func verifyPIDOwnsEndpoints(procRoot string, pid int, endpoints []expectedEndpoint) error {
+func socketMatchesListen(sockIP net.IP, expectedListen string) bool {
+	if expectedListen == "" {
+		return true
+	}
+	if sockIP == nil {
+		return false
+	}
+	if sockIP.IsUnspecified() {
+		return true
+	}
+	want := net.ParseIP(expectedListen)
+	return want != nil && sockIP.Equal(want)
+}
+
+func readProcPIDUID(procRoot string, pid int) (int, error) {
+	raw, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "status"))
+	if err != nil {
+		return -1, fmt.Errorf("read proc status for pid %d: %w", pid, err)
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if !strings.HasPrefix(line, "Uid:") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) >= 2 {
+			uid, perr := strconv.Atoi(fields[1])
+			if perr == nil && uid >= 0 {
+				return uid, nil
+			}
+		}
+	}
+	return -1, fmt.Errorf("missing Uid in proc status for pid %d", pid)
+}
+
+func verifyPIDOwnsEndpoints(procRoot string, pid int, endpoints []expectedEndpoint, dialTCP func(addr string) error) error {
 	if len(endpoints) == 0 {
 		return nil
 	}
 	fdDir := filepath.Join(procRoot, strconv.Itoa(pid), "fd")
+	permDenied := false
+	pidInodes := map[string]bool{}
 	entries, err := os.ReadDir(fdDir)
 	if err != nil {
-		return fmt.Errorf("read %s: %w", fdDir, err)
-	}
-	pidInodes := map[string]bool{}
-	for _, entry := range entries {
-		target, err := os.Readlink(filepath.Join(fdDir, entry.Name()))
-		if err != nil {
-			continue
+		if errors.Is(err, os.ErrPermission) {
+			permDenied = true
+		} else {
+			return fmt.Errorf("read %s: %w", fdDir, err)
 		}
-		if strings.HasPrefix(target, "socket:[") && strings.HasSuffix(target, "]") {
-			inode := target[len("socket:[") : len(target)-1]
-			if inode != "" {
-				pidInodes[inode] = true
+	} else {
+		for _, entry := range entries {
+			target, rerr := os.Readlink(filepath.Join(fdDir, entry.Name()))
+			if rerr != nil {
+				if errors.Is(rerr, os.ErrPermission) {
+					permDenied = true
+					break
+				}
+				continue
+			}
+			if strings.HasPrefix(target, "socket:[") && strings.HasSuffix(target, "]") {
+				inode := target[len("socket:[") : len(target)-1]
+				if inode != "" {
+					pidInodes[inode] = true
+				}
 			}
 		}
 	}
-	readPorts := func(files []string, requireListen bool) (map[int]bool, error) {
-		owned := map[int]bool{}
+
+	readSockets := func(files []string, requireListen bool) ([]procNetSocket, error) {
+		var socks []procNetSocket
 		anyRead := false
 		for _, rel := range files {
 			raw, rerr := os.ReadFile(filepath.Join(procRoot, rel))
@@ -202,36 +296,89 @@ func verifyPIDOwnsEndpoints(procRoot string, pid int, endpoints []expectedEndpoi
 				return nil, fmt.Errorf("read %s: %w", rel, rerr)
 			}
 			anyRead = true
-			for inode, port := range parseProcNetPorts(string(raw), requireListen) {
-				if pidInodes[inode] {
-					owned[port] = true
-				}
-			}
+			socks = append(socks, parseProcNetSockets(string(raw), requireListen)...)
 		}
 		if !anyRead {
 			return nil, fmt.Errorf("no proc net tables available under %s for %v", procRoot, files)
 		}
-		return owned, nil
+		return socks, nil
 	}
-	var tcpPorts, udpPorts map[int]bool
+
+	var tcpSocks, udpSocks []procNetSocket
+	var pidUID int
+	uidLoaded := false
+	loadUID := func() (int, error) {
+		if uidLoaded {
+			return pidUID, nil
+		}
+		u, uerr := readProcPIDUID(procRoot, pid)
+		if uerr != nil {
+			return -1, uerr
+		}
+		pidUID = u
+		uidLoaded = true
+		return pidUID, nil
+	}
+
 	for _, ep := range endpoints {
-		if ep.proto == "tcp" && tcpPorts == nil {
-			tcpPorts, err = readPorts([]string{"net/tcp", "net/tcp6"}, true)
-			if err != nil {
-				return err
+		var socks []procNetSocket
+		if ep.proto == "tcp" {
+			if tcpSocks == nil {
+				tcpSocks, err = readSockets([]string{"net/tcp", "net/tcp6"}, true)
+				if err != nil {
+					return err
+				}
+			}
+			socks = tcpSocks
+		} else {
+			if udpSocks == nil {
+				udpSocks, err = readSockets([]string{"net/udp", "net/udp6"}, false)
+				if err != nil {
+					return err
+				}
+			}
+			socks = udpSocks
+		}
+
+		if !permDenied {
+			matched := false
+			for _, s := range socks {
+				if pidInodes[s.inode] && s.port == ep.port && socketMatchesListen(s.ip, ep.listen) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				return fmt.Errorf("pid %d does not own %s port %d (listen=%q)", pid, ep.proto, ep.port, ep.listen)
+			}
+			continue
+		}
+
+		// Fallback for non-ptrace units (e.g. default admin.service): match socket
+		// owner UID against world-readable /proc/<pid>/status plus TCP dial check.
+		ownerUID, uerr := loadUID()
+		if uerr != nil {
+			return uerr
+		}
+		matched := false
+		for _, s := range socks {
+			if s.uid == ownerUID && s.port == ep.port && socketMatchesListen(s.ip, ep.listen) {
+				matched = true
+				break
 			}
 		}
-		if ep.proto == "udp" && udpPorts == nil {
-			udpPorts, err = readPorts([]string{"net/udp", "net/udp6"}, false)
-			if err != nil {
-				return err
+		if !matched {
+			return fmt.Errorf("uid %d (pid %d) does not own %s port %d (listen=%q)", ownerUID, pid, ep.proto, ep.port, ep.listen)
+		}
+		if ep.proto == "tcp" && dialTCP != nil {
+			host := ep.listen
+			if host == "" {
+				host = "127.0.0.1"
 			}
-		}
-		if ep.proto == "tcp" && !tcpPorts[ep.port] {
-			return fmt.Errorf("pid %d does not own tcp listen port %d", pid, ep.port)
-		}
-		if ep.proto == "udp" && !udpPorts[ep.port] {
-			return fmt.Errorf("pid %d does not own udp bound port %d", pid, ep.port)
+			addr := net.JoinHostPort(host, strconv.Itoa(ep.port))
+			if derr := dialTCP(addr); derr != nil {
+				return fmt.Errorf("tcp listener %s not accepting connections: %w", addr, derr)
+			}
 		}
 	}
 	return nil
@@ -264,6 +411,69 @@ func querySingBoxServiceState(ctx context.Context) (activeState, subState string
 	return activeState, subState, mainPID, nil
 }
 
+func verifySingBoxReady(
+	ctx context.Context,
+	procRoot string,
+	cfgBytes []byte,
+	settle time.Duration,
+	queryState func(context.Context) (string, string, int, error),
+	dialTCP func(addr string) error,
+) error {
+	endpoints := parseExpectedEndpoints(cfgBytes)
+	window := 5 * time.Second
+	pollInterval := 200 * time.Millisecond
+	if settle > 0 && settle < 50*time.Millisecond {
+		window = 1 * time.Second
+		pollInterval = 10 * time.Millisecond
+	}
+	deadline := time.Now().Add(window)
+	for {
+		active, sub, pid, err := queryState(ctx)
+		if err == nil && (active != "active" || sub != "running" || pid <= 0) {
+			err = fmt.Errorf("unit state active=%q sub=%q pid=%d", active, sub, pid)
+		}
+		if err == nil && len(endpoints) > 0 {
+			err = verifyPIDOwnsEndpoints(procRoot, pid, endpoints, dialTCP)
+		}
+		if err == nil {
+			// Guard against Type=simple units that briefly look active before exiting
+			// or lose their listener right after startup.
+			wait := settle
+			if wait <= 0 {
+				wait = 200 * time.Millisecond
+				if len(endpoints) == 0 {
+					wait = 400 * time.Millisecond
+				}
+			}
+			select {
+			case <-time.After(wait):
+			case <-ctx.Done():
+				return fmt.Errorf("sing-box failed active health check after restart: %w", ctx.Err())
+			}
+			active2, sub2, pid2, err2 := queryState(ctx)
+			if err2 == nil && active2 == "active" && sub2 == "running" && pid2 == pid {
+				if len(endpoints) > 0 {
+					if eerr := verifyPIDOwnsEndpoints(procRoot, pid2, endpoints, dialTCP); eerr != nil {
+						err = fmt.Errorf("listener check failed on stability re-check: %w", eerr)
+					} else {
+						return nil
+					}
+				} else {
+					return nil
+				}
+			} else if err2 != nil {
+				err = err2
+			} else {
+				err = fmt.Errorf("unit did not remain stable (active=%q sub=%q pid=%d->%d)", active2, sub2, pid, pid2)
+			}
+		}
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			return fmt.Errorf("sing-box failed active health check after restart: %w", err)
+		}
+		time.Sleep(pollInterval)
+	}
+}
+
 func defaultVerifySingBoxActive(ctx context.Context, _ string, cfgBytes []byte) error {
 	if os.Getenv("LADDER_SKIP_SYSTEMCTL") == "1" {
 		return nil
@@ -281,42 +491,15 @@ func defaultVerifySingBoxActive(ctx context.Context, _ string, cfgBytes []byte) 
 			return errors.New("sing-box.service unavailable")
 		}
 	}
-	endpoints := parseExpectedEndpoints(cfgBytes)
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		active, sub, pid, err := querySingBoxServiceState(ctx)
-		if err == nil && (active != "active" || sub != "running" || pid <= 0) {
-			err = fmt.Errorf("unit state active=%q sub=%q pid=%d", active, sub, pid)
+	dialTCP := func(addr string) error {
+		conn, derr := net.DialTimeout("tcp", addr, 300*time.Millisecond)
+		if derr != nil {
+			return derr
 		}
-		if err == nil && len(endpoints) > 0 {
-			err = verifyPIDOwnsEndpoints("/proc", pid, endpoints)
-		}
-		if err == nil {
-			// Guard against Type=simple units that briefly look active before exiting.
-			settle := 200 * time.Millisecond
-			if len(endpoints) == 0 {
-				settle = 400 * time.Millisecond
-			}
-			select {
-			case <-time.After(settle):
-			case <-ctx.Done():
-				return fmt.Errorf("sing-box failed active health check after restart: %w", ctx.Err())
-			}
-			active2, sub2, pid2, err2 := querySingBoxServiceState(ctx)
-			if err2 == nil && active2 == "active" && sub2 == "running" && pid2 == pid {
-				return nil
-			}
-			if err2 != nil {
-				err = err2
-			} else {
-				err = fmt.Errorf("unit did not remain stable (active=%q sub=%q pid=%d->%d)", active2, sub2, pid, pid2)
-			}
-		}
-		if time.Now().After(deadline) || ctx.Err() != nil {
-			return fmt.Errorf("sing-box failed active health check after restart: %w", err)
-		}
-		time.Sleep(200 * time.Millisecond)
+		_ = conn.Close()
+		return nil
 	}
+	return verifySingBoxReady(ctx, "/proc", cfgBytes, 0, querySingBoxServiceState, dialTCP)
 }
 
 func defaultStopSingBox(ctx context.Context, dataDir string) error {
@@ -724,6 +907,9 @@ func applySingBoxWithTxnHY2(
 		}
 		return nil
 	}); err != nil {
+		if configRestoreErr != nil || rollbackErr != nil {
+			return errors.Join(errStateReconcileRequired, fmt.Errorf("write_dual_manifest failed and recovery failed: %w", err), rollbackErr)
+		}
 		return err
 	}
 
@@ -738,6 +924,9 @@ func applySingBoxWithTxnHY2(
 		}
 		return nil
 	}); err != nil {
+		if configRestoreErr != nil || rollbackErr != nil {
+			return errors.Join(errStateReconcileRequired, fmt.Errorf("write_config failed and recovery failed: %w", err), rollbackErr)
+		}
 		return err
 	}
 

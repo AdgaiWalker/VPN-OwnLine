@@ -62,24 +62,31 @@ func TestRedactDiagDetailCoversAllNineSampleClasses(t *testing.T) {
 
 	// Regression checks for semicolon passwords, short Bearer, full URLs, and api_key.
 	extra := RedactDiagDetail(map[string]any{
-		"semi1":        "password=;FAKE_CANARY",
-		"semi2":        "password=alpha;FAKE_CANARY",
-		"quoted":       "password='Alpha1234'FAKE_CANARY",
-		"quoted_semi":  "password='Alpha1234';FAKE_CANARY",
-		"quoted_comma": "password='Alpha1234',FAKE_CANARY",
-		"dquoted_semi": `password="Alpha1234";FAKE_CANARY`,
-		"bearer":       "Authorization: Bearer x",
-		"api_key":      "RAW_API_KEY_CANARY",
-		"sub-token":    "RAW_SUB_TOKEN_CANARY",
-		"sub":          "https://panel.invalid/s/tok",
-		"join":         "https://panel.invalid/join/tok123",
-		"keep":         "https://panel.invalid/join/agent/heartbeat",
+		"semi1":          "password=;FAKE_CANARY",
+		"semi2":          "password=alpha;FAKE_CANARY",
+		"quoted":         "password='Alpha1234'FAKE_CANARY",
+		"quoted_semi":    "password='Alpha1234';FAKE_CANARY",
+		"quoted_comma":   "password='Alpha1234',FAKE_CANARY",
+		"dquoted_semi":   `password="Alpha1234";FAKE_CANARY`,
+		"dquoted_key_eq": `"password"=FAKE_CANARY`,
+		"squoted_dict":   `{'password': 'FAKE_CANARY'}`,
+		"json_str":       `{"password":"JSON_SECRET_CANARY","ok":true}`,
+		"bearer":         "Authorization: Bearer x",
+		"api_key":        "RAW_API_KEY_CANARY",
+		"sub-token":      "RAW_SUB_TOKEN_CANARY",
+		"sub":            "https://panel.invalid/s/tok",
+		"join":           "https://panel.invalid/join/tok123",
+		"keep":           "https://panel.invalid/join/agent/heartbeat",
 	})
 	extraRaw, _ := json.Marshal(extra)
-	for _, needle := range []string{"FAKE_CANARY", "Bearer x", "RAW_API_KEY_CANARY", "RAW_SUB_TOKEN_CANARY", "/s/tok", "tok123"} {
+	for _, needle := range []string{"FAKE_CANARY", "JSON_SECRET_CANARY", "Bearer x", "RAW_API_KEY_CANARY", "RAW_SUB_TOKEN_CANARY", "/s/tok", "tok123"} {
 		if strings.Contains(string(extraRaw), needle) {
 			t.Fatalf("RedactDiagDetail leaked %q: %s", needle, string(extraRaw))
 		}
+	}
+	var parsedJSON map[string]any
+	if err := json.Unmarshal([]byte(extra["json_str"].(string)), &parsedJSON); err != nil || parsedJSON["ok"] != true || parsedJSON["password"] != "[REDACTED]" {
+		t.Fatalf("expected valid redacted JSON string preserving ok=true, got %q err=%v", extra["json_str"], err)
 	}
 	if extra["keep"] != "https://panel.invalid/join/agent/heartbeat" {
 		t.Fatalf("heartbeat URL falsely redacted: %v", extra["keep"])
