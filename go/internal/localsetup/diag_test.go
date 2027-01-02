@@ -62,27 +62,30 @@ func TestRedactDiagDetailCoversAllNineSampleClasses(t *testing.T) {
 
 	// Regression checks for semicolon passwords, short Bearer, full URLs, and api_key.
 	extra := RedactDiagDetail(map[string]any{
-		"semi1":          "password=;FAKE_CANARY",
-		"semi2":          "password=alpha;FAKE_CANARY",
-		"quoted":         "password='Alpha1234'FAKE_CANARY",
-		"quoted_semi":    "password='Alpha1234';FAKE_CANARY",
-		"quoted_comma":   "password='Alpha1234',FAKE_CANARY",
-		"dquoted_semi":   `password="Alpha1234";FAKE_CANARY`,
-		"dquoted_key_eq": `"password"=FAKE_CANARY`,
-		"squoted_dict":   `{'password': 'FAKE_CANARY'}`,
-		"json_str":       `{"password":"JSON_SECRET_CANARY","ok":true}`,
-		"json_arr":       `{"password":["FAKE_ARR_1","FAKE_ARR_2"],"ok":true}`,
-		"json_nested":    `{"password":{"inner":"FAKE_NESTED"},"ok":true}`,
-		"json_escaped":   `{\"password\":\"FAKE_ESC\",\"ok\":true}`,
-		"emb_esc_arr":    `resp={\"password\":[\"FAKE_EA1\",\"FAKE_EA2\"],\"ok\":true} end`,
-		"emb_esc_quote":  `resp={\"password\":\"a\\\"bFAKE_EQ\",\"ok\":true} end`,
-		"emb_kv":         `resp={"msg":"password=FAKE_EKV","ok":true} end`,
-		"handle_key_str": `{"handles":{"vh_FAKE_HK_STR":true}}`,
-		"handle_key_map": map[string]any{"vh_FAKE_HK_MAP": true},
+		"semi1":                    "password=;FAKE_CANARY",
+		"semi2":                    "password=alpha;FAKE_CANARY",
+		"quoted":                   "password='Alpha1234'FAKE_CANARY",
+		"quoted_semi":              "password='Alpha1234';FAKE_CANARY",
+		"quoted_comma":             "password='Alpha1234',FAKE_CANARY",
+		"dquoted_semi":             `password="Alpha1234";FAKE_CANARY`,
+		"dquoted_key_eq":           `"password"=FAKE_CANARY`,
+		"squoted_dict":             `{'password': 'FAKE_CANARY'}`,
+		"json_str":                 `{"password":"JSON_SECRET_CANARY","ok":true}`,
+		"json_arr":                 `{"password":["FAKE_ARR_1","FAKE_ARR_2"],"ok":true}`,
+		"json_nested":              `{"password":{"inner":"FAKE_NESTED"},"ok":true}`,
+		"json_escaped":             `{\"password\":\"FAKE_ESC\",\"ok\":true}`,
+		"emb_esc_arr":              `resp={\"password\":[\"FAKE_EA1\",\"FAKE_EA2\"],\"ok\":true} end`,
+		"emb_esc_quote":            `resp={\"password\":\"a\\\"bFAKE_EQ\",\"ok\":true} end`,
+		"emb_kv":                   `resp={"msg":"password=FAKE_EKV","ok":true} end`,
+		"handle_key_str":           `{"handles":{"vh_FAKE_HK_STR":true}}`,
+		"handle_key_map":           map[string]any{"vh_FAKE_HK_MAP": true},
 		"big_int_json":             `{"id":9007199254740993,"password":"FAKE_BIGINT_PW"}`,
 		"meta":                     map[string]any{"log": `resp={\"password\":[\"FAKE_ML_1\",\"FAKE_ML_2\"],\"ok\":true} end`},
 		"esc_arr_kv":               `resp=[\"password=FAKE_ARR_KV\",\"keep\"] end`,
 		"kv_json_val":              `password={"value":"FAKE_KV_JSON"} end`,
+		"kv_bracket_plain":         `password=alpha[123]FAKE_BRKT_1 end`,
+		"kv_bracket_squote":        `password='alpha [123]FAKE_BRKT_2' end`,
+		"kv_bracket_dquote":        `password="alpha [123]FAKE_BRKT_3" end`,
 		"password_vh_FAKE_DIAGKEY": "FAKE_DIAGVAL",
 		"bearer":                   "Authorization: Bearer x",
 		"api_key":                  "RAW_API_KEY_CANARY",
@@ -92,13 +95,15 @@ func TestRedactDiagDetailCoversAllNineSampleClasses(t *testing.T) {
 		"keep":                     "https://panel.invalid/join/agent/heartbeat",
 	})
 	extraRaw, _ := json.Marshal(extra)
-	for _, needle := range []string{"FAKE_CANARY", "JSON_SECRET_CANARY", "FAKE_ARR_1", "FAKE_ARR_2", "FAKE_NESTED", "FAKE_ESC", "FAKE_EA1", "FAKE_EA2", "FAKE_EQ", "FAKE_EKV", "FAKE_HK_STR", "FAKE_HK_MAP", "FAKE_BIGINT_PW", "FAKE_ML_1", "FAKE_ML_2", "FAKE_ARR_KV", "FAKE_KV_JSON", "FAKE_DIAGKEY", "FAKE_DIAGVAL", "Bearer x", "RAW_API_KEY_CANARY", "RAW_SUB_TOKEN_CANARY", "/s/tok", "tok123"} {
+	for _, needle := range []string{"FAKE_CANARY", "JSON_SECRET_CANARY", "FAKE_ARR_1", "FAKE_ARR_2", "FAKE_NESTED", "FAKE_ESC", "FAKE_EA1", "FAKE_EA2", "FAKE_EQ", "FAKE_EKV", "FAKE_HK_STR", "FAKE_HK_MAP", "FAKE_BIGINT_PW", "FAKE_ML_1", "FAKE_ML_2", "FAKE_ARR_KV", "FAKE_KV_JSON", "FAKE_BRKT_1", "FAKE_BRKT_2", "FAKE_BRKT_3", "FAKE_DIAGKEY", "FAKE_DIAGVAL", "Bearer x", "RAW_API_KEY_CANARY", "RAW_SUB_TOKEN_CANARY", "/s/tok", "tok123"} {
 		if strings.Contains(string(extraRaw), needle) {
 			t.Fatalf("RedactDiagDetail leaked %q: %s", needle, string(extraRaw))
 		}
 	}
-	if extra["kv_json_val"] != "password=[REDACTED] end" {
-		t.Fatalf("expected KV-attached JSON redacted cleanly, got %q", extra["kv_json_val"])
+	for _, k := range []string{"kv_json_val", "kv_bracket_plain", "kv_bracket_squote", "kv_bracket_dquote"} {
+		if extra[k] != "password=[REDACTED] end" {
+			t.Fatalf("expected %s redacted cleanly, got %q", k, extra[k])
+		}
 	}
 	colInput := map[string]any{"[REDACTED]": "keep_lit", "vh_COLLIDE_A": 1, "vh_COLLIDE_B": 2}
 	firstCol, _ := json.Marshal(RedactDiagDetail(colInput))

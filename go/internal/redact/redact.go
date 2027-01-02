@@ -70,8 +70,9 @@ var (
 		"password", "passwd", "passphrase", "private_key", "secret",
 		"cookie", "credential", "sub_token", "proxy_url", "isp_proxy", "raw_input",
 	}
-	jsonSecretKeyRe     = regexp.MustCompile(`(?i)^(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)$`)
-	sensitiveKVPrefixRe = regexp.MustCompile(`(?i)(?:\\?["'])?(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)\b(?:\\?["'])?\s*[=:]\s*$`)
+	jsonSecretKeyRe      = regexp.MustCompile(`(?i)^(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)$`)
+	sensitiveKVPrefixRe  = regexp.MustCompile(`(?i)(?:\\?["'])?(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)\b(?:\\?["'])?\s*[=:]\s*$`)
+	sensitiveKVInValueRe = regexp.MustCompile(`(?i)(?:\\?["'])?(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)\b(?:\\?["'])?\s*[=:]\s*(?:\S+|'[^']*|"[^"\\]*(?:\\.[^"\\]*)*)$`)
 )
 
 // RedactMapKeys inserts visited map entries deterministically without allowing
@@ -168,12 +169,12 @@ func redactJSONValue(v any, depth int) any {
 }
 
 func tryRedactJSONDepth(s string, depth int) (string, bool) {
-	if depth > maxRedactDepth {
-		return "", false
-	}
 	trimmed := strings.TrimSpace(s)
 	if len(trimmed) < 2 || (trimmed[0] != '{' && trimmed[0] != '[') {
 		return "", false
+	}
+	if depth > maxRedactDepth {
+		return "[REDACTED]", true
 	}
 	dec := json.NewDecoder(strings.NewReader(trimmed))
 	dec.UseNumber()
@@ -194,8 +195,12 @@ func tryRedactJSONDepth(s string, depth int) (string, bool) {
 }
 
 func tryRedactEscapedJSONDepth(s string, depth int) (string, bool) {
-	if depth > maxRedactDepth || !strings.Contains(s, `\"`) {
+	trimmed := strings.TrimSpace(s)
+	if len(trimmed) < 2 || (trimmed[0] != '{' && trimmed[0] != '[') || !strings.Contains(s, `\"`) {
 		return "", false
+	}
+	if depth >= maxRedactDepth {
+		return "[REDACTED]", true
 	}
 	var unescaped string
 	if err := json.Unmarshal([]byte(`"`+s+`"`), &unescaped); err != nil {
@@ -212,11 +217,19 @@ func tryRedactEscapedJSONDepth(s string, depth int) (string, bool) {
 	return string(encoded[1 : len(encoded)-1]), true
 }
 
-func findBalancedJSONEnd(s string, start int) int {
+type bracketFrame struct {
+	pos int
+	ch  byte
+}
+
+func findBalancedJSONEnd(s string, start int, memo []int) int {
 	if start >= len(s) || (s[start] != '{' && s[start] != '[') {
 		return -1
 	}
-	stack := []byte{s[start]}
+	if memo != nil && memo[start] != 0 {
+		return memo[start]
+	}
+	stack := []bracketFrame{{pos: start, ch: s[start]}}
 	inStr := false
 	escaped := false
 	for j := start + 1; j < len(s); j++ {
@@ -237,14 +250,23 @@ func findBalancedJSONEnd(s string, start int) int {
 		case '"':
 			inStr = true
 		case '{', '[':
-			stack = append(stack, ch)
+			stack = append(stack, bracketFrame{pos: j, ch: ch})
 		case '}', ']':
 			if len(stack) == 0 {
+				if memo != nil {
+					memo[start] = -1
+				}
 				return -1
 			}
 			top := stack[len(stack)-1]
-			if (ch == '}' && top != '{') || (ch == ']' && top != '[') {
+			if (ch == '}' && top.ch != '{') || (ch == ']' && top.ch != '[') {
+				if memo != nil {
+					memo[start] = -1
+				}
 				return -1
+			}
+			if memo != nil {
+				memo[top.pos] = j + 1
 			}
 			stack = stack[:len(stack)-1]
 			if len(stack) == 0 {
@@ -252,14 +274,22 @@ func findBalancedJSONEnd(s string, start int) int {
 			}
 		}
 	}
+	if memo != nil {
+		for _, f := range stack {
+			memo[f.pos] = -1
+		}
+	}
 	return -1
 }
 
-func findBalancedEscapedJSONEnd(s string, start int) int {
+func findBalancedEscapedJSONEnd(s string, start int, memo []int) int {
 	if start >= len(s) || (s[start] != '{' && s[start] != '[') {
 		return -1
 	}
-	stack := []byte{s[start]}
+	if memo != nil && memo[start] != 0 {
+		return memo[start]
+	}
+	stack := []bracketFrame{{pos: start, ch: s[start]}}
 	inEscStr := false
 	for j := start + 1; j < len(s); j++ {
 		ch := s[j]
@@ -277,19 +307,33 @@ func findBalancedEscapedJSONEnd(s string, start int) int {
 			continue
 		}
 		if ch == '{' || ch == '[' {
-			stack = append(stack, ch)
+			stack = append(stack, bracketFrame{pos: j, ch: ch})
 		} else if ch == '}' || ch == ']' {
 			if len(stack) == 0 {
+				if memo != nil {
+					memo[start] = -1
+				}
 				return -1
 			}
 			top := stack[len(stack)-1]
-			if (ch == '}' && top != '{') || (ch == ']' && top != '[') {
+			if (ch == '}' && top.ch != '{') || (ch == ']' && top.ch != '[') {
+				if memo != nil {
+					memo[start] = -1
+				}
 				return -1
+			}
+			if memo != nil {
+				memo[top.pos] = j + 1
 			}
 			stack = stack[:len(stack)-1]
 			if len(stack) == 0 {
 				return j + 1
 			}
+		}
+	}
+	if memo != nil {
+		for _, f := range stack {
+			memo[f.pos] = -1
 		}
 	}
 	return -1
@@ -309,20 +353,37 @@ func redactTextDepth(s string, depth int) string {
 		return redactRegexRules(s)
 	}
 	var b strings.Builder
+	hasKV := strings.ContainsAny(s, "=:")
+	hasEscQuote := strings.Contains(s, `\"`)
+	jsonMemo := make([]int, len(s))
+	var escMemo []int
+	if hasEscQuote {
+		escMemo = make([]int, len(s))
+	}
 	proseStart := 0
 	n := len(s)
 	for i := 0; i < n; {
 		if s[i] == '{' || s[i] == '[' {
+			if hasKV && sensitiveKVInValueRe.MatchString(s[proseStart:i]) {
+				// Fast-forward past the active sensitive KV value token so we never
+				// split inside it or re-match the regex on every nested bracket.
+				j := i
+				for j < n && s[j] != ' ' && s[j] != '\t' && s[j] != '\r' && s[j] != '\n' {
+					j++
+				}
+				i = j
+				continue
+			}
 			matchedEnd := -1
 			matchedRedacted := ""
-			if end := findBalancedJSONEnd(s, i); end != -1 {
+			if end := findBalancedJSONEnd(s, i, jsonMemo); end != -1 {
 				if redacted, ok := tryRedactJSONDepth(s[i:end], depth+1); ok {
 					matchedEnd = end
 					matchedRedacted = redacted
 				}
 			}
-			if matchedEnd == -1 {
-				if end := findBalancedEscapedJSONEnd(s, i); end != -1 {
+			if matchedEnd == -1 && hasEscQuote {
+				if end := findBalancedEscapedJSONEnd(s, i, escMemo); end != -1 {
 					if redacted, ok := tryRedactEscapedJSONDepth(s[i:end], depth+1); ok {
 						matchedEnd = end
 						matchedRedacted = redacted
@@ -332,7 +393,7 @@ func redactTextDepth(s string, depth int) string {
 			if matchedEnd != -1 {
 				prefix := s[proseStart:i]
 				b.WriteString(redactRegexRules(prefix))
-				if sensitiveKVPrefixRe.MatchString(prefix) {
+				if hasKV && sensitiveKVPrefixRe.MatchString(prefix) {
 					for matchedEnd < n && s[matchedEnd] != ' ' && s[matchedEnd] != '\t' && s[matchedEnd] != '\r' && s[matchedEnd] != '\n' {
 						matchedEnd++
 					}

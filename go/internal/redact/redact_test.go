@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRedactTextCoversAllSecretClasses(t *testing.T) {
@@ -201,6 +202,54 @@ func TestRedactTextCoversAllSecretClasses(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		if got := RedactText(collideIn); got != firstOut {
 			t.Fatalf("non-deterministic collision output on iter %d: %q != %q", i, got, firstOut)
+		}
+	}
+	// Password values containing array-like brackets must stay intact during KV redaction.
+	for _, tc := range []struct {
+		input string
+		want  string
+	}{
+		{"password=alpha[123]FAKE_CANARY end", "password=[REDACTED] end"},
+		{"password='alpha [123]FAKE_CANARY' end", "password=[REDACTED] end"},
+		{`password="alpha [123]FAKE_CANARY" end`, "password=[REDACTED] end"},
+	} {
+		if got := RedactText(tc.input); got != tc.want {
+			t.Fatalf("bracket password redaction mismatch: input=%q got=%q want=%q", tc.input, got, tc.want)
+		}
+	}
+	// Critical recursion depth (embedded escaped JSON password array at depth 15) must fail closed.
+	var deep any = `resp={\"password\":[\"FAKE_D1\",\"FAKE_D2\"],\"ok\":true} end`
+	for d := 0; d < 15; d++ {
+		deep = map[string]any{"n": deep}
+	}
+	deepBytes, _ := json.Marshal(deep)
+	deepOut := RedactText(string(deepBytes))
+	if strings.Contains(deepOut, "FAKE_D1") || strings.Contains(deepOut, "FAKE_D2") {
+		t.Fatalf("critical depth overflow leaked secret: %s", deepOut)
+	}
+	var deepParsed map[string]any
+	if err := json.Unmarshal([]byte(deepOut), &deepParsed); err != nil {
+		t.Fatalf("critical depth output invalid JSON: %v", err)
+	}
+}
+
+func TestRedactTextUnclosedBracketsAreLinearTime(t *testing.T) {
+	// Compare 2000 vs 20000 unclosed brackets (10x input growth).
+	// O(n) scales ~10x; O(n^2) would scale ~100x.
+	for _, suffix := range []string{"", "]"} {
+		small := strings.Repeat("[", 2000) + suffix
+		large := strings.Repeat("[", 20000) + suffix
+		t0 := time.Now()
+		_ = RedactText(small)
+		dSmall := time.Since(t0)
+		t1 := time.Now()
+		_ = RedactText(large)
+		dLarge := time.Since(t1)
+		if dLarge > 5*time.Second {
+			t.Fatalf("unclosed bracket redaction too slow (%v for len=%d)", dLarge, len(large))
+		}
+		if dSmall > 0 && float64(dLarge)/float64(dSmall) > 40.0 {
+			t.Fatalf("unclosed bracket redaction looks superlinear: small=%v large=%v ratio=%.1fx", dSmall, dLarge, float64(dLarge)/float64(dSmall))
 		}
 	}
 }
