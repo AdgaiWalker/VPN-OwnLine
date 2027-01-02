@@ -5,6 +5,7 @@
 - **日期**：`2027-01-02`
 - **基线**：`main @ 5c7653c`（`v1.5.11` + PR #14 CI 并发加固）
 - **理论与对标沉淀**：[CONCLUSIONS.md](../../research/CONCLUSIONS.md) | [02-architecture-and-control-plane.md](../../research/papers/02-architecture-and-control-plane.md) | [02-self-hosted-vpn-and-control-planes.md](../../research/github-projects/02-self-hosted-vpn-and-control-planes.md)
+- **原子级验收标准与基线报告**：[2027-01-02-architecture-simplification-acceptance.md](2027-01-02-architecture-simplification-acceptance.md)
 - **前置红线规则**：[AGENTS.md](../../AGENTS.md)
 
 ---

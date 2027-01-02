@@ -1,0 +1,161 @@
+# 零停机极简架构重构 — 原子级验收标准与基线报告
+
+> Status: ACTIVE
+
+- **日期**：`2027-01-02`
+- **基线提交**：`main @ b2c8c83`（`v1.5.11` + PR #14 CI 并发加固 + PR #15 架构方案）
+- **关联方案**：[2027-01-02-zero-downtime-architecture-simplification.md](2027-01-02-zero-downtime-architecture-simplification.md)
+- **理论与对标沉淀**：[CONCLUSIONS.md](../../research/CONCLUSIONS.md)
+- **仓库红线入口**：[AGENTS.md](../../AGENTS.md)
+
+---
+
+## 一、验收总览与判定规则
+
+### 1.1 总计 57 项原子级验收条目
+
+| 分组 | 覆盖范围 | 原子条目数 | 当前基线状态（`b2c8c83`） | 阻断级别 |
+| :--- | :--- | ---: | :--- | :--- |
+| **G** | 全局零停机与契约冻结红线（`AC-G01` ~ `AC-G08`） | 8 | `8 PASS`（每阶段必重验） | 强制阻断（不可豁免） |
+| **P1** | 断 `installer->httpapi` + `ApplyTxn` + 三处 SSOT + 前端拆分（`AC-P1-01` ~ `AC-P1-14`） | 14 | `1 PASS / 13 BASELINE_FAIL` | 合并阻断 |
+| **P2** | `nodeagent` `config_pull_v1` 声明式拉取与混合舰队（`AC-P2-01` ~ `AC-P2-14`） | 14 | `14 BASELINE_FAIL` | 合并阻断 |
+| **P3A** | 服务端 `ops`/`panel`/`core` 收拢与停写双轨（`AC-P3A-01` ~ `AC-P3A-08`） | 8 | `8 BASELINE_FAIL` | 合并阻断 |
+| **P3B** | 本机控制面收拢与消除镜像层（`AC-P3B-01` ~ `AC-P3B-07`） | 7 | `7 BASELINE_FAIL` | 合并阻断 |
+| **REL** | 收官对抗审查、发版与生产灰度（`AC-REL-01` ~ `AC-REL-06`） | 6 | `6 PENDING_RELEASE` | 发版/上线阻断 |
+| **合计** | 全周期端到端验收矩阵 | **57** | **9 PASS / 42 BASELINE_FAIL / 6 PENDING_RELEASE** | **零豁免执行** |
+
+### 1.2 判定规则（二元化，拒绝模糊口径）
+
+1. **证据三要素**：每项从 `BASELINE_FAIL` 转为 `PASS`，必须同时附带：(a) 可复现命令的真实退出码 `0` 与关键输出片段；(b) 对应 commit SHA / PR #；(c) 如属静态禁令规则，附带一次“红灯演练”（故意违规确认失败后还原）。
+2. **零口头豁免**：`G` 组与所有 `P0/P1` 项禁止“先合并后补”；任何单项失败则该 Phase PR 不得合入 `main`。
+3. **测试结果口径**：`PASS`（通过）、`FAIL`（不通过）、`BASELINE_FAIL`（基线已知待改）、`PENDING_RELEASE`（待收官发版/人工确认后执行）。
+
+### 1.3 `main @ b2c8c83` 实测基线快照
+
+| 指标 | 基线实测值 | 终态目标 |
+| :--- | :--- | :--- |
+| `go/internal/...` 包数量 | `19` | 收敛向 `5` 核心深模块（过渡期仅允许零依赖小叶包） |
+| `internal/installer` 是否 import `internal/httpapi` | `True` | `False`（静态门禁锁死） |
+| `internal/agent` 是否 import `internal/localsetup` | `True` | `False`（静态门禁锁死） |
+| 非文档/非构建目录硬编码 `v1.5.11` 文件数 | `14` | `0`（仅根 `VERSION` + 同步镜像） |
+| `go/internal/httpapi/server.go` 行数 | `1788`（`Server` 42 字段、8 锁） | 显著瘦身，缓存戳合为 `stateVersionStamp` |
+| `go/internal/core` 导出符号数 | `195`（6,533 LOC，fan-in 10） | `<= 136`（压减 `>= 30%`） |
+| `go/internal/localsetup/diag.go` 是否覆盖 `AKID` / `vless` | `False` / `False` | `True` / `True`（复用 `internal/redact`） |
+| UX `outcomes` 枚举数（`httpapi` vs `localsetup`） | `6` vs `9`（已漂移） | 单一源 `contracts/ux-schema.json` 完全一致 |
+| `ownlinecli/node.go` 存在 `nodeAddControl` 镜像适配层 | `True` | `False`（已删除） |
+| `localsetup/server.go` 存在 `InstallWorkflowFactory` 回调反转 | `True` | `False`（已删除） |
+| `scheduler.go` 调用 `RecordLocalTrafficSample` 双写 | `True` | `False`（停写保读） |
+| `ui/apps/web/src/dashboard/Modals.tsx` 行数 | `1533` | `< 250`（按领域拆至 `dashboard/modals/`） |
+| `go/internal/localsetup/node_billing.go` 行数 | `1056` | 收拢/薄化 |
+
+---
+
+## 二、Group G：全局零停机与契约冻结红线（每 Phase 必过）
+
+| ID | 验收项 | 可执行验证命令 / 检查方式 | 二元通过标准（Oracle） | 基线 |
+| :--- | :--- | :--- | :--- | :--- |
+| `AC-G01` | 离线全量质量门禁 | `TZ=UTC ./scripts/test.sh` | 退出码 `0`，`0 failed`（基线 `99 passed`） | `PASS` |
+| `AC-G02` | 多时区 Go `-race` 回归 | `(cd go && TZ=Asia/Shanghai GOPROXY=off go test -mod=vendor -race ./internal/core/... ./internal/httpapi/... ./internal/scheduler/... ./cmd/ownlined/... && TZ=America/Los_Angeles GOPROXY=off go test -mod=vendor ./internal/core/... ./internal/httpapi/... ./internal/scheduler/...)` | 三时区全部退出码 `0`，零 `DATA RACE` | `PASS` |
+| `AC-G03` | 零 CGO 三平台交叉编译与依赖白名单 | `(cd go && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -mod=vendor ./cmd/ownlined && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -mod=vendor ./cmd/ownlined && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -mod=vendor ./cmd/ownline ./cmd/ownline-setup)`；核对 `go/go.mod` | 全部编译退出码 `0`；`go/go.mod` 外部依赖仅 `golang.org/x/crypto`、`golang.org/x/sys`（构建临时产物测后清理） | `PASS` |
+| `AC-G04` | 静态架构与镜像同步门禁 | `python3 scripts/sync_contracts.py --check && python3 scripts/sync_embed.py --check && python3 scripts/zero_drift.py check && python3 scripts/lint_repo_invariants.py && python3 scripts/lint_go_invariants.py` | 全部退出码 `0`，`0 violations`，零断链，零 emoji | `PASS` |
+| `AC-G05` | 持久化磁盘 Schema 零破坏 | 跑存量 fixture 读取测试（`nodes.json`、`settings.json`、`fleet_state.json`、`agent_tokens.json`、`quota_settings.json`、`remote_apply_state.json`、`traffic_local.json`） | `v1.5.9`/`v1.5.11` 存量 JSON 无需手工迁移即可完整反序列化、不丢字段 | `PASS` |
+| `AC-G06` | 外部线协议零破坏 | `tests/contract/test_http_contract.py`、`tests/contract/test_cli_contract.py`、`tests/contract/test_local_setup_contract.py`、`tests/ui-framework-contract.test.js` | 双前缀 `/api/*` 与 `/*`、`/s/<token>`、`/events` SSE、`/join/agent/heartbeat`、`ownline` CLI JSON 全部向后兼容 PASS | `PASS` |
+| `AC-G07` | PR 6/6 CI 全绿且零告警 | `gh pr checks <pr>` + `gh api repos/AdgaiWalker/VPN-OwnLine/check-runs/<jid>/annotations` | 6 项 PR CI 全 `success`，`macos-latest` 按设计跳过，6 job annotations 均为空（0 `Restore cache failed`） | `PASS` |
+| `AC-G08` | 生产隔离与人类确认红线 | 审阅 diff 与执行记录 | 未连接或改动 `https://v.goodloop.si/`；无未获显式确认的删节点、重置密码、重装 OS 操作 | `PASS` |
+
+---
+
+## 三、Group P1：Phase 1 — 断倒挂 + `ApplyTxn` + 三处 SSOT + 前端拆分
+
+| ID | 验收项 | 可执行验证命令 / 检查方式 | 二元通过标准（Oracle） | 基线 |
+| :--- | :--- | :--- | :--- | :--- |
+| `AC-P1-01` | `installer` 彻底断 `httpapi` 依赖 | `(cd go && go list -mod=vendor -f '{{.Imports}}' ./internal/installer)` | 输出**不包含** `internal/httpapi` | `BASELINE_FAIL` |
+| `AC-P1-02` | `RenderCanonicalCaddyfile` 迁入 `internal/render/caddy.go` | `git grep -n "RenderCanonicalCaddyfile" go/ scripts/ tests/` | 唯一定义为 `go/internal/render/caddy.go`；`installer.go:870`、`cmd/ownlined/main.go:476,479`、`installer_test.go:159`、`first_boot_test.go:32`、`lint_repo_invariants.py:46,57`、`test_reset_admin_password.py:12,21` 全部更新且测试通过 | `BASELINE_FAIL` |
+| `AC-P1-03` | `httpapi` 禁被外部生产包 import 守卫 | 运行 `python3 scripts/lint_go_invariants.py`；并做一次红灯演练（在非 `cmd/ownlined` 测试临时插入 import `internal/httpapi`） | 正常 `exit 0`；红灯演练 `exit 1` 并命中新规则名（演练后还原） | `BASELINE_FAIL` |
+| `AC-P1-04` | `core/applytxn.go` 可逆事务原语 | 检查行数、import 与单测 `(cd go && go test -mod=vendor -race -run TestApplyTxn ./internal/core/...)` | `< 150` LOC，不含 `net/http`；验证：(1) 全部成功且 `Commit()` 后不调用 Undo；(2) 第 k 步失败或未 `Commit()` 时严格按 LIFO 逆序调用前 k-1 步 Undo；(3) 多个 Undo 报错经 `errors.Join` 全保留不吞错；(4) 重复调用 `Rollback` 幂等 | `BASELINE_FAIL` |
+| `AC-P1-05` | 本机 `sing-box` 与 `Caddy` 更新接入 `ApplyTxn` | `(cd go && go test -mod=vendor -race -run "Test.*(Apply|Caddy)" ./internal/httpapi/...)` | 共享锁路径 `/run/ownline-service.lock`（测试/不可写回退 `<configDir>/.ownline-service.lock`）；`sing-box check`/`caddy validate` 失败时不改动线上原文件；`systemctl` 重启失败时自动还原配置与 Manifest（首次无 Manifest 则删新建文件），属主权限保持 `0640 root:sing-box` 与 `0600 root:root` | `BASELINE_FAIL` |
+| `AC-P1-06` | 零依赖叶包 `internal/redact` 收拢全仓脱敏 | `(cd go && go list -mod=vendor -f '{{.Imports}}' ./internal/redact)` + `git grep -n "redactRules\|diagPEMRe\|diagKVRe" go/` | `internal/redact` 无任何仓库内依赖；`core/redact.go`、`httpapi/redact.go`、`localsetup/diag.go`、`localsetup/node_billing.go` 全部委托至 `internal/redact` | `BASELINE_FAIL` |
+| `AC-P1-07` | 本机诊断日志脱敏缺口闭环 | `(cd go && go test -mod=vendor -race -run TestRedact ./internal/localsetup/... ./internal/redact/...)` | 覆盖并脱敏全部 9 类样本：`AKID...`、`vless://`、`hysteria2://`、`socks5://`、`user:pass@host:port`、`host:port:user:pass`、PEM 私钥、`/s/<token>`、`/join/<token>` | `BASELINE_FAIL` |
+| `AC-P1-08` | `contracts/ux-schema.json` 消除 6 vs 9 漂移 | `python3 scripts/sync_contracts.py --check` + `git grep -n "validUXOutcomes\|uxOutcomes" go/` | `httpapi` 与 `localsetup` 均读取 `contracts.LoadUXSchema()`；两者接受的 `episodes`/`outcomes`/`triggers` 集合 100% 相同（不再出现本机合法而服务端拒收） | `BASELINE_FAIL` |
+| `AC-P1-09` | UX Schema 静态检查迁移 | 运行 `python3 scripts/lint_repo_invariants.py`；做一次红灯演练（在临时副本注入非法大写 outcome） | `check_event_registry_schema` 改为校验 `contracts/ux-schema.json`（不再依赖 `localsetup/diag.go` 正则）；红灯演练 `exit 1` | `BASELINE_FAIL` |
+| `AC-P1-10` | 根 `VERSION` 单一真相源与镜像同步 | `python3 scripts/sync_contracts.py --check` + 检查 `go/internal/contracts/contracts.go` | 根目录存在 `VERSION`；自动同步 `go/internal/contracts/embedded/version.json`（复用 `//go:embed embedded/*.json`）、`ui/apps/web/src/sdk/generated/version.json`、`deploy/install.sh` 标记块 | `BASELINE_FAIL` |
+| `AC-P1-11` | 消除 14 处硬编码版本号 | `git grep -n "v1\.5\.11" -- ':!VERSION' ':!go/internal/contracts/embedded/version.json' ':!ui/apps/web/src/sdk/generated/version.json' ':!deploy/install.sh' ':!web/*' ':!go/internal/assets/embedded/*' ':!docs/*' ':!research/*'` + `python3 -m unittest tests/test_upgrade_script_safety.py -v` | 除 `VERSION` 与自动同步镜像外无硬编码版本常量；Go 侧引用 `contracts.Version` 且支持 `-ldflags -X` 覆盖；`test_upgrade_script_safety.py` 全绿 | `BASELINE_FAIL` |
+| `AC-P1-12` | `Modals.tsx` 按领域拆分且保持单懒加载入口 | `wc -l ui/apps/web/src/dashboard/Modals.tsx` + `ls ui/apps/web/src/dashboard/modals/` | 主入口 `< 250` LOC；拆出 `BillingModal`、`IspModal`、`NetworkDiagModal`、`ClientHubModal`、`RelayModal`、`AttachAgentModal`、`SystemModals`；`DashboardApp.tsx` 仍保持单一 `import("../dashboard/Modals")` | `BASELINE_FAIL` |
+| `AC-P1-13` | `billingFormat.ts` 消除前端计费重复逻辑 | `git grep -n "function formatMoney\|function formatBillingMoney\|function resolveMeterKind" ui/apps/web/src/` | 上述函数与 `resolveHostDirectional`/`billingHostTone`/`inferFormMode`/`inferFormLimit` 仅在 `dashboard/billingFormat.ts` 定义一次，由 `QuotaBanner.tsx` 与 `BillingModal.tsx` 共用 | `BASELINE_FAIL` |
+| `AC-P1-14` | 前端重建、嵌入同步与 Vitest 绿灯 | `node ui/scripts/build_entries.mjs --check && python3 scripts/sync_embed.py --check && pnpm --dir ui exec vitest run --maxWorkers=2` | 同步零漂移；Vitest `15/15` 文件全部 PASS（含 `dashboard.test.tsx` 与 `billing.test.tsx`）；`web/index.html` 与 `dashboard-*.js` 无新增多余首屏 chunk | `PASS` |
+
+---
+
+## 四、Group P2：Phase 2 — Tailscale NetMap 声明式拉取（`config_pull_v1`）
+
+| ID | 验收项 | 可执行验证命令 / 检查方式 | 二元通过标准（Oracle） | 基线 |
+| :--- | :--- | :--- | :--- | :--- |
+| `AC-P2-01` | `protocol.go` 纯向后兼容扩展 | 交叉序列化单测（旧版请求发新版 master + 新版请求发旧版结构） | 仅新增 `omitempty` 字段（`Capabilities`、`AppliedTemplateSHA256`、`LastApply`、`DesiredConfig`）；老 agent 与新 master 互通零报错 | `BASELINE_FAIL` |
+| `AC-P2-02` | 稳态心跳零额外负载 | 单测对比稳态 `ConfigSHA256`/`AppliedTemplateSHA256` 已匹配时的响应 JSON | 响应体中**不包含** `desired_config` 字段，字节数与 `v1.5.11` 等价 | `BASELINE_FAIL` |
+| `AC-P2-03` | `DesiredConfigBundle` Base64 与体积上限 | 单测构造正常（`< 128 KiB`）与超限（`> 128 KiB`）bundle | `ConfigJSON` / `ManifestJSON` 经 Base64 字节级精确校验 SHA-256；超过 `128 KiB` 明确拒绝下发并告警（安全低于 `agent.go:381` 的 `256 KiB` 读上限） | `BASELINE_FAIL` |
+| `AC-P2-04` | VLESS REALITY 私钥边缘水合与零外泄 | 单测模拟 master `nodes.json` 无 `PrivateKey` 的远端节点 | master 下发 `__OWNLINE_PRESERVE_REALITY_PRIVATE_KEY__` + `PreserveRealityKey: true` + `TemplateSHA256`；边缘在内存中从本机 `config.json` 水合私钥；网络响应/日志/回报中绝无私钥明文；回报同时含实际落盘 `ConfigSHA256` 与 `AppliedTemplateSHA256` | `BASELINE_FAIL` |
+| `AC-P2-05` | 边缘安全校验（防伪造/防串节点） | 故障注入单测（篡改 `ConfigJSON` 1 字节 / 错误 `NodeID` / 错误 `System` / 错误 Bearer / 错误 `X-OwnLine-Host`） | 全部被拒绝且不改动 `/opt/sing-box/config.json` 与 Provenance；写审计日志并回报 `failed` | `BASELINE_FAIL` |
+| `AC-P2-06` | `Revision` 单调递增防回放/防降级 | 单测先应用 `Revision=5`，再下发 `Revision=4` | 边缘拒绝旧 `Revision`，保持 `Revision=5` 生效状态 | `BASELINE_FAIL` |
+| `AC-P2-07` | 坏配置自动回滚与防死循环熔断 | 故障注入单测（模拟 `sing-box check` 失败或重启失败） | `ApplyTxn` 自动回滚至旧配置与旧 Manifest，保持服务可用；下一跳心跳上报 `LastApply{Status: "rolled_back"}`；边缘记录 `last_failed_sha`，同一坏 SHA 不再无限重试直到 master 下发新 `Revision` | `BASELINE_FAIL` |
+| `AC-P2-08` | 配额熔断期不误拉起 `sing-box` | 单测置 `QuotaPaused=true` 后下发新 `DesiredConfig` | 新配置与 Manifest 原子落盘且更新 SHA，但 `sing-box` 保持**停止**状态直到配额恢复 | `BASELINE_FAIL` |
+| `AC-P2-09` | 共享锁、文件属主与零 systemd unit 改动 | 检查 `nodeagent` 锁路径与 `attach_agent.go` | 使用 `/run/ownline-service.lock`（测试回退 `<configDir>/.ownline-service.lock`），保持 `0640 root:sing-box` / `0600 root:root`；不改 `ownline-agent.service` 现有 unit 模板 | `BASELINE_FAIL` |
+| `AC-P2-10` | `pending_apply` 动态加速至 `15s` 收敛 | HTTP 单测模拟节点标记 `pending_apply=true` 与收敛后 | 未收敛时心跳响应 `heartbeat_sec: 15`；匹配 `AppliedTemplateSHA256`/`ConfigSHA256` 后清除 `pending_apply` 并恢复默认 `heartbeat_sec: 60` | `BASELINE_FAIL` |
+| `AC-P2-11` | 新节点零 SSH `queued_pull` 与订阅门控 | HTTP 集成测试（`POST /api/editnode` / `/hy2/toggle` + `GET /s/<tok>/clash`） | 带 `config_pull_v1` 的远端节点变更返回 `mode: "queued_pull"`，零 SSH 拨号、零 409 host-key；收敛前 Clash 输出 `udp: false`，收敛心跳到达后恢复 | `BASELINE_FAIL` |
+| `AC-P2-12` | 老版本远端节点 SSH 兜底零中断 | HTTP 集成测试（不声明 `config_pull_v1` 的节点） | 仍走既有 SSH/manual 路径并返回引导升级 agent 提示，不中断现有 `v1.5.9`/`v1.5.11` 节点 | `BASELINE_FAIL` |
+| `AC-P2-13` | 声明式收敛状态机 PBT | `(cd go && go test -mod=vendor -race -run TestPBTConfigPull ./internal/nodeagent/... ./internal/httpapi/...)` | 至少 `>= 100` 个随机种子序列覆盖并发编辑、丢包重试、乱序 `Revision`、坏配置回滚、配额熔断交错，零不变量违背 | `BASELINE_FAIL` |
+| `AC-P2-14` | 预留目标视角诊断挂钩 | 检查 `go/internal/nodeagent/protocol.go` | `HeartbeatResponse` 包含可选 `PendingTask *DiagTask` 预留字段（`omitempty`），不影响现有载荷大小 | `BASELINE_FAIL` |
+
+---
+
+## 五、Group P3A：Phase 3A — 服务端 `ops` / `panel` / `core` 收拢
+
+| ID | 验收项 | 可执行验证命令 / 检查方式 | 二元通过标准（Oracle） | 基线 |
+| :--- | :--- | :--- | :--- | :--- |
+| `AC-P3A-01` | `httpapi` 缓存版本戳统一与 `Server` 瘦身 | 检查 `bootstrapCacheKey`/`subFastCacheKey`/`deviceRoutesCacheKey` 与 `Server` 结构体 | 三处重复 15 字段版本戳收敛为内嵌 `stateVersionStamp`；`Server` 移除已下沉的 `diag*`/`remoteSSH*`/`nodeWriteSem` 等字段 | `BASELINE_FAIL` |
+| `AC-P3A-02` | `handlePostEditNode` 拆分与消灭 `batch_[abc].go` | 检查文件列表与函数行数 | `batch_a.go` / `batch_b.go` / `batch_c.go` 全部删除并按领域归位；`handlePostEditNode` 拆解为三段清晰函数，单函数 `<= 120` LOC | `BASELINE_FAIL` |
+| `AC-P3A-03` | `ops` 隔离与零 `net/http` 服务端耦合 | `python3 scripts/lint_go_invariants.py` + `go list` 检查 | `netdiag`/`dataplane`/`ops` 不 import `internal/httpapi` 或 `net/http` 服务端 handler（纯客户端探测除外，明确枚举允许范围） | `BASELINE_FAIL` |
+| `AC-P3A-04` | 淘汰 `BillingStore`/`TelemetryStore` 浅壳与 `splitFleetStateDoc` | `git grep -n "splitFleetStateDoc\|type BillingStore\|type TelemetryStore" go/internal/` | 全部迁移至 `FleetStateStore` 直接类型化读写，零过渡浅壳残留 | `BASELINE_FAIL` |
+| `AC-P3A-05` | 消除包级全局 `var fleetCache` | `git grep -n "var .*fleetCache" go/internal/core/` + 跑 `I16-A` 外部改写测试 | 缓存归属 `FleetStateStore` 实例；外部直接改写 `fleet_state.json` 仍立即失效命中最新值 | `BASELINE_FAIL` |
+| `AC-P3A-06` | `internal/core` 导出表面压减 `>= 30%` | 统计脚本计算 `core` 非测试导出符号数 | 导出符号从基线 `195` 降至 `<= 136` | `BASELINE_FAIL` |
+| `AC-P3A-07` | `traffic_local.json` 停写保读 + 单一网卡扫描 | `git grep -n "RecordLocalTrafficSample" go/internal/scheduler/` + 跑老数据热力图回归测试 | `scheduler.go` 不再写入 `traffic_local.json`；`displayDaily` 保留存量只读合并（52 周历史零丢失）；删除重复 `/sys/class/net` 遍历，统一调用 `ReadInterfaceCounters()` | `BASELINE_FAIL` |
+| `AC-P3A-08` | 条件性退休 `remote_apply.go` SSH 推送 | 仅当线上核实 100% 远端节点具备 `config_pull_v1` 后执行 | 未满足前置条件前**保持兼容不删**；满足后删除 `remote_apply.go` 与 `Server.remoteSSH` 缓存，且全量门禁仍绿 | `BASELINE_FAIL` |
+
+---
+
+## 六、Group P3B：Phase 3B — 本机控制面收拢与契约闭环
+
+| ID | 验收项 | 可执行验证命令 / 检查方式 | 二元通过标准（Oracle） | 基线 |
+| :--- | :--- | :--- | :--- | :--- |
+| `AC-P3B-01` | `agent` 彻底断 `localsetup` 依赖 + 静态禁令 | `go list -mod=vendor -f '{{.Imports}}' ./internal/agent` + `lint_go_invariants.py` | 输出**不含** `internal/localsetup`；红灯演练确认禁令触发 | `BASELINE_FAIL` |
+| `AC-P3B-02` | 删除回调反转钩子 | `git grep -n "InstallWorkflowFactory\|NodeWorkflowFactory" go/` | 无任何匹配（回调反转已消除） | `BASELINE_FAIL` |
+| `AC-P3B-03` | 删除 `nodeAddControl` 80 行镜像适配层 | `git grep -n "type nodeAddControl" go/` | 无任何匹配 | `BASELINE_FAIL` |
+| `AC-P3B-04` | 盲凭据安全红线不变量 | 跑 `tests/contract/test_cli_contract.py` + `tests/contract/test_local_setup_contract.py` + `vault` 测试 | `ownline serve` 守护进程仍是唯一内存凭据持有者，CLI 输出与诊断日志零明文凭据 | `BASELINE_FAIL` |
+| `AC-P3B-05` | 0→1 小白安装器全平台构建与冒烟 | `python3 scripts/build_go_installer.py --build --version ci --out-dir dist-ci && python3 scripts/build_go_installer.py --smoke dist-ci`（CI 含 macOS Universal `lipo` 验证） | Blank-PATH 冒烟通过，macOS 包含 `arm64` + `x86_64` | `BASELINE_FAIL` |
+| `AC-P3B-06` | Go 内部包收敛与净代码量下降 | `go list -mod=vendor ./internal/... \| wc -l` + 非测生产 LOC 对比 | 清晰收拢向 5 核心深模块拓扑（`core`/`ops`/`panel`/`setup`/`nodeagent` 边界清楚、零环零倒挂），非测试生产代码较 `49,708` LOC 净减少 | `BASELINE_FAIL` |
+| `AC-P3B-07` | `contracts/api-contract.yaml` 自动对齐 | 运行 `python3 scripts/sync_contracts.py --check` + 新增路由索引校验测试 | 文档枚举的路由/红线与 `httpapi/server.go` 实际路由一致，零静默漂移 | `BASELINE_FAIL` |
+
+---
+
+## 七、Group REL：收官对抗审查与生产灰度验收（需用户显式确认）
+
+| ID | 验收项 | 可执行验证命令 / 检查方式 | 二元通过标准（Oracle） | 基线 |
+| :--- | :--- | :--- | :--- | :--- |
+| `AC-REL-01` | 独立对抗性 Review | 启动只读 Codex `gpt-6.2-sol` (`xhigh`) 全量审查重构后 diff | `0 P0`、`0 P1`；全部发现项形成闭环记录 | `PENDING_RELEASE` |
+| `AC-REL-02` | 单文件发版递增 `v1.6.0` | 仅修改根 `VERSION` + `python3 scripts/sync_contracts.py --sync` + 重建同步 | 人工改动版本源数 = `1`，`test_upgrade_script_safety.py` 与 `TZ=UTC ./scripts/test.sh` 全绿 | `PENDING_RELEASE` |
+| `AC-REL-03` | 6 资产 Release CD 与校验清单 | `gh release view v1.6.0 --json assets` | 全部 6 项资产齐全（Linux/macOS/Windows 安装器、`ownlined` amd64/arm64、`SHA256SUMS.txt`），CD 6/6 全绿 | `PENDING_RELEASE` |
+| `AC-REL-04` | `v.goodloop.si` 原子升级与历史保留 | 用户显式确认后走面板一键升级（含 20s 自动回滚机制） | 升级后版本显示 `v1.6.0`；硅谷 + 俄勒冈 `2/2` 计量在线；52 周热力图历史天数零减少 | `PENDING_RELEASE` |
+| `AC-REL-05` | 俄勒冈远端零 SSH `ai_only` 切换实测 | 面板点击「一键切为仅 AI 分流」 | 返回 `queued_pull`，不弹 SSH 密码或 host-key 弹窗，**`<= 15s` 内自动收敛**并回传新 `ConfigSHA256` / `AppliedTemplateSHA256` | `PENDING_RELEASE` |
+| `AC-REL-06` | 线上三段链路诊断与分流验真 | 面板运行「链路诊断」+ AI/非 AI 出口对比 | 诊断正常返回且无泄漏；AI 域名走 Webshare 住宅出口，非 AI 流量走俄勒冈直连，热 RTT 较此前全局模式（`~406ms`）显著回落 | `PENDING_RELEASE` |
+
+---
+
+## 八、阶段签收台账（执行期间回填）
+
+| 阶段 | PR # | Merge SHA | CI Run ID | 通过 / 总项 | 审理 / Codex 记录 | 日期 | 结论 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| Baseline | PR #15 | `b2c8c83` | `53256681346` | `9 / 57`（G 组 8 + P1-14） | 文档 5 项审理已闭环 | `2027-01-02` | `BASELINE_LOCKED` |
+| Phase 1 | TBD | TBD | TBD | `0 / 14` | TBD | TBD | `NOT_STARTED` |
+| Phase 2 | TBD | TBD | TBD | `0 / 14` | TBD | TBD | `NOT_STARTED` |
+| Phase 3A | TBD | TBD | TBD | `0 / 8` | TBD | TBD | `NOT_STARTED` |
+| Phase 3B | TBD | TBD | TBD | `0 / 7` | TBD | TBD | `NOT_STARTED` |
+| Release (`v1.6.0`) | TBD | TBD | TBD | `0 / 6` | TBD | TBD | `NOT_STARTED` |
