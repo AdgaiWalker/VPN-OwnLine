@@ -77,9 +77,26 @@ http:
     - method: GET
       path: /s/*
     - method: GET
-      path: /s/device/*
+      path: /s/device/join
+    - method: GET
+      path: /s/device/feed/*
     - method: GET
       path: /sub
+    - method: POST
+      path: /s/device/claim
+      note: "Browser pairing cookie claim authenticated by one-time grant"
+    - method: POST
+      path: /s/device/resume
+      note: "Paired browser cookie authentication"
+    - method: POST
+      path: /s/device/acknowledge
+      note: "Paired browser cookie authentication"
+    - method: POST
+      path: /s/device/challenge
+      note: "Paired browser cookie authentication"
+    - method: POST
+      path: /s/device/prove
+      note: "Paired browser cookie authentication"
     - method: POST
       path: /join/agent/heartbeat
       note: "Per-host Bearer token authentication (config_pull_v1 / telemetry)"

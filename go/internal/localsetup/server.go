@@ -30,7 +30,8 @@ import (
 type Server struct {
 	statePath        string
 	workflowMu       sync.Mutex
-	workflowSvc      *agent.Service
+	installSvc       *agent.Service
+	nodeSvc          *agent.Service
 	approvals        approvalStore
 	openLocal        func(string)
 	noBrowser        bool

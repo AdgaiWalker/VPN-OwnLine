@@ -81,20 +81,32 @@ func (w workflowControl) ClearVaultHandle(handle string) {
 	w.srv.ClearVaultHandle(handle)
 }
 
-func (s *Server) workflowService() *agent.Service {
-	s.workflowMu.Lock()
-	defer s.workflowMu.Unlock()
-	if s.workflowSvc != nil {
-		return s.workflowSvc
-	}
+func (s *Server) newWorkflowService() *agent.Service {
 	ctrl := workflowControl{
 		LoopbackControl: agent.LoopbackControl{State: s.workflowStateInfo(), OpenBrowser: s.openLocal},
 		srv:             s,
 	}
 	svc := agent.NewService(s.Version, ctrl)
 	svc.Jobs.Dir = s.workflowJobsDir()
-	s.workflowSvc = svc
 	return svc
+}
+
+func (s *Server) installWorkflowService() *agent.Service {
+	s.workflowMu.Lock()
+	defer s.workflowMu.Unlock()
+	if s.installSvc == nil {
+		s.installSvc = s.newWorkflowService()
+	}
+	return s.installSvc
+}
+
+func (s *Server) nodeWorkflowService() *agent.Service {
+	s.workflowMu.Lock()
+	defer s.workflowMu.Unlock()
+	if s.nodeSvc == nil {
+		s.nodeSvc = s.newWorkflowService()
+	}
+	return s.nodeSvc
 }
 
 func (s *Server) handleInstallWorkflow(w http.ResponseWriter, r *http.Request, body map[string]any) {
@@ -111,12 +123,12 @@ func (s *Server) handleInstallWorkflow(w http.ResponseWriter, r *http.Request, b
 		})
 		return
 	}
-	svc := s.workflowService()
+	svc := s.installWorkflowService()
 	s.writeJSON(w, http.StatusOK, svc.Execute(r.Context(), tool, agent.Input{JobID: jobID, Slot: "ssh"}))
 }
 
 func (s *Server) handleNodeWorkflow(w http.ResponseWriter, r *http.Request, body map[string]any) {
-	svc := s.workflowService()
+	svc := s.nodeWorkflowService()
 	switch textField(body, "action") {
 	case "add":
 		params := agent.NodeAddParams{
