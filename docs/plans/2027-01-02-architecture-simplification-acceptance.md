@@ -14,15 +14,15 @@
 
 ### 1.1 总计 57 项原子级验收条目
 
-| 分组 | 覆盖范围 | 原子条目数 | 当前基线状态（`b2c8c83`） | 阻断级别 |
+| 分组 | 覆盖范围 | 原子条目数 | 当前状态（`refactor/phase1-boundaries-ssot-modals @ e1fb86b`） | 阻断级别 |
 | :--- | :--- | ---: | :--- | :--- |
 | **G** | 全局零停机与契约冻结红线（`AC-G01` ~ `AC-G08`） | 8 | `8 PASS`（每阶段必重验） | 强制阻断（不可豁免） |
-| **P1** | 断 `installer->httpapi` + `ApplyTxn` + 三处 SSOT + 前端拆分（`AC-P1-01` ~ `AC-P1-14`） | 14 | `1 PASS / 13 BASELINE_FAIL` | 合并阻断 |
+| **P1** | 断 `installer->httpapi` + `ApplyTxn` + 三处 SSOT + 前端拆分（`AC-P1-01` ~ `AC-P1-14`） | 14 | `14 PASS` | 合并阻断 |
 | **P2** | `nodeagent` `config_pull_v1` 声明式拉取与混合舰队（`AC-P2-01` ~ `AC-P2-14`） | 14 | `14 BASELINE_FAIL` | 合并阻断 |
 | **P3A** | 服务端 `ops`/`panel`/`core` 收拢与停写双轨（`AC-P3A-01` ~ `AC-P3A-08`） | 8 | `8 BASELINE_FAIL` | 合并阻断 |
 | **P3B** | 本机控制面收拢与消除镜像层（`AC-P3B-01` ~ `AC-P3B-07`） | 7 | `7 BASELINE_FAIL` | 合并阻断 |
 | **REL** | 收官对抗审查、发版与生产灰度（`AC-REL-01` ~ `AC-REL-06`） | 6 | `6 PENDING_RELEASE` | 发版/上线阻断 |
-| **合计** | 全周期端到端验收矩阵 | **57** | **9 PASS / 42 BASELINE_FAIL / 6 PENDING_RELEASE** | **零豁免执行** |
+| **合计** | 全周期端到端验收矩阵 | **57** | **22 PASS / 29 BASELINE_FAIL / 6 PENDING_RELEASE** | **零豁免执行** |
 
 ### 1.2 判定规则（二元化，拒绝模糊口径）
 
@@ -69,20 +69,41 @@
 
 | ID | 验收项 | 可执行验证命令 / 检查方式 | 二元通过标准（Oracle） | 基线 |
 | :--- | :--- | :--- | :--- | :--- |
-| `AC-P1-01` | `installer` 彻底断 `httpapi` 依赖 | `(cd go && go list -mod=vendor -f '{{.Imports}}' ./internal/installer)` | 输出**不包含** `internal/httpapi` | `BASELINE_FAIL` |
-| `AC-P1-02` | `RenderCanonicalCaddyfile` 迁入 `internal/render/caddy.go` | `git grep -n "RenderCanonicalCaddyfile" go/ scripts/ tests/` | 唯一定义为 `go/internal/render/caddy.go`；`installer.go:870`、`cmd/ownlined/main.go:476,479`、`installer_test.go:159`、`first_boot_test.go:32`、`lint_repo_invariants.py:46,57`、`test_reset_admin_password.py:12,21` 全部更新且测试通过 | `BASELINE_FAIL` |
-| `AC-P1-03` | `httpapi` 禁被外部生产包 import 守卫 | 运行 `python3 scripts/lint_go_invariants.py`；并做一次红灯演练（在非 `cmd/ownlined` 测试临时插入 import `internal/httpapi`） | 正常 `exit 0`；红灯演练 `exit 1` 并命中新规则名（演练后还原） | `BASELINE_FAIL` |
-| `AC-P1-04` | `core/applytxn.go` 可逆事务原语 | 检查行数、import 与单测 `(cd go && go test -mod=vendor -race -run TestApplyTxn ./internal/core/...)` | `< 150` LOC，不含 `net/http`；验证：(1) 全部成功且 `Commit()` 后不调用 Undo；(2) 第 k 步失败或未 `Commit()` 时严格按 LIFO 逆序调用前 k-1 步 Undo；(3) 多个 Undo 报错经 `errors.Join` 全保留不吞错；(4) 重复调用 `Rollback` 幂等 | `BASELINE_FAIL` |
-| `AC-P1-05` | 本机 `sing-box` 与 `Caddy` 更新接入 `ApplyTxn` | `(cd go && go test -mod=vendor -race -run "Test.*(Apply|Caddy)" ./internal/httpapi/...)` | 共享锁路径 `/run/ownline-service.lock`（测试/不可写回退 `<configDir>/.ownline-service.lock`）；`sing-box check`/`caddy validate` 失败时不改动线上原文件；`systemctl` 重启失败时自动还原配置与 Manifest（首次无 Manifest 则删新建文件），属主权限保持 `0640 root:sing-box` 与 `0600 root:root` | `BASELINE_FAIL` |
-| `AC-P1-06` | 零依赖叶包 `internal/redact` 收拢全仓脱敏 | `(cd go && go list -mod=vendor -f '{{.Imports}}' ./internal/redact)` + `git grep -n "redactRules\|diagPEMRe\|diagKVRe" go/` | `internal/redact` 无任何仓库内依赖；`core/redact.go`、`httpapi/redact.go`、`localsetup/diag.go`、`localsetup/node_billing.go` 全部委托至 `internal/redact` | `BASELINE_FAIL` |
-| `AC-P1-07` | 本机诊断日志脱敏缺口闭环 | `(cd go && go test -mod=vendor -race -run TestRedact ./internal/localsetup/... ./internal/redact/...)` | 覆盖并脱敏全部 9 类样本：`AKID...`、`vless://`、`hysteria2://`、`socks5://`、`user:pass@host:port`、`host:port:user:pass`、PEM 私钥、`/s/<token>`、`/join/<token>` | `BASELINE_FAIL` |
-| `AC-P1-08` | `contracts/ux-schema.json` 消除 6 vs 9 漂移 | `python3 scripts/sync_contracts.py --check` + `git grep -n "validUXOutcomes\|uxOutcomes" go/` | `httpapi` 与 `localsetup` 均读取 `contracts.LoadUXSchema()`；两者接受的 `episodes`/`outcomes`/`triggers` 集合 100% 相同（不再出现本机合法而服务端拒收） | `BASELINE_FAIL` |
-| `AC-P1-09` | UX Schema 静态检查迁移 | 运行 `python3 scripts/lint_repo_invariants.py`；做一次红灯演练（在临时副本注入非法大写 outcome） | `check_event_registry_schema` 改为校验 `contracts/ux-schema.json`（不再依赖 `localsetup/diag.go` 正则）；红灯演练 `exit 1` | `BASELINE_FAIL` |
-| `AC-P1-10` | 根 `VERSION` 单一真相源与镜像同步 | `python3 scripts/sync_contracts.py --check` + 检查 `go/internal/contracts/contracts.go` | 根目录存在 `VERSION`；自动同步 `go/internal/contracts/embedded/version.json`（复用 `//go:embed embedded/*.json`）、`ui/apps/web/src/sdk/generated/version.json`、`deploy/install.sh` 标记块 | `BASELINE_FAIL` |
-| `AC-P1-11` | 消除 14 处硬编码版本号 | `git grep -n "v1\.5\.11" -- ':!VERSION' ':!go/internal/contracts/embedded/version.json' ':!ui/apps/web/src/sdk/generated/version.json' ':!deploy/install.sh' ':!web/*' ':!go/internal/assets/embedded/*' ':!docs/*' ':!research/*'` + `python3 -m unittest tests/test_upgrade_script_safety.py -v` | 除 `VERSION` 与自动同步镜像外无硬编码版本常量；Go 侧引用 `contracts.Version` 且支持 `-ldflags -X` 覆盖；`test_upgrade_script_safety.py` 全绿 | `BASELINE_FAIL` |
-| `AC-P1-12` | `Modals.tsx` 按领域拆分且保持单懒加载入口 | `wc -l ui/apps/web/src/dashboard/Modals.tsx` + `ls ui/apps/web/src/dashboard/modals/` | 主入口 `< 250` LOC；拆出 `BillingModal`、`IspModal`、`NetworkDiagModal`、`ClientHubModal`、`RelayModal`、`AttachAgentModal`、`SystemModals`；`DashboardApp.tsx` 仍保持单一 `import("../dashboard/Modals")` | `BASELINE_FAIL` |
-| `AC-P1-13` | `billingFormat.ts` 消除前端计费重复逻辑 | `git grep -n "function formatMoney\|function formatBillingMoney\|function resolveMeterKind" ui/apps/web/src/` | 上述函数与 `resolveHostDirectional`/`billingHostTone`/`inferFormMode`/`inferFormLimit` 仅在 `dashboard/billingFormat.ts` 定义一次，由 `QuotaBanner.tsx` 与 `BillingModal.tsx` 共用 | `BASELINE_FAIL` |
+| `AC-P1-01` | `installer` 彻底断 `httpapi` 依赖 | `(cd go && go list -mod=vendor -f '{{.Imports}}' ./internal/installer)` | 输出**不包含** `internal/httpapi` | `PASS` |
+| `AC-P1-02` | `RenderCanonicalCaddyfile` 迁入 `internal/render/caddy.go` | `git grep -n "RenderCanonicalCaddyfile" go/ scripts/ tests/` | 唯一定义为 `go/internal/render/caddy.go`；`installer.go:870`、`cmd/ownlined/main.go:476,479`、`installer_test.go:159`、`first_boot_test.go:32`、`lint_repo_invariants.py:46,57`、`test_reset_admin_password.py:12,21` 全部更新且测试通过 | `PASS` |
+| `AC-P1-03` | `httpapi` 禁被外部生产包 import 守卫 | 运行 `python3 scripts/lint_go_invariants.py`；并做一次红灯演练（在非 `cmd/ownlined` 测试临时插入 import `internal/httpapi`） | 正常 `exit 0`；红灯演练 `exit 1` 并命中新规则名（演练后还原） | `PASS` |
+| `AC-P1-04` | `core/applytxn.go` 可逆事务原语 | 检查行数、import 与单测 `(cd go && go test -mod=vendor -race -run TestApplyTxn ./internal/core/...)` | `< 150` LOC，不含 `net/http`；验证：(1) 全部成功且 `Commit()` 后不调用 Undo；(2) 第 k 步失败或未 `Commit()` 时严格按 LIFO 逆序调用前 k-1 步 Undo；(3) 多个 Undo 报错经 `errors.Join` 全保留不吞错；(4) 重复调用 `Rollback` 幂等 | `PASS` |
+| `AC-P1-05` | 本机 `sing-box` 与 `Caddy` 更新接入 `ApplyTxn` | `(cd go && go test -mod=vendor -race -run "Test.*(Apply|Caddy)" ./internal/httpapi/...)` | 共享锁路径 `/run/ownline-service.lock`（测试/不可写回退 `<configDir>/.ownline-service.lock`）；`sing-box check`/`caddy validate` 失败时不改动线上原文件；`systemctl` 重启失败时自动还原配置与 Manifest（首次无 Manifest 则删新建文件），属主权限保持 `0640 root:sing-box` 与 `0600 root:root` | `PASS` |
+| `AC-P1-06` | 零依赖叶包 `internal/redact` 收拢全仓脱敏 | `(cd go && go list -mod=vendor -f '{{.Imports}}' ./internal/redact)` + `git grep -n "redactRules\|diagPEMRe\|diagKVRe" go/` | `internal/redact` 无任何仓库内依赖；`core/redact.go`、`httpapi/redact.go`、`localsetup/diag.go`、`localsetup/node_billing.go` 全部委托至 `internal/redact` | `PASS` |
+| `AC-P1-07` | 本机诊断日志脱敏缺口闭环 | `(cd go && go test -mod=vendor -race -run TestRedact ./internal/localsetup/... ./internal/redact/...)` | 覆盖并脱敏全部 9 类样本：`AKID...`、`vless://`、`hysteria2://`、`socks5://`、`user:pass@host:port`、`host:port:user:pass`、PEM 私钥、`/s/<token>`、`/join/<token>` | `PASS` |
+| `AC-P1-08` | `contracts/ux-schema.json` 消除 6 vs 9 漂移 | `python3 scripts/sync_contracts.py --check` + `git grep -n "validUXOutcomes\|uxOutcomes" go/` | `httpapi` 与 `localsetup` 均读取 `contracts.LoadUXSchema()`；两者接受的 `episodes`/`outcomes`/`triggers` 集合 100% 相同（不再出现本机合法而服务端拒收） | `PASS` |
+| `AC-P1-09` | UX Schema 静态检查迁移 | 运行 `python3 scripts/lint_repo_invariants.py`；做一次红灯演练（在临时副本注入非法大写 outcome） | `check_event_registry_schema` 改为校验 `contracts/ux-schema.json`（不再依赖 `localsetup/diag.go` 正则）；红灯演练 `exit 1` | `PASS` |
+| `AC-P1-10` | 根 `VERSION` 单一真相源与镜像同步 | `python3 scripts/sync_contracts.py --check` + 检查 `go/internal/contracts/contracts.go` | 根目录存在 `VERSION`；自动同步 `go/internal/contracts/embedded/version.json`（复用 `//go:embed embedded/*.json`）、`ui/apps/web/src/sdk/generated/version.json`、`deploy/install.sh` 标记块 | `PASS` |
+| `AC-P1-11` | 消除 14 处硬编码版本号 | `git grep -n "v1\.5\.11" -- ':!VERSION' ':!go/internal/contracts/embedded/version.json' ':!ui/apps/web/src/sdk/generated/version.json' ':!deploy/install.sh' ':!web/*' ':!go/internal/assets/embedded/*' ':!docs/*' ':!research/*'` + `python3 -m unittest tests/test_upgrade_script_safety.py -v` | 除 `VERSION` 与自动同步镜像外无硬编码版本常量；Go 侧引用 `contracts.Version` 且支持 `-ldflags -X` 覆盖；`test_upgrade_script_safety.py` 全绿 | `PASS` |
+| `AC-P1-12` | `Modals.tsx` 按领域拆分且保持单懒加载入口 | `wc -l ui/apps/web/src/dashboard/Modals.tsx` + `ls ui/apps/web/src/dashboard/modals/` | 主入口 `< 250` LOC；拆出 `BillingModal`、`IspModal`、`NetworkDiagModal`、`ClientHubModal`、`RelayModal`、`AttachAgentModal`、`SystemModals`；`DashboardApp.tsx` 仍保持单一 `import("../dashboard/Modals")` | `PASS` |
+| `AC-P1-13` | `billingFormat.ts` 消除前端计费重复逻辑 | `git grep -n "function formatMoney\|function formatBillingMoney\|function resolveMeterKind" ui/apps/web/src/` | 上述函数与 `resolveHostDirectional`/`billingHostTone`/`inferFormMode`/`inferFormLimit` 仅在 `dashboard/billingFormat.ts` 定义一次，由 `QuotaBanner.tsx` 与 `BillingModal.tsx` 共用 | `PASS` |
 | `AC-P1-14` | 前端重建、嵌入同步与 Vitest 绿灯 | `node ui/scripts/build_entries.mjs --check && python3 scripts/sync_embed.py --check && pnpm --dir ui exec vitest run --maxWorkers=2` | 同步零漂移；Vitest `15/15` 文件全部 PASS（含 `dashboard.test.tsx` 与 `billing.test.tsx`）；`web/index.html` 与 `dashboard-*.js` 无新增多余首屏 chunk | `PASS` |
+
+### 3.1 Phase 1 实测验收证据（`refactor/phase1-boundaries-ssot-modals @ e1fb86b`）
+
+- **提交组成**：`45fbcf0`（`ui-modals` 拆分 `Modals.tsx` 与 `billingFormat.ts`）、`b6aa163`（`go-boundary` 断 `installer -> httpapi`、`RenderCanonicalCaddyfile` 迁入 `internal/render`、`core/applytxn.go` 事务原语与共享锁）、`131c14f`（`ssot-unify` `internal/redact`、`contracts/ux-schema.json`、根 `VERSION` 与 `contracts.Version`）、`fb2838d`（集成联调与 `web/` + `payload.tar.gz` 重建）、`e2335f1`–`e1fb86b`（Codex 审理闭环与方案 A 简化收敛）。
+- **核心实测指标**：
+  - `go/internal/installer` 导入列表不含 `internal/httpapi`（`AC-P1-01`）；
+  - `go/internal/core/applytxn.go` = `95` LOC（`< 150` LOC，不含 `net/http`）（`AC-P1-04`）；
+  - `go/internal/redact` 仅依赖 Go 标准库 `[encoding/json io regexp sort strconv strings]`（`AC-P1-06`）；
+  - `go/internal/redact/redact.go` 按方案 A 收敛简化为 `628` LOC（较 `2387345` 的 `925` LOC 净减 `297` 行，全文件改动 `-315` 行）；
+  - `ui/apps/web/src/dashboard/Modals.tsx` = `54` LOC（`< 250` LOC），嵌入资源 `payload.tar.gz` = `96428` 字节（`AC-P1-12`/`AC-P1-14`）；
+  - `build_go_installer.py --check-repro` 可复现构建通过（`sha256: d09c399dc68bb9710a9b501638e66aa93fa7b97465af6207610fc2cf62d2cbfb`），`-ldflags -X` 默认 `v1.5.11` 与覆盖 `v9.9.9` 均验证通过（`AC-P1-10`/`AC-P1-11`）。
+- **红灯演练**：`AC-P1-03`（`no_external_httpapi_import`）与 `AC-P1-09`（`check_event_registry_schema`）均在 `fb2838d` 集成阶段执行故意违规演练并确认返回 `exit 1`，还原后恢复 `exit 0`。
+- **离线门禁与交叉编译（`e1fb86b`）**：
+  - 5 项静态门禁（`sync_contracts.py --check`、`sync_embed.py --check`、`zero_drift.py check`、`lint_repo_invariants.py`、`lint_go_invariants.py`）全部退出码 `0`（`0 violations`）；
+  - `TZ=UTC ./scripts/test.sh`：`102 checks/tests passed in 40.48s`（`0 failed`）；
+  - 多时区 Go 回归：`Asia/Shanghai` `-race`（`core`/`httpapi`/`localsetup`/`redact`/`scheduler`/`cmd/ownlined`）与 `America/Los_Angeles`（`core`/`httpapi`/`localsetup`/`redact`/`scheduler`）全部 `PASS`；
+  - 三平台 `CGO_ENABLED=0` 交叉编译（`linux/amd64`、`linux/arm64`、`windows/amd64` `ownline`/`ownline-setup`）全部退出码 `0`（临时产物已清理）。
+- **Codex 审理与纯文本脱敏边界声明**：
+  - Round 1–5 已完整闭环所有架构边界、`core.Txn` 回滚与锁竞争、systemd 非 `ptrace` 监听归属校验（保持 `deploy/systemd/admin.service` 无 `CAP_SYS_PTRACE`）、HY2 TLS 原子写、JSON 64 位整数精度、对象键防撞脱敏与递归深度 fail-closed；
+  - Round 6–14 持续聚焦于无语法约束纯文本中的混合引号对抗性 fuzzing，按用户决策（方案 A）明确划定边界：`internal/redact` 保证结构化 JSON/转义 JSON 递归脱敏、9 类已知凭据/URL/句柄、标准 KV 与 `Basic|Bearer`（含 `auth_type=Bearer password=...` 安全元数据共现）以及 `O(n)` 括号缓存；无语法混合引号自由文本的精准兄弟字段切分列为非目标，后续在 Phase 2/3 通过结构化日志从源头消除。
+  - 全程未触碰生产 `https://v.goodloop.si/`（`AC-G08`）。
 
 ---
 
@@ -154,7 +175,7 @@
 | 阶段 | PR # | Merge SHA | CI Run ID | 通过 / 总项 | 审理 / Codex 记录 | 日期 | 结论 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | Baseline | PR #15 | `b2c8c83` | `53256681346` | `9 / 57`（G 组 8 + P1-14） | 文档 5 项审理已闭环 | `2027-01-02` | `BASELINE_LOCKED` |
-| Phase 1 | TBD | TBD | TBD | `0 / 14` | TBD | TBD | `NOT_STARTED` |
+| Phase 1 | 待开 PR（`refactor/phase1-boundaries-ssot-modals`） | `e1fb86b` | 待回填 | `14 / 14`（+ G 组 `8 / 8`） | Codex 14 轮审理：R1–R5 关闭全部架构/事务/锁/systemd/TLS/SSOT 问题；R6–R14 纯文本混合引号对抗 fuzzing 按用户决策（方案 A）划界收敛 | `2027-01-02` | `READY_FOR_PR_MERGE` |
 | Phase 2 | TBD | TBD | TBD | `0 / 14` | TBD | TBD | `NOT_STARTED` |
 | Phase 3A | TBD | TBD | TBD | `0 / 8` | TBD | TBD | `NOT_STARTED` |
 | Phase 3B | TBD | TBD | TBD | `0 / 7` | TBD | TBD | `NOT_STARTED` |
