@@ -212,6 +212,8 @@ func TestRedactTextCoversAllSecretClasses(t *testing.T) {
 		{"password=alpha[123]FAKE_CANARY end", "password=[REDACTED] end"},
 		{"password='alpha [123]FAKE_CANARY' end", "password=[REDACTED] end"},
 		{`password="alpha [123]FAKE_CANARY" end`, "password=[REDACTED] end"},
+		{"password='alpha beta'[123]FAKE_CANARY end", "password=[REDACTED] end"},
+		{`password=alpha;token=["FAKE_1", "FAKE_CANARY"] end`, "password=[REDACTED] end"},
 	} {
 		if got := RedactText(tc.input); got != tc.want {
 			t.Fatalf("bracket password redaction mismatch: input=%q got=%q want=%q", tc.input, got, tc.want)
@@ -234,23 +236,34 @@ func TestRedactTextCoversAllSecretClasses(t *testing.T) {
 }
 
 func TestRedactTextUnclosedBracketsAreLinearTime(t *testing.T) {
-	// Compare 2000 vs 20000 unclosed brackets (10x input growth).
+	// Compare 2000 vs 20000 brackets (10x input growth).
 	// O(n) scales ~10x; O(n^2) would scale ~100x.
-	for _, suffix := range []string{"", "]"} {
-		small := strings.Repeat("[", 2000) + suffix
-		large := strings.Repeat("[", 20000) + suffix
-		t0 := time.Now()
-		_ = RedactText(small)
-		dSmall := time.Since(t0)
-		t1 := time.Now()
-		_ = RedactText(large)
-		dLarge := time.Since(t1)
-		if dLarge > 5*time.Second {
-			t.Fatalf("unclosed bracket redaction too slow (%v for len=%d)", dLarge, len(large))
-		}
-		if dSmall > 0 && float64(dLarge)/float64(dSmall) > 40.0 {
-			t.Fatalf("unclosed bracket redaction looks superlinear: small=%v large=%v ratio=%.1fx", dSmall, dLarge, float64(dLarge)/float64(dSmall))
-		}
+	cases := []struct {
+		name  string
+		build func(n int) string
+	}{
+		{"unclosed", func(n int) string { return strings.Repeat("[", n) }},
+		{"matched_tail", func(n int) string { return strings.Repeat("[", n) + "]" }},
+		{"mismatched_tail", func(n int) string { return strings.Repeat("[", n) + "}" }},
+		{"status_prefix", func(n int) string { return "status=" + strings.Repeat("[", n) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			small := tc.build(2000)
+			large := tc.build(20000)
+			t0 := time.Now()
+			_ = RedactText(small)
+			dSmall := time.Since(t0)
+			t1 := time.Now()
+			_ = RedactText(large)
+			dLarge := time.Since(t1)
+			if dLarge > 5*time.Second {
+				t.Fatalf("%s too slow (%v for len=%d)", tc.name, dLarge, len(large))
+			}
+			if dSmall > 0 && float64(dLarge)/float64(dSmall) > 40.0 {
+				t.Fatalf("%s looks superlinear: small=%v large=%v ratio=%.1fx", tc.name, dSmall, dLarge, float64(dLarge)/float64(dSmall))
+			}
+		})
 	}
 }
 

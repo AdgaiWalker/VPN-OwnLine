@@ -86,6 +86,8 @@ func TestRedactDiagDetailCoversAllNineSampleClasses(t *testing.T) {
 		"kv_bracket_plain":         `password=alpha[123]FAKE_BRKT_1 end`,
 		"kv_bracket_squote":        `password='alpha [123]FAKE_BRKT_2' end`,
 		"kv_bracket_dquote":        `password="alpha [123]FAKE_BRKT_3" end`,
+		"kv_quoted_space_suffix":   `password='alpha beta'[123]FAKE_BRKT_4 end`,
+		"kv_chained_array":         `password=alpha;token=["FAKE_CH_1", "FAKE_CH_2"] end`,
 		"password_vh_FAKE_DIAGKEY": "FAKE_DIAGVAL",
 		"bearer":                   "Authorization: Bearer x",
 		"api_key":                  "RAW_API_KEY_CANARY",
@@ -95,12 +97,12 @@ func TestRedactDiagDetailCoversAllNineSampleClasses(t *testing.T) {
 		"keep":                     "https://panel.invalid/join/agent/heartbeat",
 	})
 	extraRaw, _ := json.Marshal(extra)
-	for _, needle := range []string{"FAKE_CANARY", "JSON_SECRET_CANARY", "FAKE_ARR_1", "FAKE_ARR_2", "FAKE_NESTED", "FAKE_ESC", "FAKE_EA1", "FAKE_EA2", "FAKE_EQ", "FAKE_EKV", "FAKE_HK_STR", "FAKE_HK_MAP", "FAKE_BIGINT_PW", "FAKE_ML_1", "FAKE_ML_2", "FAKE_ARR_KV", "FAKE_KV_JSON", "FAKE_BRKT_1", "FAKE_BRKT_2", "FAKE_BRKT_3", "FAKE_DIAGKEY", "FAKE_DIAGVAL", "Bearer x", "RAW_API_KEY_CANARY", "RAW_SUB_TOKEN_CANARY", "/s/tok", "tok123"} {
+	for _, needle := range []string{"FAKE_CANARY", "JSON_SECRET_CANARY", "FAKE_ARR_1", "FAKE_ARR_2", "FAKE_NESTED", "FAKE_ESC", "FAKE_EA1", "FAKE_EA2", "FAKE_EQ", "FAKE_EKV", "FAKE_HK_STR", "FAKE_HK_MAP", "FAKE_BIGINT_PW", "FAKE_ML_1", "FAKE_ML_2", "FAKE_ARR_KV", "FAKE_KV_JSON", "FAKE_BRKT_1", "FAKE_BRKT_2", "FAKE_BRKT_3", "FAKE_BRKT_4", "FAKE_CH_1", "FAKE_CH_2", "FAKE_DIAGKEY", "FAKE_DIAGVAL", "Bearer x", "RAW_API_KEY_CANARY", "RAW_SUB_TOKEN_CANARY", "/s/tok", "tok123"} {
 		if strings.Contains(string(extraRaw), needle) {
 			t.Fatalf("RedactDiagDetail leaked %q: %s", needle, string(extraRaw))
 		}
 	}
-	for _, k := range []string{"kv_json_val", "kv_bracket_plain", "kv_bracket_squote", "kv_bracket_dquote"} {
+	for _, k := range []string{"kv_json_val", "kv_bracket_plain", "kv_bracket_squote", "kv_bracket_dquote", "kv_quoted_space_suffix", "kv_chained_array"} {
 		if extra[k] != "password=[REDACTED] end" {
 			t.Fatalf("expected %s redacted cleanly, got %q", k, extra[k])
 		}
