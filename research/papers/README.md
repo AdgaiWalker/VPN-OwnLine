@@ -2,7 +2,7 @@
 
 Catalog of networking, congestion control, proxy chaining, censorship-resistance, and residential-proxy measurement literature tracked for OwnLine. Consolidated conclusions live in [../CONCLUSIONS.md](../CONCLUSIONS.md).
 
-## Master Index (15 Entries)
+## Master Index (19 Entries)
 
 | # | Year | Venue | Short Title | Authors | Group | OwnLine Takeaway |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -21,8 +21,12 @@ Catalog of networking, congestion control, proxy chaining, censorship-resistance
 | 13 | 2019 | IEEE S&P | Resident Evil: Understanding Residential IP Proxy as a Dark Service | Mi, Feng, Liao, Liu, Wang, Qian, Li et al. | Residential Proxy | First large-scale map of RESIP pools, asymmetrical peer bottlenecks, and abuse |
 | 14 | 2023 / 2024 | IEEE EuroS&PW / IMC-area | Inside Residential IP Proxies & User-Installed RESIPs | Chiapponi, Dacier, Thonnard; Khan et al. | Residential Proxy | Details multi-hop Superproxy -> backend -> gateway backhaul latency inflation |
 | 15 | 2012 / 2013 / 2019 | ACM IMC / TMA / RFC 7871 | Remote DNS, CDN Mapping, EDNS Client Subnet & CalcuLatency | Otto et al.; Calder et al.; USENIX Security | DNS / Latency | Explains why remote DNS/proxy causes triangle routing (`OR -> EWR`) |
+| 16 | 2026 | arXiv:2608.25512 | Spatiotemporal Composability (Cordis) | Yifan Shi, Wei Zhang, Tianyi Cui | Architecture / Control Plane | Revertible Effects (`ApplyTxn`) and Reactive Coeffects (`inject` boundaries) |
+| 17 | 2015 / 2016 | EuroSys / ACM Queue | Borg, Omega, and Kubernetes | Verma et al.; Burns, Grant, Oppenheimer, Brewer, Wilkes | Architecture / Control Plane | Level-triggered declarative pull over `nodeagent` heartbeat instead of SSH push |
+| 18 | 2006 | Technical Paper | Out of the Tar Pit | Ben Moseley, Peter Marks | Architecture / Control Plane | Cut accidental state/cache/wrapper complexity; separate state, pure render, control |
+| 19 | 2018 / 2021 | Book (Stanford) | A Philosophy of Software Design (APoSD) | John Ousterhout | Architecture / Control Plane | Consolidate 19 packages into 5 deep acyclic modules; remove pass-through adapters |
 
-Detailed notes live in [01-network-transport-and-residential-proxy.md](01-network-transport-and-residential-proxy.md).
+Detailed notes live in [01-network-transport-and-residential-proxy.md](01-network-transport-and-residential-proxy.md) and [02-architecture-and-control-plane.md](02-architecture-and-control-plane.md).
 
 ---
 
