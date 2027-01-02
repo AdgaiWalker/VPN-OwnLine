@@ -23,7 +23,10 @@ var (
 		{regexp.MustCompile(`https?://\S+/join/(?:attach/|attach-binary/)?[A-Za-z0-9._~-]{6,}\S*`), "[REDACTED]"},
 		{regexp.MustCompile(`(/join/(?:attach/|attach-binary/)?)[A-Za-z0-9._~-]{6,}`), "${1}[REDACTED]"},
 		{regexp.MustCompile(`\b(?:vh|chk)_[A-Za-z0-9_-]+`), "[REDACTED]"},
-		{regexp.MustCompile(`(?i)((?:\\?["'])?(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub_token|agent_token|join[_-]token|api[_-]?key|token)\b(?:\\?["'])?\s*[=:]\s*)(?:(?:\\?"[^"\\]*(?:\\.[^"\\]*)*\\?"|'[^']*')[^\s;,)\]}]*|\S+)`), "${1}[REDACTED]"},
+		// Quoted JSON / escaped-JSON key-value (preserves structural commas/braces).
+		{regexp.MustCompile(`(?i)(\\?"(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)\\?"\s*:\s*)(?:\\?"[^"\\]*(?:\\.[^"\\]*)*\\?"|\S+)`), "${1}[REDACTED]"},
+		// Unquoted KV / shell / log assignment (fail-closed: consumes full non-whitespace tail even after quotes).
+		{regexp.MustCompile(`(?i)((?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)\b\s*[=:]\s*)(?:\\?"[^"\\]*(?:\\.[^"\\]*)*\\?"\S*|'[^']*'\S*|\S+)`), "${1}[REDACTED]"},
 	}
 
 	safeMetaKeys = map[string]bool{

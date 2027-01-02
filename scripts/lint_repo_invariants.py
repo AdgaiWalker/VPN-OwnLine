@@ -417,7 +417,7 @@ def check_event_registry_schema(root: Path, ctx: _RepoCtx | None = None) -> list
         return [_err("event_registry_schema", schema_rel, f"Invalid JSON in {schema_rel}: {exc}")]
     if not isinstance(data, dict) or not (type(data.get("schema_version")) is int and data.get("schema_version") == 1):
         errors.append(_err("event_registry_schema", schema_rel, "schema_version must be integer 1"))
-    if isinstance(data, dict) and "updated_at" in data and (not isinstance(data.get("updated_at"), str) or not data["updated_at"].strip()):
+    if not isinstance(data, dict) or not isinstance(data.get("updated_at"), str) or not data["updated_at"].strip():
         errors.append(_err("event_registry_schema", schema_rel, "updated_at must be a non-empty string"))
     sc_re = _rx(r"^[a-z][a-z0-9_]*$")
     for field in ("episodes", "outcomes", "triggers", "surfaces", "platforms", "friction_keys"):

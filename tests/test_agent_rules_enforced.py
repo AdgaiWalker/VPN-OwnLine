@@ -238,6 +238,15 @@ class AgentRulesEnforcedTests(unittest.TestCase):
             errs = lri.check_event_registry_schema(tmp)
             self.assertTrue(any("updated_at" in e["message"] for e in errs), errs)
 
+        missing_updated_at = dict(base, schema_version=1)
+        self.assertTrue(sc._validate_ux_schema(missing_updated_at))
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            (tmp / "contracts").mkdir()
+            (tmp / "contracts" / "ux-schema.json").write_text(json.dumps(missing_updated_at), encoding="utf-8")
+            errs = lri.check_event_registry_schema(tmp)
+            self.assertTrue(any("updated_at" in e["message"] for e in errs), errs)
+
 
 if __name__ == "__main__":
     unittest.main()

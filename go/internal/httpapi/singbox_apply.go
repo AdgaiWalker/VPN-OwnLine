@@ -6,12 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -100,42 +100,168 @@ func defaultRestartSingBox(ctx context.Context, dataDir string) error {
 	return defaultControlSingBox(ctx, dataDir, "restart")
 }
 
-func parseExpectedTCPListeners(cfgBytes []byte) []string {
+type expectedEndpoint struct {
+	proto string
+	port  int
+}
+
+func parseExpectedEndpoints(cfgBytes []byte) []expectedEndpoint {
 	var doc struct {
 		Inbounds []struct {
 			Type       string `json:"type"`
 			Network    string `json:"network"`
-			Listen     string `json:"listen"`
 			ListenPort int    `json:"listen_port"`
 		} `json:"inbounds"`
 	}
 	if len(cfgBytes) == 0 || json.Unmarshal(cfgBytes, &doc) != nil {
 		return nil
 	}
-	seen := map[string]bool{}
-	addrs := make([]string, 0, len(doc.Inbounds))
+	seen := map[expectedEndpoint]bool{}
+	eps := make([]expectedEndpoint, 0, len(doc.Inbounds))
 	for _, ib := range doc.Inbounds {
 		if ib.ListenPort <= 0 || ib.ListenPort > 65535 {
 			continue
 		}
 		typ := strings.ToLower(strings.TrimSpace(ib.Type))
 		netw := strings.ToLower(strings.TrimSpace(ib.Network))
+		proto := "tcp"
 		if typ == "hysteria2" || typ == "tuic" || netw == "udp" {
-			continue
+			proto = "udp"
 		}
-		host := strings.TrimSpace(ib.Listen)
-		if host == "" || host == "0.0.0.0" || host == "::" || host == "[::]" {
-			host = "127.0.0.1"
-		} else {
-			host = strings.Trim(host, "[]")
-		}
-		addr := net.JoinHostPort(host, fmt.Sprintf("%d", ib.ListenPort))
-		if !seen[addr] {
-			seen[addr] = true
-			addrs = append(addrs, addr)
+		ep := expectedEndpoint{proto: proto, port: ib.ListenPort}
+		if !seen[ep] {
+			seen[ep] = true
+			eps = append(eps, ep)
 		}
 	}
-	return addrs
+	return eps
+}
+
+func parseProcNetPorts(content string, requireListen bool) map[string]int {
+	ports := map[string]int{}
+	for idx, line := range strings.Split(content, "\n") {
+		if idx == 0 {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 10 {
+			continue
+		}
+		state := strings.ToUpper(fields[3])
+		if requireListen && state != "0A" {
+			continue
+		}
+		colon := strings.LastIndexByte(fields[1], ':')
+		if colon < 0 || colon+1 >= len(fields[1]) {
+			continue
+		}
+		p, err := strconv.ParseInt(fields[1][colon+1:], 16, 32)
+		if err != nil || p <= 0 || p > 65535 {
+			continue
+		}
+		inode := fields[9]
+		if inode == "" || inode == "0" {
+			continue
+		}
+		ports[inode] = int(p)
+	}
+	return ports
+}
+
+func verifyPIDOwnsEndpoints(procRoot string, pid int, endpoints []expectedEndpoint) error {
+	if len(endpoints) == 0 {
+		return nil
+	}
+	fdDir := filepath.Join(procRoot, strconv.Itoa(pid), "fd")
+	entries, err := os.ReadDir(fdDir)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", fdDir, err)
+	}
+	pidInodes := map[string]bool{}
+	for _, entry := range entries {
+		target, err := os.Readlink(filepath.Join(fdDir, entry.Name()))
+		if err != nil {
+			continue
+		}
+		if strings.HasPrefix(target, "socket:[") && strings.HasSuffix(target, "]") {
+			inode := target[len("socket:[") : len(target)-1]
+			if inode != "" {
+				pidInodes[inode] = true
+			}
+		}
+	}
+	readPorts := func(files []string, requireListen bool) (map[int]bool, error) {
+		owned := map[int]bool{}
+		anyRead := false
+		for _, rel := range files {
+			raw, rerr := os.ReadFile(filepath.Join(procRoot, rel))
+			if rerr != nil {
+				if errors.Is(rerr, os.ErrNotExist) {
+					continue
+				}
+				return nil, fmt.Errorf("read %s: %w", rel, rerr)
+			}
+			anyRead = true
+			for inode, port := range parseProcNetPorts(string(raw), requireListen) {
+				if pidInodes[inode] {
+					owned[port] = true
+				}
+			}
+		}
+		if !anyRead {
+			return nil, fmt.Errorf("no proc net tables available under %s for %v", procRoot, files)
+		}
+		return owned, nil
+	}
+	var tcpPorts, udpPorts map[int]bool
+	for _, ep := range endpoints {
+		if ep.proto == "tcp" && tcpPorts == nil {
+			tcpPorts, err = readPorts([]string{"net/tcp", "net/tcp6"}, true)
+			if err != nil {
+				return err
+			}
+		}
+		if ep.proto == "udp" && udpPorts == nil {
+			udpPorts, err = readPorts([]string{"net/udp", "net/udp6"}, false)
+			if err != nil {
+				return err
+			}
+		}
+		if ep.proto == "tcp" && !tcpPorts[ep.port] {
+			return fmt.Errorf("pid %d does not own tcp listen port %d", pid, ep.port)
+		}
+		if ep.proto == "udp" && !udpPorts[ep.port] {
+			return fmt.Errorf("pid %d does not own udp bound port %d", pid, ep.port)
+		}
+	}
+	return nil
+}
+
+func querySingBoxServiceState(ctx context.Context) (activeState, subState string, mainPID int, err error) {
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(cctx, "systemctl", "show", "--property=ActiveState", "--property=SubState", "--property=MainPID", "sing-box").Output()
+	if err != nil {
+		return "", "", 0, err
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok {
+			continue
+		}
+		switch k {
+		case "ActiveState":
+			activeState = v
+		case "SubState":
+			subState = v
+		case "MainPID":
+			pid, perr := strconv.Atoi(v)
+			if perr == nil {
+				mainPID = pid
+			}
+		}
+	}
+	return activeState, subState, mainPID, nil
 }
 
 func defaultVerifySingBoxActive(ctx context.Context, _ string, cfgBytes []byte) error {
@@ -155,33 +281,41 @@ func defaultVerifySingBoxActive(ctx context.Context, _ string, cfgBytes []byte) 
 			return errors.New("sing-box.service unavailable")
 		}
 	}
-	listeners := parseExpectedTCPListeners(cfgBytes)
+	endpoints := parseExpectedEndpoints(cfgBytes)
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		err := exec.CommandContext(cctx, "systemctl", "is-active", "--quiet", "sing-box").Run()
-		cancel()
+		active, sub, pid, err := querySingBoxServiceState(ctx)
+		if err == nil && (active != "active" || sub != "running" || pid <= 0) {
+			err = fmt.Errorf("unit state active=%q sub=%q pid=%d", active, sub, pid)
+		}
+		if err == nil && len(endpoints) > 0 {
+			err = verifyPIDOwnsEndpoints("/proc", pid, endpoints)
+		}
 		if err == nil {
-			allReady := true
-			var dialErr error
-			for _, addr := range listeners {
-				conn, derr := net.DialTimeout("tcp", addr, 300*time.Millisecond)
-				if derr != nil {
-					allReady = false
-					dialErr = fmt.Errorf("listener %s not ready: %w", addr, derr)
-					break
-				}
-				_ = conn.Close()
+			// Guard against Type=simple units that briefly look active before exiting.
+			settle := 200 * time.Millisecond
+			if len(endpoints) == 0 {
+				settle = 400 * time.Millisecond
 			}
-			if allReady {
+			select {
+			case <-time.After(settle):
+			case <-ctx.Done():
+				return fmt.Errorf("sing-box failed active health check after restart: %w", ctx.Err())
+			}
+			active2, sub2, pid2, err2 := querySingBoxServiceState(ctx)
+			if err2 == nil && active2 == "active" && sub2 == "running" && pid2 == pid {
 				return nil
 			}
-			err = dialErr
+			if err2 != nil {
+				err = err2
+			} else {
+				err = fmt.Errorf("unit did not remain stable (active=%q sub=%q pid=%d->%d)", active2, sub2, pid, pid2)
+			}
 		}
 		if time.Now().After(deadline) || ctx.Err() != nil {
 			return fmt.Errorf("sing-box failed active health check after restart: %w", err)
 		}
-		time.Sleep(250 * time.Millisecond)
+		time.Sleep(200 * time.Millisecond)
 	}
 }
 
@@ -533,29 +667,37 @@ func applySingBoxWithTxnHY2(
 			}
 			return nil
 		}
-		if err := tx.Do(ctx, "write_hy2_tls", func(context.Context) error {
-			if err := store.AtomicWriteFile(hy2.crtPath, hy2.certPEM, 0o644); err != nil {
-				return err
-			}
-			if err := store.AtomicWriteFileWithPrepare(hy2.keyPath, hy2.keyPEM, 0o640, chownSingBoxFileFn); err != nil {
-				_ = restoreFile(hy2.crtPath, prevCrt, hadPrevCrt, 0o644, nil)
-				return err
-			}
-			return nil
+		if err := tx.Do(ctx, "write_hy2_crt", func(context.Context) error {
+			return store.AtomicWriteFile(hy2.crtPath, hy2.certPEM, 0o644)
 		}, func(context.Context) error {
-			// Keep newly installed cert/key if config restore failed so the
+			// Keep newly installed cert if config restore failed so the
 			// unrecovered config on disk keeps matching TLS material.
 			if configRestoreErr != nil {
 				return nil
 			}
-			crtErr := restoreFile(hy2.crtPath, prevCrt, hadPrevCrt, 0o644, nil)
-			keyErr := restoreFile(hy2.keyPath, prevKey, hadPrevKey, 0o640, chownSingBoxFileFn)
-			if rerr := errors.Join(crtErr, keyErr); rerr != nil {
+			if rerr := restoreFile(hy2.crtPath, prevCrt, hadPrevCrt, 0o644, nil); rerr != nil {
 				rollbackErr = errors.Join(rollbackErr, rerr)
 				return rerr
 			}
 			return nil
 		}); err != nil {
+			return err
+		}
+		if err := tx.Do(ctx, "write_hy2_key", func(context.Context) error {
+			return store.AtomicWriteFileWithPrepare(hy2.keyPath, hy2.keyPEM, 0o640, chownSingBoxFileFn)
+		}, func(context.Context) error {
+			if configRestoreErr != nil {
+				return nil
+			}
+			if rerr := restoreFile(hy2.keyPath, prevKey, hadPrevKey, 0o640, chownSingBoxFileFn); rerr != nil {
+				rollbackErr = errors.Join(rollbackErr, rerr)
+				return rerr
+			}
+			return nil
+		}); err != nil {
+			if rollbackErr != nil {
+				return errors.Join(errStateReconcileRequired, err, rollbackErr)
+			}
 			return err
 		}
 	}

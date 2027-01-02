@@ -28,6 +28,9 @@ func TestRedactTextCoversAllSecretClasses(t *testing.T) {
 		{"password_leading_semi", "password=;FAKE_CANARY", "FAKE_CANARY"},
 		{"password_inner_semi", "password=alpha;FAKE_CANARY", "FAKE_CANARY"},
 		{"password_quoted_suffix", "password='Alpha1234'FAKE_CANARY", "FAKE_CANARY"},
+		{"password_quoted_semi", "password='Alpha1234';FAKE_CANARY", "FAKE_CANARY"},
+		{"password_quoted_comma", "password='Alpha1234',FAKE_CANARY", "FAKE_CANARY"},
+		{"password_dquoted_semi", `password="Alpha1234";FAKE_CANARY`, "FAKE_CANARY"},
 		{"short_bearer", "Authorization: Bearer x", "Bearer x"},
 		{"join_hyphen_token", "join-token: joinhyphcanary888", "joinhyphcanary888"},
 		{"bearer", "Authorization: Bearer bearercanary777", "bearercanary777"},
@@ -45,8 +48,11 @@ func TestRedactTextCoversAllSecretClasses(t *testing.T) {
 	if got := RedactText(keep); got != keep {
 		t.Fatalf("non-secret text falsely redacted: %q -> %q", keep, got)
 	}
-	if got := RedactText(`password='alpha beta'; next`); got != `password=[REDACTED]; next` {
-		t.Fatalf("expected delimiter preserved, got %q", got)
+	if got := RedactText(`password='alpha beta'; next`); got != `password=[REDACTED] next` {
+		t.Fatalf("expected fail-closed redaction preserving next token, got %q", got)
+	}
+	if got := RedactText(`{"password":"secret_canary","ok":true}`); got != `{"password":[REDACTED],"ok":true}` {
+		t.Fatalf("expected JSON structure preserved, got %q", got)
 	}
 }
 
