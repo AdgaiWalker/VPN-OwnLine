@@ -343,3 +343,32 @@ func TestRedactProxyCredentialsWithBracketedPasswordFragments(t *testing.T) {
 		}
 	}
 }
+
+func TestContainsRawSecret(t *testing.T) {
+	positives := []string{
+		"-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----",
+		"key=AKIDTEST1234567890",
+		"http://user:pass@198.51.100.1:8080",
+		"user:pass@198.51.100.2:8080",
+		"198.51.100.3:8080:webu:webpw",
+		"vless://uuid@example.com:443?security=reality#n1",
+		"socks5://198.51.100.4:1080",
+	}
+	for _, s := range positives {
+		if !ContainsRawSecret(s) {
+			t.Fatalf("expected ContainsRawSecret(%q) == true", s)
+		}
+	}
+	negatives := []string{
+		"",
+		"vh_0123456789abcdef",
+		"chk_0123456789abcdef",
+		"panel.example.com",
+		"deploy exit node on 198.51.100.5",
+	}
+	for _, s := range negatives {
+		if ContainsRawSecret(s) {
+			t.Fatalf("expected ContainsRawSecret(%q) == false", s)
+		}
+	}
+}

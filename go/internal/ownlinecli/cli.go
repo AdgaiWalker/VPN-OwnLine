@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -18,6 +17,7 @@ import (
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/agent"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/contracts"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/localsetup"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/redact"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/sshkit"
 )
 
@@ -74,29 +74,21 @@ var eventSpecs = []eventSpec{
 }
 
 var (
-	forbiddenSecretKeys = map[string]struct{}{
-		"password":      {},
-		"passwd":        {},
-		"passphrase":    {},
-		"private_key":   {},
-		"secret_key":    {},
-		"secret_id":     {},
-		"proxy_url":     {},
-		"temp_password": {},
-		"current":       {},
-		"new":           {},
-		"confirm":       {},
-		"secret":        {},
-	}
-	rawSecretPatterns = []*regexp.Regexp{
-		regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----`),
-		regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s/@'"]+:[^\s/@'"]+@`),
-		regexp.MustCompile(`^\s*(?:(?:\d{1,3}\.){3}\d{1,3}|[A-Za-z0-9.-]+\.[A-Za-z]{2,}):(\d{1,5}):([^\s:]+):([^\s]+)\s*$`),
-	}
 	aiKeywords     = []string{"chatgpt", "openai", "claude", "ai", "住宅", "家宽", "webshare", "isp", "防封", "解锁"}
 	relayKeywords  = []string{"中转", "专线", "晚高峰", "丢包", "卡顿", "稳定", "relay", "peak", "domestic", "latency"}
 	budgetKeywords = []string{"便宜", "入门", "基础", "省钱", "免费", "0元", "budget", "basic", "cheap", "single"}
 )
+
+func isCLIForbiddenSecretKey(key string) bool {
+	low := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(key)), "-", "_")
+	switch low {
+	case "", "vault_handle", "rotate_initial_password":
+		return false
+	case "current", "new", "confirm":
+		return true
+	}
+	return redact.IsSecretKey(low)
+}
 
 func emitJSON(w io.Writer, v any) {
 	enc := json.NewEncoder(w)
@@ -251,14 +243,12 @@ func assertNoRawSecrets(obj any, path string) (string, bool) {
 	case nil, bool, float64, int, int64:
 		return "", true
 	case string:
-		for _, re := range rawSecretPatterns {
-			if re.MatchString(v) {
-				loc := path
-				if loc == "" {
-					loc = "input"
-				}
-				return fmt.Sprintf("raw secret pattern detected at %s; use vault handle instead", loc), false
+		if redact.ContainsRawSecret(v) {
+			loc := path
+			if loc == "" {
+				loc = "input"
 			}
+			return fmt.Sprintf("raw secret pattern detected at %s; use vault handle instead", loc), false
 		}
 		return "", true
 	case map[string]any:
@@ -267,8 +257,7 @@ func assertNoRawSecrets(obj any, path string) (string, bool) {
 			if path != "" {
 				nxt = path + "." + k
 			}
-			low := strings.ToLower(strings.TrimSpace(k))
-			if _, forbidden := forbiddenSecretKeys[low]; forbidden {
+			if isCLIForbiddenSecretKey(k) {
 				if val != nil && val != "" && val != false {
 					return fmt.Sprintf("forbidden raw secret field %q; use vault handle instead", nxt), false
 				}

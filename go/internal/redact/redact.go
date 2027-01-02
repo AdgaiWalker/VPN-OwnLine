@@ -12,30 +12,49 @@ import (
 const maxRedactDepth = 16
 
 var (
+	rePEMPrivateKey    = regexp.MustCompile(`(?is)-----BEGIN [^-]+-----.*?(?:-----END [^-]+-----|$)`)
+	reSchemeUserPass   = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^\s/@'"]+):([^\s/@'"]+)@`)
+	reUserPassHostPort = regexp.MustCompile(`(^|[\s"'(\[{,;])([^\s:@'"/]{1,64}):([^\s:@'"/]{1,128})@([A-Za-z0-9.-]+:\d{1,5})\b`)
+	reHostPortUserPass = regexp.MustCompile(`\b((?:\d{1,3}\.){3}\d{1,3}|[A-Za-z0-9.-]+\.[A-Za-z]{2,}):(\d{1,5}):([^\s:'"]+):([^\s'"]+)`)
+	reAKID             = regexp.MustCompile(`\bAKID[A-Za-z0-9]{10,}\b`)
+	reProxyURI         = regexp.MustCompile(`(?i)\b(?:vless|vmess|ss|ssr|trojan|hysteria2|socks5h?)://[^\s"']+`)
+
+	// Raw secret value patterns shared with CLI pre-flight validation.
+	// Opaque vh_/chk_ handles and /s/ paths are intentionally excluded so
+	// legitimate CLI vault handles are accepted.
+	rawSecretValueRules = []*regexp.Regexp{
+		rePEMPrivateKey,
+		reSchemeUserPass,
+		reUserPassHostPort,
+		reHostPortUserPass,
+		reAKID,
+		reProxyURI,
+	}
+
 	// Pre-JSON proxy credential rules run before embedded JSON splitting so a
 	// bracketed fragment inside a raw proxy password cannot split the credential.
 	preJSONProxyRules = []struct {
 		re   *regexp.Regexp
 		repl string
 	}{
-		{regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^\s/@'"]+):([^\s/@'"]+)@`), "${1}[REDACTED]@"},
-		{regexp.MustCompile(`(^|[\s"'(\[{,;])([^\s:@'"/]{1,64}):([^\s:@'"/]{1,128})@([A-Za-z0-9.-]+:\d{1,5})\b`), "${1}[REDACTED]@${4}"},
-		{regexp.MustCompile(`\b((?:\d{1,3}\.){3}\d{1,3}|[A-Za-z0-9.-]+\.[A-Za-z]{2,}):(\d{1,5}):([^\s:'"]+):([^\s'"]+)`), "${1}:${2}:[REDACTED]"},
-		{regexp.MustCompile(`(?i)\b(?:vless|vmess|ss|ssr|trojan|hysteria2|socks5h?)://[^\s"']+`), "[REDACTED]"},
+		{reSchemeUserPass, "${1}[REDACTED]@"},
+		{reUserPassHostPort, "${1}[REDACTED]@${4}"},
+		{reHostPortUserPass, "${1}:${2}:[REDACTED]"},
+		{reProxyURI, "[REDACTED]"},
 	}
 
 	redactRules = []struct {
 		re   *regexp.Regexp
 		repl string
 	}{
-		{regexp.MustCompile(`(?is)-----BEGIN [^-]+-----.*?(?:-----END [^-]+-----|$)`), "[REDACTED]"},
+		{rePEMPrivateKey, "[REDACTED]"},
 		{regexp.MustCompile(`(?i)(^|[\s(\[{,;"':])(Basic|Bearer)\s+[^\s"']+`), "${1}${2} [REDACTED]"},
 		{regexp.MustCompile(`(?i)curl\s+[^\r\n]*?/join/(?:attach/|attach-binary/)?[A-Za-z0-9._~-]{6,}\S*[^\r\n]*`), "[REDACTED]"},
-		{regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^\s/@'"]+):([^\s/@'"]+)@`), "${1}[REDACTED]@"},
-		{regexp.MustCompile(`(^|[\s"'(\[{,;])([^\s:@'"/]{1,64}):([^\s:@'"/]{1,128})@([A-Za-z0-9.-]+:\d{1,5})\b`), "${1}[REDACTED]@${4}"},
-		{regexp.MustCompile(`\b((?:\d{1,3}\.){3}\d{1,3}|[A-Za-z0-9.-]+\.[A-Za-z]{2,}):(\d{1,5}):([^\s:'"]+):([^\s'"]+)`), "${1}:${2}:[REDACTED]"},
-		{regexp.MustCompile(`\bAKID[A-Za-z0-9]{10,}\b`), "[REDACTED]"},
-		{regexp.MustCompile(`(?i)\b(?:vless|vmess|ss|ssr|trojan|hysteria2|socks5h?)://[^\s"']+`), "[REDACTED]"},
+		{reSchemeUserPass, "${1}[REDACTED]@"},
+		{reUserPassHostPort, "${1}[REDACTED]@${4}"},
+		{reHostPortUserPass, "${1}:${2}:[REDACTED]"},
+		{reAKID, "[REDACTED]"},
+		{reProxyURI, "[REDACTED]"},
 		{regexp.MustCompile(`https?://\S+/s/\S+`), "[REDACTED]"},
 		{regexp.MustCompile(`(/s/)[A-Za-z0-9._~%-]{6,}`), "${1}[REDACTED]"},
 		{regexp.MustCompile(`https?://\S+/join/(?:attach/|attach-binary/)?[A-Za-z0-9._~-]{6,}\S*`), "[REDACTED]"},
@@ -615,6 +634,21 @@ func redactTextDepth(s string, depth int) string {
 // vault/check handles, curl join commands, and proxy URIs from text.
 func RedactText(s string) string {
 	return redactTextDepth(s, 0)
+}
+
+// ContainsRawSecret reports whether s contains a raw credential value such as
+// a PEM private key, AKID, proxy credential, or proxy share URI. Opaque vault
+// and check handles (vh_*/chk_*) are excluded.
+func ContainsRawSecret(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, re := range rawSecretValueRules {
+		if re.MatchString(s) {
+			return true
+		}
+	}
+	return false
 }
 
 // IsSecretKey reports whether a map/object key holds credential or secret material
