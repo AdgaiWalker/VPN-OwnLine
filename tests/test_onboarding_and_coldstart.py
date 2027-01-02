@@ -160,6 +160,30 @@ class ReleaseAndCiHygieneTests(unittest.TestCase):
         self.assertEqual(build_go_installer._normalize_installer_arch("x86_64"), "x64")
         self.assertEqual(build_go_installer._normalize_installer_arch("AMD64"), "x64")
 
+    def test_ci_flakiness_and_concurrency_guards(self):
+        ci_text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        rel_text = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        vitest_cfg = (ROOT / "ui/vitest.config.ts").read_text(encoding="utf-8")
+        vitest_setup = (ROOT / "ui/vitest.setup.ts").read_text(encoding="utf-8")
+        test_sh = (ROOT / "scripts/test.sh").read_text(encoding="utf-8")
+
+        self.assertIn("concurrency:", ci_text)
+        self.assertIn("cancel-in-progress:", ci_text)
+        self.assertIn("os: [macos-15-intel, windows-latest, ubuntu-24.04]", ci_text)
+        self.assertIn("if: github.event_name != 'pull_request'", ci_text)
+
+        self.assertGreater(ci_text.count("actions/setup-go@v6"), 0)
+        self.assertEqual(ci_text.count("cache: false"), ci_text.count("actions/setup-go@v6"))
+        self.assertGreater(rel_text.count("actions/setup-go@v6"), 0)
+        self.assertEqual(rel_text.count("cache: false"), rel_text.count("actions/setup-go@v6"))
+
+        self.assertIn("./vitest.setup.ts", vitest_cfg)
+        self.assertIn("testTimeout: 15000", vitest_cfg)
+        self.assertIn("configure({ asyncUtilTimeout: 5000 })", vitest_setup)
+
+        self.assertIn("--maxWorkers=", test_sh)
+        self.assertIn("-p=", test_sh)
+
 
 if __name__ == "__main__":
     unittest.main()

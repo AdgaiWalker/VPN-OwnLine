@@ -7,6 +7,10 @@ on:
     branches: [ main ]
   workflow_dispatch: # 支持在 GitHub 网页上手动点击运行
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   test:
     name: Run Quality Gate (${{ matrix.python-version }})
@@ -39,6 +43,7 @@ jobs:
         uses: actions/setup-go@v6
         with:
           go-version: "1.27"
+          cache: false
 
       - name: Run Full Offline Quality Gate
         run: |
@@ -61,7 +66,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, macos-15-intel, windows-latest, ubuntu-24.04]
+        os: [macos-15-intel, windows-latest, ubuntu-24.04]
 
     steps:
       - name: Checkout Code
@@ -76,6 +81,7 @@ jobs:
         uses: actions/setup-go@v6
         with:
           go-version: "1.27"
+          cache: false
 
       - name: Run Cross-Platform Go Local Engine & Store Tests (Unix -race)
         if: runner.os != 'Windows'
@@ -90,6 +96,57 @@ jobs:
         run: |
           cd go
           CGO_ENABLED=0 GOPROXY=off go test -mod=vendor -v ./internal/store/... ./internal/localsetup/... ./internal/sshkit/... ./internal/vault/... ./internal/skillreg/... ./internal/ownlinecli/... ./cmd/ownline/... ./cmd/ownline-setup/...
+
+      - name: Run Cross-Platform Contract, Installer & Docs Gate
+        run: |
+          python -m unittest tests/contract/test_cli_contract.py tests/contract/test_local_setup_contract.py tests/test_go_installer.py tests/test_onboarding_and_coldstart.py tests/test_docs_harness.py -v
+
+      - name: Smoke Test Local CLI & Zero-Drift Gate
+        shell: bash
+        run: |
+          (cd go && GOPROXY=off go run -mod=vendor ./cmd/ownline doctor --json)
+          (cd go && GOPROXY=off go run -mod=vendor ./cmd/ownline plan --list --json)
+          python scripts/build_go_installer.py --check-stage
+          python scripts/zero_drift.py check --json
+          python scripts/lint_repo_invariants.py --json
+
+      - name: Build Pure Go Standalone Installer & Verify Reproducibility
+        run: |
+          python scripts/build_go_installer.py --build --version ci --out-dir dist-ci
+          python scripts/build_go_installer.py --check-repro
+
+      - name: Blank-PATH Pure Go Installer Smoke & Linkage Test
+        run: |
+          python scripts/build_go_installer.py --smoke dist-ci
+
+  local-engine-macos-arm64:
+    name: Local Engine Cross-Platform (macos-latest)
+    if: github.event_name != 'pull_request'
+    runs-on: macos-latest
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Set up Go 1.27
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.27"
+          cache: false
+
+      - name: Run Cross-Platform Go Local Engine & Store Tests (Unix -race)
+        shell: bash
+        run: |
+          cd go
+          GOPROXY=off go test -mod=vendor -race ./internal/store/... ./internal/localsetup/... ./internal/sshkit/... ./internal/vault/... ./internal/skillreg/... ./internal/ownlinecli/... ./cmd/ownline/... ./cmd/ownline-setup/...
 
       - name: Run Cross-Platform Contract, Installer & Docs Gate
         run: |
