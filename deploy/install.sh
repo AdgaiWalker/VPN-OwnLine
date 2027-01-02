@@ -2,7 +2,7 @@
 # Pure-Go OwnLine installer launcher: locates or verifies ownlined, then hands off all install/uninstall stages to Go.
 set -euo pipefail
 # BEGIN SYNCED VERSION (synced from VERSION by scripts/sync_contracts.py)
-OWNLINED_VER="${OWNLINE_RELEASE_VERSION:-v1.5.11}"
+OWNLINED_VER="${OWNLINE_RELEASE_VERSION:-v1.6.0}"
 # END SYNCED VERSION
 ARCH="$(uname -m)"
 case "$ARCH" in x86_64) SB_ARCH=amd64 ;; aarch64|arm64) SB_ARCH=arm64 ;; *) echo "[err] unsupported arch: $ARCH" >&2; exit 1 ;; esac
