@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/render"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -34,7 +35,7 @@ func TestUpdateCaddyCredentialsPreservesLiteralBcryptHash(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hash old pass: %v", err)
 	}
-	initial := RenderCanonicalCaddyfile("198.51.100.10", string(oldHash), "test-job", true)
+	initial := render.RenderCanonicalCaddyfile("198.51.100.10", string(oldHash), "test-job", true)
 	if err := os.WriteFile(caddyPath, []byte(initial), 0o640); err != nil {
 		t.Fatalf("write caddyfile: %v", err)
 	}
@@ -88,7 +89,7 @@ func TestValidateAndReloadCaddyRollsBackOnReloadFailure(t *testing.T) {
 	dir := t.TempDir()
 	caddyPath := filepath.Join(dir, "Caddyfile")
 	oldHash, _ := bcrypt.GenerateFromPassword([]byte("OldPass123456!"), bcrypt.MinCost)
-	original := RenderCanonicalCaddyfile("old.example.com", string(oldHash), "job1", false)
+	original := render.RenderCanonicalCaddyfile("old.example.com", string(oldHash), "job1", false)
 	if err := os.WriteFile(caddyPath, []byte(original), 0o640); err != nil {
 		t.Fatalf("write original: %v", err)
 	}
@@ -104,6 +105,15 @@ func TestValidateAndReloadCaddyRollsBackOnReloadFailure(t *testing.T) {
 	if string(after) != original {
 		t.Fatalf("expected caddyfile rolled back to original")
 	}
+
+	// When no previous Caddyfile existed, a failed reload must remove the newly created file.
+	newPath := filepath.Join(dir, "Caddyfile.new")
+	if err := validateAndReloadCaddy(context.Background(), dir, newPath, []byte(desired)); err == nil {
+		t.Fatalf("expected error when reload fails on new caddyfile")
+	}
+	if _, err := os.Stat(newPath); !os.IsNotExist(err) {
+		t.Fatalf("expected newly created caddyfile removed on rollback, got err=%v", err)
+	}
 }
 
 func TestHandlePostDomainChangeUpdatesDomainAndStripsTLSInternal(t *testing.T) {
@@ -116,7 +126,7 @@ func TestHandlePostDomainChangeUpdatesDomainAndStripsTLSInternal(t *testing.T) {
 	t.Setenv("LADDER_CADDYFILE", caddyPath)
 
 	oldHash, _ := bcrypt.GenerateFromPassword([]byte("OldPass123456!"), bcrypt.MinCost)
-	initial := RenderCanonicalCaddyfile("198.51.100.10", string(oldHash), "job1", true)
+	initial := render.RenderCanonicalCaddyfile("198.51.100.10", string(oldHash), "job1", true)
 	if err := os.WriteFile(caddyPath, []byte(initial), 0o640); err != nil {
 		t.Fatalf("write initial: %v", err)
 	}
@@ -156,5 +166,55 @@ func TestHandlePostDomainChangeUpdatesDomainAndStripsTLSInternal(t *testing.T) {
 	cfgAfterIP, _ := os.ReadFile(caddyPath)
 	if !strings.Contains(string(cfgAfterIP), "https://198.51.100.20:8443 {") || !strings.Contains(string(cfgAfterIP), "tls internal") {
 		t.Fatalf("expected IP site with tls internal:\n%s", cfgAfterIP)
+	}
+}
+
+func TestValidateAndReloadCaddyAbortsOnReadError(t *testing.T) {
+	origReload := reloadCaddyFn
+	reloadCaddyFn = func(context.Context, string) error {
+		t.Fatal("reload must not run when existing caddyfile cannot be read")
+		return nil
+	}
+	t.Cleanup(func() { reloadCaddyFn = origReload })
+
+	dir := t.TempDir()
+	// Directory at caddyPath triggers non-ENOENT read error (EISDIR).
+	caddyPath := filepath.Join(dir, "Caddyfile")
+	if err := os.Mkdir(caddyPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateAndReloadCaddy(context.Background(), dir, caddyPath, []byte("https://example.com { }")); err == nil {
+		t.Fatal("expected read error to abort")
+	}
+	fi, err := os.Stat(caddyPath)
+	if err != nil || !fi.IsDir() {
+		t.Fatalf("existing path must not be removed or replaced, err=%v", err)
+	}
+}
+
+func TestValidateAndReloadCaddySecondaryReloadFailureRequiresReconcile(t *testing.T) {
+	origReload := reloadCaddyFn
+	errReload := errors.New("reload boom")
+	reloadCalls := 0
+	reloadCaddyFn = func(context.Context, string) error {
+		reloadCalls++
+		return errReload
+	}
+	t.Cleanup(func() { reloadCaddyFn = origReload })
+
+	dir := t.TempDir()
+	caddyPath := filepath.Join(dir, "Caddyfile")
+	oldHash, _ := bcrypt.GenerateFromPassword([]byte("OldPass123456!"), bcrypt.MinCost)
+	original := render.RenderCanonicalCaddyfile("old.example.com", string(oldHash), "job1", false)
+	if err := os.WriteFile(caddyPath, []byte(original), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	desired := strings.ReplaceAll(original, "old.example.com", "new.example.com")
+	err := validateAndReloadCaddy(context.Background(), dir, caddyPath, []byte(desired))
+	if !errors.Is(err, errStateReconcileRequired) || !errors.Is(err, errReload) {
+		t.Fatalf("expected errStateReconcileRequired + errReload, got %v", err)
+	}
+	if reloadCalls != 2 {
+		t.Fatalf("expected 2 reload calls (apply + rollback), got %d", reloadCalls)
 	}
 }

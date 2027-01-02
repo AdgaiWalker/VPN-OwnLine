@@ -120,10 +120,11 @@ func TestRegressionRoutingHTTP(t *testing.T) {
 	oldVerify := verifyWARPFn
 	defer func() { verifyWARPFn = oldVerify }()
 	verifyWARPFn = func(context.Context, int) error { return nil }
-	oc, or := singBoxCheckFn, restartSingBoxFn
-	defer func() { singBoxCheckFn, restartSingBoxFn = oc, or }()
+	oc, or, ov := singBoxCheckFn, restartSingBoxFn, verifySingBoxActiveFn
+	defer func() { singBoxCheckFn, restartSingBoxFn, verifySingBoxActiveFn = oc, or, ov }()
 	singBoxCheckFn = func(context.Context, string, string) error { return nil }
 	restartSingBoxFn = func(context.Context, string) error { return nil }
+	verifySingBoxActiveFn = func(context.Context, string, []byte) error { return nil }
 	for _, tc := range []struct {
 		path, body, final string
 		code              int

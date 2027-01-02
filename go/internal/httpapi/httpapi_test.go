@@ -253,9 +253,21 @@ func TestExpandedControlPlaneEndpoints(t *testing.T) {
 		t.Fatalf("expected 400 on invalid ux episode, got %d", rec.Code)
 	}
 	rec = httptest.NewRecorder()
-	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/ux/episode", strings.NewReader(`{"episode":"connect_device","surface":"dashboard","platform":"macos","outcome":"direct_hit"}`)))
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/ux/episode", strings.NewReader(`{"episode":"connect_device","surface":"bad_surface","platform":"macos","outcome":"direct_hit"}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on invalid ux surface, got %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/ux/episode", strings.NewReader(`{"episode":"connect_device","surface":"dashboard","platform":"macos","outcome":"direct_hit","triggers":["missing_host_guide","unknown_trigger"]}`)))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 on valid ux episode, got %d: %s", rec.Code, rec.Body.String())
+	}
+	epBytes, err := os.ReadFile(filepath.Join(dir, "ux_episodes.jsonl"))
+	if err != nil {
+		t.Fatalf("read ux_episodes.jsonl: %v", err)
+	}
+	if !strings.Contains(string(epBytes), `"missing_host_guide"`) || strings.Contains(string(epBytes), `"unknown_trigger"`) {
+		t.Fatalf("expected valid trigger persisted and invalid filtered, got %s", string(epBytes))
 	}
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/ux/summary", nil))
@@ -287,5 +299,37 @@ func TestExpandedControlPlaneEndpoints(t *testing.T) {
 	comps, _ := depResp["components"].(map[string]any)
 	if comps == nil || comps["sing-box"] == nil || comps["caddy"] == nil {
 		t.Fatalf("unexpected /api/system/dependencies payload: %+v", depResp)
+	}
+}
+
+func TestSanitizeDiagnosticsRedactsCompositeSecretKeysAndResolvesCollisions(t *testing.T) {
+	input := map[string]any{
+		"password_vh_FAKE_FB_KEY": "FAKE_FB_VAL",
+		"kv_json":                 `password={"value":"FAKE_FB_JSON"} end`,
+		"[REDACTED]":              "keep_fb",
+		"vh_FB_A":                 1,
+		"vh_FB_B":                 2,
+	}
+	firstOut, err := json.Marshal(sanitizeDiagnostics(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, needle := range []string{"FAKE_FB_KEY", "FAKE_FB_VAL", "FAKE_FB_JSON", "vh_FB_A", "vh_FB_B"} {
+		if strings.Contains(string(firstOut), needle) {
+			t.Fatalf("sanitizeDiagnostics leaked %q: %s", needle, string(firstOut))
+		}
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(firstOut, &obj); err != nil {
+		t.Fatal(err)
+	}
+	if obj["kv_json"] != "password=[REDACTED] end" || obj["[REDACTED]"] != "keep_fb" || obj["[REDACTED]_1"] != float64(1) || obj["[REDACTED]_2"] != float64(2) {
+		t.Fatalf("unexpected sanitizeDiagnostics output: %+v", obj)
+	}
+	for i := 0; i < 20; i++ {
+		got, _ := json.Marshal(sanitizeDiagnostics(input))
+		if string(got) != string(firstOut) {
+			t.Fatalf("non-deterministic sanitizeDiagnostics output on iter %d: %s != %s", i, got, firstOut)
+		}
 	}
 }

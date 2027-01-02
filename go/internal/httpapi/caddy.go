@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -13,7 +14,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/provenance"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/render"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -29,8 +32,7 @@ var (
 	bcryptCost       = 14
 	reloadCaddyFn    = defaultReloadCaddy
 	chownCaddyFileFn = func(path string) error {
-		chownRootGroup(path, "caddy")
-		return nil
+		return chownRootGroup(path, "caddy")
 	}
 	bcryptGenerateFn = func(pw []byte, cost int) ([]byte, error) {
 		return bcrypt.GenerateFromPassword(pw, cost)
@@ -42,29 +44,32 @@ func defaultReloadCaddy(ctx context.Context, dataDir string) error {
 		return nil
 	}
 	if _, err := exec.LookPath("systemctl"); err != nil {
-		return nil
+		return errors.New("systemctl unavailable")
 	}
 	if _, err := os.Stat("/etc/systemd/system/caddy.service"); err != nil {
 		if _, err2 := os.Stat("/lib/systemd/system/caddy.service"); err2 != nil {
-			return nil
+			return errors.New("caddy.service unavailable")
 		}
 	}
 	return provenance.VerifyLocalAndRunSystemctl(ctx, dataDir, "reload", "caddy")
 }
 
-func chownRootGroup(path, groupName string) {
+func chownRootGroup(path, groupName string) error {
 	if os.Geteuid() != 0 {
-		return
+		return nil
 	}
 	grp, err := user.LookupGroup(groupName)
 	if err != nil {
-		return
+		return fmt.Errorf("lookup group %s: %w", groupName, err)
 	}
 	gid, err := strconv.Atoi(grp.Gid)
 	if err != nil {
-		return
+		return fmt.Errorf("parse gid for group %s: %w", groupName, err)
 	}
-	_ = os.Chown(path, 0, gid)
+	if err := os.Chown(path, 0, gid); err != nil {
+		return fmt.Errorf("chown %s to root:%s: %w", path, groupName, err)
+	}
+	return nil
 }
 
 func inspectCaddyCredentials(cfg string) (domain, user, hash string, ok bool) {
@@ -79,41 +84,79 @@ func inspectCaddyCredentials(cfg string) (domain, user, hash string, ok bool) {
 
 func validateAndReloadCaddy(ctx context.Context, dataDir, caddyPath string, desired []byte) error {
 	dir := filepath.Dir(caddyPath)
-	prevBytes, hadPrevErr := os.ReadFile(caddyPath)
-	hadPrev := hadPrevErr == nil
+	return withServiceLockCtx(ctx, dataDir, func() error {
+		prevBytes, hadPrevErr := os.ReadFile(caddyPath)
+		if hadPrevErr != nil && !errors.Is(hadPrevErr, os.ErrNotExist) {
+			return fmt.Errorf("read existing caddyfile: %w", hadPrevErr)
+		}
+		hadPrev := hadPrevErr == nil
 
-	tmp, err := os.CreateTemp(dir, ".ownline-caddy-*")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
-	if _, err := tmp.Write(desired); err != nil {
+		tmp, err := os.CreateTemp(dir, ".ownline-caddy-*")
+		if err != nil {
+			return err
+		}
+		tmpPath := tmp.Name()
+		defer os.Remove(tmpPath)
+		if _, err := tmp.Write(desired); err != nil {
+			_ = tmp.Close()
+			return err
+		}
+		_ = tmp.Sync()
 		_ = tmp.Close()
-		return err
-	}
-	_ = tmp.Sync()
-	_ = tmp.Close()
-	if caddyBin, err := exec.LookPath("caddy"); err == nil && caddyBin != "" {
-		vctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		out, verr := exec.CommandContext(vctx, caddyBin, "validate", "--config", tmpPath, "--adapter", "caddyfile").CombinedOutput()
-		cancel()
-		if verr != nil {
-			return fmt.Errorf("caddy validate failed: %s", strings.TrimSpace(string(out)))
+		if caddyBin, err := exec.LookPath("caddy"); err == nil && caddyBin != "" {
+			vctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			out, verr := exec.CommandContext(vctx, caddyBin, "validate", "--config", tmpPath, "--adapter", "caddyfile").CombinedOutput()
+			cancel()
+			if verr != nil {
+				return fmt.Errorf("caddy validate failed: %s", strings.TrimSpace(string(out)))
+			}
 		}
-	}
-	if err := store.AtomicWriteFileWithPrepare(caddyPath, desired, 0o640, chownCaddyFileFn); err != nil {
-		return err
-	}
 
-	if err := reloadCaddyFn(ctx, dataDir); err != nil {
-		if hadPrev {
-			_ = store.AtomicWriteFileWithPrepare(caddyPath, prevBytes, 0o640, chownCaddyFileFn)
-			_ = reloadCaddyFn(ctx, dataDir)
+		var tx core.Txn
+		var rollbackErr error
+		defer func() {
+			rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+			defer rbCancel()
+			_ = tx.Rollback(rbCtx)
+		}()
+
+		if err := tx.Do(ctx, "write_caddyfile", func(context.Context) error {
+			return store.AtomicWriteFileWithPrepare(caddyPath, desired, 0o640, chownCaddyFileFn)
+		}, func(rbCtx context.Context) error {
+			undoCtx, cancel := context.WithTimeout(context.WithoutCancel(rbCtx), 15*time.Second)
+			defer cancel()
+			if hadPrev {
+				restoreErr := store.AtomicWriteFileWithPrepare(caddyPath, prevBytes, 0o640, chownCaddyFileFn)
+				if restoreErr != nil {
+					rollbackErr = errors.Join(rollbackErr, restoreErr)
+					return restoreErr
+				}
+				if rerr := reloadCaddyFn(undoCtx, dataDir); rerr != nil {
+					rollbackErr = errors.Join(rollbackErr, rerr)
+					return rerr
+				}
+				return nil
+			}
+			if remErr := os.Remove(caddyPath); remErr != nil && !errors.Is(remErr, os.ErrNotExist) {
+				rollbackErr = errors.Join(rollbackErr, remErr)
+				return remErr
+			}
+			return nil
+		}); err != nil {
+			return err
 		}
-		return fmt.Errorf("caddy reload failed (rolled back): %w", err)
-	}
-	return nil
+
+		if err := tx.Do(ctx, "reload_caddy", func(c context.Context) error {
+			return reloadCaddyFn(c, dataDir)
+		}, nil); err != nil {
+			if rollbackErr != nil {
+				return errors.Join(errStateReconcileRequired, fmt.Errorf("caddy reload failed and recovery failed: %w", err), rollbackErr)
+			}
+			return fmt.Errorf("caddy reload failed (rolled back): %w", err)
+		}
+		tx.Commit()
+		return nil
+	})
 }
 
 func updateCaddyCredentials(ctx context.Context, dataDir, caddyPath, currentPass, newPass, newUser string) (string, error) {
@@ -236,14 +279,7 @@ func parseDomainOrIP(raw string) (host string, isIP bool, ok bool) {
 }
 
 func formatCaddySiteHost(domain string) string {
-	d := strings.TrimSpace(domain)
-	if strings.HasPrefix(d, "[") && strings.HasSuffix(d, "]") {
-		return d
-	}
-	if ip := net.ParseIP(d); ip != nil && ip.To4() == nil {
-		return "[" + ip.String() + "]"
-	}
-	return d
+	return render.FormatCaddySiteHost(domain)
 }
 
 func rewriteCaddyDomain(raw, domain string, forceTLSInternal bool) string {
@@ -269,119 +305,4 @@ func rewriteCaddyDomain(raw, domain string, forceTLSInternal bool) string {
 		updated = caddyTLSIntRe.ReplaceAllString(updated, "")
 	}
 	return updated
-}
-
-// RenderCanonicalCaddyfile renders the hardened OwnLine Caddyfile for IP or custom-domain deployments.
-func RenderCanonicalCaddyfile(domain, passHash, setupJob string, tlsInternal bool) string {
-	tlsLine := ""
-	if tlsInternal {
-		tlsLine = "\ttls internal\n"
-	}
-	siteHost := formatCaddySiteHost(domain)
-	return fmt.Sprintf(`# ownline-setup-job:%s
-# ownline-managed-password-v1
-{
-	auto_https disable_redirects
-	servers {
-		protocols h1 h2
-	}
-}
-
-(app) {
-	encode zstd gzip
-	header -Server
-	header X-Content-Type-Options "nosniff"
-	header X-Frame-Options "DENY"
-	header Referrer-Policy "no-referrer"
-	handle_errors {
-		header -Server
-	}
-
-	redir /p / 308
-	redir /p/* / 308
-
-	handle /s/* {
-		reverse_proxy 127.0.0.1:8099
-	}
-
-	handle /join/* {
-		reverse_proxy 127.0.0.1:8099
-	}
-
-	@blocked path /sub*
-	handle @blocked {
-		respond 404
-	}
-
-	handle /change-password {
-		basic_auth {
-			admin %s
-		}
-		root * /opt/web
-		header Cache-Control "no-cache, private"
-		rewrite * /change-password.html
-		file_server
-	}
-
-	handle /api/password/* {
-		basic_auth {
-			admin %s
-		}
-		reverse_proxy 127.0.0.1:8099
-	}
-
-	handle_path /api/* {
-		basic_auth {
-			admin %s
-		}
-		forward_auth 127.0.0.1:8099 {
-			uri /password-gate
-		}
-		reverse_proxy 127.0.0.1:8099
-	}
-
-	@sensitive path /tc.json /nodes.json /fleet_state.json /retired-nodes-*.json
-	handle @sensitive {
-		respond 404
-	}
-
-	@pubjson path /status.json /servers.json /usage.json /quota.json /traffic_stats.json
-	handle @pubjson {
-		basic_auth {
-			admin %s
-		}
-		forward_auth 127.0.0.1:8099 {
-			uri /password-gate
-		}
-		header Cache-Control "no-store"
-		reverse_proxy 127.0.0.1:8099
-	}
-
-	@immutableAssets path /assets/*.js /assets/*.css
-	handle @immutableAssets {
-		basic_auth {
-			admin %s
-		}
-		header Cache-Control "public, max-age=31536000, immutable"
-		root * /opt/web
-		file_server
-	}
-
-	handle {
-		basic_auth {
-			admin %s
-		}
-		forward_auth 127.0.0.1:8099 {
-			uri /password-gate
-		}
-		header Cache-Control "no-cache, private"
-		root * /opt/web
-		file_server
-	}
-}
-
-https://%s:8443 {
-%s	import app
-}
-`, setupJob, passHash, passHash, passHash, passHash, passHash, passHash, siteHost, tlsLine)
 }

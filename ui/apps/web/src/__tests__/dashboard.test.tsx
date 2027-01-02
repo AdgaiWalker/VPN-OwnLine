@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/preact";
 import { hydrate } from "preact";
-import { saveSwrSnapshot } from "../sdk";
+import { APP_VERSION, saveSwrSnapshot } from "../sdk";
 import type { BootstrapPayload } from "../sdk";
 import { Topbar } from "../dashboard/Topbar";
 import { DashboardApp } from "../pages/DashboardApp";
@@ -727,7 +727,7 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     } = {
       ok: true,
       user: "dora",
-      settings: { domain: "v.example.com", sub_token: "tok-1", version: "v1.5.11" },
+      settings: { domain: "v.example.com", sub_token: "tok-1", version: APP_VERSION },
       nodes: [
         {
           name: "俄勒冈",
@@ -855,7 +855,7 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     const boot = {
       ok: true,
       user: "dora",
-      settings: { domain: "v.example.com", sub_token: "tok-1", version: "v1.5.11" },
+      settings: { domain: "v.example.com", sub_token: "tok-1", version: APP_VERSION },
       nodes: [
         { name: "node-a", host: "198.51.100.1", port: 443, role: "exit", type: "vless", enabled: true, isp: { type: "socks", server: "198.51.100.90", server_port: 1080, ai_only: false } },
         { name: "node-b", host: "198.51.100.2", port: 443, role: "exit", type: "vless", enabled: true, isp: { type: "socks", server: "198.51.100.91", server_port: 1080, ai_only: false } },
@@ -929,7 +929,7 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     const boot = {
       ok: true,
       user: "dora",
-      settings: { domain: "v.example.com", sub_token: "tok-1", version: "v1.5.11" },
+      settings: { domain: "v.example.com", sub_token: "tok-1", version: APP_VERSION },
       nodes: [{ name: "node-a", host: "198.51.100.1", port: 443, role: "exit", type: "vless", enabled: true }],
       status: {},
       quota: { ok: true, guards: [] },

@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/redact"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/sshkit"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/vault"
 )
@@ -31,15 +32,11 @@ var (
 	attachPathRe = regexp.MustCompile(`^/join/attach/[A-Za-z0-9_-]{16,128}$`)
 	attachURLRe  = regexp.MustCompile(`https://[^\s'"|]+/join/attach/[A-Za-z0-9_-]{16,128}`)
 	attachTokRe  = regexp.MustCompile(`^[A-Za-z0-9_-]{16,128}$`)
-
-	billingForbiddenKeys = map[string]bool{
-		"password": true, "passwd": true, "passphrase": true, "private_key": true,
-		"secret": true, "secret_id": true, "secret_key": true, "token": true,
-		"agent_token": true, "join_token": true, "join-token": true, "sub_token": true,
-		"sub_url": true, "authorization": true, "cookie": true, "vault_handle": true,
-		"confirm": true,
-	}
 )
+
+func isBillingForbiddenKey(key string) bool {
+	return redact.IsSecretKey(key) || strings.ToLower(strings.TrimSpace(key)) == "confirm"
+}
 
 type attachAgentSession struct {
 	mu               sync.Mutex
@@ -311,20 +308,54 @@ func (s *Server) proxyBillingMaster(w http.ResponseWriter, ctx context.Context, 
 	s.writeBillingMasterResult(w, pc.Origin, action, resp, status, err)
 }
 
-func hasBillingForbiddenKey(body map[string]any) bool {
-	for k := range body {
-		if billingForbiddenKeys[strings.ToLower(strings.TrimSpace(k))] {
-			return true
-		}
+func hasBillingForbiddenValue(v any, depth int) bool {
+	if depth > 8 {
+		return true
 	}
-	if rule, ok := body["rule"].(map[string]any); ok {
-		for k := range rule {
-			if billingForbiddenKeys[strings.ToLower(strings.TrimSpace(k))] {
+	switch tv := v.(type) {
+	case map[string]any:
+		for k, item := range tv {
+			if isBillingForbiddenKey(k) || hasBillingForbiddenValue(item, depth+1) {
+				return true
+			}
+		}
+	case []any:
+		for _, item := range tv {
+			if hasBillingForbiddenValue(item, depth+1) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+func hasBillingForbiddenKey(body map[string]any) bool {
+	return hasBillingForbiddenValue(body, 0)
+}
+
+func stripBillingForbiddenValue(v any, depth int) any {
+	if depth > 8 {
+		return nil
+	}
+	switch tv := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(tv))
+		for k, item := range tv {
+			if isBillingForbiddenKey(k) {
+				continue
+			}
+			out[k] = stripBillingForbiddenValue(item, depth+1)
+		}
+		return out
+	case []any:
+		out := make([]any, len(tv))
+		for i, item := range tv {
+			out[i] = stripBillingForbiddenValue(item, depth+1)
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 func finiteFloatField(body map[string]any, key string) (float64, bool, bool) {
@@ -427,12 +458,9 @@ func (s *Server) writeBillingMasterResult(w http.ResponseWriter, origin, action 
 		s.writeBillingErr(w, http.StatusOK, code, billingErrorMsg(resp, fmt.Sprintf("总控面板返回 HTTP %d。", status)))
 		return
 	}
-	out := make(map[string]any, len(resp)+2)
-	for k, v := range resp {
-		if billingForbiddenKeys[strings.ToLower(strings.TrimSpace(k))] {
-			continue
-		}
-		out[k] = v
+	out, _ := stripBillingForbiddenValue(resp, 0).(map[string]any)
+	if out == nil {
+		out = make(map[string]any, 2)
 	}
 	out["ok"] = true
 	if _, exists := out["master_origin"]; !exists {

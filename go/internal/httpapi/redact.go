@@ -7,52 +7,27 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/redact"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
 )
 
-var (
-	secretKeySubstrs = []string{
-		"password", "passwd", "passphrase", "private_key", "secret",
-		"cookie", "credential", "sub_token", "proxy_url", "isp_proxy", "raw_input",
-	}
-
-	safeMetaKeys = map[string]bool{
-		"auth_type":       true,
-		"credential_type": true,
-		"token_ttl":       true,
-	}
-
-	feedbackDropKeys = map[string]bool{
-		"ip":        true,
-		"client_ip": true,
-		"host":      true,
-		"exit_ip":   true,
-		"server":    true,
-		"sub_url":   true,
-		"sub_token": true,
-	}
-)
+var feedbackDropKeys = map[string]bool{
+	"ip":        true,
+	"client_ip": true,
+	"host":      true,
+	"exit_ip":   true,
+	"server":    true,
+	"sub_url":   true,
+	"sub_token": true,
+}
 
 func isSecretKey(key string) bool {
-	low := strings.ToLower(strings.TrimSpace(key))
-	if low == "" || safeMetaKeys[low] {
-		return false
-	}
-	if low == "token" || low == "auth" || low == "authorization" {
-		return true
-	}
-	for _, sub := range secretKeySubstrs {
-		if strings.Contains(low, sub) {
-			return true
-		}
-	}
-	return false
+	return redact.IsSecretKey(key)
 }
 
 // RedactText removes credentials, tokens, private keys, and proxy URIs from text.
 func RedactText(s string) string {
-	return core.RedactText(s)
+	return redact.RedactText(s)
 }
 
 func sanitizeFeedbackValue(v any, depth int) any {
@@ -65,19 +40,21 @@ func sanitizeFeedbackValue(v any, depth int) any {
 	case string:
 		return RedactText(val)
 	case map[string]any:
-		out := make(map[string]any, len(val))
-		for k, item := range val {
+		keys := make([]string, 0, len(val))
+		for k := range val {
+			keys = append(keys, k)
+		}
+		return redact.RedactMapKeys(keys, func(k string) (string, any, bool) {
 			low := strings.ToLower(strings.TrimSpace(k))
 			if feedbackDropKeys[low] {
-				continue
+				return "", nil, false
 			}
+			rk := RedactText(k)
 			if isSecretKey(low) {
-				out[k] = "[REDACTED]"
-				continue
+				return rk, "[REDACTED]", true
 			}
-			out[k] = sanitizeFeedbackValue(item, depth+1)
-		}
-		return out
+			return rk, sanitizeFeedbackValue(val[k], depth+1), true
+		})
 	case []any:
 		limit := len(val)
 		if limit > 30 {

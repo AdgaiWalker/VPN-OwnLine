@@ -11,6 +11,45 @@ import (
 //go:embed embedded/*.json
 var embeddedFS embed.FS
 
+// Version is the application release version sourced from embedded/version.json.
+// It may be overridden at build time via:
+// -ldflags "-X github.com/AdgaiWalker/VPN-OwnLine/go/internal/contracts.Version=vX.Y.Z"
+// When unset at link time, init loads it from embedded/version.json.
+var Version string
+
+func init() {
+	if Version == "" {
+		Version = loadEmbeddedVersion()
+	}
+}
+
+type versionDoc struct {
+	Version string `json:"version"`
+}
+
+func loadEmbeddedVersion() string {
+	raw, err := embeddedFS.ReadFile("embedded/version.json")
+	if err != nil {
+		panic(fmt.Sprintf("read embedded version.json: %v", err))
+	}
+	var doc versionDoc
+	if err := json.Unmarshal(raw, &doc); err != nil || doc.Version == "" {
+		panic(fmt.Sprintf("parse embedded version.json: %v", err))
+	}
+	return doc.Version
+}
+
+type UXSchema struct {
+	SchemaVersion int      `json:"schema_version"`
+	UpdatedAt     string   `json:"updated_at"`
+	Episodes      []string `json:"episodes"`
+	Outcomes      []string `json:"outcomes"`
+	Triggers      []string `json:"triggers"`
+	Surfaces      []string `json:"surfaces"`
+	Platforms     []string `json:"platforms"`
+	FrictionKeys  []string `json:"friction_keys"`
+}
+
 type VPSOption struct {
 	Name      string `json:"name"`
 	URL       string `json:"url"`
@@ -175,6 +214,22 @@ func LoadDependencies(overrideDir ...string) (Dependencies, error) {
 	var out Dependencies
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return Dependencies{}, fmt.Errorf("parse dependencies.json: %w", err)
+	}
+	return out, nil
+}
+
+func LoadUXSchema(overrideDir ...string) (UXSchema, error) {
+	dir := ""
+	if len(overrideDir) > 0 {
+		dir = overrideDir[0]
+	}
+	raw, err := readContractBytes(dir, "ux-schema.json")
+	if err != nil {
+		return UXSchema{}, err
+	}
+	var out UXSchema
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return UXSchema{}, fmt.Errorf("parse ux-schema.json: %w", err)
 	}
 	return out, nil
 }

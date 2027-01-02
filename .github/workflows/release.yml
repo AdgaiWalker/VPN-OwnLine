@@ -86,7 +86,12 @@ jobs:
       - name: Build Minimal Pure Go Installer
         shell: bash
         run: |
-          python scripts/build_go_installer.py --build --flat --target "${{ matrix.target }}" --out-dir dist-installer
+          APP_VERSION=$(tr -d '[:space:]' < VERSION)
+          if [[ "${GITHUB_REF:-}" == refs/tags/* ]] && [ "${GITHUB_REF_NAME}" != "${APP_VERSION}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match VERSION ${APP_VERSION}" >&2
+            exit 1
+          fi
+          python scripts/build_go_installer.py --build --flat --version "${APP_VERSION}" --target "${{ matrix.target }}" --out-dir dist-installer
 
       - name: Verify macOS Universal Binary Architectures
         if: matrix.target == 'darwin/universal'
@@ -124,17 +129,26 @@ jobs:
 
       - name: Build & Verify Static Reproducible ownlined Binaries
         run: |
+          APP_VERSION=$(tr -d '[:space:]' < VERSION)
+          if [[ "${GITHUB_REF:-}" == refs/tags/* ]] && [ "${GITHUB_REF_NAME}" != "${APP_VERSION}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match VERSION ${APP_VERSION}" >&2
+            exit 1
+          fi
+          LDFLAGS="-s -w -X github.com/AdgaiWalker/VPN-OwnLine/go/internal/contracts.Version=${APP_VERSION}"
           mkdir -p dist-ownlined
           (cd go && \
-            GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOPROXY=off go build -mod=vendor -trimpath -buildvcs=false -ldflags="-s -w" -o ../dist-ownlined/ownlined-linux-amd64 ./cmd/ownlined && \
-            GOOS=linux GOARCH=arm64 CGO_ENABLED=0 GOPROXY=off go build -mod=vendor -trimpath -buildvcs=false -ldflags="-s -w" -o ../dist-ownlined/ownlined-linux-arm64 ./cmd/ownlined && \
-            GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOPROXY=off go build -mod=vendor -trimpath -buildvcs=false -ldflags="-s -w" -o /tmp/ownlined-repro-check ./cmd/ownlined)
+            GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOPROXY=off go build -mod=vendor -trimpath -buildvcs=false -ldflags="${LDFLAGS}" -o ../dist-ownlined/ownlined-linux-amd64 ./cmd/ownlined && \
+            GOOS=linux GOARCH=arm64 CGO_ENABLED=0 GOPROXY=off go build -mod=vendor -trimpath -buildvcs=false -ldflags="${LDFLAGS}" -o ../dist-ownlined/ownlined-linux-arm64 ./cmd/ownlined && \
+            GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOPROXY=off go build -mod=vendor -trimpath -buildvcs=false -ldflags="${LDFLAGS}" -o /tmp/ownlined-repro-check ./cmd/ownlined)
           chmod 755 dist-ownlined/ownlined-linux-amd64 dist-ownlined/ownlined-linux-arm64
           H1=$(sha256sum dist-ownlined/ownlined-linux-amd64 | awk '{print $1}')
           H2=$(sha256sum /tmp/ownlined-repro-check | awk '{print $1}')
           test "$H1" = "$H2"
           LDD_OUT=$(ldd dist-ownlined/ownlined-linux-amd64 2>&1 || true)
           echo "$LDD_OUT" | grep -qiE "not a dynamic executable|statically linked"
+          VER_OUT=$(./dist-ownlined/ownlined-linux-amd64 --version)
+          echo "$VER_OUT"
+          echo "$VER_OUT" | grep -q "\"version\":\"${APP_VERSION}\""
           SELF_OUT=$(./dist-ownlined/ownlined-linux-amd64 --self-check)
           echo "$SELF_OUT"
           echo "$SELF_OUT" | grep -q '"embedded_web":true'
@@ -187,7 +201,7 @@ jobs:
 
       - name: Render Product-Grade Release Notes
         run: |
-          VERSION="${GITHUB_REF_NAME:-v1.5.11}"
+          VERSION="${GITHUB_REF_NAME:-$(cat VERSION)}"
           BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${VERSION}"
           TAG_NOTES="$(git tag -l --format='%(contents)' "$VERSION" | sed '/^$/d')"
           cat <<EOF > /tmp/release-notes.md

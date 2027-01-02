@@ -28,37 +28,26 @@ import (
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
 )
 
-const (
-	MaxBodyBytes   = 1_000_000
-	CurrentVersion = "v1.5.11"
-)
+const MaxBodyBytes = 1_000_000
 
-var (
-	uxEpisodeTypes = map[string]bool{
-		"connect_device":  true,
-		"setup_server":    true,
-		"ops_workspace":   true,
-		"redline_confirm": true,
+var CurrentVersion = contracts.Version
+
+func initUXSchemaSets() (map[string]bool, map[string]bool, map[string]bool, map[string]bool, map[string]bool, []string) {
+	schema, err := contracts.LoadUXSchema()
+	if err != nil {
+		panic(fmt.Sprintf("load embedded ux-schema.json: %v", err))
 	}
-	uxSurfaces = map[string]bool{
-		"dashboard":       true,
-		"local_setup":     true,
-		"local_vault":     true,
-		"change_password": true,
+	toSet := func(items []string) map[string]bool {
+		m := make(map[string]bool, len(items))
+		for _, item := range items {
+			m[item] = true
+		}
+		return m
 	}
-	uxPlatforms = map[string]bool{
-		"macos": true, "ios": true, "windows": true,
-		"android": true, "linux": true, "webview": true, "unknown": true,
-	}
-	uxOutcomes = map[string]bool{
-		"direct_hit": true, "recovered": true, "fallback_used": true,
-		"completed": true, "cancelled": true, "abandoned": true,
-	}
-	uxFrictionKeys = []string{
-		"fast_pierce_ops", "peek_and_bail", "rage_click_ui", "rage_click_infra",
-		"mode_thrash", "dead_click", "hesitation_3s", "repeat_manual_toggle", "cls_jank",
-	}
-)
+	return toSet(schema.Episodes), toSet(schema.Surfaces), toSet(schema.Platforms), toSet(schema.Outcomes), toSet(schema.Triggers), schema.FrictionKeys
+}
+
+var uxEpisodeTypes, uxSurfaces, uxPlatforms, uxOutcomes, uxTriggers, uxFrictionKeys = initUXSchemaSets()
 
 type bootstrapCacheKey struct {
 	host               string
@@ -794,12 +783,22 @@ func (s *Server) handlePostUXEpisode(w http.ResponseWriter, body map[string]any)
 		return
 	}
 
+	triggers := []string{}
+	if rawTr, ok := body["triggers"].([]any); ok {
+		for _, item := range rawTr {
+			if s, ok := item.(string); ok && uxTriggers[s] {
+				triggers = append(triggers, s)
+			}
+		}
+	}
+
 	record := map[string]any{
 		"ts":       time.Now().UTC().Format(time.RFC3339),
 		"episode":  ep,
 		"surface":  surface,
 		"platform": platform,
 		"outcome":  outcome,
+		"triggers": triggers,
 	}
 	if err := appendBoundedJSONL(filepath.Join(s.dataDir, "ux_episodes.jsonl"), record, 500, 512*1024); err != nil {
 		writeErr(w, http.StatusInternalServerError, "failed to persist ux episode")

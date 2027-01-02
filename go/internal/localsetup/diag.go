@@ -6,61 +6,32 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
-)
 
-var (
-	diagSecretKeys = map[string]bool{
-		"password": true, "passwd": true, "passphrase": true, "private_key": true,
-		"secret": true, "secret_id": true, "secret_key": true, "token": true,
-		"join_token": true, "join-token": true, "sub_token": true, "sub_url": true,
-		"command": true, "authorization": true, "cookie": true, "vault_handle": true,
-		"check_token": true, "approval_id": true, "proof": true,
-		"credential": true, "credentials": true,
-	}
-	diagPEMRe      = regexp.MustCompile(`(?is)-----BEGIN [^-]+-----.*?(?:-----END [^-]+-----|$)`)
-	diagJoinURLRe  = regexp.MustCompile(`https?://\S+/join/\S+`)
-	diagJoinPathRe = regexp.MustCompile(`/join/[A-Za-z0-9._~-]{6,}`)
-	diagSubURLRe   = regexp.MustCompile(`https?://\S+/s/\S+`)
-	diagSubPathRe  = regexp.MustCompile(`/s/[A-Za-z0-9._~-]{6,}`)
-	diagBearerRe   = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+`)
-	diagHandleRe   = regexp.MustCompile(`\b(?:vh|chk)_[A-Za-z0-9_-]+`)
-	diagKVRe       = regexp.MustCompile(`(?i)(password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|join[_-]?token|sub[_-]?token|token|api[_-]?key)\s*[:=]\s*\S+`)
-	diagCurlJoinRe = regexp.MustCompile(`(?i)curl\s+[^\r\n]*?/join/\S+[^\r\n]*`)
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/contracts"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/redact"
 )
-
-func redactDiagString(raw string) string {
-	s := diagPEMRe.ReplaceAllString(raw, "[redacted-key]")
-	s = diagCurlJoinRe.ReplaceAllString(s, "[redacted-command]")
-	s = diagJoinURLRe.ReplaceAllString(s, "[redacted-url]")
-	s = diagJoinPathRe.ReplaceAllString(s, "/join/[redacted]")
-	s = diagSubURLRe.ReplaceAllString(s, "[redacted-url]")
-	s = diagSubPathRe.ReplaceAllString(s, "/s/[redacted]")
-	s = diagBearerRe.ReplaceAllString(s, "Bearer [redacted]")
-	s = diagKVRe.ReplaceAllString(s, "$1=[redacted]")
-	s = diagHandleRe.ReplaceAllString(s, "[redacted]")
-	return s
-}
 
 func redactDiagValue(v any) any {
 	switch val := v.(type) {
 	case string:
-		return redactDiagString(val)
+		return redact.RedactText(val)
 	case map[string]any:
 		return RedactDiagDetail(val)
 	case map[string]string:
-		out := make(map[string]any, len(val))
-		for k, sv := range val {
-			if diagSecretKeys[strings.ToLower(strings.TrimSpace(k))] {
-				out[k] = "[redacted]"
-				continue
-			}
-			out[k] = redactDiagString(sv)
+		keys := make([]string, 0, len(val))
+		for k := range val {
+			keys = append(keys, k)
 		}
-		return out
+		return redact.RedactMapKeys(keys, func(k string) (string, any, bool) {
+			rk := redact.RedactText(k)
+			if redact.IsDiagSensitiveKey(k) {
+				return rk, "[REDACTED]", true
+			}
+			return rk, redact.RedactText(val[k]), true
+		})
 	case []any:
 		out := make([]any, len(val))
 		for i, item := range val {
@@ -70,7 +41,7 @@ func redactDiagValue(v any) any {
 	case []string:
 		out := make([]string, len(val))
 		for i, item := range val {
-			out[i] = redactDiagString(item)
+			out[i] = redact.RedactText(item)
 		}
 		return out
 	default:
@@ -84,15 +55,17 @@ func RedactDiagDetail(detail map[string]any) map[string]any {
 	if detail == nil {
 		return map[string]any{}
 	}
-	out := make(map[string]any, len(detail))
-	for k, v := range detail {
-		if diagSecretKeys[strings.ToLower(strings.TrimSpace(k))] {
-			out[k] = "[redacted]"
-			continue
-		}
-		out[k] = redactDiagValue(v)
+	keys := make([]string, 0, len(detail))
+	for k := range detail {
+		keys = append(keys, k)
 	}
-	return out
+	return redact.RedactMapKeys(keys, func(k string) (string, any, bool) {
+		rk := redact.RedactText(k)
+		if redact.IsDiagSensitiveKey(k) {
+			return rk, "[REDACTED]", true
+		}
+		return rk, redactDiagValue(detail[k]), true
+	})
 }
 
 type DiagLogger struct {
@@ -115,7 +88,7 @@ func (d *DiagLogger) Emit(event string, detail map[string]any) {
 	_ = os.MkdirAll(filepath.Dir(d.path), 0o700)
 	rec := map[string]any{
 		"ts":       time.Now().UTC().Format(time.RFC3339),
-		"event":    redactDiagString(event),
+		"event":    redact.RedactText(event),
 		"stage":    "local",
 		"severity": "info",
 		"detail":   RedactDiagDetail(detail),
@@ -168,15 +141,22 @@ func (d *DiagLogger) ReadRecent(limit int) []map[string]any {
 	return out
 }
 
-var (
-	validUXEpisodes = map[string]bool{"connect_device": true, "setup_server": true, "ops_workspace": true, "redline_confirm": true}
-	validUXOutcomes = map[string]bool{"direct_hit": true, "recovered": true, "escalated": true, "abandoned": true, "blocked_infra": true, "blocked_redline": true, "fallback_used": true, "completed": true, "cancelled": true}
-	validUXTriggers = map[string]bool{
-		"missing_host_guide": true, "firewall_guide": true, "tc_subaccount_guide": true,
-		"scheme_timeout_hub": true, "alt_client_selected": true, "ai_prompt_copied": true,
-		"key_login_guide": true, "region_guide": true, "domain_guide": true,
+func initLocalUXSchemaSets() (map[string]bool, map[string]bool, map[string]bool, map[string]bool, map[string]bool) {
+	schema, err := contracts.LoadUXSchema()
+	if err != nil {
+		panic(fmt.Sprintf("load embedded ux-schema.json: %v", err))
 	}
-)
+	toSet := func(items []string) map[string]bool {
+		m := make(map[string]bool, len(items))
+		for _, item := range items {
+			m[item] = true
+		}
+		return m
+	}
+	return toSet(schema.Episodes), toSet(schema.Outcomes), toSet(schema.Triggers), toSet(schema.Surfaces), toSet(schema.Platforms)
+}
+
+var validUXEpisodes, validUXOutcomes, validUXTriggers, validUXSurfaces, validUXPlatforms = initLocalUXSchemaSets()
 
 func ValidateUXEpisode(body map[string]any) (map[string]any, error) {
 	ep, _ := body["episode"].(string)
@@ -188,9 +168,15 @@ func ValidateUXEpisode(body map[string]any) (map[string]any, error) {
 	if surface == "" {
 		surface = "local_setup"
 	}
+	if !validUXSurfaces[surface] {
+		return nil, fmt.Errorf("invalid ux episode surface")
+	}
 	platform, _ := body["platform"].(string)
 	if platform == "" {
 		platform = "unknown"
+	}
+	if !validUXPlatforms[platform] {
+		return nil, fmt.Errorf("invalid ux episode platform")
 	}
 	triggers := []string{}
 	if rawTr, ok := body["triggers"].([]any); ok {

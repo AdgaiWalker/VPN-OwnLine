@@ -48,6 +48,11 @@ def _host_target() -> tuple[str, str]:
     return goos, goarch
 
 
+def _version_ldflags(version: str, extra: str = "") -> str:
+    base = f"-s -w -X github.com/AdgaiWalker/VPN-OwnLine/go/internal/contracts.Version={version}"
+    return f"{base} {extra}".strip()
+
+
 def _go_build(pkg: str, out_path: Path, *, goos: str, goarch: str, ldflags: str) -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, CGO_ENABLED="0", GOPROXY="off", GOOS=goos, GOARCH=goarch)
@@ -121,7 +126,7 @@ def build_target(*, goos: str, goarch: str, version: str, out_dir: Path) -> dict
         tp = Path(td)
         if goos == "windows":
             gui_bin = tp / "OwnLine-Setup.exe"
-            _go_build("./cmd/ownline-setup", gui_bin, goos=goos, goarch=goarch, ldflags="-s -w -H=windowsgui")
+            _go_build("./cmd/ownline-setup", gui_bin, goos=goos, goarch=goarch, ldflags=_version_ldflags(version, "-H=windowsgui"))
             with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                 _zip_add_file(zf, gui_bin, "OwnLine-Setup.exe", executable=True)
             if is_host:
@@ -131,7 +136,7 @@ def build_target(*, goos: str, goarch: str, version: str, out_dir: Path) -> dict
             app_dir = tp / "OwnLine-Setup.app"
             gui_bin = app_dir / "Contents" / "MacOS" / "OwnLine-Setup"
             plist = app_dir / "Contents" / "Info.plist"
-            _go_build("./cmd/ownline-setup", gui_bin, goos=goos, goarch=goarch, ldflags="-s -w")
+            _go_build("./cmd/ownline-setup", gui_bin, goos=goos, goarch=goarch, ldflags=_version_ldflags(version))
             plist.parent.mkdir(parents=True, exist_ok=True)
             plist.write_text(_render_info_plist(version), encoding="utf-8")
             if host_os == "darwin":
@@ -146,7 +151,7 @@ def build_target(*, goos: str, goarch: str, version: str, out_dir: Path) -> dict
             raw_size = gui_bin.stat().st_size
         else:
             gui_bin = tp / "OwnLine-Setup"
-            _go_build("./cmd/ownline-setup", gui_bin, goos=goos, goarch=goarch, ldflags="-s -w")
+            _go_build("./cmd/ownline-setup", gui_bin, goos=goos, goarch=goarch, ldflags=_version_ldflags(version))
             with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                 _zip_add_file(zf, gui_bin, "OwnLine-Setup", executable=True)
             if is_host:
@@ -172,8 +177,8 @@ def build_flat_release(*, goos: str, goarch: str, version: str, out_dir: Path) -
         if goos == "darwin" and goarch == "universal":
             arm_bin = tp / "ownline-setup-arm64"
             amd_bin = tp / "ownline-setup-amd64"
-            _go_build("./cmd/ownline-setup", arm_bin, goos="darwin", goarch="arm64", ldflags="-s -w")
-            _go_build("./cmd/ownline-setup", amd_bin, goos="darwin", goarch="amd64", ldflags="-s -w")
+            _go_build("./cmd/ownline-setup", arm_bin, goos="darwin", goarch="arm64", ldflags=_version_ldflags(version))
+            _go_build("./cmd/ownline-setup", amd_bin, goos="darwin", goarch="amd64", ldflags=_version_ldflags(version))
             app_dir = tp / "OwnLine-Setup.app"
             gui_bin = app_dir / "Contents" / "MacOS" / "OwnLine-Setup"
             plist = app_dir / "Contents" / "Info.plist"
@@ -194,11 +199,11 @@ def build_flat_release(*, goos: str, goarch: str, version: str, out_dir: Path) -
             raw_size = gui_bin.stat().st_size
         elif goos == "windows":
             artifact = out_dir / "OwnLine-Setup-Windows.exe"
-            _go_build("./cmd/ownline-setup", artifact, goos="windows", goarch=goarch, ldflags="-s -w -H=windowsgui")
+            _go_build("./cmd/ownline-setup", artifact, goos="windows", goarch=goarch, ldflags=_version_ldflags(version, "-H=windowsgui"))
             raw_size = artifact.stat().st_size
         elif goos == "linux":
             artifact = out_dir / "OwnLine-Setup-Linux"
-            _go_build("./cmd/ownline-setup", artifact, goos="linux", goarch=goarch, ldflags="-s -w")
+            _go_build("./cmd/ownline-setup", artifact, goos="linux", goarch=goarch, ldflags=_version_ldflags(version))
             raw_size = artifact.stat().st_size
         else:
             raise ValueError(f"unsupported flat release target: {goos}/{goarch}")
@@ -337,10 +342,12 @@ def smoke_test_binary(target: Path, *, timeout_sec: float = 20.0) -> dict:
 
 def check_reproducible_build() -> dict:
     goos, goarch = _host_target()
+    version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    ldflags = _version_ldflags(version)
     with tempfile.TemporaryDirectory(prefix="ownline-repro-1-") as d1, tempfile.TemporaryDirectory(prefix="ownline-repro-2-") as d2:
         b1, b2 = Path(d1) / "ownline-setup", Path(d2) / "ownline-setup"
-        _go_build("./cmd/ownline-setup", b1, goos=goos, goarch=goarch, ldflags="-s -w")
-        _go_build("./cmd/ownline-setup", b2, goos=goos, goarch=goarch, ldflags="-s -w")
+        _go_build("./cmd/ownline-setup", b1, goos=goos, goarch=goarch, ldflags=ldflags)
+        _go_build("./cmd/ownline-setup", b2, goos=goos, goarch=goarch, ldflags=ldflags)
         h1, h2 = hashlib.sha256(b1.read_bytes()).hexdigest(), hashlib.sha256(b2.read_bytes()).hexdigest()
         if h1 != h2:
             raise AssertionError(f"non-reproducible Go build: {h1} != {h2}")
@@ -356,7 +363,8 @@ def main(argv=None) -> int:
     p.add_argument("--flat", action="store_true", help="build Option A minimal unversioned product release artifacts")
     p.add_argument("--smoke")
     p.add_argument("--check-repro", action="store_true")
-    p.add_argument("--version", default=os.environ.get("GITHUB_REF_NAME") or "v1.5.11")
+    default_version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    p.add_argument("--version", default=default_version)
     p.add_argument("--out-dir", default="dist-installer")
     args = p.parse_args(argv)
 
