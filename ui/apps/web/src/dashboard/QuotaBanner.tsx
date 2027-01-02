@@ -1,6 +1,14 @@
 import { Icon } from "../kit";
 import { getQuotaThreshold } from "../sdk";
-import type { BillingHostEntry, MeterKind } from "./api";
+import type { BillingHostEntry } from "./api";
+import {
+  billingHostTone,
+  billingModeLabel,
+  billingRoleLabel,
+  formatMoney,
+  resolveHostDirectional,
+  resolveMeterKind,
+} from "./billingFormat";
 import { activeModal, billing, loading, quota, serverViews, settings, traffic } from "./state";
 import { TrafficHeatmap } from "./TrafficHeatmap";
 
@@ -93,52 +101,6 @@ function cycleStats(resetDay: number | null | undefined, host: TrafficNode | und
 
 function formatTotal(v: number): string {
   return Number.isInteger(v) ? v.toFixed(0) : v.toFixed(1);
-}
-
-function formatMoney(currency: string | undefined, amount: number): string {
-  const cur = (currency || "USD").toUpperCase();
-  const sign = amount < 0 ? "-" : "";
-  const abs = Math.abs(amount).toFixed(2);
-  if (cur === "USD") return `${sign}$${abs}`;
-  if (cur === "CNY" || cur === "RMB") return `${sign}¥${abs}`;
-  if (cur === "EUR") return `${sign}€${abs}`;
-  return `${sign}${cur} ${abs}`;
-}
-
-function billingRoleLabel(role: string): string {
-  if (role === "relay") return "中转";
-  if (role === "standalone") return "直连";
-  return "出口";
-}
-
-function billingModeLabel(mode: string): string {
-  if (mode === "package") return "月包";
-  if (mode === "prepaid") return "余额按量";
-  return "不限";
-}
-
-function resolveMeterKind(h: BillingHostEntry): MeterKind {
-  if (h.meter_kind === "provider_meter" || h.meter_kind === "nic_meter" || h.meter_kind === "unmetered") {
-    return h.meter_kind;
-  }
-  if (h.data_source === "cloud_api" && !h.rule_configured) return "provider_meter";
-  if (h.rule_configured || h.agent_registered || h.data_source === "agent" || h.data_source === "local_nic") {
-    return "nic_meter";
-  }
-  return "unmetered";
-}
-
-function resolveHostDirectional(h: BillingHostEntry): boolean {
-  if (typeof h.has_directional === "boolean") return h.has_directional;
-  if (typeof h.status.has_directional === "boolean") return h.status.has_directional;
-  return resolveMeterKind(h) === "nic_meter";
-}
-
-function billingHostTone(h: BillingHostEntry): "" | "warn" | "bad" {
-  if (h.manual_paused || h.quota_paused || h.status.state === "tripped") return "bad";
-  if (resolveMeterKind(h) === "unmetered") return "";
-  if (h.status.state === "warning") return "warn";
-  return "";
 }
 
 function FleetBillingBanner({
