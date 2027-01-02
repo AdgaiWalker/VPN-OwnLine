@@ -40,19 +40,21 @@ func sanitizeFeedbackValue(v any, depth int) any {
 	case string:
 		return RedactText(val)
 	case map[string]any:
-		out := make(map[string]any, len(val))
-		for k, item := range val {
+		keys := make([]string, 0, len(val))
+		for k := range val {
+			keys = append(keys, k)
+		}
+		return redact.RedactMapKeys(keys, func(k string) (string, any, bool) {
 			low := strings.ToLower(strings.TrimSpace(k))
 			if feedbackDropKeys[low] {
-				continue
+				return "", nil, false
 			}
+			rk := RedactText(k)
 			if isSecretKey(low) {
-				out[k] = "[REDACTED]"
-				continue
+				return rk, "[REDACTED]", true
 			}
-			out[RedactText(k)] = sanitizeFeedbackValue(item, depth+1)
-		}
-		return out
+			return rk, sanitizeFeedbackValue(val[k], depth+1), true
+		})
 	case []any:
 		limit := len(val)
 		if limit > 30 {

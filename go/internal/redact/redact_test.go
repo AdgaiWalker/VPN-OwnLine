@@ -144,6 +144,65 @@ func TestRedactTextCoversAllSecretClasses(t *testing.T) {
 	if !strings.Contains(intOut, "9007199254740993") || strings.Contains(intOut, "FAKE_CANARY") {
 		t.Fatalf("64-bit integer precision lost or secret leaked: %q", intOut)
 	}
+	// Nested meta.log containing embedded escaped JSON password array.
+	nestedMeta := RedactText(`{"meta":{"log":"resp={\\\"password\\\":[\\\"FAKE_A\\\",\\\"FAKE_B\\\"],\\\"ok\\\":true} end"}}`)
+	if strings.Contains(nestedMeta, "FAKE_A") || strings.Contains(nestedMeta, "FAKE_B") {
+		t.Fatalf("nested meta.log leaked secret: %q", nestedMeta)
+	}
+	var nmObj map[string]any
+	if err := json.Unmarshal([]byte(nestedMeta), &nmObj); err != nil {
+		t.Fatalf("nested meta.log invalid JSON: %q err=%v", nestedMeta, err)
+	}
+	logStr := nmObj["meta"].(map[string]any)["log"].(string)
+	var unescMeta string
+	if err := json.Unmarshal([]byte(`"`+logStr[len("resp="):len(logStr)-len(" end")]+`"`), &unescMeta); err != nil {
+		t.Fatalf("nested meta.log escaped JSON invalid: %q err=%v", logStr, err)
+	}
+	var innerMeta map[string]any
+	if err := json.Unmarshal([]byte(unescMeta), &innerMeta); err != nil || innerMeta["ok"] != true || innerMeta["password"] != "[REDACTED]" {
+		t.Fatalf("nested meta.log inner JSON failed: %q err=%v obj=%+v", unescMeta, err, innerMeta)
+	}
+	// Embedded escaped JSON array.
+	escArr := RedactText(`resp=[\"password=FAKE_CANARY\",\"keep\"] end`)
+	if strings.Contains(escArr, "FAKE_CANARY") {
+		t.Fatalf("embedded escaped JSON array leaked canary: %q", escArr)
+	}
+	var unescArr string
+	if err := json.Unmarshal([]byte(`"`+escArr[len("resp="):len(escArr)-len(" end")]+`"`), &unescArr); err != nil {
+		t.Fatalf("embedded escaped JSON array not valid escaped string: %q err=%v", escArr, err)
+	}
+	var arrItems []string
+	if err := json.Unmarshal([]byte(unescArr), &arrItems); err != nil || len(arrItems) != 2 || arrItems[0] != "password=[REDACTED]" || arrItems[1] != "keep" {
+		t.Fatalf("embedded escaped JSON array decode mismatch: %q err=%v items=%+v", unescArr, err, arrItems)
+	}
+	// Composite sensitive key containing handle.
+	compOut := RedactText(`{"password_vh_FAKE_KEY":"FAKE_VAL","ok":true}`)
+	if strings.Contains(compOut, "FAKE_KEY") || strings.Contains(compOut, "FAKE_VAL") {
+		t.Fatalf("composite secret key leaked handle or value: %q", compOut)
+	}
+	// Sensitive KV immediately preceding JSON object must redact the entire object.
+	kvJSON := RedactText(`password={"value":"FAKE_CANARY"} end`)
+	if kvJSON != `password=[REDACTED] end` {
+		t.Fatalf("expected KV-attached JSON redacted cleanly, got %q", kvJSON)
+	}
+	// Deterministic key-collision handling preserving literal [REDACTED].
+	const collideIn = `{"[REDACTED]":"keep_literal","vh_AAA":1,"vh_BBB":2}`
+	firstOut := RedactText(collideIn)
+	if strings.Contains(firstOut, "vh_AAA") || strings.Contains(firstOut, "vh_BBB") {
+		t.Fatalf("colliding handle keys leaked: %q", firstOut)
+	}
+	var colObj map[string]any
+	if err := json.Unmarshal([]byte(firstOut), &colObj); err != nil {
+		t.Fatalf("colliding key output invalid JSON: %q err=%v", firstOut, err)
+	}
+	if colObj["[REDACTED]"] != "keep_literal" || colObj["[REDACTED]_1"] != float64(1) || colObj["[REDACTED]_2"] != float64(2) {
+		t.Fatalf("unexpected collision resolution: %+v", colObj)
+	}
+	for i := 0; i < 20; i++ {
+		if got := RedactText(collideIn); got != firstOut {
+			t.Fatalf("non-deterministic collision output on iter %d: %q != %q", i, got, firstOut)
+		}
+	}
 }
 
 func TestIsSecretKeyAndSafeMetaKeys(t *testing.T) {

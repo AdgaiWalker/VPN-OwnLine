@@ -21,15 +21,17 @@ func redactDiagValue(v any) any {
 	case map[string]any:
 		return RedactDiagDetail(val)
 	case map[string]string:
-		out := make(map[string]any, len(val))
-		for k, sv := range val {
-			if redact.IsDiagSensitiveKey(k) {
-				out[k] = "[REDACTED]"
-				continue
-			}
-			out[redact.RedactText(k)] = redact.RedactText(sv)
+		keys := make([]string, 0, len(val))
+		for k := range val {
+			keys = append(keys, k)
 		}
-		return out
+		return redact.RedactMapKeys(keys, func(k string) (string, any, bool) {
+			rk := redact.RedactText(k)
+			if redact.IsDiagSensitiveKey(k) {
+				return rk, "[REDACTED]", true
+			}
+			return rk, redact.RedactText(val[k]), true
+		})
 	case []any:
 		out := make([]any, len(val))
 		for i, item := range val {
@@ -53,15 +55,17 @@ func RedactDiagDetail(detail map[string]any) map[string]any {
 	if detail == nil {
 		return map[string]any{}
 	}
-	out := make(map[string]any, len(detail))
-	for k, v := range detail {
-		if redact.IsDiagSensitiveKey(k) {
-			out[k] = "[REDACTED]"
-			continue
-		}
-		out[redact.RedactText(k)] = redactDiagValue(v)
+	keys := make([]string, 0, len(detail))
+	for k := range detail {
+		keys = append(keys, k)
 	}
-	return out
+	return redact.RedactMapKeys(keys, func(k string) (string, any, bool) {
+		rk := redact.RedactText(k)
+		if redact.IsDiagSensitiveKey(k) {
+			return rk, "[REDACTED]", true
+		}
+		return rk, redactDiagValue(detail[k]), true
+	})
 }
 
 type DiagLogger struct {

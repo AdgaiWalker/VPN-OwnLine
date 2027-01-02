@@ -79,19 +79,39 @@ func TestRedactDiagDetailCoversAllNineSampleClasses(t *testing.T) {
 		"emb_kv":         `resp={"msg":"password=FAKE_EKV","ok":true} end`,
 		"handle_key_str": `{"handles":{"vh_FAKE_HK_STR":true}}`,
 		"handle_key_map": map[string]any{"vh_FAKE_HK_MAP": true},
-		"big_int_json":   `{"id":9007199254740993,"password":"FAKE_BIGINT_PW"}`,
-		"bearer":         "Authorization: Bearer x",
-		"api_key":        "RAW_API_KEY_CANARY",
-		"sub-token":      "RAW_SUB_TOKEN_CANARY",
-		"sub":            "https://panel.invalid/s/tok",
-		"join":           "https://panel.invalid/join/tok123",
-		"keep":           "https://panel.invalid/join/agent/heartbeat",
+		"big_int_json":             `{"id":9007199254740993,"password":"FAKE_BIGINT_PW"}`,
+		"meta":                     map[string]any{"log": `resp={\"password\":[\"FAKE_ML_1\",\"FAKE_ML_2\"],\"ok\":true} end`},
+		"esc_arr_kv":               `resp=[\"password=FAKE_ARR_KV\",\"keep\"] end`,
+		"kv_json_val":              `password={"value":"FAKE_KV_JSON"} end`,
+		"password_vh_FAKE_DIAGKEY": "FAKE_DIAGVAL",
+		"bearer":                   "Authorization: Bearer x",
+		"api_key":                  "RAW_API_KEY_CANARY",
+		"sub-token":                "RAW_SUB_TOKEN_CANARY",
+		"sub":                      "https://panel.invalid/s/tok",
+		"join":                     "https://panel.invalid/join/tok123",
+		"keep":                     "https://panel.invalid/join/agent/heartbeat",
 	})
 	extraRaw, _ := json.Marshal(extra)
-	for _, needle := range []string{"FAKE_CANARY", "JSON_SECRET_CANARY", "FAKE_ARR_1", "FAKE_ARR_2", "FAKE_NESTED", "FAKE_ESC", "FAKE_EA1", "FAKE_EA2", "FAKE_EQ", "FAKE_EKV", "FAKE_HK_STR", "FAKE_HK_MAP", "FAKE_BIGINT_PW", "Bearer x", "RAW_API_KEY_CANARY", "RAW_SUB_TOKEN_CANARY", "/s/tok", "tok123"} {
+	for _, needle := range []string{"FAKE_CANARY", "JSON_SECRET_CANARY", "FAKE_ARR_1", "FAKE_ARR_2", "FAKE_NESTED", "FAKE_ESC", "FAKE_EA1", "FAKE_EA2", "FAKE_EQ", "FAKE_EKV", "FAKE_HK_STR", "FAKE_HK_MAP", "FAKE_BIGINT_PW", "FAKE_ML_1", "FAKE_ML_2", "FAKE_ARR_KV", "FAKE_KV_JSON", "FAKE_DIAGKEY", "FAKE_DIAGVAL", "Bearer x", "RAW_API_KEY_CANARY", "RAW_SUB_TOKEN_CANARY", "/s/tok", "tok123"} {
 		if strings.Contains(string(extraRaw), needle) {
 			t.Fatalf("RedactDiagDetail leaked %q: %s", needle, string(extraRaw))
 		}
+	}
+	if extra["kv_json_val"] != "password=[REDACTED] end" {
+		t.Fatalf("expected KV-attached JSON redacted cleanly, got %q", extra["kv_json_val"])
+	}
+	colInput := map[string]any{"[REDACTED]": "keep_lit", "vh_COLLIDE_A": 1, "vh_COLLIDE_B": 2}
+	firstCol, _ := json.Marshal(RedactDiagDetail(colInput))
+	for i := 0; i < 20; i++ {
+		got, _ := json.Marshal(RedactDiagDetail(colInput))
+		if string(got) != string(firstCol) {
+			t.Fatalf("non-deterministic diag collision output on iter %d: %s != %s", i, got, firstCol)
+		}
+	}
+	var colObj map[string]any
+	_ = json.Unmarshal(firstCol, &colObj)
+	if colObj["[REDACTED]"] != "keep_lit" || colObj["[REDACTED]_1"] != float64(1) || colObj["[REDACTED]_2"] != float64(2) {
+		t.Fatalf("unexpected diag collision object: %+v", colObj)
 	}
 	if !strings.Contains(extra["big_int_json"].(string), "9007199254740993") {
 		t.Fatalf("64-bit integer precision lost in diag detail: %q", extra["big_int_json"])
