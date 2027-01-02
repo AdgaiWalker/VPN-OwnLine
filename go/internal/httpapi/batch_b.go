@@ -210,6 +210,52 @@ func (s *Server) handlePostReconcileApply(w http.ResponseWriter, r *http.Request
 		dryRun = v
 	}
 	if !n.Local {
+		if s.hostSupportsConfigPull(n.Host) {
+			curState, _ := s.loadRemoteApplyState()
+			rec := curState[remoteHostKey(n.Host)]
+			bundle, _, berr := s.buildDesiredRemoteBundle(s.nodes, n.Host, max(rec.Revision, int64(1)))
+			if berr != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "name": n.Name, "status": "error", "error": berr.Error()})
+				return
+			}
+			inSync := !rec.PendingApply && rec.DesiredTemplateSHA256 != "" && strings.EqualFold(rec.AppliedTemplateSHA256, bundle.TemplateSHA256)
+			if inSync {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"ok":         true,
+					"name":       n.Name,
+					"dry_run":    dryRun,
+					"status":     "in_sync",
+					"diff_count": 0,
+				})
+				return
+			}
+			if dryRun {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"ok":         true,
+					"name":       n.Name,
+					"dry_run":    true,
+					"status":     "drifted",
+					"diff_count": 1,
+				})
+				return
+			}
+			queued, qerr := s.queueRemoteConfigPull(s.nodes, n.Host, remoteApplyModeForISP(n.ISP))
+			if qerr != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "name": n.Name, "status": "error", "error": qerr.Error()})
+				return
+			}
+			s.invalidateSubCache()
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":         true,
+				"name":       n.Name,
+				"dry_run":    false,
+				"mode":       "queued_pull",
+				"status":     "queued_pull",
+				"revision":   queued.Revision,
+				"diff_count": 1,
+			})
+			return
+		}
 		oneTime := parseOneTimeSSHCred(body, n)
 		cred, hasCred := s.resolveRemoteCred(n.Host, oneTime)
 		if !hasCred {

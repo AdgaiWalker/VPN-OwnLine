@@ -25,6 +25,7 @@ type Config struct {
 	QuotaSentinelPath    string `json:"quota_sentinel_path,omitempty"`
 	ProvenancePath       string `json:"provenance_path,omitempty"`
 	SingBoxConfigPath    string `json:"singbox_config_path,omitempty"`
+	LockPath             string `json:"lock_path,omitempty"`
 	HeartbeatIntervalSec int    `json:"heartbeat_interval_sec,omitempty"`
 }
 
@@ -71,16 +72,22 @@ type NICTrackState struct {
 // PersistedState keeps unsent delta spools and offline local-guard budgets across
 // agent restarts so zero traffic is lost during master downtime.
 type PersistedState struct {
-	BootID         string                    `json:"boot_id,omitempty"`
-	NextSeq        uint64                    `json:"next_seq"`
-	PendingRxBytes int64                     `json:"pending_rx_bytes"`
-	PendingTxBytes int64                     `json:"pending_tx_bytes"`
-	OfflineRxBytes int64                     `json:"offline_rx_bytes"`
-	OfflineTxBytes int64                     `json:"offline_tx_bytes"`
-	Interfaces          map[string]*NICTrackState `json:"interfaces,omitempty"`
-	LocalGuard          *LocalGuardPolicy         `json:"local_guard,omitempty"`
-	LastError           string                    `json:"last_error,omitempty"`
-	OfflineGuardTripped bool                      `json:"offline_guard_tripped,omitempty"`
+	BootID                string                    `json:"boot_id,omitempty"`
+	NextSeq               uint64                    `json:"next_seq"`
+	PendingRxBytes        int64                     `json:"pending_rx_bytes"`
+	PendingTxBytes        int64                     `json:"pending_tx_bytes"`
+	OfflineRxBytes        int64                     `json:"offline_rx_bytes"`
+	OfflineTxBytes        int64                     `json:"offline_tx_bytes"`
+	Interfaces            map[string]*NICTrackState `json:"interfaces,omitempty"`
+	LocalGuard            *LocalGuardPolicy         `json:"local_guard,omitempty"`
+	LastError             string                    `json:"last_error,omitempty"`
+	OfflineGuardTripped   bool                      `json:"offline_guard_tripped,omitempty"`
+	LastAppliedRevision   int64                     `json:"last_applied_revision,omitempty"`
+	AppliedTemplateSHA256 string                    `json:"applied_template_sha256,omitempty"`
+	AppliedConfigSHA256   string                    `json:"applied_config_sha256,omitempty"`
+	LastFailedSHA         string                    `json:"last_failed_sha,omitempty"`
+	LastFailedRevision    int64                     `json:"last_failed_revision,omitempty"`
+	PendingApplyReport    *ApplyReport              `json:"pending_apply_report,omitempty"`
 }
 
 func LoadConfig(path string) (Config, error) {

@@ -1073,7 +1073,39 @@ func (s *Server) mutateAndSyncSingBox(w http.ResponseWriter, r *http.Request, na
 			}
 			res["config_sync"] = "applied_local"
 		} else {
-			res["config_sync"] = "remote_manual_required"
+			targetHost := strings.TrimSpace(host)
+			var targetISP *core.ISPConfig
+			if all, lerr := tx.List(); lerr == nil {
+				for _, cand := range all {
+					if cand.Local || cand.Source == "external" {
+						continue
+					}
+					if (name != "" && cand.Name == name) || (targetHost != "" && strings.EqualFold(strings.TrimSpace(cand.Host), targetHost)) {
+						if targetHost == "" {
+							targetHost = strings.TrimSpace(cand.Host)
+						}
+						if cand.ISP != nil && targetISP == nil {
+							targetISP = cand.ISP
+						}
+					}
+				}
+			}
+			if targetHost != "" && s.hostSupportsConfigPull(targetHost) {
+				rec, qerr := s.queueRemoteConfigPull(tx, targetHost, remoteApplyModeForISP(targetISP))
+				if qerr != nil {
+					if err := tx.SaveAll(prevNodes); err != nil {
+						writeErr(w, 500, "config pull queue and node rollback failed")
+						return
+					}
+					writeErr(w, 500, "failed to queue config pull (nodes.json rolled back): "+qerr.Error())
+					return
+				}
+				res["config_sync"] = "queued_pull"
+				res["mode"] = "queued_pull"
+				res["revision"] = rec.Revision
+			} else {
+				res["config_sync"] = "remote_manual_required"
+			}
 		}
 		s.invalidateSubCache()
 		s.events.Log(core.EventLevelInfo, core.EventSrcControl, "config_synced", host, fmt.Sprintf("op=%s name=%s config_sync=%v", op, name, res["config_sync"]))

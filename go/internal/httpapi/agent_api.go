@@ -163,17 +163,19 @@ func (s *Server) handlePostAgentHeartbeat(w http.ResponseWriter, r *http.Request
 
 	now := time.Now().UTC()
 	txRes, err := s.fleetState.ApplyHeartbeatTransaction(core.HeartbeatApplyInput{
-		Host:          host,
-		Source:        "agent",
-		Seq:           req.Seq,
-		RxDeltaBytes:  req.RxDeltaBytes,
-		TxDeltaBytes:  req.TxDeltaBytes,
-		BootID:        strings.TrimSpace(req.BootID),
-		UptimeSec:     req.UptimeSec,
-		SingBoxActive: req.SingBoxActive,
-		QuotaPaused:   req.QuotaPaused,
-		ConfigSHA256:  strings.TrimSpace(req.ConfigSHA256),
-		AgentVersion:  strings.TrimSpace(req.AgentVersion),
+		Host:                  host,
+		Source:                "agent",
+		Seq:                   req.Seq,
+		RxDeltaBytes:          req.RxDeltaBytes,
+		TxDeltaBytes:          req.TxDeltaBytes,
+		BootID:                strings.TrimSpace(req.BootID),
+		UptimeSec:             req.UptimeSec,
+		SingBoxActive:         req.SingBoxActive,
+		QuotaPaused:           req.QuotaPaused,
+		ConfigSHA256:          strings.TrimSpace(req.ConfigSHA256),
+		AppliedTemplateSHA256: strings.TrimSpace(req.AppliedTemplateSHA256),
+		Capabilities:          req.Capabilities,
+		AgentVersion:          strings.TrimSpace(req.AgentVersion),
 	}, core.HeartbeatTransactionOptions{
 		Now:            now,
 		EvalBreaker:    true,
@@ -207,14 +209,17 @@ func (s *Server) handlePostAgentHeartbeat(w http.ResponseWriter, r *http.Request
 		UpdatedAt:               now.Format(time.RFC3339),
 	}
 
+	heartbeatSec, desiredConfig := s.reconcileRemotePullOnHeartbeat(host, req)
+
 	writeJSON(w, http.StatusOK, nodeagent.HeartbeatResponse{
 		OK:             true,
 		AckedSeq:       tel.LastSeq,
 		Deduped:        txRes.Deduped,
-		HeartbeatSec:   nodeagent.DefaultHeartbeatIntervalSec,
+		HeartbeatSec:   heartbeatSec,
 		DesiredService: desired,
 		PauseReason:    eval.Reason,
 		LocalGuard:     localGuard,
+		DesiredConfig:  desiredConfig,
 	})
 }
 

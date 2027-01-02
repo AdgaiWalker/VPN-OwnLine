@@ -284,6 +284,11 @@ func copyHostTelemetry(t HostTelemetry) HostTelemetry {
 		copy(cp, t.ClosedCycles)
 		t.ClosedCycles = cp
 	}
+	if len(t.Capabilities) > 0 {
+		cp := make([]string, len(t.Capabilities))
+		copy(cp, t.Capabilities)
+		t.Capabilities = cp
+	}
 	if t.PendingSettlement != nil {
 		ps := *t.PendingSettlement
 		t.PendingSettlement = &ps
