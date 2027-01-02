@@ -31,7 +31,7 @@ type ConfigApplier interface {
 }
 
 // SystemdConfigApplier validates, hydrates, atomically swaps, and rolls back
-// managed sing-box configs using core.Txn and the shared service flock.
+// managed sing-box configs using dataplane.ApplySingBoxConfig and the shared service flock.
 type SystemdConfigApplier struct {
 	Host           string
 	ConfigPath     string

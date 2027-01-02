@@ -232,4 +232,43 @@ func TestApplySingBoxConfigRollbackAndReconcileSafety(t *testing.T) {
 	if b, _ := os.ReadFile(crtPath); !bytes.Equal(b, pairs[0].CertPEM) {
 		t.Fatalf("expected hy2.crt preserved for unrecovered config")
 	}
+
+	// 4. Single-manifest path (nodeagent): config restore failure preserves finalProv
+	// so provenance still matches the unrecovered config on disk.
+	_ = os.WriteFile(cfgPath, prevCfg, 0o640)
+	_ = os.WriteFile(provPath, prevProv, 0o600)
+	chownCalls = 0
+	restarts = 0
+	err = ApplySingBoxConfig(context.Background(), SingBoxApplySpec{
+		ConfigPath:      cfgPath,
+		ProvenancePath:  provPath,
+		PrevConfig:      prevCfg,
+		HadPrevConfig:   true,
+		PrevManifest:    prevProv,
+		HadPrevManifest: true,
+		DesiredConfig:   desiredCfg,
+		FinalManifest:   finalProv,
+		SkipCheck:       true,
+		ChownConfigFn: func(string) error {
+			chownCalls++
+			if chownCalls >= 2 {
+				return errRestore
+			}
+			return nil
+		},
+		RestartFn: func(context.Context) error {
+			restarts++
+			return errRestart
+		},
+		VerifyReadyFn: func(context.Context, []byte) error { return nil },
+	})
+	if !errors.Is(err, ErrStateReconcileRequired) || !errors.Is(err, errRestart) || !errors.Is(err, errRestore) {
+		t.Fatalf("expected single-manifest ErrStateReconcileRequired + restart + restore errors, got %v", err)
+	}
+	if restarts != 1 {
+		t.Fatalf("single-manifest must skip recovery restart when config restore fails, got %d", restarts)
+	}
+	if b, _ := os.ReadFile(provPath); !bytes.Equal(b, finalProv) {
+		t.Fatalf("expected final manifest preserved for unrecovered config, got %q", string(b))
+	}
 }

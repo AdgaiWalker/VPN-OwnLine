@@ -355,16 +355,30 @@ func ApplySingBoxConfig(ctx context.Context, spec SingBoxApplySpec) error {
 		return nil
 	}
 
-	// Step 1: when a dual-signed manifest is provided, write it before config.json
-	// so a crash before or after rename leaves live config verified.
-	if len(spec.DualManifest) > 0 && strings.TrimSpace(spec.ProvenancePath) != "" {
-		if err := tx.Do(ctx, "write_dual_manifest", func(context.Context) error {
-			return writeFile(spec.ProvenancePath, spec.DualManifest, 0o600, chownRoot)
-		}, undoManifest); err != nil {
-			if configRestoreErr != nil || rollbackErr != nil {
-				return errors.Join(ErrStateReconcileRequired, fmt.Errorf("write_dual_manifest failed and recovery failed: %w", err), rollbackErr)
+	// Step 1: write pre-swap manifest before config.json so LIFO unwind runs
+	// write_config's undo first (setting configRestoreErr before undoManifest).
+	// When DualManifest is provided it covers both old and new hashes until
+	// Step 4 narrows it; otherwise write FinalManifest directly so a crash or
+	// unrecovered config restore keeps matching provenance on disk.
+	if strings.TrimSpace(spec.ProvenancePath) != "" {
+		if len(spec.DualManifest) > 0 {
+			if err := tx.Do(ctx, "write_dual_manifest", func(context.Context) error {
+				return writeFile(spec.ProvenancePath, spec.DualManifest, 0o600, chownRoot)
+			}, undoManifest); err != nil {
+				if configRestoreErr != nil || rollbackErr != nil {
+					return errors.Join(ErrStateReconcileRequired, fmt.Errorf("write_dual_manifest failed and recovery failed: %w", err), rollbackErr)
+				}
+				return err
 			}
-			return err
+		} else if len(spec.FinalManifest) > 0 {
+			if err := tx.Do(ctx, "write_manifest", func(context.Context) error {
+				return writeFile(spec.ProvenancePath, spec.FinalManifest, 0o600, chownRoot)
+			}, undoManifest); err != nil {
+				if configRestoreErr != nil || rollbackErr != nil {
+					return errors.Join(ErrStateReconcileRequired, fmt.Errorf("write_manifest failed and recovery failed: %w", err), rollbackErr)
+				}
+				return err
+			}
 		}
 	}
 
@@ -383,19 +397,6 @@ func ApplySingBoxConfig(ctx context.Context, spec SingBoxApplySpec) error {
 			return errors.Join(ErrStateReconcileRequired, fmt.Errorf("write_config failed and recovery failed: %w", err), rollbackErr)
 		}
 		return err
-	}
-
-	// Step 2b: when no dual-signed manifest is used, write the single manifest
-	// before restart so provenance matches the new config when sing-box starts.
-	if len(spec.DualManifest) == 0 && len(spec.FinalManifest) > 0 && strings.TrimSpace(spec.ProvenancePath) != "" {
-		if err := tx.Do(ctx, "write_manifest", func(context.Context) error {
-			return writeFile(spec.ProvenancePath, spec.FinalManifest, 0o600, chownRoot)
-		}, undoManifest); err != nil {
-			if configRestoreErr != nil || rollbackErr != nil {
-				return errors.Join(ErrStateReconcileRequired, fmt.Errorf("write_manifest failed and recovery failed: %w", err), rollbackErr)
-			}
-			return err
-		}
 	}
 
 	// Step 3: restart sing-box and verify readiness unless restart is skipped
