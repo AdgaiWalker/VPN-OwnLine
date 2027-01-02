@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/render"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -34,7 +35,7 @@ func TestUpdateCaddyCredentialsPreservesLiteralBcryptHash(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hash old pass: %v", err)
 	}
-	initial := RenderCanonicalCaddyfile("198.51.100.10", string(oldHash), "test-job", true)
+	initial := render.RenderCanonicalCaddyfile("198.51.100.10", string(oldHash), "test-job", true)
 	if err := os.WriteFile(caddyPath, []byte(initial), 0o640); err != nil {
 		t.Fatalf("write caddyfile: %v", err)
 	}
@@ -88,7 +89,7 @@ func TestValidateAndReloadCaddyRollsBackOnReloadFailure(t *testing.T) {
 	dir := t.TempDir()
 	caddyPath := filepath.Join(dir, "Caddyfile")
 	oldHash, _ := bcrypt.GenerateFromPassword([]byte("OldPass123456!"), bcrypt.MinCost)
-	original := RenderCanonicalCaddyfile("old.example.com", string(oldHash), "job1", false)
+	original := render.RenderCanonicalCaddyfile("old.example.com", string(oldHash), "job1", false)
 	if err := os.WriteFile(caddyPath, []byte(original), 0o640); err != nil {
 		t.Fatalf("write original: %v", err)
 	}
@@ -104,6 +105,15 @@ func TestValidateAndReloadCaddyRollsBackOnReloadFailure(t *testing.T) {
 	if string(after) != original {
 		t.Fatalf("expected caddyfile rolled back to original")
 	}
+
+	// When no previous Caddyfile existed, a failed reload must remove the newly created file.
+	newPath := filepath.Join(dir, "Caddyfile.new")
+	if err := validateAndReloadCaddy(context.Background(), dir, newPath, []byte(desired)); err == nil {
+		t.Fatalf("expected error when reload fails on new caddyfile")
+	}
+	if _, err := os.Stat(newPath); !os.IsNotExist(err) {
+		t.Fatalf("expected newly created caddyfile removed on rollback, got err=%v", err)
+	}
 }
 
 func TestHandlePostDomainChangeUpdatesDomainAndStripsTLSInternal(t *testing.T) {
@@ -116,7 +126,7 @@ func TestHandlePostDomainChangeUpdatesDomainAndStripsTLSInternal(t *testing.T) {
 	t.Setenv("LADDER_CADDYFILE", caddyPath)
 
 	oldHash, _ := bcrypt.GenerateFromPassword([]byte("OldPass123456!"), bcrypt.MinCost)
-	initial := RenderCanonicalCaddyfile("198.51.100.10", string(oldHash), "job1", true)
+	initial := render.RenderCanonicalCaddyfile("198.51.100.10", string(oldHash), "job1", true)
 	if err := os.WriteFile(caddyPath, []byte(initial), 0o640); err != nil {
 		t.Fatalf("write initial: %v", err)
 	}

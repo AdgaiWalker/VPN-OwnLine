@@ -473,10 +473,10 @@ func runRenderCompat(outDir string) error {
 	}
 
 	bcryptHash := "$2a$14$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
-	if err := os.WriteFile(filepath.Join(outDir, "Caddyfile.ip-internal-tls"), []byte(httpapi.RenderCanonicalCaddyfile("198.51.100.1", bcryptHash, "compattest", true)), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(outDir, "Caddyfile.ip-internal-tls"), []byte(render.RenderCanonicalCaddyfile("198.51.100.1", bcryptHash, "compattest", true)), 0o600); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(outDir, "Caddyfile.custom-domain"), []byte(httpapi.RenderCanonicalCaddyfile("panel.example.com", bcryptHash, "compattest", false)), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(outDir, "Caddyfile.custom-domain"), []byte(render.RenderCanonicalCaddyfile("panel.example.com", bcryptHash, "compattest", false)), 0o600); err != nil {
 		return err
 	}
 	clashYAML, err := render.RenderClashYAML([]core.Node{vless, hy2, relay})

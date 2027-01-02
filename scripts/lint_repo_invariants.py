@@ -43,7 +43,7 @@ HOST_INVARIANTS = (
             'chownRootGroup(hy2Key, "sing-box")',
             "0o640",
             "0o600",
-            "httpapi.RenderCanonicalCaddyfile",
+            "render.RenderCanonicalCaddyfile",
             "contracts.LoadDependencies()",
         ),
         ("InsecureSkipVerify",),
@@ -54,7 +54,7 @@ HOST_INVARIANTS = (
         ("python3", "admin.py"),
     ),
     ("deploy/systemd/sing-box.service", ("ConditionPathExists=!/var/lib/ownline/quota-paused", "User=sing-box", "Group=sing-box"), ()),
-    ("go/internal/httpapi/caddy.go", ("handle_errors {", "header -Server", "handle_path /api/*", "func RenderCanonicalCaddyfile"), ()),
+    ("go/internal/render/caddy.go", ("handle_errors {", "header -Server", "handle_path /api/*", "func RenderCanonicalCaddyfile"), ()),
     ("go/internal/sshkit/provision_node.go", ("chown root:sing-box /opt/sing-box/config.json", "chmod 640 /opt/sing-box/config.json", "chmod 640 /opt/sing-box/hy2.key"), ()),
     ("scripts/ops/cf_origin_lock.sh", ('if [ "$PORT" -eq 22 ] || [ "$PORT" -eq 443 ]; then', 'CHAIN="OWNLINE-ORIGIN-${PORT}"'), ()),
 )

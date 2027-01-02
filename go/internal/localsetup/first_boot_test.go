@@ -11,6 +11,7 @@ import (
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/httpapi"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/render"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/sshkit"
 )
 
@@ -29,7 +30,7 @@ func TestFirstBootDeliveryThroughPasswordGate(t *testing.T) {
 	if err := os.WriteFile(marker, []byte("1"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	cfg := httpapi.RenderCanonicalCaddyfile("example.invalid", "fixture", "sample", false)
+	cfg := render.RenderCanonicalCaddyfile("example.invalid", "fixture", "sample", false)
 	for _, route := range []string{"handle /s/* {", "handle /api/password/* {", "handle /change-password {", "uri /password-gate"} {
 		if !strings.Contains(cfg, route) {
 			t.Fatal("required delivery route missing")

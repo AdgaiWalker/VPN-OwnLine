@@ -21,11 +21,39 @@ import (
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
 )
 
+const sharedServiceLockPath = "/run/ownline-service.lock"
+
 var (
-	singBoxCheckFn   = defaultSingBoxCheck
-	restartSingBoxFn = defaultRestartSingBox
-	stopSingBoxFn    = defaultStopSingBox
+	singBoxCheckFn     = defaultSingBoxCheck
+	restartSingBoxFn   = defaultRestartSingBox
+	stopSingBoxFn      = defaultStopSingBox
+	chownSingBoxFileFn = func(path string) error {
+		chownRootGroup(path, "sing-box")
+		return nil
+	}
+	chownRootFileFn = func(path string) error {
+		if os.Geteuid() == 0 {
+			_ = os.Chown(path, 0, 0)
+		}
+		return nil
+	}
 )
+
+func resolveServiceLockPath(configDir string) string {
+	if f, err := os.OpenFile(sharedServiceLockPath, os.O_CREATE|os.O_RDWR, 0o600); err == nil {
+		_ = f.Close()
+		return sharedServiceLockPath
+	}
+	return filepath.Join(configDir, ".ownline-service.lock")
+}
+
+func withServiceLockCtx(ctx context.Context, configDir string, fn func() error) error {
+	lockPath := resolveServiceLockPath(configDir)
+	// store.WithFileLockCtx appends ".lock", so trim it to lock the exact path.
+	return store.WithFileLockCtx(ctx, strings.TrimSuffix(lockPath, ".lock"), func(string) error {
+		return fn()
+	})
+}
 
 func defaultSingBoxCheck(ctx context.Context, singBoxDir, cfgPath string) error {
 	bin := filepath.Join(singBoxDir, "sing-box")
@@ -199,131 +227,202 @@ func (s *Server) applyLocalSingBoxConfig(ctx context.Context) error {
 	sbDir := s.singBoxDirPath()
 	livePath := filepath.Join(sbDir, "config.json")
 	provPath := s.provenanceFilePath()
-	if err := provenance.VerifyLocal(s.dataDir, provPath, livePath); err != nil {
-		return err
-	}
-
-	// Ensure HY2 cert/key exist (RSA >= 2048) if any enabled local node is hysteria2.
-	for _, n := range localNodes {
-		if strings.EqualFold(n.Type, "hysteria2") {
-			crtPath := filepath.Join(sbDir, "hy2.crt")
-			keyPath := filepath.Join(sbDir, "hy2.key")
-			if _, e1 := os.Stat(crtPath); e1 != nil {
-				sni := n.SNI
-				if sni == "" {
-					sni = "www.apple.com"
-				}
-				certPEM, keyPEM, cerr := core.GenerateSelfSignedCertPEM(sni)
-				if cerr != nil {
-					return fmt.Errorf("generate hy2 cert: %w", cerr)
-				}
-				if err := store.AtomicWriteFile(crtPath, certPEM, 0o644); err != nil {
-					return err
-				}
-				if err := store.AtomicWriteFile(keyPath, keyPEM, 0o640); err != nil {
-					return err
-				}
-				chownRootGroup(keyPath, "sing-box")
-			}
-			break
-		}
-	}
-
-	// Stage and validate with real sing-box check -c before touching live config.
-	stageFile, err := os.CreateTemp(sbDir, ".config.json.stage-*")
-	if err != nil {
-		return err
-	}
-	stagePath := stageFile.Name()
-	_ = stageFile.Close()
-	if err := store.AtomicWriteFile(stagePath, desiredBytes, 0o640); err != nil {
-		_ = os.Remove(stagePath)
-		return err
-	}
-	defer os.Remove(stagePath)
-	if err := singBoxCheckFn(ctx, sbDir, stagePath); err != nil {
-		return err
-	}
-
-	// Verify the exact bytes that will be used for rollback and signing.
-	prevCfg, err := os.ReadFile(livePath)
-	if err != nil {
-		return err
-	}
-	prevProv, err := os.ReadFile(provPath)
-	if err != nil {
-		return err
-	}
-	secret, err := provenance.LoadMasterSecret(s.dataDir, false)
-	if err != nil {
-		return err
-	}
-	var prior provenance.Manifest
-	if err := json.Unmarshal(prevProv, &prior); err != nil {
-		return err
-	}
-	prevSHA := provenance.ComputeConfigSHA256(prevCfg)
-	validPrior := false
-	if ok, _ := provenance.VerifyProvenance(prior, secret); ok {
-		if prior.ConfigSHA256 == prevSHA {
-			validPrior = true
-		} else if prior.PrevConfigSHA256 == prevSHA && prior.PrevSignature == provenance.ComputeSignature(prior.NodeID, prior.InstalledAt, prevSHA, secret) {
-			validPrior = true
-		}
-	}
-	if !validPrior {
-		return errors.New("live configuration no longer matches the signed manifest")
-	}
-	next := provenance.SignProvenance(prior.NodeID, provenance.ComputeConfigSHA256(desiredBytes), secret, prior.InstalledAt, prior.MasterID)
-	dual := next
-	dual.PrevConfigSHA256 = prevSHA
-	dual.PrevSignature = provenance.ComputeSignature(prior.NodeID, prior.InstalledAt, prevSHA, secret)
-	dualManifest, err := json.MarshalIndent(dual, "", "  ")
-	if err != nil {
-		return err
-	}
-	finalManifest, err := json.MarshalIndent(next, "", "  ")
-	if err != nil {
-		return err
-	}
-	writeConfig := func(data []byte) error {
-		if err := store.AtomicWriteFile(livePath, data, 0o640); err != nil {
+	return withServiceLockCtx(ctx, sbDir, func() error {
+		if err := provenance.VerifyLocal(s.dataDir, provPath, livePath); err != nil {
 			return err
 		}
-		chownRootGroup(livePath, "sing-box")
-		return nil
+
+		// Ensure HY2 cert/key exist (RSA >= 2048) if any enabled local node is hysteria2.
+		for _, n := range localNodes {
+			if strings.EqualFold(n.Type, "hysteria2") {
+				crtPath := filepath.Join(sbDir, "hy2.crt")
+				keyPath := filepath.Join(sbDir, "hy2.key")
+				if _, e1 := os.Stat(crtPath); e1 != nil {
+					sni := n.SNI
+					if sni == "" {
+						sni = "www.apple.com"
+					}
+					certPEM, keyPEM, cerr := core.GenerateSelfSignedCertPEM(sni)
+					if cerr != nil {
+						return fmt.Errorf("generate hy2 cert: %w", cerr)
+					}
+					if err := store.AtomicWriteFile(crtPath, certPEM, 0o644); err != nil {
+						return err
+					}
+					if err := store.AtomicWriteFileWithPrepare(keyPath, keyPEM, 0o640, chownSingBoxFileFn); err != nil {
+						return err
+					}
+				}
+				break
+			}
+		}
+
+		// Stage and validate with real sing-box check -c before touching live config.
+		stageFile, err := os.CreateTemp(sbDir, ".config.json.stage-*")
+		if err != nil {
+			return err
+		}
+		stagePath := stageFile.Name()
+		_ = stageFile.Close()
+		if err := store.AtomicWriteFile(stagePath, desiredBytes, 0o640); err != nil {
+			_ = os.Remove(stagePath)
+			return err
+		}
+		defer os.Remove(stagePath)
+		if err := singBoxCheckFn(ctx, sbDir, stagePath); err != nil {
+			return err
+		}
+
+		// Verify the exact bytes that will be used for rollback and signing.
+		prevCfg, err := os.ReadFile(livePath)
+		if err != nil {
+			return err
+		}
+		prevProv, err := os.ReadFile(provPath)
+		if err != nil {
+			return err
+		}
+		secret, err := provenance.LoadMasterSecret(s.dataDir, false)
+		if err != nil {
+			return err
+		}
+		var prior provenance.Manifest
+		if err := json.Unmarshal(prevProv, &prior); err != nil {
+			return err
+		}
+		prevSHA := provenance.ComputeConfigSHA256(prevCfg)
+		validPrior := false
+		if ok, _ := provenance.VerifyProvenance(prior, secret); ok {
+			if prior.ConfigSHA256 == prevSHA {
+				validPrior = true
+			} else if prior.PrevConfigSHA256 == prevSHA && prior.PrevSignature == provenance.ComputeSignature(prior.NodeID, prior.InstalledAt, prevSHA, secret) {
+				validPrior = true
+			}
+		}
+		if !validPrior {
+			return errors.New("live configuration no longer matches the signed manifest")
+		}
+		next := provenance.SignProvenance(prior.NodeID, provenance.ComputeConfigSHA256(desiredBytes), secret, prior.InstalledAt, prior.MasterID)
+		dual := next
+		dual.PrevConfigSHA256 = prevSHA
+		dual.PrevSignature = provenance.ComputeSignature(prior.NodeID, prior.InstalledAt, prevSHA, secret)
+		dualManifest, err := json.MarshalIndent(dual, "", "  ")
+		if err != nil {
+			return err
+		}
+		finalManifest, err := json.MarshalIndent(next, "", "  ")
+		if err != nil {
+			return err
+		}
+		return applySingBoxWithTxn(ctx, s.dataDir, livePath, provPath, prevCfg, prevProv, true, desiredBytes, append(dualManifest, '\n'), append(finalManifest, '\n'))
+	})
+}
+
+func applySingBoxWithTxn(
+	ctx context.Context,
+	dataDir, livePath, provPath string,
+	prevCfg, prevProv []byte,
+	hadPrevProv bool,
+	desiredBytes, dualManifest, finalManifest []byte,
+) error {
+	writeConfig := func(data []byte) error {
+		return store.AtomicWriteFileWithPrepare(livePath, data, 0o640, chownSingBoxFileFn)
 	}
-	// Phase 1: write dual-signed manifest first so a crash before or after config rename
-	// always leaves livePath verified by provenance.VerifyLocal (prevents control-plane bricking).
-	if err := store.AtomicWriteFile(provPath, append(dualManifest, '\n'), 0o600); err != nil {
-		return err
+	writeManifest := func(data []byte) error {
+		return store.AtomicWriteFileWithPrepare(provPath, data, 0o600, chownRootFileFn)
 	}
-	// Phase 2: atomically swap live config.json.
-	if err := writeConfig(desiredBytes); err != nil {
-		return errors.Join(err, store.AtomicWriteFile(provPath, prevProv, 0o600))
-	}
-	recoverPrev := func(cause error, causeLabel string) error {
+
+	var tx core.Txn
+	defer func() {
 		rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 		defer rbCancel()
-		// Restore live config first; only restore single-hash prevProv after live config is back.
-		// Otherwise keep dualManifest intact so provenance verification continues to match livePath.
-		if cfgErr := writeConfig(prevCfg); cfgErr != nil {
-			return fmt.Errorf("%w: %s and config restore failed: %v", errStateReconcileRequired, causeLabel, errors.Join(cause, cfgErr))
+		_ = tx.Rollback(rbCtx)
+	}()
+
+	var (
+		restartAttempted bool
+		configRestoreErr error
+		rollbackErr      error
+	)
+
+	// Step 0: register restart undo first so LIFO unwind restores live config and
+	// manifest before restarting sing-box on the recovered configuration.
+	if err := tx.Do(ctx, "arm_restart_rollback", nil, func(rbCtx context.Context) error {
+		if !restartAttempted {
+			return nil
 		}
-		provErr := store.AtomicWriteFile(provPath, prevProv, 0o600)
-		restartErr := restartSingBoxFn(rbCtx, s.dataDir)
-		if rollback := errors.Join(provErr, restartErr); rollback != nil {
-			return fmt.Errorf("%w: %s and recovery failed: %v", errStateReconcileRequired, causeLabel, errors.Join(cause, rollback))
+		undoCtx, cancel := context.WithTimeout(context.WithoutCancel(rbCtx), 20*time.Second)
+		defer cancel()
+		if err := restartSingBoxFn(undoCtx, dataDir); err != nil {
+			rollbackErr = errors.Join(rollbackErr, err)
+			return err
 		}
-		return fmt.Errorf("%s (rolled back): %w", causeLabel, cause)
+		return nil
+	}); err != nil {
+		return err
 	}
-	if err := restartSingBoxFn(ctx, s.dataDir); err != nil {
-		return recoverPrev(err, "sing-box restart failed")
+
+	// Step 1: write dual-signed manifest first so a crash before or after config rename
+	// always leaves livePath verified by provenance.VerifyLocal (prevents control-plane bricking).
+	if err := tx.Do(ctx, "write_dual_manifest", func(context.Context) error {
+		return writeManifest(dualManifest)
+	}, func(context.Context) error {
+		// If restoring live config failed, keep dualManifest intact so VerifyLocal still matches livePath.
+		if configRestoreErr != nil {
+			return nil
+		}
+		if hadPrevProv {
+			if err := writeManifest(prevProv); err != nil {
+				rollbackErr = errors.Join(rollbackErr, err)
+				return err
+			}
+			return nil
+		}
+		if err := os.Remove(provPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			rollbackErr = errors.Join(rollbackErr, err)
+			return err
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
-	// Phase 3: commit clean single-hash manifest now that restart succeeded.
-	if err := store.AtomicWriteFile(provPath, append(finalManifest, '\n'), 0o600); err != nil {
-		return recoverPrev(err, "manifest commit failed")
+
+	// Step 2: atomically swap live config.json (0640 root:sing-box).
+	if err := tx.Do(ctx, "write_config", func(context.Context) error {
+		return writeConfig(desiredBytes)
+	}, func(context.Context) error {
+		if err := writeConfig(prevCfg); err != nil {
+			configRestoreErr = err
+			rollbackErr = errors.Join(rollbackErr, err)
+			return err
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
+
+	// Step 3: restart sing-box.
+	if err := tx.Do(ctx, "restart_singbox", func(c context.Context) error {
+		restartAttempted = true
+		return restartSingBoxFn(c, dataDir)
+	}, nil); err != nil {
+		if configRestoreErr != nil || rollbackErr != nil {
+			return fmt.Errorf("%w: sing-box restart failed and recovery failed: %v", errStateReconcileRequired, err)
+		}
+		return fmt.Errorf("sing-box restart failed (rolled back): %w", err)
+	}
+
+	// Step 4: commit clean single-hash manifest (0600 root:root) now that restart succeeded.
+	if err := tx.Do(ctx, "commit_manifest", func(context.Context) error {
+		return writeManifest(finalManifest)
+	}, nil); err != nil {
+		if configRestoreErr != nil || rollbackErr != nil {
+			return fmt.Errorf("%w: manifest commit failed and recovery failed: %v", errStateReconcileRequired, err)
+		}
+		return fmt.Errorf("manifest commit failed (rolled back): %w", err)
+	}
+
+	tx.Commit()
 	return nil
 }
 

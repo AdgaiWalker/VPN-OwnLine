@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/render"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/sshkit"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -83,7 +84,7 @@ func TestPBT_F7_CaddyPasswordSpecialCharsAndLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(caddyPath, []byte(RenderCanonicalCaddyfile("panel.example.invalid", string(initHash), "job1", false)), 0o640); err != nil {
+	if err := os.WriteFile(caddyPath, []byte(render.RenderCanonicalCaddyfile("panel.example.invalid", string(initHash), "job1", false)), 0o640); err != nil {
 		t.Fatal(err)
 	}
 
