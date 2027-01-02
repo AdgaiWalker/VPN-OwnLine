@@ -17,6 +17,7 @@ const (
 	RealityPrivateKeyPlaceholder = "__OWNLINE_PRESERVE_REALITY_PRIVATE_KEY__"
 	MaxDesiredConfigBundleBytes  = 128 * 1024
 	ApplyStatusApplied           = "applied"
+	ApplyStatusStaged            = "staged"
 	ApplyStatusRolledBack        = "rolled_back"
 	ApplyStatusFailed            = "failed"
 )
@@ -26,7 +27,7 @@ type ApplyReport struct {
 	ConfigSHA256          string `json:"config_sha256"`
 	AppliedTemplateSHA256 string `json:"applied_template_sha256,omitempty"`
 	Revision              int64  `json:"revision"`
-	Status                string `json:"status"` // applied | rolled_back | failed
+	Status                string `json:"status"` // applied | staged | rolled_back | failed
 	Error                 string `json:"error,omitempty"`
 	ExitIP                string `json:"exit_ip,omitempty"`
 	AppliedAt             string `json:"applied_at,omitempty"`
@@ -36,12 +37,13 @@ type ApplyReport struct {
 // manifest to a remote nodeagent. ConfigJSON and ManifestJSON are []byte so
 // encoding/json uses Base64 for byte-exact SHA-256 verification.
 type DesiredConfigBundle struct {
-	Revision           int64  `json:"revision"`
-	TemplateSHA256     string `json:"template_sha256"`
-	ConfigSHA256       string `json:"config_sha256,omitempty"` // exact disk hash when PreserveRealityKey == false
-	PreserveRealityKey bool   `json:"preserve_reality_key,omitempty"`
-	ConfigJSON         []byte `json:"config_json"`
-	ManifestJSON       []byte `json:"manifest_json"`
+	Revision                  int64          `json:"revision"`
+	TemplateSHA256            string         `json:"template_sha256"`
+	ConfigSHA256              string         `json:"config_sha256,omitempty"` // exact disk hash when PreserveRealityKey == false
+	PreserveRealityKey        bool           `json:"preserve_reality_key,omitempty"`
+	ExpectedRealityPublicKeys map[int]string `json:"expected_reality_public_keys,omitempty"`
+	ConfigJSON                []byte         `json:"config_json"`
+	ManifestJSON              []byte         `json:"manifest_json"`
 }
 
 // ValidateSize verifies the JSON-encoded bundle stays within MaxDesiredConfigBundleBytes

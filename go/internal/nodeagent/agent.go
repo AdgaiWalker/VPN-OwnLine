@@ -389,8 +389,8 @@ func (a *Agent) TickOnce(ctx context.Context) TickResult {
 			applyRep = &rep
 		case st.LastFailedSHA != "" && st.LastFailedSHA == bundleKey && bundle.Revision <= st.LastFailedRevision:
 			// Circuit-breaker: wait for master to advance Revision before retrying this bad SHA.
-		case bundle.Revision == st.LastAppliedRevision && bundleKey != "" && bundleKey == st.AppliedTemplateSHA256 && (st.AppliedConfigSHA256 == "" || st.AppliedConfigSHA256 == diskSHA):
-			// Already converged.
+		case bundle.Revision == st.LastAppliedRevision && bundleKey != "" && bundleKey == st.LastAppliedTemplateSHA && (st.AppliedConfigSHA256 == "" || st.AppliedConfigSHA256 == diskSHA):
+			// Already applied or staged.
 		default:
 			quotaPaused := a.Service.IsPaused() || resp.DesiredService == ServiceStatePaused
 			rep := a.Applier.Apply(ctx, bundle, ApplyOptions{
@@ -400,14 +400,24 @@ func (a *Agent) TickOnce(ctx context.Context) TickResult {
 			cp := rep
 			st.PendingApplyReport = &cp
 			applyRep = &cp
-			if rep.Status == ApplyStatusApplied {
+			switch rep.Status {
+			case ApplyStatusApplied:
 				st.LastAppliedRevision = rep.Revision
 				st.LastAppliedTemplateSHA = rep.AppliedTemplateSHA256
 				st.AppliedTemplateSHA256 = rep.AppliedTemplateSHA256
 				st.AppliedConfigSHA256 = rep.ConfigSHA256
+				st.StagedConfig = false
 				st.LastFailedSHA = ""
 				st.LastFailedRevision = 0
-			} else {
+			case ApplyStatusStaged:
+				st.LastAppliedRevision = rep.Revision
+				st.LastAppliedTemplateSHA = rep.AppliedTemplateSHA256
+				st.AppliedTemplateSHA256 = ""
+				st.AppliedConfigSHA256 = rep.ConfigSHA256
+				st.StagedConfig = true
+				st.LastFailedSHA = ""
+				st.LastFailedRevision = 0
+			default:
 				st.LastFailedSHA = bundleKey
 				st.LastFailedRevision = rep.Revision
 			}
@@ -418,6 +428,19 @@ func (a *Agent) TickOnce(ctx context.Context) TickResult {
 	// Also retry when sentinel was already cleared on a prior failed start attempt.
 	if svcErr == nil && resp.DesiredService == ServiceStateRunning && (a.Service.IsPaused() || !a.Service.IsActive(ctx)) {
 		svcErr = a.Service.SetPaused(ctx, false, "")
+	}
+	if svcErr == nil && resp.DesiredService == ServiceStateRunning && st.StagedConfig && a.Service.IsActive(ctx) {
+		st.StagedConfig = false
+		st.AppliedTemplateSHA256 = st.LastAppliedTemplateSHA
+		rep := ApplyReport{
+			ConfigSHA256:          st.AppliedConfigSHA256,
+			AppliedTemplateSHA256: st.LastAppliedTemplateSHA,
+			Revision:              st.LastAppliedRevision,
+			Status:                ApplyStatusApplied,
+			AppliedAt:             a.Now().UTC().Format(time.RFC3339),
+		}
+		st.PendingApplyReport = &rep
+		applyRep = &rep
 	}
 	if svcErr != nil {
 		st.LastError = sanitizeAgentError(svcErr)

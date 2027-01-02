@@ -100,7 +100,7 @@ class BlackBoxHTTPContractTests(unittest.TestCase):
                         "/api/feedback",
                         json.dumps({
                             "type": "bug",
-                            "message": "err AKIDCONTRACTSECRET9988 password=ContractPass99 isp=198.51.100.8:8080:webu:webpass456 raw=webu2:webpass789@198.51.100.9:8081",
+                            "message": "err AKIDCONTRACTSECRET9988 password=ContractPass99 isp=198.51.100.8:8080:webu:webpass456 raw=webu2:webpass789@198.51.100.9:8081 br=198.51.100.10:8080:webb:br[1]pw",
                             "diagnostics": {"secret_key": "raw-diag-secret", "version": "v0.9.4"},
                         }),
                     )
@@ -114,6 +114,7 @@ class BlackBoxHTTPContractTests(unittest.TestCase):
                     self.assertNotIn("ContractPass99", fb_text, f"{target} leaked password in /feedback")
                     self.assertNotIn("webpass456", fb_text, f"{target} leaked webshare host:port:user:pass in /feedback")
                     self.assertNotIn("webpass789", fb_text, f"{target} leaked user:pass@host:port in /feedback")
+                    self.assertNotIn("br[1]pw", fb_text, f"{target} leaked bracketed proxy password in /feedback")
                     self.assertNotIn("raw-diag-secret", fb_text, f"{target} leaked diagnostics secret in /feedback")
                     self.assertIn("[REDACTED]", fb_text, f"{target} missing redaction marker")
 

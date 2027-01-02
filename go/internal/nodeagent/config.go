@@ -86,6 +86,7 @@ type PersistedState struct {
 	LastAppliedTemplateSHA string                    `json:"last_applied_template_sha,omitempty"`
 	AppliedTemplateSHA256  string                    `json:"applied_template_sha256,omitempty"`
 	AppliedConfigSHA256    string                    `json:"applied_config_sha256,omitempty"`
+	StagedConfig           bool                      `json:"staged_config,omitempty"`
 	LastFailedSHA          string                    `json:"last_failed_sha,omitempty"`
 	LastFailedRevision     int64                     `json:"last_failed_revision,omitempty"`
 	PendingApplyReport     *ApplyReport              `json:"pending_apply_report,omitempty"`
