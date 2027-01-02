@@ -162,7 +162,7 @@ func (s *Server) handlePostAgentHeartbeat(w http.ResponseWriter, r *http.Request
 	}
 
 	now := time.Now().UTC()
-	txRes, err := s.fleetState.ApplyHeartbeatTransaction(core.HeartbeatApplyInput{
+	hbIn := core.HeartbeatApplyInput{
 		Host:                  host,
 		Source:                "agent",
 		Seq:                   req.Seq,
@@ -176,7 +176,20 @@ func (s *Server) handlePostAgentHeartbeat(w http.ResponseWriter, r *http.Request
 		AppliedTemplateSHA256: strings.TrimSpace(req.AppliedTemplateSHA256),
 		Capabilities:          req.Capabilities,
 		AgentVersion:          strings.TrimSpace(req.AgentVersion),
-	}, core.HeartbeatTransactionOptions{
+		AgentArch:             strings.ToLower(strings.TrimSpace(req.Arch)),
+	}
+	if req.LastUpgrade != nil {
+		hbIn.UpgradeStatus = strings.TrimSpace(req.LastUpgrade.Status)
+		hbIn.UpgradeTarget = strings.TrimSpace(req.LastUpgrade.TargetVersion)
+		hbIn.UpgradeError = strings.TrimSpace(req.LastUpgrade.Error)
+		hbIn.UpgradeAt = strings.TrimSpace(req.LastUpgrade.AttemptedAt)
+	}
+	if req.AgentVersion != "" {
+		if cmp, ok := nodeagent.CompareSemver(req.AgentVersion, CurrentVersion); ok && cmp >= 0 {
+			hbIn.ClearUpgradeState = true
+		}
+	}
+	txRes, err := s.fleetState.ApplyHeartbeatTransaction(hbIn, core.HeartbeatTransactionOptions{
 		Now:            now,
 		EvalBreaker:    true,
 		SyncQuotaState: true,
@@ -211,8 +224,15 @@ func (s *Server) handlePostAgentHeartbeat(w http.ResponseWriter, r *http.Request
 
 	heartbeatSec := nodeagent.DefaultHeartbeatIntervalSec
 	var desiredConfig *nodeagent.DesiredConfigBundle
+	var desiredUpgrade *nodeagent.DesiredAgentUpgrade
 	if !(txRes.Deduped && req.Seq > 0 && req.Seq < tel.LastSeq) {
 		heartbeatSec, desiredConfig = s.reconcileRemotePullOnHeartbeat(host, req)
+		if desiredConfig == nil {
+			desiredUpgrade = s.desiredAgentUpgradeForHeartbeat(req)
+			if desiredUpgrade != nil && heartbeatSec > nodeagent.MinHeartbeatIntervalSec {
+				heartbeatSec = nodeagent.MinHeartbeatIntervalSec
+			}
+		}
 	}
 
 	writeJSON(w, http.StatusOK, nodeagent.HeartbeatResponse{
@@ -224,6 +244,7 @@ func (s *Server) handlePostAgentHeartbeat(w http.ResponseWriter, r *http.Request
 		PauseReason:    eval.Reason,
 		LocalGuard:     localGuard,
 		DesiredConfig:  desiredConfig,
+		DesiredUpgrade: desiredUpgrade,
 	})
 }
 
@@ -269,6 +290,16 @@ func (s *Server) logAgentHeartbeatEvents(host string, req nodeagent.HeartbeatReq
 		s.events.Log(core.EventLevelInfo, core.EventSrcGuard, "breaker_recovered", host,
 			fmt.Sprintf("billed=%.2fGB state=%s", eval.BilledGB, eval.State))
 	}
+	if req.LastUpgrade != nil {
+		switch req.LastUpgrade.Status {
+		case nodeagent.UpgradeStatusApplied:
+			s.events.Log(core.EventLevelInfo, core.EventSrcAgent, "agent_upgrade_applied", host,
+				fmt.Sprintf("target=%s", strings.TrimSpace(req.LastUpgrade.TargetVersion)))
+		case nodeagent.UpgradeStatusFailed:
+			s.events.Log(core.EventLevelWarn, core.EventSrcAgent, "agent_upgrade_failed", host,
+				fmt.Sprintf("target=%s err=%s", strings.TrimSpace(req.LastUpgrade.TargetVersion), strings.TrimSpace(req.LastUpgrade.Error)))
+		}
+	}
 	if !txRes.Deduped && s.events.ShouldEmitMeterRollup("agent:"+strings.ToLower(host), tel.CycleRxBytes, tel.CycleTxBytes, eval.BilledBytes, now) {
 		s.events.Log(core.EventLevelInfo, core.EventSrcMeter, "meter_rollup", host,
 			fmt.Sprintf("source=agent rx=%.2fGB tx=%.2fGB billed=%.2fGB seq=%d",
@@ -276,17 +307,71 @@ func (s *Server) logAgentHeartbeatEvents(host string, req nodeagent.HeartbeatReq
 	}
 }
 
+func (s *Server) agentBinaryMeta() (string, string, error) {
+	if s.agentBinaryMetaFn != nil {
+		return s.agentBinaryMetaFn()
+	}
+	return resolveOwnlinedExecutableSHA256()
+}
+
+func (s *Server) desiredAgentUpgradeForHeartbeat(req nodeagent.HeartbeatRequest) *nodeagent.DesiredAgentUpgrade {
+	if !nodeagent.HasCapability(req.Capabilities, nodeagent.CapabilityAgentSelfUpdateV1) {
+		return nil
+	}
+	if !nodeagent.IsUpgradeNeeded(req.AgentVersion, CurrentVersion) {
+		return nil
+	}
+	arch := strings.ToLower(strings.TrimSpace(req.Arch))
+	if arch != "amd64" && arch != "arm64" {
+		return nil
+	}
+	if arch == runtime.GOARCH {
+		if _, sumHex, err := s.agentBinaryMeta(); err == nil && sumHex != "" {
+			return &nodeagent.DesiredAgentUpgrade{
+				Version:      CurrentVersion,
+				Arch:         arch,
+				SHA256:       sumHex,
+				DownloadPath: "/join/agent/binary?arch=" + arch,
+			}
+		}
+	}
+	return &nodeagent.DesiredAgentUpgrade{
+		Version:     CurrentVersion,
+		Arch:        arch,
+		ReleaseRepo: nodeagent.DefaultReleaseRepository,
+	}
+}
+
 // handleGetAgentBinary streams the master's own ownlined binary to same-arch joining nodes
-// authenticated by an active single-use join token (without consuming it before /join/register).
+// authenticated by an active single-use join token (without consuming it before /join/register),
+// or to already-attached remote agents authenticated by Bearer agent_token + X-OwnLine-Host.
 func (s *Server) handleGetAgentBinary(w http.ResponseWriter, r *http.Request) {
 	if !s.publicRL.Allow(extractClientIP(r)) {
 		writeErr(w, http.StatusTooManyRequests, "rate limit exceeded")
 		return
 	}
 	tok := strings.TrimSpace(r.URL.Query().Get("token"))
-	if _, ok := s.joinTokens.Lookup(tok, false); !ok {
-		writeCodeErr(w, http.StatusNotFound, "JOIN_TOKEN_EXPIRED", "invalid or expired join token")
-		return
+	if tok != "" {
+		if _, ok := s.joinTokens.Lookup(tok, false); !ok {
+			writeCodeErr(w, http.StatusNotFound, "JOIN_TOKEN_EXPIRED", "invalid or expired join token")
+			return
+		}
+	} else {
+		host := strings.TrimSpace(r.Header.Get("X-OwnLine-Host"))
+		bearer := extractBearerToken(r)
+		if host == "" || bearer == "" {
+			writeErr(w, http.StatusUnauthorized, "missing agent credentials")
+			return
+		}
+		valid, err := s.agentTokens.Verify(host, bearer)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "agent auth unavailable")
+			return
+		}
+		if !valid {
+			writeErr(w, http.StatusUnauthorized, "invalid agent credentials")
+			return
+		}
 	}
 	reqArch := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("arch")))
 	if reqArch != "" && reqArch != runtime.GOARCH {

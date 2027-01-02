@@ -503,7 +503,8 @@ func TestJoinAgentBinaryInstallUnitAndTokenIssuance(t *testing.T) {
 		"Restart=always",
 		"RestartSec=10",
 		"After=network-online.target sing-box.service",
-		"systemctl enable --now ownline-agent",
+		"systemctl enable ownline-agent",
+		"systemctl restart ownline-agent",
 	} {
 		if !strings.Contains(script, required) {
 			t.Fatalf("join script missing required agent snippet %q", required)
@@ -692,7 +693,8 @@ func TestNodeAttachAgentScriptAndSingleUse(t *testing.T) {
 		"unset AGENT_TOKEN",
 		"unset ATTACH_TOKEN",
 		"/etc/systemd/system/ownline-agent.service",
-		"systemctl enable --now ownline-agent",
+		"systemctl enable ownline-agent",
+		"systemctl restart ownline-agent",
 	} {
 		if !strings.Contains(script, required) {
 			t.Fatalf("attach script missing required snippet %q", required)

@@ -174,6 +174,7 @@ type Server struct {
 	remoteSSH         map[string]remoteSSHCred
 	nodeWrite         *ops.NodeWriteGate
 	diag              *ops.DiagGate
+	agentBinaryMetaFn func() (string, string, error)
 }
 
 func NewServer(dataDir string) *Server {

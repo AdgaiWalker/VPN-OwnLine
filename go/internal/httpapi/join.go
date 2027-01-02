@@ -494,7 +494,8 @@ __OWNLINED_CONFIG_AND_UNIT__
 systemctl daemon-reload
 systemctl enable --now sing-box
 systemctl is-active --quiet sing-box
-systemctl enable --now ownline-agent
+systemctl enable ownline-agent
+systemctl restart ownline-agent
 systemctl is-active --quiet ownline-agent
 echo "[INFO] Node joined, sing-box and ownline-agent started role=${ROLE} port=${LISTEN_PORT}"
 `

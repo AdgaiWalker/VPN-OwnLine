@@ -87,9 +87,13 @@ type PersistedState struct {
 	AppliedTemplateSHA256  string                    `json:"applied_template_sha256,omitempty"`
 	AppliedConfigSHA256    string                    `json:"applied_config_sha256,omitempty"`
 	StagedConfig           bool                      `json:"staged_config,omitempty"`
-	LastFailedSHA          string                    `json:"last_failed_sha,omitempty"`
-	LastFailedRevision     int64                     `json:"last_failed_revision,omitempty"`
-	PendingApplyReport     *ApplyReport              `json:"pending_apply_report,omitempty"`
+	LastFailedSHA            string         `json:"last_failed_sha,omitempty"`
+	LastFailedRevision       int64          `json:"last_failed_revision,omitempty"`
+	PendingApplyReport       *ApplyReport   `json:"pending_apply_report,omitempty"`
+	LastFailedUpgradeVersion string         `json:"last_failed_upgrade_version,omitempty"`
+	LastFailedUpgradeAt      string         `json:"last_failed_upgrade_at,omitempty"`
+	LastFailedUpgradeCount   int            `json:"last_failed_upgrade_count,omitempty"`
+	PendingUpgradeReport     *UpgradeReport `json:"pending_upgrade_report,omitempty"`
 }
 
 func LoadConfig(path string) (Config, error) {

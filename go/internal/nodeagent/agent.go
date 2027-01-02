@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -158,7 +159,9 @@ type Agent struct {
 	Sampler           Sampler
 	Service           ServiceController
 	Applier           ConfigApplier
+	Updater           SelfUpdater
 	DisableConfigPull bool
+	DisableSelfUpdate bool
 	HTTPClient        *http.Client
 	Now               func() time.Time
 }
@@ -182,6 +185,7 @@ func New(cfg Config, version string) (*Agent, error) {
 			ConfigPath:     cfg.SingBoxConfigPath,
 		},
 		Applier:    NewSystemdConfigApplier(cfg),
+		Updater:    NewSystemdSelfUpdater(cfg, cli),
 		HTTPClient: cli,
 		Now:        time.Now,
 	}, nil
@@ -198,6 +202,8 @@ type TickResult struct {
 	PendingTxBytes   int64             `json:"pending_tx_bytes"`
 	LocalGuard       *LocalGuardPolicy `json:"local_guard,omitempty"`
 	ApplyReport      *ApplyReport      `json:"apply_report,omitempty"`
+	UpgradeReport    *UpgradeReport    `json:"upgrade_report,omitempty"`
+	RestartRequired  bool              `json:"restart_required,omitempty"`
 	Error            string            `json:"error,omitempty"`
 }
 
@@ -284,9 +290,13 @@ func (a *Agent) TickOnce(ctx context.Context) TickResult {
 	}
 	var caps []string
 	if !a.DisableConfigPull {
-		caps = []string{CapabilityConfigPullV1}
+		caps = append(caps, CapabilityConfigPullV1)
+	}
+	if !a.DisableSelfUpdate {
+		caps = append(caps, CapabilityAgentSelfUpdateV1)
 	}
 	sentReport := st.PendingApplyReport
+	sentUpgradeReport := st.PendingUpgradeReport
 
 	reqBody := HeartbeatRequest{
 		Host:                  a.Config.Host,
@@ -300,11 +310,13 @@ func (a *Agent) TickOnce(ctx context.Context) TickResult {
 		QuotaPaused:           a.Service.IsPaused(),
 		ConfigSHA256:          diskSHA,
 		AgentVersion:          a.Version,
+		Arch:                  runtime.GOARCH,
 		LastError:             st.LastError,
 		OfflineGuardTripped:   st.OfflineGuardTripped,
 		Capabilities:          caps,
 		AppliedTemplateSHA256: st.AppliedTemplateSHA256,
 		LastApply:             sentReport,
+		LastUpgrade:           sentUpgradeReport,
 	}
 
 	resp, herr := a.postHeartbeat(ctx, reqBody)
@@ -339,6 +351,9 @@ func (a *Agent) TickOnce(ctx context.Context) TickResult {
 		}
 		if sentReport != nil {
 			st.PendingApplyReport = nil
+		}
+		if sentUpgradeReport != nil {
+			st.PendingUpgradeReport = nil
 		}
 		st.OfflineRxBytes = 0
 		st.OfflineTxBytes = 0
@@ -458,16 +473,57 @@ func (a *Agent) TickOnce(ctx context.Context) TickResult {
 		}
 	}
 
+	var upgradeRep *UpgradeReport
+	restartRequired := false
+	if resp.DesiredUpgrade != nil && resp.DesiredConfig == nil && !a.DisableSelfUpdate && a.Updater != nil {
+		du := *resp.DesiredUpgrade
+		targetVer := strings.TrimSpace(du.Version)
+		if IsUpgradeNeeded(a.Version, targetVer) {
+			now := a.Now().UTC()
+			if st.LastFailedUpgradeVersion != targetVer {
+				st.LastFailedUpgradeVersion = ""
+				st.LastFailedUpgradeAt = ""
+				st.LastFailedUpgradeCount = 0
+			}
+			skip := false
+			if st.LastFailedUpgradeVersion == targetVer {
+				if st.LastFailedUpgradeCount >= 3 {
+					skip = true
+				} else if ts, perr := time.Parse(time.RFC3339, st.LastFailedUpgradeAt); perr == nil && now.Sub(ts) < 5*time.Minute {
+					skip = true
+				}
+			}
+			if !skip {
+				rep, restart := a.Updater.Update(ctx, du)
+				cp := rep
+				st.PendingUpgradeReport = &cp
+				upgradeRep = &cp
+				if restart {
+					st.LastFailedUpgradeVersion = ""
+					st.LastFailedUpgradeAt = ""
+					st.LastFailedUpgradeCount = 0
+					restartRequired = true
+				} else {
+					st.LastFailedUpgradeVersion = targetVer
+					st.LastFailedUpgradeAt = now.Format(time.RFC3339)
+					st.LastFailedUpgradeCount++
+				}
+			}
+		}
+	}
+
 	_ = SaveState(a.Config.StatePath, st)
 	return TickResult{
-		OK:             true,
-		AckedSeq:       resp.AckedSeq,
-		Deduped:        resp.Deduped,
-		DesiredService: resp.DesiredService,
-		PendingRxBytes: st.PendingRxBytes,
-		PendingTxBytes: st.PendingTxBytes,
-		LocalGuard:     st.LocalGuard,
-		ApplyReport:    applyRep,
+		OK:              true,
+		AckedSeq:        resp.AckedSeq,
+		Deduped:         resp.Deduped,
+		DesiredService:  resp.DesiredService,
+		PendingRxBytes:  st.PendingRxBytes,
+		PendingTxBytes:  st.PendingTxBytes,
+		LocalGuard:      st.LocalGuard,
+		ApplyReport:     applyRep,
+		UpgradeReport:   upgradeRep,
+		RestartRequired: restartRequired,
 	}
 }
 
@@ -510,9 +566,11 @@ func (a *Agent) postHeartbeat(ctx context.Context, reqBody HeartbeatRequest) (He
 	return out, nil
 }
 
-// Run loops TickOnce until ctx is cancelled, honoring master-adjusted heartbeat intervals.
+// Run loops TickOnce until ctx is cancelled or a verified self-upgrade requires restart.
 func (a *Agent) Run(ctx context.Context) error {
-	a.TickOnce(ctx)
+	if res := a.TickOnce(ctx); res.RestartRequired {
+		return nil
+	}
 	for {
 		interval := time.Duration(a.Config.HeartbeatIntervalSec) * time.Second
 		if interval < time.Duration(MinHeartbeatIntervalSec)*time.Second {
@@ -524,7 +582,9 @@ func (a *Agent) Run(ctx context.Context) error {
 			timer.Stop()
 			return ctx.Err()
 		case <-timer.C:
-			a.TickOnce(ctx)
+			if res := a.TickOnce(ctx); res.RestartRequired {
+				return nil
+			}
 		}
 	}
 }

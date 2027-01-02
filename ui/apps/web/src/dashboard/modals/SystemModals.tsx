@@ -12,6 +12,8 @@ import {
 } from "../../sdk";
 import { copyText, dashboardApi } from "../api";
 import {
+  activeModal,
+  billing,
   hasUpdate,
   isNetworkFailure,
   logsText,
@@ -30,6 +32,11 @@ export function SettingsBody({ onClose }: { onClose: () => void }) {
   const pollTimer = useRef<number | null>(null);
   const alive = useRef(true);
 
+  const masterVer = settings.value.version || APP_VERSION;
+  const remoteHosts = Object.values(billing.value?.hosts || {}).filter((h) => !h.local);
+  const syncedCount = remoteHosts.filter((h) => h.agent_upgrade_status === "up_to_date").length;
+  const hasSyncing = remoteHosts.some((h) => h.agent_upgrade_status === "syncing");
+
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -37,6 +44,14 @@ export function SettingsBody({ onClose }: { onClose: () => void }) {
       if (pollTimer.current != null) window.clearTimeout(pollTimer.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (!hasSyncing) return;
+    const t = window.setInterval(() => {
+      if (alive.current) void refreshBootstrap(true);
+    }, 5000);
+    return () => window.clearInterval(t);
+  }, [hasSyncing]);
 
   const checkUpd = () => void run(async () => {
     try {
@@ -112,7 +127,7 @@ export function SettingsBody({ onClose }: { onClose: () => void }) {
     <>
       <div class="card-subtle">
         <div class="banner-row">
-          <div><strong>系统版本</strong> <span class="version-tag mono num" id="current-version-tag">{settings.value.version || APP_VERSION}</span></div>
+          <div><strong>系统版本</strong> <span class="version-tag mono num" id="current-version-tag">{masterVer}</span></div>
           <button class="btn tiny" type="button" id="btn-check-update" disabled={busy || upd.upgrading} onClick={checkUpd}>检查更新</button>
         </div>
         {upd.status && <div class="small muted" style="margin-top:6px">{upd.status}</div>}
@@ -120,6 +135,54 @@ export function SettingsBody({ onClose }: { onClose: () => void }) {
           <div style="margin-top:10px">
             {upd.changelog && <div class="small muted" style="margin-bottom:8px">{upd.changelog}</div>}
             <button class="btn tiny primary" type="button" disabled={busy || upd.upgrading} onClick={upgrade}>立即更新到 {upd.latest}</button>
+            {remoteHosts.length > 0 && (
+              <div class="small muted" style="margin-top:6px">更新主控后，支持自动同步的远端节点将自动跟进升级。</div>
+            )}
+          </div>
+        )}
+        {remoteHosts.length > 0 && (
+          <div id="fleet-version-sync" style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border-subtle,rgba(0,0,0,0.08))">
+            <div class="small" style="font-weight:600;margin-bottom:6px">
+              节点版本同步（{syncedCount}/{remoteHosts.length} 已同步至 {masterVer}）
+            </div>
+            {remoteHosts.map((h) => (
+              <div key={h.host} class="banner-row small" style="margin-top:6px;gap:8px;align-items:center">
+                <div style="min-width:0;flex:1">
+                  <span style="font-weight:500">{h.name || h.host}</span>
+                  {" "}
+                  <span class="mono muted">{h.agent_version || "未知"}</span>
+                  <div class={`small ${h.agent_upgrade_status === "failed" ? "text-bad" : h.agent_upgrade_status === "manual_upgrade_needed" ? "text-warn" : "muted"}`}>
+                    {h.agent_upgrade_status === "up_to_date"
+                      ? "已同步"
+                      : h.agent_upgrade_status === "syncing"
+                        ? "自动同步中..."
+                        : h.agent_upgrade_status === "failed"
+                          ? `同步失败：${h.agent_upgrade_error || "未知错误"}`
+                          : h.agent_upgrade_status === "manual_upgrade_needed"
+                            ? "旧版需一次性过桥升级，之后随面板自动同步"
+                            : "离线 / 未接入"}
+                  </div>
+                </div>
+                {h.agent_upgrade_status === "manual_upgrade_needed" && (
+                  <button
+                    class="btn tiny"
+                    type="button"
+                    onClick={() => { activeModal.value = { kind: "attach-agent", host: h.host, nodeName: h.name || h.host }; }}
+                  >
+                    一次性升级
+                  </button>
+                )}
+                {h.agent_upgrade_status === "failed" && (
+                  <button
+                    class="btn tiny"
+                    type="button"
+                    onClick={() => { activeModal.value = { kind: "attach-agent", host: h.host, nodeName: h.name || h.host }; }}
+                  >
+                    过桥升级
+                  </button>
+                )}
+              </div>
+            ))}
           </div>
         )}
       </div>

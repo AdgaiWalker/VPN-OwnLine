@@ -174,6 +174,11 @@ type HostTelemetry struct {
 	Host                  string                  `json:"host"`
 	Source                string                  `json:"source"` // agent | local_nic
 	AgentVersion          string                  `json:"agent_version,omitempty"`
+	AgentArch             string                  `json:"agent_arch,omitempty"`
+	UpgradeStatus         string                  `json:"upgrade_status,omitempty"`
+	UpgradeTarget         string                  `json:"upgrade_target,omitempty"`
+	UpgradeError          string                  `json:"upgrade_error,omitempty"`
+	UpgradeAt             string                  `json:"upgrade_at,omitempty"`
 	LastSeenAt            string                  `json:"last_seen_at,omitempty"`
 	BootID                string                  `json:"boot_id,omitempty"`
 	UptimeSec             int64                   `json:"uptime_sec,omitempty"`
@@ -229,6 +234,12 @@ type HeartbeatApplyInput struct {
 	AppliedTemplateSHA256 string
 	Capabilities          []string
 	AgentVersion          string
+	AgentArch             string
+	UpgradeStatus         string
+	UpgradeTarget         string
+	UpgradeError          string
+	UpgradeAt             string
+	ClearUpgradeState     bool
 }
 
 type heartbeatApplyResult struct {
@@ -257,6 +268,20 @@ func applyHeartbeatState(h HostTelemetry, in HeartbeatApplyInput, normRule HostB
 		h.QuotaPaused = in.QuotaPaused
 		if in.AgentVersion != "" {
 			h.AgentVersion = in.AgentVersion
+		}
+		if in.AgentArch != "" {
+			h.AgentArch = in.AgentArch
+		}
+		if in.ClearUpgradeState {
+			h.UpgradeStatus = ""
+			h.UpgradeTarget = ""
+			h.UpgradeError = ""
+			h.UpgradeAt = ""
+		} else if in.UpgradeStatus != "" {
+			h.UpgradeStatus = in.UpgradeStatus
+			h.UpgradeTarget = in.UpgradeTarget
+			h.UpgradeError = in.UpgradeError
+			h.UpgradeAt = in.UpgradeAt
 		}
 		if in.Source == "agent" && in.Seq == h.LastSeq {
 			h.Capabilities = append([]string(nil), in.Capabilities...)
@@ -360,6 +385,20 @@ func applyHeartbeatState(h HostTelemetry, in HeartbeatApplyInput, normRule HostB
 	}
 	if in.AgentVersion != "" {
 		h.AgentVersion = in.AgentVersion
+	}
+	if in.AgentArch != "" {
+		h.AgentArch = in.AgentArch
+	}
+	if in.ClearUpgradeState {
+		h.UpgradeStatus = ""
+		h.UpgradeTarget = ""
+		h.UpgradeError = ""
+		h.UpgradeAt = ""
+	} else if in.UpgradeStatus != "" {
+		h.UpgradeStatus = in.UpgradeStatus
+		h.UpgradeTarget = in.UpgradeTarget
+		h.UpgradeError = in.UpgradeError
+		h.UpgradeAt = in.UpgradeAt
 	}
 	return h, false, closedCycle
 }

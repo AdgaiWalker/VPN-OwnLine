@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/guard"
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/nodeagent"
 )
 
 func round2f(v float64) float64 { return math.Round(v*100) / 100 }
@@ -46,31 +48,69 @@ func (s *Server) buildBillingPayloadFrom(snap requestSnapshot) (map[string]any, 
 	hostsOut := make(map[string]any, len(fleet.Order))
 	for _, k := range fleet.Order {
 		h := fleet.Hosts[k]
-		hostsOut[h.Host] = map[string]any{
-			"host":             h.Host,
-			"name":             h.Name,
-			"role":             h.Role,
-			"local":            h.Local,
-			"meter_kind":       h.MeterKind,
-			"meter_online":     h.MeterOnline,
-			"proxy_online":     h.ProxyOnline,
-			"has_directional":  h.HasDirectional,
-			"can_attach_agent": h.CanAttachAgent,
-			"stale":            h.Stale,
-			"provider_source":  h.ProviderSource,
-			"rule_configured":  h.RuleConfigured,
-			"agent_registered": h.AgentRegistered,
-			"agent_online":     h.AgentOnline,
-			"last_seen_at":     h.LastSeenAt,
-			"singbox_active":   h.SingBoxActive,
-			"quota_paused":     h.QuotaPaused,
-			"manual_paused":    h.ManualPaused,
-			"data_source":      h.DataSource,
-			"cycle_start_at":   h.CycleStartAt,
-			"cycle_end_at":     h.CycleEndAt,
-			"rule":             h.Rule,
-			"status":           h.Status,
+		var tel core.HostTelemetry
+		if entry, ok := snap.fleetDoc.Hosts[k]; ok && entry.Telemetry != nil {
+			tel = *entry.Telemetry
 		}
+		agentVer := tel.AgentVersion
+		agentArch := tel.AgentArch
+		agentSelfUpdate := nodeagent.HasCapability(tel.Capabilities, nodeagent.CapabilityAgentSelfUpdateV1)
+		agentConfigPull := nodeagent.HasCapability(tel.Capabilities, nodeagent.CapabilityConfigPullV1)
+		upgradeStatus := ""
+		upgradeErr := ""
+		if h.Local {
+			agentVer = CurrentVersion
+			agentArch = runtime.GOARCH
+			agentSelfUpdate = true
+			agentConfigPull = true
+			upgradeStatus = "up_to_date"
+		} else if tel.AgentVersion != "" && !nodeagent.IsUpgradeNeeded(tel.AgentVersion, CurrentVersion) {
+			upgradeStatus = "up_to_date"
+		} else if h.AgentOnline && tel.UpgradeStatus == nodeagent.UpgradeStatusFailed && tel.UpgradeTarget == CurrentVersion {
+			upgradeStatus = "failed"
+			upgradeErr = tel.UpgradeError
+		} else if h.AgentOnline && agentSelfUpdate && nodeagent.IsUpgradeNeeded(tel.AgentVersion, CurrentVersion) {
+			upgradeStatus = "syncing"
+		} else if h.AgentOnline && !agentSelfUpdate && (tel.AgentVersion == "" || nodeagent.IsUpgradeNeeded(tel.AgentVersion, CurrentVersion)) {
+			upgradeStatus = "manual_upgrade_needed"
+		}
+		row := map[string]any{
+			"host":                 h.Host,
+			"name":                 h.Name,
+			"role":                 h.Role,
+			"local":                h.Local,
+			"meter_kind":           h.MeterKind,
+			"meter_online":         h.MeterOnline,
+			"proxy_online":         h.ProxyOnline,
+			"has_directional":      h.HasDirectional,
+			"can_attach_agent":     h.CanAttachAgent,
+			"stale":                h.Stale,
+			"provider_source":      h.ProviderSource,
+			"rule_configured":      h.RuleConfigured,
+			"agent_registered":     h.AgentRegistered,
+			"agent_online":         h.AgentOnline,
+			"agent_version":        agentVer,
+			"agent_arch":           agentArch,
+			"agent_self_update":    agentSelfUpdate,
+			"agent_config_pull":    agentConfigPull,
+			"agent_upgrade_status": upgradeStatus,
+			"last_seen_at":         h.LastSeenAt,
+			"singbox_active":       h.SingBoxActive,
+			"quota_paused":         h.QuotaPaused,
+			"manual_paused":        h.ManualPaused,
+			"data_source":          h.DataSource,
+			"cycle_start_at":       h.CycleStartAt,
+			"cycle_end_at":         h.CycleEndAt,
+			"rule":                 h.Rule,
+			"status":               h.Status,
+		}
+		if !h.Local && len(tel.Capabilities) > 0 {
+			row["agent_capabilities"] = tel.Capabilities
+		}
+		if upgradeErr != "" {
+			row["agent_upgrade_error"] = upgradeErr
+		}
+		hostsOut[h.Host] = row
 	}
 
 	sum := fleet.Summary
