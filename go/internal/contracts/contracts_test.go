@@ -46,6 +46,17 @@ func TestLoadEmbeddedContracts(t *testing.T) {
 	if len(cd.Checksums["amd64"]) != 128 || len(cd.Checksums["arm64"]) != 128 {
 		t.Fatalf("invalid caddy sha512 checksums: %+v", cd.Checksums)
 	}
+
+	ux, err := LoadUXSchema()
+	if err != nil {
+		t.Fatalf("LoadUXSchema failed: %v", err)
+	}
+	if ux.SchemaVersion != 1 || len(ux.Episodes) == 0 || len(ux.Outcomes) != 9 || len(ux.Triggers) == 0 {
+		t.Fatalf("unexpected ux schema payload: %+v", ux)
+	}
+	if Version == "" || Version[0] != 'v' {
+		t.Fatalf("unexpected embedded Version: %q", Version)
+	}
 }
 
 func TestOverrideDirFallback(t *testing.T) {

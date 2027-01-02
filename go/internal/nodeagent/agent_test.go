@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/contracts"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
 )
 
@@ -263,7 +264,7 @@ func TestAgentCarriesAndClearsLastErrorAndOfflineGuardTripped(t *testing.T) {
 			StatePath:            statePath,
 			HeartbeatIntervalSec: 60,
 		},
-		Version:    "v1.5.11",
+		Version:    contracts.Version,
 		Sampler:    sampler,
 		Service:    svc,
 		HTTPClient: srv.Client(),

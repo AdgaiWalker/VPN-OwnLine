@@ -1,6 +1,7 @@
 import type { ComponentType } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { useImeGuardEffect } from "../kit";
+import { APP_VERSION } from "../sdk";
 import { Topbar } from "../dashboard/Topbar";
 import { HeroConnect } from "../dashboard/HeroConnect";
 import { QuotaBanner } from "../dashboard/QuotaBanner";
@@ -100,7 +101,7 @@ export function DashboardApp() {
           </a>
         </nav>
         <span class="mono" id="footer-version-tag">
-          {settings.value.version || "v1.5.11"}
+          {settings.value.version || APP_VERSION}
         </span>
       </footer>
       {Modals && <Modals />}

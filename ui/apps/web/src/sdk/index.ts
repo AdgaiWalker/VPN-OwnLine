@@ -10,3 +10,4 @@ export * from "./domain/backup-crypto";
 export * from "./domain/swr";
 export * from "./domain/ux";
 export * from "./i18n";
+export * from "./version";
