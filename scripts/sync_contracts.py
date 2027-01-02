@@ -258,7 +258,8 @@ def main(argv: list[str] | None = None) -> int:
     deps = json.loads((CONTRACTS / "dependencies.json").read_text(encoding="utf-8"))
     shell_blocks = _shell_dependency_blocks(deps)
     ver, _ = _load_version()
-    ver_json_bytes = (json.dumps({"version": ver}, indent=2) + "\n").encode("utf-8")
+    ver_json_text = json.dumps({"version": ver}, indent=2) + "\n"
+    ver_json_bytes = ver_json_text.encode("utf-8")
     ver_shell_path = ROOT / "deploy" / "install.sh"
     ver_shell_block = _shell_version_block(ver)
     if do_sync:
@@ -286,7 +287,7 @@ def main(argv: list[str] | None = None) -> int:
         if not dst.is_file() or dst.read_bytes() != src.read_bytes():
             drift.append(f"{dst.relative_to(ROOT)} is out of sync with {src.relative_to(ROOT)}")
     for dst in VERSION_JSON_MIRRORS:
-        if not dst.is_file() or dst.read_bytes() != ver_json_bytes:
+        if not dst.is_file() or dst.read_text(encoding="utf-8") != ver_json_text:
             drift.append(f"{dst.relative_to(ROOT)} is out of sync with VERSION")
     inst_txt = ver_shell_path.read_text(encoding="utf-8")
     mv = SYNC_VERSION_RE.search(inst_txt)
