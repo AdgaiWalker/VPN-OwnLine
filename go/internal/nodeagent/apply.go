@@ -215,11 +215,12 @@ func hydrateRealityPrivateKey(templateCfg, liveCfg []byte) ([]byte, error) {
 	resolved := make([][]byte, len(refs))
 	for i, ref := range refs {
 		var key string
-		if ref.port > 0 {
-			key = byPort[ref.port]
-		}
-		if key == "" && ref.tag != "" {
+		// Match by logical tag first so port changes on an inbound never inherit another inbound's key.
+		if ref.tag != "" {
 			key = byTag[ref.tag]
+		}
+		if key == "" && ref.port > 0 {
+			key = byPort[ref.port]
 		}
 		if key == "" && len(refs) == 1 && len(allKeys) == 1 {
 			key = allKeys[0]
@@ -489,8 +490,12 @@ func (a *SystemdConfigApplier) Apply(ctx context.Context, bundle DesiredConfigBu
 				report = a.failReport(bundle.Revision, diskSHA, ApplyStatusRolledBack, werr)
 				return nil
 			}
-			checkCfg = bytes.ReplaceAll(checkCfg, []byte(pair.crtPath), []byte(tmpCrtPath))
-			checkCfg = bytes.ReplaceAll(checkCfg, []byte(pair.keyPath), []byte(tmpKeyPath))
+			oldCrtLit, _ := json.Marshal(pair.crtPath)
+			newCrtLit, _ := json.Marshal(tmpCrtPath)
+			oldKeyLit, _ := json.Marshal(pair.keyPath)
+			newKeyLit, _ := json.Marshal(tmpKeyPath)
+			checkCfg = bytes.ReplaceAll(checkCfg, oldCrtLit, newCrtLit)
+			checkCfg = bytes.ReplaceAll(checkCfg, oldKeyLit, newKeyLit)
 		}
 
 		// Pre-disk sing-box check: failures never touch live files or restart sing-box.

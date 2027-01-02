@@ -308,6 +308,15 @@ func TestMultiVLESSPerInboundHydrationAndMultiHY2Rollback(t *testing.T) {
 	if _, err := hydrateRealityPrivateKey(tmplMissing, live); err == nil {
 		t.Fatal("expected error when 2nd VLESS inbound has no matching local key")
 	}
+	// Port reassignment on logical tag "v-443" -> 8443 must preserve KEY_443_UNIQUE (not steal KEY_8443_UNIQUE).
+	tmplReassigned := []byte(`{"inbounds":[{"type":"vless","tag":"v-443","listen_port":8443,"tls":{"reality":{"private_key":"` + RealityPrivateKeyPlaceholder + `"}}}]}`)
+	hydratedReassigned, err := hydrateRealityPrivateKey(tmplReassigned, live)
+	if err != nil {
+		t.Fatalf("port-reassigned hydration failed: %v", err)
+	}
+	if !bytes.Contains(hydratedReassigned, []byte("KEY_443_UNIQUE")) || bytes.Contains(hydratedReassigned, []byte("KEY_8443_UNIQUE")) {
+		t.Fatalf("expected tag-first key KEY_443_UNIQUE after port change, got %s", string(hydratedReassigned))
+	}
 
 	// Multi-HY2 distinct cert paths are both generated atomically and removed on rollback.
 	c1, k1 := filepath.Join(dir, "hy2-1.crt"), filepath.Join(dir, "hy2-1.key")

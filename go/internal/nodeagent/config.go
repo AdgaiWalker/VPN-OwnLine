@@ -128,6 +128,9 @@ func LoadState(path string) (PersistedState, error) {
 	if st.NextSeq == 0 {
 		st.NextSeq = 1
 	}
+	if st.LastAppliedTemplateSHA == "" && st.AppliedTemplateSHA256 != "" {
+		st.LastAppliedTemplateSHA = st.AppliedTemplateSHA256
+	}
 	if st.Interfaces == nil {
 		st.Interfaces = map[string]*NICTrackState{}
 	}

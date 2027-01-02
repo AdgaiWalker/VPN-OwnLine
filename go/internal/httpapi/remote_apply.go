@@ -59,6 +59,7 @@ type remoteApplyRecord struct {
 	LastApplyError        string `json:"last_apply_error,omitempty"`
 	LastFailedSHA         string `json:"last_failed_sha,omitempty"`
 	LastFailedRevision    int64  `json:"last_failed_revision,omitempty"`
+	LastTelemetrySeq      uint64 `json:"last_telemetry_seq,omitempty"`
 }
 
 // remoteEgressCheck describes the outcome of verifying a freshly applied remote config.
@@ -112,15 +113,16 @@ func (s *Server) recordRemoteApply(host, sha, observedIP string, verified bool, 
 		}
 		prev := cur[remoteHostKey(host)]
 		cur[remoteHostKey(host)] = remoteApplyRecord{
-			AppliedAt:      time.Now().UTC().Format(time.RFC3339),
-			ConfigSHA256:   sha,
-			EgressIP:       observedIP,
-			EgressVerified: verified,
-			PendingApply:   false,
-			PendingReason:  "",
-			DesiredMode:    mode,
-			AppliedMode:    mode,
-			Revision:       prev.Revision,
+			AppliedAt:        time.Now().UTC().Format(time.RFC3339),
+			ConfigSHA256:     sha,
+			EgressIP:         observedIP,
+			EgressVerified:   verified,
+			PendingApply:     false,
+			PendingReason:    "",
+			DesiredMode:      mode,
+			AppliedMode:      mode,
+			Revision:         prev.Revision,
+			LastTelemetrySeq: prev.LastTelemetrySeq,
 		}
 		return cur, nil
 	})
@@ -232,28 +234,27 @@ func (s *Server) buildDesiredRemoteBundle(tx *core.NodeManager, host string, rev
 
 func (s *Server) queueRemoteConfigPull(tx *core.NodeManager, host, desiredMode string) (remoteApplyRecord, error) {
 	key := remoteHostKey(host)
-	curState, err := s.loadRemoteApplyState()
-	if err != nil {
-		return remoteApplyRecord{}, err
-	}
-	nextRev := max(curState[key].Revision, int64(0)) + 1
-	bundle, renderedMode, err := s.buildDesiredRemoteBundle(tx, host, nextRev)
-	if err != nil {
-		return remoteApplyRecord{}, err
-	}
-	if desiredMode == "" {
-		desiredMode = renderedMode
-	}
 	var saved remoteApplyRecord
-	_, err = store.UpdateJSON(s.remoteApplyStatePath(), map[string]remoteApplyRecord{}, func(cur map[string]remoteApplyRecord) (map[string]remoteApplyRecord, error) {
+	var buildErr error
+	_, err := store.UpdateJSON(s.remoteApplyStatePath(), map[string]remoteApplyRecord{}, func(cur map[string]remoteApplyRecord) (map[string]remoteApplyRecord, error) {
 		if cur == nil {
 			cur = map[string]remoteApplyRecord{}
 		}
 		rec := cur[key]
+		nextRev := max(rec.Revision, int64(0)) + 1
+		bundle, renderedMode, berr := s.buildDesiredRemoteBundle(tx, host, nextRev)
+		if berr != nil {
+			buildErr = berr
+			return cur, store.ErrNoChange
+		}
+		mode := desiredMode
+		if mode == "" {
+			mode = renderedMode
+		}
 		rec.PendingApply = true
 		rec.PendingReason = "等待节点自动拉取生效（通常 <= 15s）"
-		rec.DesiredMode = desiredMode
-		rec.Revision = max(rec.Revision, nextRev)
+		rec.DesiredMode = mode
+		rec.Revision = nextRev
 		rec.DesiredTemplateSHA256 = bundle.TemplateSHA256
 		rec.DesiredConfigSHA256 = bundle.ConfigSHA256
 		rec.PreserveRealityKey = bundle.PreserveRealityKey
@@ -263,6 +264,9 @@ func (s *Server) queueRemoteConfigPull(tx *core.NodeManager, host, desiredMode s
 		saved = rec
 		return cur, nil
 	})
+	if buildErr != nil {
+		return remoteApplyRecord{}, buildErr
+	}
 	if err != nil {
 		return remoteApplyRecord{}, err
 	}
@@ -286,6 +290,7 @@ func (s *Server) reconcileRemotePullOnHeartbeat(host string, req nodeagent.Heart
 
 	var rec remoteApplyRecord
 	var convergedNow bool
+	var staleSeq bool
 	_, uerr := store.UpdateJSON(s.remoteApplyStatePath(), map[string]remoteApplyRecord{}, func(cur map[string]remoteApplyRecord) (map[string]remoteApplyRecord, error) {
 		if cur == nil {
 			cur = map[string]remoteApplyRecord{}
@@ -294,7 +299,18 @@ func (s *Server) reconcileRemotePullOnHeartbeat(host string, req nodeagent.Heart
 		if !ok {
 			return cur, store.ErrNoChange
 		}
+		// Reject stale out-of-order heartbeats inside the lock so delayed packets
+		// cannot clear PendingApply or overwrite state after a newer heartbeat landed.
+		if req.Seq > 0 && req.Seq < r.LastTelemetrySeq {
+			staleSeq = true
+			rec = r
+			return cur, store.ErrNoChange
+		}
 		changed := false
+		if req.Seq > r.LastTelemetrySeq {
+			r.LastTelemetrySeq = req.Seq
+			changed = true
+		}
 
 		if rep := req.LastApply; rep != nil {
 			switch rep.Status {
@@ -366,7 +382,7 @@ func (s *Server) reconcileRemotePullOnHeartbeat(host string, req nodeagent.Heart
 		cur[key] = r
 		return cur, nil
 	})
-	if uerr != nil {
+	if uerr != nil || staleSeq {
 		return nodeagent.DefaultHeartbeatIntervalSec, nil
 	}
 	if convergedNow {
