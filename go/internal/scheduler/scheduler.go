@@ -536,10 +536,12 @@ func (s *Scheduler) sampleLocalTelemetry(ctx context.Context, nodes []core.Node,
 	confirmedReboot := bootChanged || uptimeDropped
 
 	var rxDelta, txDelta int64
+	validIfaces := 0
 	for iface, c := range sample.Counters {
 		if c.RxMissing || c.TxMissing {
 			continue
 		}
+		validIfaces++
 		rxTrack := next.Rx[iface]
 		txTrack := next.Tx[iface]
 		if confirmedReboot {
@@ -551,6 +553,9 @@ func (s *Scheduler) sampleLocalTelemetry(ctx context.Context, nodes []core.Node,
 		}
 		next.Rx[iface] = rxTrack
 		next.Tx[iface] = txTrack
+	}
+	if validIfaces == 0 {
+		return prepaidOverride
 	}
 	if sample.BootID != "" {
 		next.BootID = sample.BootID

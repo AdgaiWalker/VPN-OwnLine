@@ -724,10 +724,15 @@ func (s *FleetStateStore) ensureMigratedAndLoad() (FleetStateDoc, error) {
 			return merr
 		}
 		if anyLegacy {
-			if werr := store.WriteJSONLocked(abs, migrated); werr != nil {
+			meta, werr := store.WriteJSONLockedWithMeta(abs, migrated)
+			if werr != nil {
 				return werr
 			}
-			s.storeFleetCache(store.StatMeta(abs), migrated)
+			if meta.Exists {
+				s.storeFleetCache(meta, migrated)
+			} else {
+				s.invalidateFleetCache()
+			}
 		}
 		out = migrated
 		return nil
@@ -800,10 +805,15 @@ func (s *FleetStateStore) Update(fn func(*FleetStateDoc) error) (FleetStateDoc, 
 		if err := normalizeFleetState(&cur, now, false, false); err != nil {
 			return err
 		}
-		if err := store.WriteJSONLocked(abs, cur); err != nil {
-			return err
+		meta, werr := store.WriteJSONLockedWithMeta(abs, cur)
+		if werr != nil {
+			return werr
 		}
-		s.storeFleetCache(store.StatMeta(abs), cur)
+		if meta.Exists {
+			s.storeFleetCache(meta, cur)
+		} else {
+			s.invalidateFleetCache()
+		}
 		out = cloneFleetStateDoc(cur)
 		return nil
 	})
@@ -822,10 +832,15 @@ func (s *FleetStateStore) ReplaceAll(doc FleetStateDoc, now time.Time) (FleetSta
 		return emptyFleetStateDoc(), err
 	}
 	err := store.WithFileLock(s.path, func(abs string) error {
-		if err := store.WriteJSONLocked(abs, doc); err != nil {
-			return err
+		meta, werr := store.WriteJSONLockedWithMeta(abs, doc)
+		if werr != nil {
+			return werr
 		}
-		s.storeFleetCache(store.StatMeta(abs), doc)
+		if meta.Exists {
+			s.storeFleetCache(meta, doc)
+		} else {
+			s.invalidateFleetCache()
+		}
 		return nil
 	})
 	if err != nil {
@@ -914,10 +929,15 @@ func (s *FleetStateStore) UpdateQuotaState(fn func(*FleetQuotaState) error) (Fle
 		if err := normalizeFleetState(&cur, now, false, false); err != nil {
 			return err
 		}
-		if err := store.WriteJSONLocked(abs, cur); err != nil {
-			return err
+		meta, werr := store.WriteJSONLockedWithMeta(abs, cur)
+		if werr != nil {
+			return werr
 		}
-		s.storeFleetCache(store.StatMeta(abs), cur)
+		if meta.Exists {
+			s.storeFleetCache(meta, cur)
+		} else {
+			s.invalidateFleetCache()
+		}
 		out = cloneQuotaStateForMutate(cur.QuotaState)
 		return nil
 	})

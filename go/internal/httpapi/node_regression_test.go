@@ -211,3 +211,24 @@ func TestEditNodeCompanionRenameCollisionRollsBackCredentialsAtomically(t *testi
 		t.Fatalf("companion node alpha-HY2 altered after rollback: found=%v err=%v pass=%s", found, err, comp.Password)
 	}
 }
+
+func TestEditNodeRejectsRelayToRelayTopologyViolation(t *testing.T) {
+	s := NewServer(t.TempDir())
+	if err := s.nodes.AddBatch([]core.Node{
+		{Name: "r", Host: "198.51.100.1", Port: 443, Role: "relay", Type: "vless", Local: true, Enabled: true, UUID: "11111111-1111-4111-8111-111111111111", PublicKey: "pbk", ShortID: "aabbccdd"},
+		{Name: "e", Host: "198.51.100.2", Port: 443, Role: "exit", Type: "vless", Enabled: true, UUID: "22222222-2222-4222-8222-222222222222", PublicKey: "pbk", ShortID: "11223344"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.nodes.BindRelay("r", "e", ""); err != nil {
+		t.Fatal(err)
+	}
+	code, body := postJSON(s, "/api/editnode", `{"name":"e","role":"relay"}`)
+	if code != 400 || body["ok"] != false {
+		t.Fatalf("expected 400 on relay-to-relay edit, got HTTP %d body=%v", code, body)
+	}
+	e, found, err := s.nodes.Get("e")
+	if err != nil || !found || e.Role != "exit" {
+		t.Fatalf("landing target role mutated despite topology violation: found=%v err=%v role=%s", found, err, e.Role)
+	}
+}

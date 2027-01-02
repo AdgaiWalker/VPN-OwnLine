@@ -345,7 +345,7 @@ def run_checks(root: Path = ROOT) -> list[str]:
             if http_aliases:
                 code_only = _strip_go_comments_and_strings(txt)
                 for alias in http_aliases:
-                    for m in re.finditer(rf"\b{re.escape(alias)}\.([A-Za-z_]\w*)\b", code_only):
+                    for m in re.finditer(rf"\b{re.escape(alias)}\s*\.\s*([A-Za-z_]\w*)\b", code_only):
                         sym = m.group(1)
                         if sym not in ALLOWED_HTTP_CLIENT_SYMBOLS:
                             errs.append(

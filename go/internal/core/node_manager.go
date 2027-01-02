@@ -401,7 +401,16 @@ func (m *NodeManager) SaveAll(nodes []Node) error {
 func (m *NodeManager) Update(fn func([]Node) ([]Node, error)) (nodes []Node, err error) {
 	err = m.WithExclusive(func(tx *NodeManager) error {
 		var e error
-		nodes, e = store.UpdateJSON(tx.nodesPath, []Node{}, fn)
+		nodes, e = store.UpdateJSON(tx.nodesPath, []Node{}, func(cur []Node) ([]Node, error) {
+			next, ferr := fn(cur)
+			if ferr != nil {
+				return cur, ferr
+			}
+			if terr := validateRelayTopology(next); terr != nil {
+				return cur, terr
+			}
+			return next, nil
+		})
 		return e
 	})
 	return

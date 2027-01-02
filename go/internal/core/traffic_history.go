@@ -2,6 +2,7 @@ package core
 
 import (
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -568,7 +569,7 @@ func trafficStatsWithSnapshot(dir string, fleet FleetMeterSnapshot, usage map[st
 	}
 	if hasLocal && len(byHost) == 1 {
 		merged, mergedSource := displayDaily(dir, now, daily)
-		if len(merged) > len(daily) {
+		if !slices.Equal(merged, daily) {
 			daily = merged
 			if hasTelDaily {
 				source = "mixed"

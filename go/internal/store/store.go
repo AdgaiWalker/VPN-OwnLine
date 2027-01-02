@@ -393,14 +393,19 @@ func withLock(path string, fn func(abs string) error) error {
 }
 
 func writeAtomic(abs string, value any) error {
+	_, err := writeAtomicWithMeta(abs, value)
+	return err
+}
+
+func writeAtomicWithMeta(abs string, value any) (FileMeta, error) {
 	raw, err := json.MarshalIndent(value, "", " ")
 	if err != nil {
-		return err
+		return FileMeta{}, err
 	}
 	raw = append(raw, '\n')
 	tmp, err := os.CreateTemp(filepath.Dir(abs), "."+filepath.Base(abs)+"-*")
 	if err != nil {
-		return err
+		return FileMeta{}, err
 	}
 	tmpName := tmp.Name()
 	cleanup := true
@@ -411,37 +416,39 @@ func writeAtomic(abs string, value any) error {
 	}()
 	if _, err := tmp.Write(raw); err != nil {
 		_ = tmp.Close()
-		return err
+		return FileMeta{}, err
 	}
 	if !skipFsyncForTest.Load() {
 		if err := tmp.Sync(); err != nil {
 			_ = tmp.Close()
-			return err
+			return FileMeta{}, err
 		}
 	}
 	if err := tmp.Close(); err != nil {
-		return err
+		return FileMeta{}, err
 	}
 	mode := os.FileMode(0o644)
 	if isSensitive(abs) {
 		mode = 0o600
 	}
 	if err := os.Chmod(tmpName, mode); err != nil {
-		return err
+		return FileMeta{}, err
 	}
 	tmpFI, tmpStatErr := os.Stat(tmpName)
 	if err := os.Rename(tmpName, abs); err != nil {
-		return err
+		return FileMeta{}, err
 	}
 	cleanup = false
+	var meta FileMeta
 	if absFI, serr := os.Stat(abs); serr == nil && tmpStatErr == nil && sameFileStamp(tmpFI, absFI) {
 		storeRawCache(abs, absFI, raw)
+		meta = fileMetaFromInfo(absFI)
 	} else {
 		invalidateRawCache(abs)
 	}
 	pathEpochs[pathShard(abs)].Add(1)
 	writeEpoch.Add(1)
-	return nil
+	return meta, nil
 }
 
 func decodeJSON[T any](raw []byte, fallback T) (T, error) {
@@ -505,6 +512,12 @@ func readJSONExistingLockedWithMeta[T any](abs string, fallback T) (T, FileMeta,
 // WriteJSONLocked atomically writes value to abs while the caller holds WithFileLock on abs.
 func WriteJSONLocked(abs string, value any) error {
 	return writeAtomic(abs, value)
+}
+
+// WriteJSONLockedWithMeta atomically writes value to abs and returns the FileMeta
+// verified against the renamed temp file (zeroed if pathname raced with replacement).
+func WriteJSONLockedWithMeta(abs string, value any) (FileMeta, error) {
+	return writeAtomicWithMeta(abs, value)
 }
 
 // RenameFileLocked renames absOld to newPath while the caller holds WithFileLock on absOld,
