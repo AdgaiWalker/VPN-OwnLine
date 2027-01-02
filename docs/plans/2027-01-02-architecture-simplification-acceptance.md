@@ -14,15 +14,15 @@
 
 ### 1.1 总计 57 项原子级验收条目
 
-| 分组 | 覆盖范围 | 原子条目数 | 当前状态（`refactor/phase1-boundaries-ssot-modals @ e1fb86b`） | 阻断级别 |
+| 分组 | 覆盖范围 | 原子条目数 | 当前状态（`refactor/phase2-config-pull-v1 @ c82a403`） | 阻断级别 |
 | :--- | :--- | ---: | :--- | :--- |
 | **G** | 全局零停机与契约冻结红线（`AC-G01` ~ `AC-G08`） | 8 | `8 PASS`（每阶段必重验） | 强制阻断（不可豁免） |
-| **P1** | 断 `installer->httpapi` + `ApplyTxn` + 三处 SSOT + 前端拆分（`AC-P1-01` ~ `AC-P1-14`） | 14 | `14 PASS` | 合并阻断 |
-| **P2** | `nodeagent` `config_pull_v1` 声明式拉取与混合舰队（`AC-P2-01` ~ `AC-P2-14`） | 14 | `14 BASELINE_FAIL` | 合并阻断 |
+| **P1** | 断 `installer->httpapi` + `ApplyTxn` + 三处 SSOT + 前端拆分（`AC-P1-01` ~ `AC-P1-14`） | 14 | `14 PASS`（PR #16 已合并） | 合并阻断 |
+| **P2** | `nodeagent` `config_pull_v1` 声明式拉取与混合舰队（`AC-P2-01` ~ `AC-P2-14`） | 14 | `14 PASS` | 合并阻断 |
 | **P3A** | 服务端 `ops`/`panel`/`core` 收拢与停写双轨（`AC-P3A-01` ~ `AC-P3A-08`） | 8 | `8 BASELINE_FAIL` | 合并阻断 |
 | **P3B** | 本机控制面收拢与消除镜像层（`AC-P3B-01` ~ `AC-P3B-07`） | 7 | `7 BASELINE_FAIL` | 合并阻断 |
 | **REL** | 收官对抗审查、发版与生产灰度（`AC-REL-01` ~ `AC-REL-06`） | 6 | `6 PENDING_RELEASE` | 发版/上线阻断 |
-| **合计** | 全周期端到端验收矩阵 | **57** | **22 PASS / 29 BASELINE_FAIL / 6 PENDING_RELEASE** | **零豁免执行** |
+| **合计** | 全周期端到端验收矩阵 | **57** | **36 PASS / 15 BASELINE_FAIL / 6 PENDING_RELEASE** | **零豁免执行** |
 
 ### 1.2 判定规则（二元化，拒绝模糊口径）
 
@@ -111,20 +111,37 @@
 
 | ID | 验收项 | 可执行验证命令 / 检查方式 | 二元通过标准（Oracle） | 基线 |
 | :--- | :--- | :--- | :--- | :--- |
-| `AC-P2-01` | `protocol.go` 纯向后兼容扩展 | 交叉序列化单测（旧版请求发新版 master + 新版请求发旧版结构） | 仅新增 `omitempty` 字段（`Capabilities`、`AppliedTemplateSHA256`、`LastApply`、`DesiredConfig`）；老 agent 与新 master 互通零报错 | `BASELINE_FAIL` |
-| `AC-P2-02` | 稳态心跳零额外负载 | 单测对比稳态 `ConfigSHA256`/`AppliedTemplateSHA256` 已匹配时的响应 JSON | 响应体中**不包含** `desired_config` 字段，字节数与 `v1.5.11` 等价 | `BASELINE_FAIL` |
-| `AC-P2-03` | `DesiredConfigBundle` Base64 与体积上限 | 单测构造正常（`< 128 KiB`）与超限（`> 128 KiB`）bundle | `ConfigJSON` / `ManifestJSON` 经 Base64 字节级精确校验 SHA-256；超过 `128 KiB` 明确拒绝下发并告警（安全低于 `agent.go:381` 的 `256 KiB` 读上限） | `BASELINE_FAIL` |
-| `AC-P2-04` | VLESS REALITY 私钥边缘水合与零外泄 | 单测模拟 master `nodes.json` 无 `PrivateKey` 的远端节点 | master 下发 `__OWNLINE_PRESERVE_REALITY_PRIVATE_KEY__` + `PreserveRealityKey: true` + `TemplateSHA256`；边缘在内存中从本机 `config.json` 水合私钥；网络响应/日志/回报中绝无私钥明文；回报同时含实际落盘 `ConfigSHA256` 与 `AppliedTemplateSHA256` | `BASELINE_FAIL` |
-| `AC-P2-05` | 边缘安全校验（防伪造/防串节点） | 故障注入单测（篡改 `ConfigJSON` 1 字节 / 错误 `NodeID` / 错误 `System` / 错误 Bearer / 错误 `X-OwnLine-Host`） | 全部被拒绝且不改动 `/opt/sing-box/config.json` 与 Provenance；写审计日志并回报 `failed` | `BASELINE_FAIL` |
-| `AC-P2-06` | `Revision` 单调递增防回放/防降级 | 单测先应用 `Revision=5`，再下发 `Revision=4` | 边缘拒绝旧 `Revision`，保持 `Revision=5` 生效状态 | `BASELINE_FAIL` |
-| `AC-P2-07` | 坏配置自动回滚与防死循环熔断 | 故障注入单测（模拟 `sing-box check` 失败或重启失败） | `ApplyTxn` 自动回滚至旧配置与旧 Manifest，保持服务可用；下一跳心跳上报 `LastApply{Status: "rolled_back"}`；边缘记录 `last_failed_sha`，同一坏 SHA 不再无限重试直到 master 下发新 `Revision` | `BASELINE_FAIL` |
-| `AC-P2-08` | 配额熔断期不误拉起 `sing-box` | 单测置 `QuotaPaused=true` 后下发新 `DesiredConfig` | 新配置与 Manifest 原子落盘且更新 SHA，但 `sing-box` 保持**停止**状态直到配额恢复 | `BASELINE_FAIL` |
-| `AC-P2-09` | 共享锁、文件属主与零 systemd unit 改动 | 检查 `nodeagent` 锁路径与 `attach_agent.go` | 使用 `/run/ownline-service.lock`（测试回退 `<configDir>/.ownline-service.lock`），保持 `0640 root:sing-box` / `0600 root:root`；不改 `ownline-agent.service` 现有 unit 模板 | `BASELINE_FAIL` |
-| `AC-P2-10` | `pending_apply` 动态加速至 `15s` 收敛 | HTTP 单测模拟节点标记 `pending_apply=true` 与收敛后 | 未收敛时心跳响应 `heartbeat_sec: 15`；匹配 `AppliedTemplateSHA256`/`ConfigSHA256` 后清除 `pending_apply` 并恢复默认 `heartbeat_sec: 60` | `BASELINE_FAIL` |
-| `AC-P2-11` | 新节点零 SSH `queued_pull` 与订阅门控 | HTTP 集成测试（`POST /api/editnode` / `/hy2/toggle` + `GET /s/<tok>/clash`） | 带 `config_pull_v1` 的远端节点变更返回 `mode: "queued_pull"`，零 SSH 拨号、零 409 host-key；收敛前 Clash 输出 `udp: false`，收敛心跳到达后恢复 | `BASELINE_FAIL` |
-| `AC-P2-12` | 老版本远端节点 SSH 兜底零中断 | HTTP 集成测试（不声明 `config_pull_v1` 的节点） | 仍走既有 SSH/manual 路径并返回引导升级 agent 提示，不中断现有 `v1.5.9`/`v1.5.11` 节点 | `BASELINE_FAIL` |
-| `AC-P2-13` | 声明式收敛状态机 PBT | `(cd go && go test -mod=vendor -race -run TestPBTConfigPull ./internal/nodeagent/... ./internal/httpapi/...)` | 至少 `>= 100` 个随机种子序列覆盖并发编辑、丢包重试、乱序 `Revision`、坏配置回滚、配额熔断交错，零不变量违背 | `BASELINE_FAIL` |
-| `AC-P2-14` | 预留目标视角诊断挂钩 | 检查 `go/internal/nodeagent/protocol.go` | `HeartbeatResponse` 包含可选 `PendingTask *DiagTask` 预留字段（`omitempty`），不影响现有载荷大小 | `BASELINE_FAIL` |
+| `AC-P2-01` | `protocol.go` 纯向后兼容扩展 | 交叉序列化单测（旧版请求发新版 master + 新版请求发旧版结构） | 仅新增 `omitempty` 字段（`Capabilities`、`AppliedTemplateSHA256`、`LastApply`、`DesiredConfig`）；老 agent 与新 master 互通零报错 | `PASS` |
+| `AC-P2-02` | 稳态心跳零额外负载 | 单测对比稳态 `ConfigSHA256`/`AppliedTemplateSHA256` 已匹配时的响应 JSON | 响应体中**不包含** `desired_config` 字段，字节数与 `v1.5.11` 等价 | `PASS` |
+| `AC-P2-03` | `DesiredConfigBundle` Base64 与体积上限 | 单测构造正常（`< 128 KiB`）与超限（`> 128 KiB`）bundle | `ConfigJSON` / `ManifestJSON` 经 Base64 字节级精确校验 SHA-256；超过 `128 KiB` 明确拒绝下发并告警（安全低于 `agent.go:381` 的 `256 KiB` 读上限） | `PASS` |
+| `AC-P2-04` | VLESS REALITY 私钥边缘水合与零外泄 | 单测模拟 master `nodes.json` 无 `PrivateKey` 的远端节点 | master 下发 `__OWNLINE_PRESERVE_REALITY_PRIVATE_KEY__` + `PreserveRealityKey: true` + `TemplateSHA256`；边缘在内存中从本机 `config.json` 水合私钥；网络响应/日志/回报中绝无私钥明文；回报同时含实际落盘 `ConfigSHA256` 与 `AppliedTemplateSHA256` | `PASS` |
+| `AC-P2-05` | 边缘安全校验（防伪造/防串节点） | 故障注入单测（篡改 `ConfigJSON` 1 字节 / 错误 `NodeID` / 错误 `System` / 错误 Bearer / 错误 `X-OwnLine-Host`） | 全部被拒绝且不改动 `/opt/sing-box/config.json` 与 Provenance；写审计日志并回报 `failed` | `PASS` |
+| `AC-P2-06` | `Revision` 单调递增防回放/防降级 | 单测先应用 `Revision=5`，再下发 `Revision=4` | 边缘拒绝旧 `Revision`，保持 `Revision=5` 生效状态 | `PASS` |
+| `AC-P2-07` | 坏配置自动回滚与防死循环熔断 | 故障注入单测（模拟 `sing-box check` 失败或重启失败） | `ApplyTxn` 自动回滚至旧配置与旧 Manifest，保持服务可用；下一跳心跳上报 `LastApply{Status: "rolled_back"}`；边缘记录 `last_failed_sha`，同一坏 SHA 不再无限重试直到 master 下发新 `Revision` | `PASS` |
+| `AC-P2-08` | 配额熔断期不误拉起 `sing-box` | 单测置 `QuotaPaused=true` 后下发新 `DesiredConfig` | 新配置与 Manifest 原子落盘且更新 SHA，但 `sing-box` 保持**停止**状态直到配额恢复 | `PASS` |
+| `AC-P2-09` | 共享锁、文件属主与零 systemd unit 改动 | 检查 `nodeagent` 锁路径与 `attach_agent.go` | 使用 `/run/ownline-service.lock`（测试回退 `<configDir>/.ownline-service.lock`），保持 `0640 root:sing-box` / `0600 root:root`；不改 `ownline-agent.service` 现有 unit 模板 | `PASS` |
+| `AC-P2-10` | `pending_apply` 动态加速至 `15s` 收敛 | HTTP 单测模拟节点标记 `pending_apply=true` 与收敛后 | 未收敛时心跳响应 `heartbeat_sec: 15`；匹配 `AppliedTemplateSHA256`/`ConfigSHA256` 后清除 `pending_apply` 并恢复默认 `heartbeat_sec: 60` | `PASS` |
+| `AC-P2-11` | 新节点零 SSH `queued_pull` 与订阅门控 | HTTP 集成测试（`POST /api/editnode` / `/hy2/toggle` + `GET /s/<tok>/clash`） | 带 `config_pull_v1` 的远端节点变更返回 `mode: "queued_pull"`，零 SSH 拨号、零 409 host-key；收敛前 Clash 输出 `udp: false`，收敛心跳到达后恢复 | `PASS` |
+| `AC-P2-12` | 老版本远端节点 SSH 兜底零中断 | HTTP 集成测试（不声明 `config_pull_v1` 的节点） | 仍走既有 SSH/manual 路径并返回引导升级 agent 提示，不中断现有 `v1.5.9`/`v1.5.11` 节点 | `PASS` |
+| `AC-P2-13` | 声明式收敛状态机 PBT | `(cd go && go test -mod=vendor -race -run TestPBTConfigPull ./internal/nodeagent/... ./internal/httpapi/...)` | 至少 `>= 100` 个随机种子序列覆盖并发编辑、丢包重试、乱序 `Revision`、坏配置回滚、配额熔断交错，零不变量违背 | `PASS` |
+| `AC-P2-14` | 预留目标视角诊断挂钩 | 检查 `go/internal/nodeagent/protocol.go` | `HeartbeatResponse` 包含可选 `PendingTask *DiagTask` 预留字段（`omitempty`），不影响现有载荷大小 | `PASS` |
+
+### 4.1 Phase 2 实测验收证据（`refactor/phase2-config-pull-v1 @ c82a403`）
+
+- **提交组成**：`5d0a4ea`（`config_pull_v1` 协议、边缘 `SystemdConfigApplier`、主控调和与 3 份单测/PBT）、`b9ea823`（闭环 Codex 首轮 7 P1 / 5 P2 / 1 P3）、`07db14a`（闭环二轮多入站水合、乱序心跳、省略 `Type` 私钥遮蔽、多 HY2 暂存）、`c82a403`（锁内原子 `Revision`/`LastTelemetrySeq`、`tag` 优先私钥水合、JSON 字面量证书替换）。
+- **核心验证结果**：
+  - `go/internal/httpapi/attach_agent.go` 未改动（零 systemd unit 变更，`AC-P2-09`）；
+  - `TestProtocolBackwardCompatibilityAndSteadyStateOmission`、`TestDesiredConfigBundleSizeLimit`、`TestSystemdConfigApplierRealityHydrationSecurityAndRollback`、`TestMultiVLESSPerInboundHydrationAndMultiHY2Rollback` 全部 `PASS`；
+  - `TestVerifyTemplateSignedManifestWithEdgeHydratedRealityKey` 验证模板签名 Manifest 与边缘水合配置通过 `VerifyLocal` / `VerifyTargetPOSIX` 校验且拦截非私钥篡改；
+  - `TestPBTConfigPull`（`120` 种子，含检查/重启失败与逐字节回滚校验）与 `TestConfigPullEndToEndMixedFleetZeroSSH`（零 SSH 拨号、Clash `udp: false`/`true` 门控、稳态零写盘、乱序心跳隔离、省略 `Type` 私钥不外泄、legacy `upgrade_agent_hint`）全部 `PASS`；
+  - `TZ=UTC ./scripts/test.sh`：`102 checks/tests passed in 39.06s`（`0 failed`）；
+  - 多时区 Go 回归：`Asia/Shanghai` `-race`（`provenance`/`nodeagent`/`core`/`httpapi`/`scheduler`/`cmd/ownlined`）与 `America/Los_Angeles` 全部 `PASS`；
+  - 三平台 `CGO_ENABLED=0` 交叉编译（`linux/amd64`、`linux/arm64`、`windows/amd64`）全部退出码 `0`。
+- **已知非阻断边界（待 Phase 3 / 线上实测收口）**：
+  - 配额暂停期落盘的配置已通过 `sing-box check`，若恢复时持续启动失败会保留/回写哨兵并持续重试（需主控下发新 `Revision` 修正）；
+  - 反向加入脚本 UFW UDP 放行与目标视角 HY2 连通探测留待 `PendingTask` 诊断挂钩后续阶段增强；
+  - 边缘应用未持有 `master_secret`，来源认证依赖 TLS + `X-OwnLine-Host` + Bearer token，并校验证书结构/NodeID/hex 签名/模板 SHA。
+  - 全程未触碰生产 `https://v.goodloop.si/`（`AC-G08`）。
 
 ---
 
@@ -175,8 +192,8 @@
 | 阶段 | PR # | Merge SHA | CI Run ID | 通过 / 总项 | 审理 / Codex 记录 | 日期 | 结论 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | Baseline | PR #15 | `b2c8c83` | `53256681346` | `9 / 57`（G 组 8 + P1-14） | 文档 5 项审理已闭环 | `2027-01-02` | `BASELINE_LOCKED` |
-| Phase 1 | 待开 PR（`refactor/phase1-boundaries-ssot-modals`） | `e1fb86b` | 待回填 | `14 / 14`（+ G 组 `8 / 8`） | Codex 14 轮审理：R1–R5 关闭全部架构/事务/锁/systemd/TLS/SSOT 问题；R6–R14 纯文本混合引号对抗 fuzzing 按用户决策（方案 A）划界收敛 | `2027-01-02` | `READY_FOR_PR_MERGE` |
-| Phase 2 | TBD | TBD | TBD | `0 / 14` | TBD | TBD | `NOT_STARTED` |
+| Phase 1 | PR #16 | `3430f6c` | `53275998127` | `14 / 14`（+ G 组 `8 / 8`） | Codex 14 轮审理：R1–R5 关闭全部架构/事务/锁/systemd/TLS/SSOT 问题；R6–R14 纯文本混合引号对抗 fuzzing 按用户决策（方案 A）划界收敛 | `2027-01-02` | `MERGED` |
+| Phase 2 | 待开 PR（`refactor/phase2-config-pull-v1`） | `c82a403` | 待回填 | `14 / 14` | Codex R1–R3 逐项修复闭环（含 R4 原子锁/tag 优先水合/JSON 证书路径收口） | `2027-01-02` | `READY_FOR_PR_MERGE` |
 | Phase 3A | TBD | TBD | TBD | `0 / 8` | TBD | TBD | `NOT_STARTED` |
 | Phase 3B | TBD | TBD | TBD | `0 / 7` | TBD | TBD | `NOT_STARTED` |
 | Release (`v1.6.0`) | TBD | TBD | TBD | `0 / 6` | TBD | TBD | `NOT_STARTED` |
