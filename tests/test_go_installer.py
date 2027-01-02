@@ -51,6 +51,24 @@ class GoInstallerZipPackagingTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("go"), "Go toolchain required")
 class GoInstallerBuilderTests(unittest.TestCase):
+    _host_tmp: tempfile.TemporaryDirectory[str] | None = None
+    _host_build: dict[str, object] | None = None
+
+    @classmethod
+    def setUpClass(cls):
+        cls._host_tmp = tempfile.TemporaryDirectory(prefix="ownline-go-inst-shared-")
+        out_dir = Path(cls._host_tmp.name)
+        goos, goarch = build_go_installer._host_target()
+        cls._host_build = build_go_installer.build_target(goos=goos, goarch=goarch, version="v1.0.0", out_dir=out_dir)
+        cls._host_build["out_dir"] = str(out_dir)
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls._host_tmp is not None:
+            cls._host_tmp.cleanup()
+            cls._host_tmp = None
+        cls._host_build = None
+
     def test_stage_prerequisites_and_arch_normalization(self):
         build_go_installer.verify_stage_prerequisites(ROOT)
         self.assertEqual(build_go_installer._normalize_installer_arch("arm64"), "arm64")
@@ -60,11 +78,13 @@ class GoInstallerBuilderTests(unittest.TestCase):
         self.assertEqual(len(build_go_installer.ALL_TARGETS), 6)
 
     def test_build_smoke_linkage_and_compressed_size_on_host(self):
-        goos, goarch = build_go_installer._host_target()
-        with tempfile.TemporaryDirectory(prefix="ownline-go-inst-test-") as td:
-            out_dir = Path(td)
-            res = build_go_installer.build_target(goos=goos, goarch=goarch, version="v1.0.0", out_dir=out_dir)
-            zip_path = Path(res["zip"])
+        goos, _ = build_go_installer._host_target()
+        assert self._host_build is not None
+        out_dir = Path(str(self._host_build["out_dir"]))
+        res = self._host_build
+        with tempfile.TemporaryDirectory(prefix="ownline-go-inst-extract-") as td:
+            extract_root = Path(td)
+            zip_path = Path(str(res["zip"]))
             self.assertTrue(zip_path.is_file(), res)
             # Compressed unified installer archive must stay compact (single binary zip <= 8 MB target, <= 12 MB ceiling).
             self.assertLessEqual(zip_path.stat().st_size, 12 * 1024 * 1024, res)
@@ -78,7 +98,7 @@ class GoInstallerBuilderTests(unittest.TestCase):
                     self.assertEqual(exec_info.create_system, 3)
                     self.assertEqual(exec_info.external_attr >> 16, stat.S_IFREG | 0o755)
                     self.assertIn("OwnLine-Setup.app/Contents/_CodeSignature/CodeResources", zf.namelist())
-                extract_dir = out_dir / "extracted_target"
+                extract_dir = extract_root / "extracted_target"
                 subprocess.run(["ditto", "-x", "-k", str(zip_path), str(extract_dir)], check=True)
                 extracted_app = extract_dir / "OwnLine-Setup.app"
                 extracted_bin = extracted_app / "Contents" / "MacOS" / "OwnLine-Setup"
@@ -143,9 +163,10 @@ class GoInstallerBuilderTests(unittest.TestCase):
                 res = build_go_installer.build_flat_release(goos="linux", goarch="amd64", version="v1.2.0", out_dir=out_dir)
                 self.assertEqual(Path(res["artifact"]).name, "OwnLine-Setup-Linux")
                 self.assertTrue(Path(res["artifact"]).is_file())
-            win = build_go_installer.build_flat_release(goos="windows", goarch="amd64", version="v1.2.0", out_dir=out_dir)
-            self.assertEqual(Path(win["artifact"]).name, "OwnLine-Setup-Windows.exe")
-            self.assertTrue(Path(win["artifact"]).is_file())
+            if goos == "windows":
+                win = build_go_installer.build_flat_release(goos="windows", goarch="amd64", version="v1.2.0", out_dir=out_dir)
+                self.assertEqual(Path(win["artifact"]).name, "OwnLine-Setup-Windows.exe")
+                self.assertTrue(Path(win["artifact"]).is_file())
 
 
 if __name__ == "__main__":

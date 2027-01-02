@@ -96,9 +96,17 @@ func TestRealBinaryLegacyMigrationAttachHeartbeatAndExport(t *testing.T) {
 		binName += ".exe"
 	}
 	binPath := filepath.Join(binDir, binName)
-	buildCmd := exec.Command("go", "build", "-mod=vendor", "-o", binPath, ".")
-	if out, err := buildCmd.CombinedOutput(); err != nil {
-		t.Fatalf("go build ownlined failed: %v\n%s", err, string(out))
+	if prebuiltDir := strings.TrimSpace(os.Getenv("OWNLINE_TEST_BIN_DIR")); prebuiltDir != "" {
+		cand := filepath.Join(prebuiltDir, binName)
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+			binPath = cand
+		}
+	}
+	if binPath == filepath.Join(binDir, binName) {
+		buildCmd := exec.Command("go", "build", "-mod=vendor", "-o", binPath, ".")
+		if out, err := buildCmd.CombinedOutput(); err != nil {
+			t.Fatalf("go build ownlined failed: %v\n%s", err, string(out))
+		}
 	}
 
 	dataDir := t.TempDir()

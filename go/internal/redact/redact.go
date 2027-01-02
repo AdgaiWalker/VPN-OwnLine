@@ -34,40 +34,42 @@ var (
 	// Pre-JSON proxy credential rules run before embedded JSON splitting so a
 	// bracketed fragment inside a raw proxy password cannot split the credential.
 	preJSONProxyRules = []struct {
-		re   *regexp.Regexp
-		repl string
+		guard func(string) bool
+		re    *regexp.Regexp
+		repl  string
 	}{
-		{reSchemeUserPass, "${1}[REDACTED]@"},
-		{reUserPassHostPort, "${1}[REDACTED]@${4}"},
-		{reHostPortUserPass, "${1}:${2}:[REDACTED]"},
-		{reProxyURI, "[REDACTED]"},
+		{hasSchemeAndAt, reSchemeUserPass, "${1}[REDACTED]@"},
+		{hasAtAndColon, reUserPassHostPort, "${1}[REDACTED]@${4}"},
+		{hasColon, reHostPortUserPass, "${1}:${2}:[REDACTED]"},
+		{hasScheme, reProxyURI, "[REDACTED]"},
 	}
 
 	redactRules = []struct {
-		re   *regexp.Regexp
-		repl string
+		guard func(string) bool
+		re    *regexp.Regexp
+		repl  string
 	}{
-		{rePEMPrivateKey, "[REDACTED]"},
-		{regexp.MustCompile(`(?i)(^|[\s(\[{,;"':])(Basic|Bearer)\s+[^\s"']+`), "${1}${2} [REDACTED]"},
-		{regexp.MustCompile(`(?i)curl\s+[^\r\n]*?/join/(?:attach/|attach-binary/)?[A-Za-z0-9._~-]{6,}\S*[^\r\n]*`), "[REDACTED]"},
-		{reSchemeUserPass, "${1}[REDACTED]@"},
-		{reUserPassHostPort, "${1}[REDACTED]@${4}"},
-		{reHostPortUserPass, "${1}:${2}:[REDACTED]"},
-		{reAKID, "[REDACTED]"},
-		{reProxyURI, "[REDACTED]"},
-		{regexp.MustCompile(`https?://\S+/s/\S+`), "[REDACTED]"},
-		{regexp.MustCompile(`(/s/)[A-Za-z0-9._~%-]{6,}`), "${1}[REDACTED]"},
-		{regexp.MustCompile(`https?://\S+/join/(?:attach/|attach-binary/)?[A-Za-z0-9._~-]{6,}\S*`), "[REDACTED]"},
-		{regexp.MustCompile(`(/join/(?:attach/|attach-binary/)?)[A-Za-z0-9._~-]{6,}`), "${1}[REDACTED]"},
-		{regexp.MustCompile(`(^|[^A-Za-z0-9])(?:vh|chk)_[A-Za-z0-9_-]+`), "${1}[REDACTED]"},
+		{hasPEMDash, rePEMPrivateKey, "[REDACTED]"},
+		{hasAuthSchemeCandidate, regexp.MustCompile(`(?i)(^|[\s(\[{,;"':])(Basic|Bearer)\s+[^\s"']+`), "${1}${2} [REDACTED]"},
+		{hasJoinPath, regexp.MustCompile(`(?i)curl\s+[^\r\n]*?/join/(?:attach/|attach-binary/)?[A-Za-z0-9._~-]{6,}\S*[^\r\n]*`), "[REDACTED]"},
+		{hasSchemeAndAt, reSchemeUserPass, "${1}[REDACTED]@"},
+		{hasAtAndColon, reUserPassHostPort, "${1}[REDACTED]@${4}"},
+		{hasColon, reHostPortUserPass, "${1}:${2}:[REDACTED]"},
+		{hasAKID, reAKID, "[REDACTED]"},
+		{hasScheme, reProxyURI, "[REDACTED]"},
+		{hasSubPath, regexp.MustCompile(`https?://\S+/s/\S+`), "[REDACTED]"},
+		{hasSubPath, regexp.MustCompile(`(/s/)[A-Za-z0-9._~%-]{6,}`), "${1}[REDACTED]"},
+		{hasJoinPath, regexp.MustCompile(`https?://\S+/join/(?:attach/|attach-binary/)?[A-Za-z0-9._~-]{6,}\S*`), "[REDACTED]"},
+		{hasJoinPath, regexp.MustCompile(`(/join/(?:attach/|attach-binary/)?)[A-Za-z0-9._~-]{6,}`), "${1}[REDACTED]"},
+		{hasHandlePrefix, regexp.MustCompile(`(^|[^A-Za-z0-9])(?:vh|chk)_[A-Za-z0-9_-]+`), "${1}[REDACTED]"},
 		// 1. Unescaped JSON double-quoted key-value (preserves valid JSON).
-		{regexp.MustCompile(`(?i)("(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)"\s*:\s*)(?:"[^"\\]*(?:\\.[^"\\]*)*"|[^,\s\}\]]+)`), `${1}"[REDACTED]"`},
+		{hasDQuoteAndColon, regexp.MustCompile(`(?i)("(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)"\s*:\s*)(?:"[^"\\]*(?:\\.[^"\\]*)*"|[^,\s\}\]]+)`), `${1}"[REDACTED]"`},
 		// 2. Escaped JSON \"key\": value (terminates cleanly before ,\"ok\":true and handles \\\" inside values).
-		{regexp.MustCompile(`(?i)(\\"(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)\\"\s*:\s*)(?:\\"(?:[^"\\]|\\\\\\"|\\[^"])*\\"|[^,\s\}\]]+)`), `${1}\"[REDACTED]\"`},
+		{hasEscQuoteAndColon, regexp.MustCompile(`(?i)(\\"(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)\\"\s*:\s*)(?:\\"(?:[^"\\]|\\\\\\"|\\[^"])*\\"|[^,\s\}\]]+)`), `${1}\"[REDACTED]\"`},
 		// 3. Single-quoted dict key 'key': value (preserves valid Python/JS single-quoted literal).
-		{regexp.MustCompile(`(?i)('(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)'\s*:\s*)(?:'[^']*'[^\s,}\]]*|[^\s,}\]]+)`), `${1}'[REDACTED]'`},
+		{hasSQuoteAndColon, regexp.MustCompile(`(?i)('(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)'\s*:\s*)(?:'[^']*'[^\s,}\]]*|[^\s,}\]]+)`), `${1}'[REDACTED]'`},
 		// 4. General KV (= with optional quoted key, or unquoted key + :) — fail-closed tail consumption.
-		{regexp.MustCompile(`(?i)((?:\\?["'])?(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)\b(?:\\?["'])?[ \t\r\n\f\v]*=[ \t\r\n\f\v]*|(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)\b[ \t\r\n\f\v]*:[ \t\r\n\f\v]*)(?:\\?"[^"\\]*(?:\\.[^"\\]*)*\\?"[^ \t\r\n\f\v]*|'[^']*'[^ \t\r\n\f\v]*|[^ \t\r\n\f\v]+)`), `${1}[REDACTED]`},
+		{hasEqOrColon, regexp.MustCompile(`(?i)((?:\\?["'])?(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)\b(?:\\?["'])?[ \t\r\n\f\v]*=[ \t\r\n\f\v]*|(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)\b[ \t\r\n\f\v]*:[ \t\r\n\f\v]*)(?:\\?"[^"\\]*(?:\\.[^"\\]*)*\\?"[^ \t\r\n\f\v]*|'[^']*'[^ \t\r\n\f\v]*|[^ \t\r\n\f\v]+)`), `${1}[REDACTED]`},
 	}
 
 	safeMetaKeys = map[string]bool{
@@ -184,6 +186,21 @@ func redactKVPrefix(prefix string) string {
 	return redactRegexRules(prefix)
 }
 
+func hasPEMDash(s string) bool             { return strings.Contains(s, "-----") }
+func hasAuthSchemeCandidate(s string) bool { return strings.ContainsAny(s, "Bb") && strings.ContainsAny(s, " \t\r\n\f\v") }
+func hasScheme(s string) bool              { return strings.Contains(s, "://") }
+func hasSchemeAndAt(s string) bool         { return strings.Contains(s, "://") && strings.IndexByte(s, '@') >= 0 }
+func hasAtAndColon(s string) bool          { return strings.IndexByte(s, '@') >= 0 && strings.IndexByte(s, ':') >= 0 }
+func hasColon(s string) bool               { return strings.IndexByte(s, ':') >= 0 }
+func hasAKID(s string) bool                { return strings.Contains(s, "AKID") }
+func hasSubPath(s string) bool             { return strings.Contains(s, "/s/") }
+func hasJoinPath(s string) bool            { return strings.Contains(s, "/join/") }
+func hasHandlePrefix(s string) bool        { return strings.Contains(s, "vh_") || strings.Contains(s, "chk_") }
+func hasDQuoteAndColon(s string) bool      { return strings.IndexByte(s, '"') >= 0 && strings.IndexByte(s, ':') >= 0 }
+func hasEscQuoteAndColon(s string) bool    { return strings.Contains(s, `\"`) && strings.IndexByte(s, ':') >= 0 }
+func hasSQuoteAndColon(s string) bool      { return strings.IndexByte(s, '\'') >= 0 && strings.IndexByte(s, ':') >= 0 }
+func hasEqOrColon(s string) bool           { return strings.ContainsAny(s, "=:") }
+
 func redactRegexRules(s string) string {
 	hasNonSpace := false
 	for i := 0; i < len(s); i++ {
@@ -197,6 +214,9 @@ func redactRegexRules(s string) string {
 	}
 	out := s
 	for _, r := range redactRules {
+		if r.guard != nil && !r.guard(out) {
+			continue
+		}
 		out = r.re.ReplaceAllString(out, r.repl)
 	}
 	return out
@@ -533,6 +553,9 @@ func redactTextDepth(s string, depth int) string {
 		return out
 	}
 	for _, rule := range preJSONProxyRules {
+		if rule.guard != nil && !rule.guard(s) {
+			continue
+		}
 		s = rule.re.ReplaceAllString(s, rule.repl)
 	}
 	if !strings.ContainsAny(s, "{[") {
