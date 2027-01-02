@@ -71,7 +71,7 @@ var (
 		"cookie", "credential", "sub_token", "proxy_url", "isp_proxy", "raw_input",
 	}
 	jsonSecretKeyRe     = regexp.MustCompile(`(?i)^(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)$`)
-	sensitiveKVAssignRe = regexp.MustCompile(`(?i)(?:(?:\\?["'])?(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)\b(?:\\?["'])?\s*=\s*|(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)\b\s*:\s*)`)
+	sensitiveKVAssignRe = regexp.MustCompile(`(?i)(?:\\?["'])?(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret(?:[_-]?key|[_-]?id)?|private_key|temp_password|sub[_-]?token|agent_token|join[_-]token|api[_-]?key|token)\b(?:\\?["'])?\s*[=:]\s*`)
 )
 
 // RedactMapKeys inserts visited map entries deterministically without allowing
@@ -343,43 +343,50 @@ func findBalancedEscapedJSONEnd(s string, start int, memo []int) int {
 }
 
 func isSpaceByte(b byte) bool {
-	return b == ' ' || b == '\t' || b == '\r' || b == '\n'
+	return b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == '\f' || b == '\v'
 }
 
 func consumeSensitiveKVValue(s string, pos int, jsonMemo, escMemo []int, hasEscQuote bool) int {
 	n := len(s)
 	j := pos
 	for j < n && !isSpaceByte(s[j]) {
+		atValueStart := j == pos || s[j-1] == '=' || s[j-1] == ':'
 		switch s[j] {
 		case '\'':
-			if closeOff := strings.IndexByte(s[j+1:], '\''); closeOff >= 0 {
-				j = j + 1 + closeOff + 1
-				continue
+			if atValueStart {
+				if closeOff := strings.IndexByte(s[j+1:], '\''); closeOff >= 0 {
+					j = j + 1 + closeOff + 1
+					continue
+				}
 			}
 			j++
 		case '"':
-			end := j + 1
-			escaped := false
-			for end < n {
-				if escaped {
-					escaped = false
+			if atValueStart {
+				end := j + 1
+				escaped := false
+				for end < n {
+					if escaped {
+						escaped = false
+						end++
+						continue
+					}
+					if s[end] == '\\' {
+						escaped = true
+						end++
+						continue
+					}
+					if s[end] == '"' {
+						end++
+						break
+					}
 					end++
-					continue
 				}
-				if s[end] == '\\' {
-					escaped = true
-					end++
-					continue
-				}
-				if s[end] == '"' {
-					end++
-					break
-				}
-				end++
+				j = end
+				continue
 			}
-			j = end
+			j++
 		case '\\':
-			if j+1 < n && s[j+1] == '"' {
+			if atValueStart && j+1 < n && s[j+1] == '"' {
 				end := j + 2
 				for end < n {
 					if s[end] == '"' {
@@ -399,7 +406,7 @@ func consumeSensitiveKVValue(s string, pos int, jsonMemo, escMemo []int, hasEscQ
 			}
 			j++
 		case '{', '[':
-			if j == pos || s[j-1] == '=' || s[j-1] == ':' {
+			if atValueStart {
 				if end := findBalancedJSONEnd(s, j, jsonMemo); end != -1 {
 					j = end
 					continue
@@ -452,9 +459,17 @@ func redactTextDepth(s string, depth int) string {
 		if k < len(kvMatches) && i == kvMatches[k][0] {
 			valStart := kvMatches[k][1]
 			valEnd := consumeSensitiveKVValue(s, valStart, jsonMemo, escMemo, hasEscQuote)
+			for k+1 < len(kvMatches) && kvMatches[k+1][0] < valEnd {
+				k++
+				if kvMatches[k][1] >= valEnd {
+					if nextEnd := consumeSensitiveKVValue(s, kvMatches[k][1], jsonMemo, escMemo, hasEscQuote); nextEnd > valEnd {
+						valEnd = nextEnd
+					}
+				}
+			}
 			if valEnd > valStart {
 				b.WriteString(redactRegexRules(s[proseStart:i]))
-				b.WriteString(s[i:valStart])
+				b.WriteString(redactRegexRules(s[i:valStart]))
 				b.WriteString("[REDACTED]")
 				i = valEnd
 				proseStart = valEnd

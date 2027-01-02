@@ -88,6 +88,13 @@ func TestRedactDiagDetailCoversAllNineSampleClasses(t *testing.T) {
 		"kv_bracket_dquote":        `password="alpha [123]FAKE_BRKT_3" end`,
 		"kv_quoted_space_suffix":   `password='alpha beta'[123]FAKE_BRKT_4 end`,
 		"kv_chained_array":         `password=alpha;token=["FAKE_CH_1", "FAKE_CH_2"] end`,
+		"kv_chained_spaced_array":  `password=alpha;token= ["FAKE_CHS_1", "FAKE_CHS_2"] end`,
+		"kv_quoted_colon_dquote":   `resp="password": ["FAKE_QC_1", "FAKE_QC_2"] end`,
+		"kv_quoted_colon_squote":   `resp='password': ["FAKE_QCS_1", "FAKE_QCS_2"] end`,
+		"kv_quoted_colon_esc":      `resp=\"password\": [\"FAKE_QCE_1\", \"FAKE_QCE_2\"] end`,
+		"kv_handle_prefix":         `vh_FAKE_HP_password=[123] end`,
+		"kv_apostrophe":            `password=don't [1] status='ready' retries=3`,
+		"kv_formfeed":              "password=don't\f[1] status='ready'",
 		"password_vh_FAKE_DIAGKEY": "FAKE_DIAGVAL",
 		"bearer":                   "Authorization: Bearer x",
 		"api_key":                  "RAW_API_KEY_CANARY",
@@ -97,15 +104,24 @@ func TestRedactDiagDetailCoversAllNineSampleClasses(t *testing.T) {
 		"keep":                     "https://panel.invalid/join/agent/heartbeat",
 	})
 	extraRaw, _ := json.Marshal(extra)
-	for _, needle := range []string{"FAKE_CANARY", "JSON_SECRET_CANARY", "FAKE_ARR_1", "FAKE_ARR_2", "FAKE_NESTED", "FAKE_ESC", "FAKE_EA1", "FAKE_EA2", "FAKE_EQ", "FAKE_EKV", "FAKE_HK_STR", "FAKE_HK_MAP", "FAKE_BIGINT_PW", "FAKE_ML_1", "FAKE_ML_2", "FAKE_ARR_KV", "FAKE_KV_JSON", "FAKE_BRKT_1", "FAKE_BRKT_2", "FAKE_BRKT_3", "FAKE_BRKT_4", "FAKE_CH_1", "FAKE_CH_2", "FAKE_DIAGKEY", "FAKE_DIAGVAL", "Bearer x", "RAW_API_KEY_CANARY", "RAW_SUB_TOKEN_CANARY", "/s/tok", "tok123"} {
+	for _, needle := range []string{"FAKE_CANARY", "JSON_SECRET_CANARY", "FAKE_ARR_1", "FAKE_ARR_2", "FAKE_NESTED", "FAKE_ESC", "FAKE_EA1", "FAKE_EA2", "FAKE_EQ", "FAKE_EKV", "FAKE_HK_STR", "FAKE_HK_MAP", "FAKE_BIGINT_PW", "FAKE_ML_1", "FAKE_ML_2", "FAKE_ARR_KV", "FAKE_KV_JSON", "FAKE_BRKT_1", "FAKE_BRKT_2", "FAKE_BRKT_3", "FAKE_BRKT_4", "FAKE_CH_1", "FAKE_CH_2", "FAKE_CHS_1", "FAKE_CHS_2", "FAKE_QC_1", "FAKE_QC_2", "FAKE_QCS_1", "FAKE_QCS_2", "FAKE_QCE_1", "FAKE_QCE_2", "FAKE_HP", "FAKE_DIAGKEY", "FAKE_DIAGVAL", "Bearer x", "RAW_API_KEY_CANARY", "RAW_SUB_TOKEN_CANARY", "/s/tok", "tok123"} {
 		if strings.Contains(string(extraRaw), needle) {
 			t.Fatalf("RedactDiagDetail leaked %q: %s", needle, string(extraRaw))
 		}
 	}
-	for _, k := range []string{"kv_json_val", "kv_bracket_plain", "kv_bracket_squote", "kv_bracket_dquote", "kv_quoted_space_suffix", "kv_chained_array"} {
+	for _, k := range []string{"kv_json_val", "kv_bracket_plain", "kv_bracket_squote", "kv_bracket_dquote", "kv_quoted_space_suffix", "kv_chained_array", "kv_chained_spaced_array"} {
 		if extra[k] != "password=[REDACTED] end" {
 			t.Fatalf("expected %s redacted cleanly, got %q", k, extra[k])
 		}
+	}
+	if extra["kv_handle_prefix"] != "[REDACTED]=[REDACTED] end" {
+		t.Fatalf("expected handle prefix redacted cleanly, got %q", extra["kv_handle_prefix"])
+	}
+	if extra["kv_apostrophe"] != "password=[REDACTED] [1] status='ready' retries=3" {
+		t.Fatalf("expected apostrophe value redacted preserving fields, got %q", extra["kv_apostrophe"])
+	}
+	if extra["kv_formfeed"] != "password=[REDACTED]\f[1] status='ready'" {
+		t.Fatalf("expected formfeed value redacted preserving fields, got %q", extra["kv_formfeed"])
 	}
 	colInput := map[string]any{"[REDACTED]": "keep_lit", "vh_COLLIDE_A": 1, "vh_COLLIDE_B": 2}
 	firstCol, _ := json.Marshal(RedactDiagDetail(colInput))

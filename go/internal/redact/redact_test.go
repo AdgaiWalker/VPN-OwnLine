@@ -214,6 +214,13 @@ func TestRedactTextCoversAllSecretClasses(t *testing.T) {
 		{`password="alpha [123]FAKE_CANARY" end`, "password=[REDACTED] end"},
 		{"password='alpha beta'[123]FAKE_CANARY end", "password=[REDACTED] end"},
 		{`password=alpha;token=["FAKE_1", "FAKE_CANARY"] end`, "password=[REDACTED] end"},
+		{`password=alpha;token= ["FAKE_1", "FAKE_CANARY"] end`, "password=[REDACTED] end"},
+		{`resp="password": ["FAKE_1", "FAKE_CANARY"] end`, `resp="password": [REDACTED] end`},
+		{`resp='password': ["FAKE_1", "FAKE_CANARY"] end`, `resp='password': [REDACTED] end`},
+		{`resp=\"password\": [\"FAKE_1\", \"FAKE_CANARY\"] end`, `resp=\"password\": [REDACTED] end`},
+		{`vh_FAKE_password=[123] end`, `[REDACTED]=[REDACTED] end`},
+		{`password=don't [1] status='ready' retries=3`, `password=[REDACTED] [1] status='ready' retries=3`},
+		{"password=don't\f[1] status='ready'", "password=[REDACTED]\f[1] status='ready'"},
 	} {
 		if got := RedactText(tc.input); got != tc.want {
 			t.Fatalf("bracket password redaction mismatch: input=%q got=%q want=%q", tc.input, got, tc.want)
