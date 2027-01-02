@@ -209,7 +209,11 @@ func (s *Server) handlePostAgentHeartbeat(w http.ResponseWriter, r *http.Request
 		UpdatedAt:               now.Format(time.RFC3339),
 	}
 
-	heartbeatSec, desiredConfig := s.reconcileRemotePullOnHeartbeat(host, req)
+	heartbeatSec := nodeagent.DefaultHeartbeatIntervalSec
+	var desiredConfig *nodeagent.DesiredConfigBundle
+	if !(txRes.Deduped && req.Seq > 0 && req.Seq < tel.LastSeq) {
+		heartbeatSec, desiredConfig = s.reconcileRemotePullOnHeartbeat(host, req)
+	}
 
 	writeJSON(w, http.StatusOK, nodeagent.HeartbeatResponse{
 		OK:             true,

@@ -187,8 +187,9 @@ func (s *Server) buildDesiredRemoteBundle(tx *core.NodeManager, host string, rev
 			if hostNodes[i].KeyPath == "" {
 				hostNodes[i].KeyPath = "/opt/sing-box/hy2.key"
 			}
-		} else if strings.EqualFold(hostNodes[i].Type, "vless") {
-			// Never transmit REALITY private keys over heartbeat JSON; always hydrate on edge.
+		} else if !strings.EqualFold(strings.TrimSpace(hostNodes[i].Type), "hysteria2") {
+			// Never transmit REALITY private keys over heartbeat JSON (including omitted Type,
+			// which render.RenderSingBoxConfig treats as VLESS); always hydrate on edge.
 			hostNodes[i].PrivateKey = nodeagent.RealityPrivateKeyPlaceholder
 			preserveKey = true
 		}
@@ -378,33 +379,41 @@ func (s *Server) reconcileRemotePullOnHeartbeat(host string, req nodeagent.Heart
 	if rec.LastFailedSHA != "" && rec.LastFailedSHA == rec.DesiredTemplateSHA256 && rec.Revision <= rec.LastFailedRevision {
 		return nodeagent.DefaultHeartbeatIntervalSec, nil
 	}
-	bundle, renderedMode, err := s.buildDesiredRemoteBundle(s.nodes, host, max(rec.Revision, int64(1)))
+	bundle, _, err := s.buildDesiredRemoteBundle(s.nodes, host, max(rec.Revision, int64(1)))
 	if err != nil {
 		return nodeagent.MinHeartbeatIntervalSec, nil
 	}
 	// Enforce immutable Revision-to-SHA binding if nodes.json changed concurrently.
 	if rec.DesiredTemplateSHA256 != "" && bundle.TemplateSHA256 != rec.DesiredTemplateSHA256 {
-		nextRev := max(rec.Revision, int64(0)) + 1
-		bundle, renderedMode, err = s.buildDesiredRemoteBundle(s.nodes, host, nextRev)
-		if err != nil {
-			return nodeagent.MinHeartbeatIntervalSec, nil
-		}
-		_, _ = store.UpdateJSON(s.remoteApplyStatePath(), map[string]remoteApplyRecord{}, func(cur map[string]remoteApplyRecord) (map[string]remoteApplyRecord, error) {
+		var bumpedBundle nodeagent.DesiredConfigBundle
+		var bumpErr error
+		_, uerr2 := store.UpdateJSON(s.remoteApplyStatePath(), map[string]remoteApplyRecord{}, func(cur map[string]remoteApplyRecord) (map[string]remoteApplyRecord, error) {
 			if cur == nil {
 				cur = map[string]remoteApplyRecord{}
 			}
 			r := cur[key]
+			nextRev := max(r.Revision, int64(0)) + 1
+			b, mode, berr := s.buildDesiredRemoteBundle(s.nodes, host, nextRev)
+			if berr != nil {
+				bumpErr = berr
+				return cur, store.ErrNoChange
+			}
 			r.PendingApply = true
 			r.Revision = nextRev
-			r.DesiredMode = renderedMode
-			r.DesiredTemplateSHA256 = bundle.TemplateSHA256
-			r.DesiredConfigSHA256 = bundle.ConfigSHA256
-			r.PreserveRealityKey = bundle.PreserveRealityKey
+			r.DesiredMode = mode
+			r.DesiredTemplateSHA256 = b.TemplateSHA256
+			r.DesiredConfigSHA256 = b.ConfigSHA256
+			r.PreserveRealityKey = b.PreserveRealityKey
 			r.LastFailedSHA = ""
 			r.LastFailedRevision = 0
 			cur[key] = r
+			bumpedBundle = b
 			return cur, nil
 		})
+		if uerr2 != nil || bumpErr != nil {
+			return nodeagent.MinHeartbeatIntervalSec, nil
+		}
+		bundle = bumpedBundle
 	}
 	return nodeagent.MinHeartbeatIntervalSec, &bundle
 }
@@ -628,11 +637,9 @@ func applyPendingRemoteModeForSub(nodes []core.Node, state map[string]remoteAppl
 			continue
 		}
 		if n.ISP == nil {
-			// If global ISP was removed while still pending, fail safe to udp: false
-			// until convergence so Clash does not prematurely advertise UDP.
-			if rec.AppliedMode != "direct" {
-				n.ISP = &core.ISPConfig{AIOnly: false, UDP: false}
-			}
+			// Fail safe to udp: false while pending convergence even if AppliedMode
+			// still reads "direct", because the edge may have applied global before reporting.
+			n.ISP = &core.ISPConfig{AIOnly: false, UDP: false}
 			continue
 		}
 		if rec.AppliedMode == "ai_only" || rec.AppliedMode == "global" {

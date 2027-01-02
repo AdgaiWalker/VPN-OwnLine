@@ -138,41 +138,119 @@ func defaultAgentIsActive(ctx context.Context) bool {
 	return exec.CommandContext(cctx, "systemctl", "is-active", "--quiet", "sing-box").Run() == nil
 }
 
-func extractLiveRealityPrivateKey(cfgBytes []byte) string {
-	var doc map[string]any
-	if err := json.Unmarshal(cfgBytes, &doc); err != nil {
-		return ""
+func extractInboundPort(m map[string]any) int {
+	switch v := m["listen_port"].(type) {
+	case float64:
+		return int(v)
+	case int:
+		return v
+	default:
+		return 0
 	}
-	ibs, _ := doc["inbounds"].([]any)
-	for _, item := range ibs {
+}
+
+func hydrateRealityPrivateKey(templateCfg, liveCfg []byte) ([]byte, error) {
+	placeholderCount := bytes.Count(templateCfg, []byte(RealityPrivateKeyPlaceholder))
+	if placeholderCount == 0 {
+		return nil, errors.New("template missing reality private key placeholder")
+	}
+	var liveDoc map[string]any
+	if err := json.Unmarshal(liveCfg, &liveDoc); err != nil {
+		return nil, errors.New("invalid local sing-box config json for hydration")
+	}
+	byPort := map[int]string{}
+	byTag := map[string]string{}
+	var allKeys []string
+	liveIBs, _ := liveDoc["inbounds"].([]any)
+	for _, item := range liveIBs {
 		m, ok := item.(map[string]any)
 		if !ok {
 			continue
 		}
 		tlsMap, _ := m["tls"].(map[string]any)
 		rl, _ := tlsMap["reality"].(map[string]any)
-		if pk, ok := rl["private_key"].(string); ok && strings.TrimSpace(pk) != "" {
-			return strings.TrimSpace(pk)
+		pk, _ := rl["private_key"].(string)
+		pk = strings.TrimSpace(pk)
+		if pk == "" {
+			continue
+		}
+		allKeys = append(allKeys, pk)
+		if p := extractInboundPort(m); p > 0 {
+			byPort[p] = pk
+		}
+		if tag, ok := m["tag"].(string); ok && strings.TrimSpace(tag) != "" {
+			byTag[strings.TrimSpace(tag)] = pk
 		}
 	}
-	return ""
-}
-
-func hydrateRealityPrivateKey(templateCfg, liveCfg []byte) ([]byte, error) {
-	if !bytes.Contains(templateCfg, []byte(RealityPrivateKeyPlaceholder)) {
-		return nil, errors.New("template missing reality private key placeholder")
-	}
-	livePriv := extractLiveRealityPrivateKey(liveCfg)
-	if livePriv == "" {
+	if len(allKeys) == 0 {
 		return nil, errors.New("missing local reality private key for edge hydration")
 	}
-	quotedKey, err := json.Marshal(livePriv)
-	if err != nil || len(quotedKey) < 2 {
-		return nil, errors.New("failed encoding local reality private key")
+
+	var tmplDoc map[string]any
+	if err := json.Unmarshal(templateCfg, &tmplDoc); err != nil {
+		return nil, errors.New("invalid template config json")
 	}
-	// quotedKey[1:len(quotedKey)-1] safely JSON-escapes the key for in-place replacement.
-	escaped := quotedKey[1 : len(quotedKey)-1]
-	return bytes.ReplaceAll(templateCfg, []byte(RealityPrivateKeyPlaceholder), escaped), nil
+	type placeholderRef struct {
+		port int
+		tag  string
+	}
+	var refs []placeholderRef
+	tmplIBs, _ := tmplDoc["inbounds"].([]any)
+	for _, item := range tmplIBs {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		tlsMap, _ := m["tls"].(map[string]any)
+		rl, _ := tlsMap["reality"].(map[string]any)
+		if pk, ok := rl["private_key"].(string); ok && pk == RealityPrivateKeyPlaceholder {
+			tag, _ := m["tag"].(string)
+			refs = append(refs, placeholderRef{port: extractInboundPort(m), tag: strings.TrimSpace(tag)})
+		}
+	}
+	if len(refs) != placeholderCount {
+		return nil, errors.New("placeholder count mismatch with vless reality inbounds")
+	}
+
+	resolved := make([][]byte, len(refs))
+	for i, ref := range refs {
+		var key string
+		if ref.port > 0 {
+			key = byPort[ref.port]
+		}
+		if key == "" && ref.tag != "" {
+			key = byTag[ref.tag]
+		}
+		if key == "" && len(refs) == 1 && len(allKeys) == 1 {
+			key = allKeys[0]
+		}
+		if key == "" {
+			return nil, fmt.Errorf("missing local reality private key for inbound port=%d tag=%s", ref.port, ref.tag)
+		}
+		quotedKey, err := json.Marshal(key)
+		if err != nil || len(quotedKey) < 2 {
+			return nil, errors.New("failed encoding local reality private key")
+		}
+		resolved[i] = quotedKey[1 : len(quotedKey)-1]
+	}
+
+	// Replace placeholders sequentially so each inbound receives its own key
+	// while preserving exact JSON formatting and whitespace.
+	needle := []byte(RealityPrivateKeyPlaceholder)
+	var out bytes.Buffer
+	out.Grow(len(templateCfg) + len(refs)*64)
+	rest := templateCfg
+	for _, esc := range resolved {
+		idx := bytes.Index(rest, needle)
+		if idx < 0 {
+			return nil, errors.New("template placeholder replacement mismatch")
+		}
+		out.Write(rest[:idx])
+		out.Write(esc)
+		rest = rest[idx+len(needle):]
+	}
+	out.Write(rest)
+	return out.Bytes(), nil
 }
 
 func (a *SystemdConfigApplier) now() time.Time {
@@ -192,11 +270,19 @@ func (a *SystemdConfigApplier) failReport(rev int64, diskSHA, status string, err
 	}
 }
 
-func extractHY2TLSPaths(cfgBytes []byte) (crtPath, keyPath, sni string, ok bool) {
+type hy2TLSRef struct {
+	crtPath string
+	keyPath string
+	sni     string
+}
+
+func extractAllHY2TLSPaths(cfgBytes []byte) []hy2TLSRef {
 	var doc map[string]any
 	if err := json.Unmarshal(cfgBytes, &doc); err != nil {
-		return "", "", "", false
+		return nil
 	}
+	seen := map[string]bool{}
+	var out []hy2TLSRef
 	ibs, _ := doc["inbounds"].([]any)
 	for _, item := range ibs {
 		m, isMap := item.(map[string]any)
@@ -211,14 +297,22 @@ func extractHY2TLSPaths(cfgBytes []byte) (crtPath, keyPath, sni string, ok bool)
 		cp, _ := tlsMap["certificate_path"].(string)
 		kp, _ := tlsMap["key_path"].(string)
 		sn, _ := tlsMap["server_name"].(string)
-		if strings.TrimSpace(cp) != "" && strings.TrimSpace(kp) != "" {
-			if strings.TrimSpace(sn) == "" {
-				sn = "www.apple.com"
-			}
-			return strings.TrimSpace(cp), strings.TrimSpace(kp), strings.TrimSpace(sn), true
+		cp = strings.TrimSpace(cp)
+		kp = strings.TrimSpace(kp)
+		if cp == "" || kp == "" {
+			continue
 		}
+		if strings.TrimSpace(sn) == "" {
+			sn = "www.apple.com"
+		}
+		dedup := cp + "|" + kp
+		if seen[dedup] {
+			continue
+		}
+		seen[dedup] = true
+		out = append(out, hy2TLSRef{crtPath: cp, keyPath: kp, sni: strings.TrimSpace(sn)})
 	}
-	return "", "", "", false
+	return out
 }
 
 func (a *SystemdConfigApplier) Apply(ctx context.Context, bundle DesiredConfigBundle, opts ApplyOptions) ApplyReport {
@@ -324,34 +418,44 @@ func (a *SystemdConfigApplier) Apply(ctx context.Context, bundle DesiredConfigBu
 			chownRootFn = defaultAgentChownRoot
 		}
 
-		// Stage HY2 self-signed cert/key pair when missing on disk so first-time
-		// HY2 enable on a VLESS-only remote node passes sing-box check atomically.
-		var hy2CrtPath, hy2KeyPath string
-		var hy2CertPEM, hy2KeyPEM []byte
-		var hadPrevCrt, hadPrevKey bool
-		var prevCrt, prevKey []byte
+		// Stage HY2 self-signed cert/key pairs when missing on disk so first-time
+		// HY2 enable (including multi-HY2 hosts) passes sing-box check atomically.
+		type stagedHY2Pair struct {
+			crtPath    string
+			keyPath    string
+			certPEM    []byte
+			keyPEM     []byte
+			hadPrevCrt bool
+			hadPrevKey bool
+			prevCrt    []byte
+			prevKey    []byte
+		}
+		var hy2Pairs []stagedHY2Pair
 		checkCfg := finalCfg
-		if crtPath, keyPath, sni, hasHY2 := extractHY2TLSPaths(finalCfg); hasHY2 {
-			_, e1 := os.Stat(crtPath)
-			_, e2 := os.Stat(keyPath)
+		for _, ref := range extractAllHY2TLSPaths(finalCfg) {
+			_, e1 := os.Stat(ref.crtPath)
+			_, e2 := os.Stat(ref.keyPath)
 			if e1 != nil || e2 != nil {
-				certPEM, keyPEM, cerr := core.GenerateSelfSignedCertPEM(sni)
+				certPEM, keyPEM, cerr := core.GenerateSelfSignedCertPEM(ref.sni)
 				if cerr != nil {
 					report = a.failReport(bundle.Revision, diskSHA, ApplyStatusFailed, fmt.Errorf("generate hy2 cert: %w", cerr))
 					return nil
 				}
-				hy2CrtPath = crtPath
-				hy2KeyPath = keyPath
-				hy2CertPEM = certPEM
-				hy2KeyPEM = keyPEM
-				if b, rerr := os.ReadFile(hy2CrtPath); rerr == nil {
-					hadPrevCrt = true
-					prevCrt = b
+				p := stagedHY2Pair{
+					crtPath: ref.crtPath,
+					keyPath: ref.keyPath,
+					certPEM: certPEM,
+					keyPEM:  keyPEM,
 				}
-				if b, rerr := os.ReadFile(hy2KeyPath); rerr == nil {
-					hadPrevKey = true
-					prevKey = b
+				if b, rerr := os.ReadFile(p.crtPath); rerr == nil {
+					p.hadPrevCrt = true
+					p.prevCrt = b
 				}
+				if b, rerr := os.ReadFile(p.keyPath); rerr == nil {
+					p.hadPrevKey = true
+					p.prevKey = b
+				}
+				hy2Pairs = append(hy2Pairs, p)
 			}
 		}
 
@@ -360,7 +464,7 @@ func (a *SystemdConfigApplier) Apply(ctx context.Context, bundle DesiredConfigBu
 			report = a.failReport(bundle.Revision, diskSHA, ApplyStatusRolledBack, mkErr)
 			return nil
 		}
-		if len(hy2CertPEM) > 0 {
+		for _, pair := range hy2Pairs {
 			tmpCrt, cerr := os.CreateTemp(cfgDir, ".hy2.crt.stage-*")
 			if cerr != nil {
 				report = a.failReport(bundle.Revision, diskSHA, ApplyStatusRolledBack, cerr)
@@ -369,7 +473,7 @@ func (a *SystemdConfigApplier) Apply(ctx context.Context, bundle DesiredConfigBu
 			tmpCrtPath := tmpCrt.Name()
 			_ = tmpCrt.Close()
 			defer os.Remove(tmpCrtPath)
-			if werr := store.AtomicWriteFile(tmpCrtPath, hy2CertPEM, 0o644); werr != nil {
+			if werr := store.AtomicWriteFile(tmpCrtPath, pair.certPEM, 0o644); werr != nil {
 				report = a.failReport(bundle.Revision, diskSHA, ApplyStatusRolledBack, werr)
 				return nil
 			}
@@ -381,12 +485,12 @@ func (a *SystemdConfigApplier) Apply(ctx context.Context, bundle DesiredConfigBu
 			tmpKeyPath := tmpKey.Name()
 			_ = tmpKey.Close()
 			defer os.Remove(tmpKeyPath)
-			if werr := store.AtomicWriteFile(tmpKeyPath, hy2KeyPEM, 0o600); werr != nil {
+			if werr := store.AtomicWriteFile(tmpKeyPath, pair.keyPEM, 0o600); werr != nil {
 				report = a.failReport(bundle.Revision, diskSHA, ApplyStatusRolledBack, werr)
 				return nil
 			}
-			checkCfg = bytes.ReplaceAll(checkCfg, []byte(hy2CrtPath), []byte(tmpCrtPath))
-			checkCfg = bytes.ReplaceAll(checkCfg, []byte(hy2KeyPath), []byte(tmpKeyPath))
+			checkCfg = bytes.ReplaceAll(checkCfg, []byte(pair.crtPath), []byte(tmpCrtPath))
+			checkCfg = bytes.ReplaceAll(checkCfg, []byte(pair.keyPath), []byte(tmpKeyPath))
 		}
 
 		// Pre-disk sing-box check: failures never touch live files or restart sing-box.
@@ -449,20 +553,22 @@ func (a *SystemdConfigApplier) Apply(ctx context.Context, bundle DesiredConfigBu
 			return nil
 		}
 
-		if err == nil && len(hy2CertPEM) > 0 {
-			err = tx.Do(ctx, "write_hy2_crt", func(context.Context) error {
-				return store.AtomicWriteFileWithPrepare(hy2CrtPath, hy2CertPEM, 0o644, chownCfgFn)
-			}, func(context.Context) error {
-				return restoreFile(hy2CrtPath, prevCrt, hadPrevCrt, 0o644, chownCfgFn)
-			})
-		}
-
-		if err == nil && len(hy2KeyPEM) > 0 {
-			err = tx.Do(ctx, "write_hy2_key", func(context.Context) error {
-				return store.AtomicWriteFileWithPrepare(hy2KeyPath, hy2KeyPEM, 0o640, chownCfgFn)
-			}, func(context.Context) error {
-				return restoreFile(hy2KeyPath, prevKey, hadPrevKey, 0o640, chownCfgFn)
-			})
+		for idx, pair := range hy2Pairs {
+			p := pair
+			if err == nil {
+				err = tx.Do(ctx, fmt.Sprintf("write_hy2_crt_%d", idx), func(context.Context) error {
+					return store.AtomicWriteFileWithPrepare(p.crtPath, p.certPEM, 0o644, chownCfgFn)
+				}, func(context.Context) error {
+					return restoreFile(p.crtPath, p.prevCrt, p.hadPrevCrt, 0o644, chownCfgFn)
+				})
+			}
+			if err == nil {
+				err = tx.Do(ctx, fmt.Sprintf("write_hy2_key_%d", idx), func(context.Context) error {
+					return store.AtomicWriteFileWithPrepare(p.keyPath, p.keyPEM, 0o640, chownCfgFn)
+				}, func(context.Context) error {
+					return restoreFile(p.keyPath, p.prevKey, p.hadPrevKey, 0o640, chownCfgFn)
+				})
+			}
 		}
 
 		if err == nil {

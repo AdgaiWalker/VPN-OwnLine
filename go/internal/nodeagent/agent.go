@@ -108,10 +108,13 @@ func (c SystemdController) SetPaused(ctx context.Context, paused bool, reason st
 	defer cancel()
 	out, err := exec.CommandContext(cctx, "systemctl", "start", "sing-box").CombinedOutput()
 	if err != nil {
+		startErr := fmt.Errorf("systemctl start sing-box failed: %s", strings.TrimSpace(string(out)))
 		if hadPrevSentinel {
-			_ = store.AtomicWriteFile(c.SentinelPath, prevSentinel, 0o644)
+			if rerr := store.AtomicWriteFile(c.SentinelPath, prevSentinel, 0o644); rerr != nil {
+				return errors.Join(startErr, fmt.Errorf("restore quota sentinel failed: %w", rerr))
+			}
 		}
-		return fmt.Errorf("systemctl start sing-box failed: %s", strings.TrimSpace(string(out)))
+		return startErr
 	}
 	return nil
 }
@@ -371,7 +374,7 @@ func (a *Agent) TickOnce(ctx context.Context) TickResult {
 			}
 			st.PendingApplyReport = &rep
 			applyRep = &rep
-		case bundle.Revision == st.LastAppliedRevision && bundleKey != "" && st.AppliedTemplateSHA256 != "" && bundleKey != st.AppliedTemplateSHA256:
+		case bundle.Revision == st.LastAppliedRevision && bundleKey != "" && st.LastAppliedTemplateSHA != "" && bundleKey != st.LastAppliedTemplateSHA:
 			rep := ApplyReport{
 				ConfigSHA256: diskSHA,
 				Revision:     bundle.Revision,
@@ -396,6 +399,7 @@ func (a *Agent) TickOnce(ctx context.Context) TickResult {
 			applyRep = &cp
 			if rep.Status == ApplyStatusApplied {
 				st.LastAppliedRevision = rep.Revision
+				st.LastAppliedTemplateSHA = rep.AppliedTemplateSHA256
 				st.AppliedTemplateSHA256 = rep.AppliedTemplateSHA256
 				st.AppliedConfigSHA256 = rep.ConfigSHA256
 				st.LastFailedSHA = ""
@@ -408,7 +412,8 @@ func (a *Agent) TickOnce(ctx context.Context) TickResult {
 	}
 
 	// Resume AFTER DesiredConfig apply so sing-box starts once with the latest config.
-	if svcErr == nil && resp.DesiredService == ServiceStateRunning && a.Service.IsPaused() {
+	// Also retry when sentinel was already cleared on a prior failed start attempt.
+	if svcErr == nil && resp.DesiredService == ServiceStateRunning && (a.Service.IsPaused() || !a.Service.IsActive(ctx)) {
 		svcErr = a.Service.SetPaused(ctx, false, "")
 	}
 	if svcErr != nil {

@@ -275,3 +275,63 @@ func TestSystemdConfigApplierRealityHydrationSecurityAndRollback(t *testing.T) {
 		t.Fatalf("unexpected resolved lock path: %s", got)
 	}
 }
+
+func TestMultiVLESSPerInboundHydrationAndMultiHY2Rollback(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	provPath := filepath.Join(dir, ".evergreen-provenance.json")
+	lockPath := filepath.Join(dir, ".ownline-service.lock")
+
+	live := []byte(`{"inbounds":[` +
+		`{"type":"vless","tag":"v-443","listen_port":443,"tls":{"reality":{"private_key":"KEY_443_UNIQUE"}}},` +
+		`{"type":"vless","tag":"v-8443","listen_port":8443,"tls":{"reality":{"private_key":"KEY_8443_UNIQUE"}}}` +
+		`]}`)
+	if err := os.WriteFile(cfgPath, live, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	tmpl := []byte(`{"inbounds":[` +
+		`{"type":"vless","tag":"v-443","listen_port":443,"tls":{"reality":{"private_key":"` + RealityPrivateKeyPlaceholder + `"}}},` +
+		`{"type":"vless","tag":"v-8443","listen_port":8443,"tls":{"reality":{"private_key":"` + RealityPrivateKeyPlaceholder + `"}}}` +
+		`]}`)
+	hydrated, err := hydrateRealityPrivateKey(tmpl, live)
+	if err != nil {
+		t.Fatalf("multi-inbound hydration failed: %v", err)
+	}
+	if !bytes.Contains(hydrated, []byte("KEY_443_UNIQUE")) || !bytes.Contains(hydrated, []byte("KEY_8443_UNIQUE")) {
+		t.Fatalf("expected distinct keys hydrated per port, got %s", string(hydrated))
+	}
+	// Missing key for 2nd inbound port MUST fail rather than duplicating first key.
+	tmplMissing := []byte(`{"inbounds":[` +
+		`{"type":"vless","tag":"v-443","listen_port":443,"tls":{"reality":{"private_key":"` + RealityPrivateKeyPlaceholder + `"}}},` +
+		`{"type":"vless","tag":"v-9999","listen_port":9999,"tls":{"reality":{"private_key":"` + RealityPrivateKeyPlaceholder + `"}}}` +
+		`]}`)
+	if _, err := hydrateRealityPrivateKey(tmplMissing, live); err == nil {
+		t.Fatal("expected error when 2nd VLESS inbound has no matching local key")
+	}
+
+	// Multi-HY2 distinct cert paths are both generated atomically and removed on rollback.
+	c1, k1 := filepath.Join(dir, "hy2-1.crt"), filepath.Join(dir, "hy2-1.key")
+	c2, k2 := filepath.Join(dir, "hy2-2.crt"), filepath.Join(dir, "hy2-2.key")
+	multiHY2 := []byte(`{"inbounds":[` +
+		`{"type":"hysteria2","tls":{"server_name":"a.example","certificate_path":"` + filepath.ToSlash(c1) + `","key_path":"` + filepath.ToSlash(k1) + `"}},` +
+		`{"type":"hysteria2","tls":{"server_name":"b.example","certificate_path":"` + filepath.ToSlash(c2) + `","key_path":"` + filepath.ToSlash(k2) + `"}}` +
+		`]}`)
+	applier := &SystemdConfigApplier{
+		Host:           "198.51.100.5",
+		ConfigPath:     cfgPath,
+		ProvenancePath: provPath,
+		LockPath:       lockPath,
+		CheckFn:        func(context.Context, string) error { return nil },
+		RestartFn:      func(context.Context) error { return errors.New("boom") },
+		IsActiveFn:     func(context.Context) bool { return true },
+	}
+	rep := applier.Apply(context.Background(), makeTestBundle(t, "198.51.100.5", 2, multiHY2, false), ApplyOptions{})
+	if rep.Status != ApplyStatusRolledBack {
+		t.Fatalf("expected multi-hy2 rollback, got %+v", rep)
+	}
+	for _, p := range []string{c1, k1, c2, k2} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("expected %s removed on rollback, err=%v", p, err)
+		}
+	}
+}

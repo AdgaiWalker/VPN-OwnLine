@@ -258,7 +258,7 @@ func applyHeartbeatState(h HostTelemetry, in HeartbeatApplyInput, normRule HostB
 		if in.AgentVersion != "" {
 			h.AgentVersion = in.AgentVersion
 		}
-		if in.Source == "agent" {
+		if in.Source == "agent" && in.Seq == h.LastSeq {
 			h.Capabilities = append([]string(nil), in.Capabilities...)
 			h.ConfigSHA256 = in.ConfigSHA256
 			h.AppliedTemplateSHA256 = in.AppliedTemplateSHA256

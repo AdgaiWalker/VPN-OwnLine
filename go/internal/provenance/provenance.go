@@ -42,7 +42,7 @@ func NormalizeConfigForTemplateHash(cfgBytes []byte) ([]byte, bool) {
 		return nil, false
 	}
 	ibs, _ := doc["inbounds"].([]any)
-	found := false
+	targetKeys := map[string]bool{}
 	for _, item := range ibs {
 		m, ok := item.(map[string]any)
 		if !ok {
@@ -51,15 +51,35 @@ func NormalizeConfigForTemplateHash(cfgBytes []byte) ([]byte, bool) {
 		tlsMap, _ := m["tls"].(map[string]any)
 		rl, _ := tlsMap["reality"].(map[string]any)
 		if pk, ok := rl["private_key"].(string); ok && strings.TrimSpace(pk) != "" && pk != RealityPrivateKeyPlaceholder {
-			found = true
-			break
+			quoted, err := json.Marshal(pk)
+			if err == nil && len(quoted) >= 2 {
+				targetKeys[string(quoted[1:len(quoted)-1])] = true
+			}
 		}
 	}
-	if !found {
+	if len(targetKeys) == 0 {
 		return nil, false
 	}
-	repl := []byte(`${1}"` + RealityPrivateKeyPlaceholder + `"`)
-	out := realityPrivKeyJSONRe.ReplaceAll(cfgBytes, repl)
+	out := realityPrivKeyJSONRe.ReplaceAllFunc(cfgBytes, func(match []byte) []byte {
+		sub := realityPrivKeyJSONRe.FindSubmatch(match)
+		if len(sub) < 2 {
+			return match
+		}
+		valStart := len(sub[1])
+		// match[valStart:] is `"..."`.
+		if len(match) >= valStart+2 {
+			inner := string(match[valStart+1 : len(match)-1])
+			if targetKeys[inner] {
+				res := make([]byte, 0, len(sub[1])+len(RealityPrivateKeyPlaceholder)+2)
+				res = append(res, sub[1]...)
+				res = append(res, '"')
+				res = append(res, RealityPrivateKeyPlaceholder...)
+				res = append(res, '"')
+				return res
+			}
+		}
+		return match
+	})
 	if bytes.Equal(out, cfgBytes) {
 		return nil, false
 	}

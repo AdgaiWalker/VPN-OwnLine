@@ -255,8 +255,8 @@ func TestConfigPullEndToEndMixedFleetZeroSSH(t *testing.T) {
 	s.ServeHTTP(wLeg, reqLeg)
 	var legResp map[string]any
 	_ = json.Unmarshal(wLeg.Body.Bytes(), &legResp)
-	if legResp["config_sync"] != "remote_manual_required" || legResp["upgrade_agent_hint"] == "" {
-		t.Fatalf("expected legacy remote_manual_required + upgrade_agent_hint, got %+v", legResp)
+	if hint, ok := legResp["upgrade_agent_hint"].(string); legResp["config_sync"] != "remote_manual_required" || !ok || hint == "" {
+		t.Fatalf("expected legacy remote_manual_required + non-empty string upgrade_agent_hint, got %+v", legResp)
 	}
 
 	// P3: legacy /reconcile/apply includes upgrade_agent_hint.
@@ -267,8 +267,8 @@ func TestConfigPullEndToEndMixedFleetZeroSSH(t *testing.T) {
 	s.ServeHTTP(wLegRec, reqLegRec)
 	var legRecResp map[string]any
 	_ = json.Unmarshal(wLegRec.Body.Bytes(), &legRecResp)
-	if legRecResp["upgrade_agent_hint"] == "" {
-		t.Fatalf("expected legacy reconcile/apply upgrade_agent_hint, got %+v", legRecResp)
+	if hint, ok := legRecResp["upgrade_agent_hint"].(string); !ok || hint == "" {
+		t.Fatalf("expected legacy reconcile/apply non-empty string upgrade_agent_hint, got %+v", legRecResp)
 	}
 
 	// P2 #4: POST /api/hy2/toggle with mismatched host still targets name's host (pullHost).
@@ -308,5 +308,35 @@ func TestConfigPullEndToEndMixedFleetZeroSSH(t *testing.T) {
 	s.ServeHTTP(wSub3, reqSub)
 	if !strings.Contains(wSub3.Body.String(), "udp: false") {
 		t.Fatalf("expected Clash udp: false while ISP removal pending, got:\n%s", wSub3.Body.String())
+	}
+
+	// P1-7: stale lower-seq heartbeat (Seq < LastSeq) MUST NOT overwrite ConfigSHA256 or clear pending_apply.
+	_, _ = postHB(pullHost, tokPull, nodeagent.HeartbeatRequest{
+		Host:                  pullHost,
+		Seq:                   1, // stale (< current LastSeq 5)
+		SingBoxActive:         true,
+		ConfigSHA256:          "stale-sha-should-be-ignored",
+		AppliedTemplateSHA256: "stale-tmpl-should-be-ignored",
+		Capabilities:          []string{nodeagent.CapabilityConfigPullV1},
+	})
+	docAfterStale, _ := s.fleetState.LoadAll()
+	if docAfterStale.Hosts[remoteHostKey(pullHost)].Telemetry.ConfigSHA256 == "stale-sha-should-be-ignored" {
+		t.Fatal("stale lower-seq heartbeat overwrote ConfigSHA256")
+	}
+
+	// P1-5: node with omitted Type ("") still masks REALITY PrivateKey in DesiredConfigBundle.
+	if err := s.nodes.AddBatch([]core.Node{{
+		Name: "omit-type-node", Host: "198.51.100.42", Port: 443, Role: "exit", Type: "",
+		UUID: "33333333-3333-4333-8333-333333333333", PublicKey: "abcdefghijklmnopqrstuvwxyz0123456789ABCDEF",
+		PrivateKey: "OMITTED_TYPE_SECRET_KEY_NEVER_LEAK", ShortID: "aabbccdd", SNI: "www.apple.com", Enabled: true, Source: "reverse_join",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	omitBundle, _, err := s.buildDesiredRemoteBundle(s.nodes, "198.51.100.42", 1)
+	if err != nil {
+		t.Fatalf("buildDesiredRemoteBundle omitted type failed: %v", err)
+	}
+	if !omitBundle.PreserveRealityKey || bytes.Contains(omitBundle.ConfigJSON, []byte("OMITTED_TYPE_SECRET_KEY_NEVER_LEAK")) {
+		t.Fatalf("omitted-type VLESS node leaked PrivateKey in DesiredConfigBundle")
 	}
 }

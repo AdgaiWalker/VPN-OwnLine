@@ -986,7 +986,13 @@ func (s *Server) hasAffectedLocalNode(name, host string) bool {
 		if name == "" && host == "" {
 			return true
 		}
-		if (name != "" && n.Name == name) || (host != "" && n.Host == host) {
+		if name != "" {
+			if strings.EqualFold(n.Name, name) {
+				return true
+			}
+			continue
+		}
+		if host != "" && strings.EqualFold(strings.TrimSpace(n.Host), strings.TrimSpace(host)) {
 			return true
 		}
 	}
@@ -1082,7 +1088,7 @@ func (s *Server) mutateAndSyncSingBox(w http.ResponseWriter, r *http.Request, na
 					}
 					matched := false
 					if name != "" {
-						matched = cand.Name == name
+						matched = strings.EqualFold(cand.Name, name)
 					} else if host != "" {
 						matched = strings.EqualFold(strings.TrimSpace(cand.Host), strings.TrimSpace(host))
 					}
