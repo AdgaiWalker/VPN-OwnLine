@@ -14,16 +14,16 @@
 
 ### 1.1 总计 61 项原子级验收条目（`v1.6.0` 核心 57 项 + `v1.6.1` 真减法收拢 4 项）
 
-| 分组 | 覆盖范围 | 原子条目数 | 当前状态（`refactor/phase4-dataplane-and-localsetup`） | 阻断级别 |
+| 分组 | 覆盖范围 | 原子条目数 | 当前状态（`v1.6.0` 已发版，待生产确认） | 阻断级别 |
 | :--- | :--- | ---: | :--- | :--- |
 | **G** | 全局零停机与契约冻结红线（`AC-G01` ~ `AC-G08`） | 8 | `8 PASS`（每阶段必重验） | 强制阻断（不可豁免） |
 | **P1** | 断 `installer->httpapi` + `ApplyTxn` + 三处 SSOT + 前端拆分（`AC-P1-01` ~ `AC-P1-14`） | 14 | `14 PASS`（PR #16 已合并） | 合并阻断 |
 | **P2** | `nodeagent` `config_pull_v1` 声明式拉取与混合舰队（`AC-P2-01` ~ `AC-P2-14`） | 14 | `14 PASS`（PR #17 已合并） | 合并阻断 |
 | **P3A** | 服务端 `ops`/`panel`/`core` 收拢与停写双轨（`AC-P3A-01` ~ `AC-P3A-08`） | 8 | `8 PASS`（PR #18 已合并） | 合并阻断 |
 | **P3B** | 本机控制面断倒挂、凭据单源与契约闭环（`AC-P3B-01` ~ `AC-P3B-07`） | 7 | `7 PASS`（PR #19/#22 已合并） | 合并阻断 |
-| **REL** | 收官对抗审查（`AC-REL-01`）与 `v1.6.0` 发版/生产灰度（`AC-REL-02` ~ `AC-REL-06`） | 6 | `1 PASS / 5 PENDING_RELEASE` | 发版/上线阻断 |
+| **REL** | 收官对抗审查（`AC-REL-01`）与 `v1.6.0` 发版/生产灰度（`AC-REL-02` ~ `AC-REL-06`） | 6 | `3 PASS / 3 PENDING_RELEASE` | 发版/上线阻断 |
 | **P4** | 真减法收拢（`AC-P4-01` ~ `AC-P4-04`） | 4 | `2 PASS / 2 PENDING_POST_RELEASE` | `v1.6.0`/`v1.6.1` 收口阻断 |
-| **合计** | 全周期端到端验收矩阵 | **61** | **54 PASS / 0 BASELINE_FAIL / 5 PENDING_RELEASE / 2 PENDING_POST_RELEASE** | **零豁免执行** |
+| **合计** | 全周期端到端验收矩阵 | **61** | **56 PASS / 0 BASELINE_FAIL / 3 PENDING_RELEASE / 2 PENDING_POST_RELEASE** | **零豁免执行** |
 
 ### 1.2 判定规则（二元化，拒绝模糊口径）
 
@@ -211,8 +211,8 @@
 | ID | 验收项 | 可执行验证命令 / 检查方式 | 二元通过标准（Oracle） | 基线 |
 | :--- | :--- | :--- | :--- | :--- |
 | `AC-REL-01` | 独立对抗性 Review | 启动只读 Codex `gpt-6.2-sol` (`xhigh`) 全量审查重构后 diff | `0 P0`、`0 P1`；全部发现项形成闭环记录 | `PASS` |
-| `AC-REL-02` | 单文件发版递增 `v1.6.0` | 仅修改根 `VERSION` + `python3 scripts/sync_contracts.py --sync` + 重建同步 | 人工改动版本源数 = `1`，`test_upgrade_script_safety.py` 与 `TZ=UTC ./scripts/test.sh` 全绿 | `PENDING_RELEASE` |
-| `AC-REL-03` | 6 资产 Release CD 与校验清单 | `gh release view v1.6.0 --json assets` | 全部 6 项资产齐全（Linux/macOS/Windows 安装器、`ownlined` amd64/arm64、`SHA256SUMS.txt`），CD 6/6 全绿 | `PENDING_RELEASE` |
+| `AC-REL-02` | 单文件发版递增 `v1.6.0` | 仅修改根 `VERSION` + `python3 scripts/sync_contracts.py --sync` + 重建同步 | 人工改动版本源数 = `1`，`test_upgrade_script_safety.py` 与 `TZ=UTC ./scripts/test.sh` 全绿 | `PASS` |
+| `AC-REL-03` | 6 资产 Release CD 与校验清单 | `gh release view v1.6.0 --json assets` | 全部 6 项资产齐全（Linux/macOS/Windows 安装器、`ownlined` amd64/arm64、`SHA256SUMS.txt`），CD 6/6 全绿 | `PASS` |
 | `AC-REL-04` | `v.goodloop.si` 原子升级与历史保留 | 用户显式确认后走面板一键升级（含 20s 自动回滚机制） | 升级后版本显示 `v1.6.0`；硅谷 + 俄勒冈 `2/2` 计量在线；52 周热力图历史天数零减少 | `PENDING_RELEASE` |
 | `AC-REL-05` | 俄勒冈远端零 SSH `ai_only` 切换实测 | 面板点击「一键切为仅 AI 分流」 | 返回 `queued_pull`，不弹 SSH 密码或 host-key 弹窗，**`<= 15s` 内自动收敛**并回传新 `ConfigSHA256` / `AppliedTemplateSHA256` | `PENDING_RELEASE` |
 | `AC-REL-06` | 线上三段链路诊断与分流验真 | 面板运行「链路诊断」+ AI/非 AI 出口对比 | 诊断正常返回且无泄漏；AI 域名走 Webshare 住宅出口，非 AI 流量走俄勒冈直连，热 RTT 较此前全局模式（`~406ms`）显著回落 | `PENDING_RELEASE` |
@@ -231,7 +231,20 @@
   3. 陈旧 `config_pull_v1` 能力记录在 agent 离线时抑制显式 SSH 回退（后续可加能力新鲜度校验）。
   4. 空闲节点 60s 轮询定时器下，入队变更未必在首跳即达到 `<= 15s` 收敛文案承诺（待 `AC-REL-05` 实测校准）。
   5. `scripts/sync_contracts.py` 可进一步校验 `public_routes`/`authenticated_routes` 分类归属与 `HEAD` 别名。
-- **生产红线声明**：`AC-REL-02 ~ AC-REL-06` 需用户显式确认后方可执行 `v1.6.0` 发版 tag 推送与 `https://v.goodloop.si/` 线上灰度升级；全工程周期内**未连接、未修改**生产环境（`AC-G08`）。
+- **生产红线声明**：`AC-REL-04 ~ AC-REL-06` 需用户显式确认后方可执行 `https://v.goodloop.si/` 线上灰度升级；全工程周期内**未连接、未修改**生产环境（`AC-G08`）。
+
+#### 7.1.1 `v1.6.0` 单文件发版与 6 资产 Release CD 证据（`AC-REL-02`、`AC-REL-03`）
+
+- **`AC-REL-02`（单文件发版递增，PR #25）**：分支 `release/v1.6.0 @ a1cce59` 仅人工修改根 `VERSION`（`v1.5.11 -> v1.6.0`）并自动同步镜像（`deploy/install.sh`、`contracts/embedded/version.json`、`ui/apps/web/src/sdk/generated/version.json`、`web/`、`payload.tar.gz`）。Merge SHA `898ffef`，PR CI Run `53300124206`（8/8 通过、`macos-15-intel` 按设计跳过）。本地 `tests/test_upgrade_script_safety.py`（2/2 OK）与 `TZ=UTC ./scripts/test.sh`（104/104 OK）全绿。
+- **`AC-REL-03`（6 资产 Release CD）**：在 `main @ 898ffef` 打附注标签 `v1.6.0` 并推送，触发 Release CD Run `53300717074`（`https://github.com/AdgaiWalker/VPN-OwnLine/actions/runs/53300717074`）。全部 6 个 job 并行执行后全绿，总耗时 **`2m 15s`**（`12:59:33Z` ~ `13:01:48Z`，较 `v1.5.11` Run `52709244654` 的 `10m 11s` 提速 4.5 倍）：
+  - `Run Full Offline Quality Gate`: `1m 34s`
+  - `Build Pure Go Installer (macOS)`: `52s`
+  - `Build Pure Go Installer (Windows)`: `33s`
+  - `Build Pure Go Installer (Linux)`: `22s`
+  - `Build Pure Static Control Plane (ownlined linux amd64/arm64)`: `25s`
+  - `Publish GitHub Release`: `19s`
+- **GitHub Release 核验**：`https://github.com/AdgaiWalker/VPN-OwnLine/releases/tag/v1.6.0`（`isDraft: false`、`isPrerelease: false`），资产数精确为 `6`：`OwnLine-Setup-Linux`、`OwnLine-Setup-Windows.exe`、`OwnLine-Setup-macOS.zip`、`SHA256SUMS.txt`、`ownlined-linux-amd64`、`ownlined-linux-arm64`。
+- **生产红线状态**：`https://v.goodloop.si/` 保持未连接、未修改（`AC-G08`），等待用户显式确认后推进 `AC-REL-04 ~ AC-REL-06`。
 
 ---
 
@@ -269,5 +282,6 @@
 | Phase 3B | PR #19 | `dfceaf0` | `53288747824` | `7 / 7` | Codex R1 (`0 P0 / 0 P1 / 3 P2 / 1 P3`) 全部 P2 已修复并补充回归测试 | `2027-01-02` | `MERGED` |
 | `AC-REL-01` P1 Hardening | PR #20 | `3af7220` | `53290131334` | `1 / 1`（`AC-REL-01`） | Codex 全量审查 (`0 P0 / 3 P1 / 5 P2 / 0 P3`) 全部 3 P1 已修复验证，5 P2 记录为后续跟进 | `2027-01-02` | `MERGED` |
 | Docs & `P2-1` Redact SSOT | PR #22 | `85e01ee` | `53297003680` | `P2-1` + 口径修正 | `ownlinecli` 统一复用 `internal/redact`，拆分诚实的 Group P4 | `2027-01-02` | `MERGED` |
-| Phase 4 (`AC-P4-01`, `AC-P4-03`) | PR #23 (pending merge) | TBD | TBD | `2 / 4`（`AC-P4-01`, `AC-P4-03`） | Swarm 并行开发 + `p4-verifier` 独立核验（修复单 manifest 回滚顺序） | `2027-01-02` | `IN_REVIEW` |
-| Release (`v1.6.0`) | TBD | TBD | TBD | `1 / 6`（`AC-REL-01 PASS`；`AC-REL-02..06 PENDING_USER_CONFIRMATION`） | 待 PR #23 合入后执行 `v1.6.0` 发版与 6 资产 CD | `2027-01-02` | `PENDING_USER_CONFIRMATION` |
+| Phase 4 (`AC-P4-01`, `AC-P4-03`) | PR #23 | `e96add4` | `53298519002` | `2 / 4`（`AC-P4-01`, `AC-P4-03`） | Swarm 并行开发 + `p4-verifier` 独立核验（修复单 manifest 回滚顺序），6/6 CI 零告警 | `2027-01-02` | `MERGED` |
+| CI/CD & Test Gate Speedup | PR #24 | `1ab4758` | `53299509854` | `104/104 + 8/8 CI` | `ConfigPull E2E` `9.18s -> 0.14s`、`PBT` `22.05s -> 3.15s`、本地 `test.sh` `47.39s -> 22.85s`、docs-only path filter 与并行 Release CD | `2027-01-02` | `MERGED` |
+| Release (`v1.6.0`) | PR #25 + tag `v1.6.0` | `898ffef` | `53300124206` / CD `53300717074` | `3 / 6`（`AC-REL-01..03 PASS`；`AC-REL-04..06 PENDING_USER_CONFIRMATION`） | 6 资产 Release CD 全部成功（总耗时 `2m 15s`，较 `v1.5.11` `10m 11s` 提速 4.5x） | `2027-01-02` | `RELEASED_AWAITING_PROD_CONFIRM` |
