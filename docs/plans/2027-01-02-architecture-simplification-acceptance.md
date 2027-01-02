@@ -12,17 +12,18 @@
 
 ## 一、验收总览与判定规则
 
-### 1.1 总计 57 项原子级验收条目
+### 1.1 总计 61 项原子级验收条目（`v1.6.0` 核心 57 项 + `v1.6.1` 真减法收拢 4 项）
 
-| 分组 | 覆盖范围 | 原子条目数 | 当前状态（`main` 收官验收） | 阻断级别 |
+| 分组 | 覆盖范围 | 原子条目数 | 当前状态（`v1.6.0` 发版前夕） | 阻断级别 |
 | :--- | :--- | ---: | :--- | :--- |
 | **G** | 全局零停机与契约冻结红线（`AC-G01` ~ `AC-G08`） | 8 | `8 PASS`（每阶段必重验） | 强制阻断（不可豁免） |
 | **P1** | 断 `installer->httpapi` + `ApplyTxn` + 三处 SSOT + 前端拆分（`AC-P1-01` ~ `AC-P1-14`） | 14 | `14 PASS`（PR #16 已合并） | 合并阻断 |
 | **P2** | `nodeagent` `config_pull_v1` 声明式拉取与混合舰队（`AC-P2-01` ~ `AC-P2-14`） | 14 | `14 PASS`（PR #17 已合并） | 合并阻断 |
 | **P3A** | 服务端 `ops`/`panel`/`core` 收拢与停写双轨（`AC-P3A-01` ~ `AC-P3A-08`） | 8 | `8 PASS`（PR #18 已合并） | 合并阻断 |
-| **P3B** | 本机控制面收拢与消除镜像层（`AC-P3B-01` ~ `AC-P3B-07`） | 7 | `7 PASS`（PR #19 已合并） | 合并阻断 |
-| **REL** | 收官对抗审查、发版与生产灰度（`AC-REL-01` ~ `AC-REL-06`） | 6 | `1 PASS / 5 PENDING_RELEASE` | 发版/上线阻断 |
-| **合计** | 全周期端到端验收矩阵 | **57** | **52 PASS / 0 BASELINE_FAIL / 5 PENDING_RELEASE** | **零豁免执行** |
+| **P3B** | 本机控制面断倒挂、凭据单源与契约闭环（`AC-P3B-01` ~ `AC-P3B-07`） | 7 | `7 PASS`（PR #19 已合并，PR #22 补齐 `ownlinecli` 凭据单源；大包瘦身与净 LOC 减量诚实拆至 P4） | 合并阻断 |
+| **REL** | 收官对抗审查（`AC-REL-01`）与 `v1.6.0` 发版/生产灰度（`AC-REL-02` ~ `AC-REL-06`） | 6 | `1 PASS / 5 PENDING_RELEASE` | 发版/上线阻断 |
+| **P4** | `v1.6.1` 线上收敛后的真减法收拢（`AC-P4-01` ~ `AC-P4-04`） | 4 | `4 PENDING_POST_RELEASE` | `v1.6.1` 收口阻断 |
+| **合计** | 全周期端到端验收矩阵 | **61** | **52 PASS / 0 BASELINE_FAIL / 5 PENDING_RELEASE / 4 PENDING_POST_RELEASE** | **零豁免执行** |
 
 ### 1.2 判定规则（二元化，拒绝模糊口径）
 
@@ -186,7 +187,7 @@
 | `AC-P3B-03` | 删除 `nodeAddControl` 80 行镜像适配层 | `git grep -n "type nodeAddControl" go/` | 无任何匹配 | `PASS` |
 | `AC-P3B-04` | 盲凭据安全红线不变量 | 跑 `tests/contract/test_cli_contract.py` + `tests/contract/test_local_setup_contract.py` + `vault` 测试 | `ownline serve` 守护进程仍是唯一内存凭据持有者，CLI 输出与诊断日志零明文凭据 | `PASS` |
 | `AC-P3B-05` | 0→1 小白安装器全平台构建与冒烟 | `python3 scripts/build_go_installer.py --build --version ci --out-dir dist-ci && python3 scripts/build_go_installer.py --smoke dist-ci`（CI 含 macOS Universal `lipo` 验证） | Blank-PATH 冒烟通过，macOS 包含 `arm64` + `x86_64` | `PASS` |
-| `AC-P3B-06` | Go 内部包收敛与净代码量下降 | `go list -mod=vendor ./internal/... \| wc -l` + 非测生产 LOC 对比 | 清晰收拢向 5 核心深模块拓扑（`core`/`ops`/`panel`/`setup`/`nodeagent` 边界清楚、零环零倒挂），非测试生产代码较 `49,708` LOC 净减少 | `PASS` |
+| `AC-P3B-06` | Go 内部包拓扑无环零倒挂（物理减量拆至 P4） | `go list -mod=vendor ./internal/...` | 全部 21 个内部包零环零依赖倒挂（高内聚叶包独立保留；原定大包瘦身、`internal/dataplane` 与净 LOC 减量诚实拆入 `AC-P4-01` ~ `AC-P4-04`） | `PASS` |
 | `AC-P3B-07` | `contracts/api-contract.yaml` 自动对齐 | 运行 `python3 scripts/sync_contracts.py --check` + 新增路由索引校验测试 | 文档枚举的路由/红线与 `httpapi/server.go` 实际路由一致，零静默漂移 | `PASS` |
 
 ### 6.1 Phase 3B 实测验收证据（`refactor/phase3b-local-control-plane`）
@@ -200,6 +201,7 @@
   - `AC-P3B-06`：`go list -mod=vendor ./internal/...` 共 `21` 个内部包，**零环、零依赖倒挂**（`agent -> [assets, contracts, sshkit, store]`、`installer -> [contracts, core, provenance, render, store, upgrader]`、`ops -> [core]`）。过渡期非测试 LOC 实测明细（基线 `b2c8c83` vs 当前工作树，排除 `go/vendor/`、`web/`、`tests/`、`docs/`、`research/`、`dist/`、`contracts/` 与测试文件）：`b2c8c83` 为 `go=38,189` / `ui=9,296` / `scripts=2,830` / `deploy=281`（`go+ui=47,485`，合计 `50,596`）；当前为 `go=40,787` / `ui=9,337` / `scripts=3,422` / `deploy=283`（`go+ui=50,124`，合计 `53,829`）。暂态净增来自 Phase 2 新增 `config_pull_v1`（`nodeagent/apply.go` + `singbox_apply.go` + `remote_apply.go` 扩展约 `+1,617` LOC），同时 `remote_apply.go`（约 `1,015` LOC）按 `AC-P3A-08` 在线上节点 100% 升级前有意保留兼容，加上 Phase 1/3 新增 `internal/redact/redact.go`（`628` LOC）及静态/契约校验增强（`+592` LOC）。后续满足 `AC-P3A-08` 删除 `remote_apply.go` 后代码量将回落。
   - `AC-P3B-07`：`python3 scripts/sync_contracts.py --check` 双向核验 `httpapi/server.go` 与 `device_browser.go` 全部 GET/POST 路由及确认红线元数据（`POST /resetpw` `409 CONFIRMATION_REQUIRED`、`POST /removenode` 与 `POST /delnode` `cleanup_confirmed`）；新增 `tests/contract/test_http_contract.py::test_api_contract_route_index_and_redline_drift` 覆盖缺失路由、陈旧 `DELETE` 方法、重命名 `authenticated_routes`、`cleanup_confirmed` 漂移与 `POST /s/device/claim` 有效识别。
 - **Codex R1 审理闭环（`codex-review-phase3b.md`）**：`0 P0 / 0 P1 / 3 P2 / 1 P3`。3 项 P2 已全部修复并补充回归测试（`installSvc`/`nodeSvc` 隔离及 `TestCanceledNodeAddDoesNotDisruptInstallWorkflow`、精确枚举 `/s/device/*` GET/POST 路由并修复 `switch norm {` 花括号深度解析、严格校验 `http.public_routes`/`authenticated_routes` 与红线元数据）。
+- **架构复审口径修正（PR #22）**：诚实确认双轨期内“机械 19->5 包”和“总 LOC 立减”不合理——物理 `httpapi` 瘦身（`10,820` -> `<= 7,500`）、`internal/dataplane` 合并与 `localsetup <-> agent` 去自环回已拆为独立 **Group P4（`AC-P4-01` ~ `AC-P4-04`，`v1.6.1`）**；同时补齐 `P2-1`：`go/internal/ownlinecli/cli.go` 已删除硬编码 `forbiddenSecretKeys`/`rawSecretPatterns`，统一委托至 `internal/redact`（`IsSecretKey` + `ContainsRawSecret`），并补齐 `TestContainsRawSecret` 与 `TestAssertNoRawSecretsUsesSharedRedactSSOT`。
 - **离线门禁**：`TZ=UTC ./scripts/test.sh` `103 checks/tests passed in 31.88s`（`0 failed`）；`Asia/Shanghai` 与 `America/Los_Angeles` Go `-race`（`localsetup`/`agent`/`ownlinecli`/`cmd/ownline`）全部 `PASS`；全程未触碰 `https://v.goodloop.si/`（`AC-G08`）。
 
 ---
@@ -230,6 +232,17 @@
   4. 空闲节点 60s 轮询定时器下，入队变更未必在首跳即达到 `<= 15s` 收敛文案承诺（待 `AC-REL-05` 实测校准）。
   5. `scripts/sync_contracts.py` 可进一步校验 `public_routes`/`authenticated_routes` 分类归属与 `HEAD` 别名。
 - **生产红线声明**：`AC-REL-02 ~ AC-REL-06` 需用户显式确认后方可执行 `v1.6.0` 发版 tag 推送与 `https://v.goodloop.si/` 线上灰度升级；全工程周期内**未连接、未修改**生产环境（`AC-G08`）。
+
+---
+
+## 七之二、Group P4：`v1.6.1` 真减法收拢（待 `v1.6.0` 线上收敛后执行）
+
+| ID | 验收项 | 可执行验证命令 / 检查方式 | 二元通过标准（Oracle） | 状态 |
+| :--- | :--- | :--- | :--- | :--- |
+| `AC-P4-01` | 抽出 `internal/dataplane` 统一 `sing-box` 事务 | `go list -mod=vendor -f '{{.Imports}}' ./internal/dataplane` + 单测 | `internal/dataplane` 零 `net/http`；`httpapi/singbox_apply.go` 与 `nodeagent/apply.go` 均变为薄调用方，边缘端同步获得 `/proc/net` PID+UDP 就绪校验 | `PENDING_POST_RELEASE` |
+| `AC-P4-02` | 退休 SSH 推送并瘦身 `internal/httpapi` | `wc -l go/internal/httpapi/*.go` + `git grep remoteSSH go/` | 线上确认 100% 节点具备 `config_pull_v1` 后删除 `remote_apply.go` SSH 推送与 `Server.remoteSSH`，`internal/httpapi` 非测 LOC 从 `10,820` 降至 `<= 7,500` | `PENDING_POST_RELEASE` |
+| `AC-P4-03` | 本机控制面去自环回（保留全部 AI Agent CLI） | `git grep LoopbackControl go/internal/localsetup/` + CLI 契约测试 | `ownline` CLI `node-billing`/`attach-agent` 功能 100% 保留；消除 `localsetup <-> agent` 同进程 TCP HTTP 环回；`attach_agent` 状态机与 `node_billing.go` 解耦 | `PENDING_POST_RELEASE` |
+| `AC-P4-04` | 退场后非测试生产代码净减量 | 统一口径脚本对比 `~53,829` 过渡期峰值 | 删除旧 SSH 双轨与重复 `sing-box` 事务后，非测试生产总 LOC 较过渡期峰值实质净下降（零功能回归） | `PENDING_POST_RELEASE` |
 
 ---
 

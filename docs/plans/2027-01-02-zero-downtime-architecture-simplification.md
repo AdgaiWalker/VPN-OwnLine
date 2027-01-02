@@ -82,29 +82,15 @@ flowchart LR
     AGENT -- "单向 HTTPS + Bearer\n(日常零 SSH / 零密码缓存)" --> PANEL
 ```
 
-### 3.2 Go 包终态 5 模块单向无环图
+### 3.2 Go 包终态单向无环分层（2027-01-02 审理修订）
 
-```mermaid
-flowchart TD
-    PANEL["panel\n(HTTP/SSE/订阅/调度; 仅 cmd/ownlined 引入)"]
-    SETUP["setup\n(本机安装向导/盲 Vault/CLI; 仅 cmd/ownline* 引入)"]
-    OPS["ops\n(SSH/装机/升级/诊断/云API/ApplyTxn; 零 net/http 服务端耦合)"]
-    CORE["core\n(节点/计费/配置渲染/脱敏/契约/原子存储/Provenance)"]
-    NODEAGENT["nodeagent\n(极薄边缘采集 + config_pull_v1 执行器)"]
+原稿曾将“19 包机械合并为 5 包”作为终态指标。架构复审确认：**强行把 `sshkit`、`providers`、`installer`、`upgrader`、`netdiag` 合并进单一 `ops` 包只会制造低内聚的 7,500 行上帝包**。真正的目标是**单向无环分层 + 消除重复所有权 + 限制最大单包体积**：
 
-    PANEL --> OPS
-    PANEL --> CORE
-    PANEL --> NODEAGENT
-    SETUP --> OPS
-    SETUP --> CORE
-    OPS --> CORE
-    NODEAGENT --> CORE
-```
-
-**刻意保留与拒绝过度拆分的原则**：
+- **保留高内聚零依赖叶包**：`redact`、`vault`、`store`、`contracts`、`provenance`、`render`、`assets`、`skillreg` 独立存在，维持极小公开表面积。
+- **新增唯一数据面事务内核 `internal/dataplane`**（Phase 4 / `v1.6.1`，零 `net/http`）：统一拥有 `sing-box` 服务锁、配置检查、HY2 证书暂存、`core.Txn` 原子写、`/proc/net` PID+UDP 监听就绪校验与 LIFO 回滚，消除 `httpapi/singbox_apply.go` 与 `nodeagent/apply.go` 双重实现。
+- **保留 AI Agent CLI 能力**：`ownline` CLI 的 `node-billing`、`attach-agent` 与拓扑编排能力明确保留（服务于 AI Agent 自动化运维），只消除内部同进程自环回与命名混淆，不砍对外 CLI 功能。
 - **保持 `go.mod` 两依赖白名单不变**（`golang.org/x/crypto`、`golang.org/x/sys`），零 CGO，不引入 gRPC/Protobuf 等重型框架。
-- **不将 19 包拆成 23 包**：中间过渡态仅允许引入确实消除倒挂或安全缺口的极小叶包（如 Phase 1 的 `internal/redact`），最终向 **5 个深模块**收拢。
-- **`sub.go` 留在 `panel`/`httpapi`**：实测 `sub.go` 深度耦合 23 个缓存与 HTTP 响应头字段，强拆只会制造透传参数税。
+- **`sub.go` 留在 `httpapi`**：实测 `sub.go` 深度耦合缓存与 HTTP 响应头字段，强拆只会制造透传参数税。
 
 ---
 
@@ -258,31 +244,38 @@ DesiredConfig *DesiredConfigBundle `json:"desired_config,omitempty"`
 
 ---
 
-## 六、Phase 3 详细设计：大收拢减法（19 包 -> 5 深模块）
+## 六、Phase 3（随 `v1.6.0` 已落地）与 Phase 4（`v1.6.1` 真减法收拢）
 
-Phase 1 与 Phase 2 稳定运行后，按低风险顺序执行两波收拢 PR：
+为避免双轨并存期强求总 LOC 净减，将架构收拢拆为两阶段：Phase 3 随 `v1.6.0` 发布完成全部断倒挂、核心瘦身与 `config_pull_v1` 上线；Phase 4 在 `v1.6.0` 线上验证 `config_pull_v1` 稳定后，于 `v1.6.1` 执行真正的减法合并。
 
-### 3A：服务端与领域内核收拢（PR 3，Cost: M）
-1. **收拢 `ops` 模块（零 `net/http`）**：
-   - 将 `singbox_apply.go`（由 `ApplyTxn` 驱动）、`exit_probe.go`、`network_diag.go`（内部私有持有 `diagSem`/`diagMu`/`diagInFlight`/`diagLastRun`）、`sshkit`、`providers`、`installer`、`upgrader` 收拢在清晰的 `ops` 边界内，并在 `lint_go_invariants.py` 锁死禁止 `ops` import `net/http` 服务端 handler 或 `httpapi`。
-   - **仅在确认线上全部远端节点均已升级至 `config_pull_v1` 后**，才删除 `remote_apply.go` 的 SSH 拼 shell 下发代码与 `Server.remoteSSH` 内存密码缓存。
-2. **瘦身 `httpapi` -> `panel`**：
-   - 合并 `bootstrapCacheKey` / `subFastCacheKey` / `deviceRoutesCacheKey` 三份重复的 15 字段版本戳为内嵌结构体 `stateVersionStamp`。
-   - 拆解 408 行的 `handlePostEditNode` 为"输入解析校验 -> 节点变更 -> 生效调度"三段。
+### 3A：服务端与领域内核收拢（已完成，PR #18）
+1. **隔离 `ops` 模块（零 `net/http` 服务端耦合）**：
+   - 抽出 `exit_probe.go`、`netdiag.go`、`node_write_gate.go`，并在 `lint_go_invariants.py` 锁死禁止 `ops`/`dataplane`/`netdiag` 等包引用 `net/http` 服务端符号或 `internal/httpapi`。
+2. **瘦身 `httpapi`**：
+   - 合并 `bootstrapCacheKey` / `subFastCacheKey` / `deviceRoutesCacheKey` 三份重复版本戳为内嵌结构体 `stateVersionStamp`。
+   - 拆解 408 行的 `handlePostEditNode` 为多段原子事务辅助函数（单函数 `<= 105` LOC）。
    - 按领域重命名历史批次文件 `batch_a.go` / `batch_b.go` / `batch_c.go` -> `bootstrap_api.go` / `ops_api.go` / `system_api.go` / `probe_api.go`。
 3. **收口 `core`**：
    - 移除仅做透传的 `BillingStore` / `TelemetryStore` 浅壳与 `splitFleetStateDoc`，统一由 `FleetStateStore` 提供类型化读写。
-   - 将包级全局 `var fleetCache` 收归为 `FleetStateStore` 实例成员（保留 `StatMeta` 外部修改即时失效 I16-A 不变量）。
-   - 梳理并收窄 `core` 中无需跨包访问的导出符号（目标将 195 个导出面压减 30%+）。
-   - 停止 `scheduler.go:648` 对 `traffic_local.json` 的新写入（统一走 `fleet_state.json`），**保留 `displayDaily` 对存量 `traffic_local.json` 的只读兜底合并**；删除 `traffic_local.go` 重复扫描 `/sys/class/net` 的代码，统一调用 `ReadInterfaceCounters()`。
+   - 将包级全局 `var fleetCache` 收归为 `FleetStateStore` 实例成员（保留 fd 绑定缓存失效不变量）。
+   - 将 `core` 非测试导出 `func+method+type` 从 `198` 压减至 `136`（`-31.3%`）。
+   - 停止 `scheduler.go` 对 `traffic_local.json` 的新写入（统一走 `fleet_state.json`），**保留 `displayDaily` 对存量 `traffic_local.json` 的只读兜底合并**；删除 `traffic_local.go` 重复扫描 `/sys/class/net` 的代码，统一调用 `ReadInterfaceCounters()`。
 
-### 3B：本机控制面收拢（PR 4，Cost: M–L）
+### 3B：本机控制面断倒挂与凭据单源（已完成，PR #19 + PR #22）
 1. **消除 `agent -> localsetup` 倒挂**：
-   - 遵循 Outline / Amnezia 原则，将本机守护进程原语（IPC probe、审批存储、盲 Vault 宿主、`DiagLogger`、`NodeHost`）与编排逻辑统一收拢进 `setup` 分层（单向：`cmd/ownline*` -> `setup/cli` -> `setup/ui` -> `setup/orch` -> `ops` / `core`）。
-   - 彻底删除 `localsetup/server.go:54-57` 的 `InstallWorkflowFactory` / `NodeWorkflowFactory` 回调反转，以及 `ownlinecli/node.go:22-103` 中 80 行 1:1 转发的 `nodeAddControl` 镜像适配器。
+   - 将守护进程 IPC 与 node-add DTO 下沉至 `internal/agent`，删除 `InstallWorkflowFactory` / `NodeWorkflowFactory` 回调反转与 `ownlinecli/node.go` 中 `nodeAddControl` 镜像适配器。
    - **安全红线不变**：`ownline serve` 守护进程仍是唯一持有内存 `vault.BlindVault` 与审批状态的进程，CLI 永不接触明文凭据。
-2. **评估精简重复能力**：
-   - 核对线上使用频率后，评估将 `localsetup/node_billing.go`（1,056 LOC）薄化为跳转 Web 面板（保留 CLI 只读状态查询），并在 `contracts/api-contract.yaml` 中收敛为高价值不变量 + 路由索引，由测试保证不再与 `httpapi/server.go` 脱节。
+2. **契约对齐与 CLI 凭据单源收口**：
+   - `contracts/api-contract.yaml` 与 `scripts/sync_contracts.py` 实现双向路由索引与确认红线元数据自动校验。
+   - `ownlinecli/cli.go` 移除本地硬编码 `forbiddenSecretKeys` / `rawSecretPatterns`，统一委托至 `internal/redact`（`IsSecretKey` + `ContainsRawSecret`）。
+
+### Phase 4：`v1.6.0` 线上验证后的真减法收拢（规划为 `v1.6.1`）
+1. **抽出唯一数据面事务内核 `internal/dataplane`（`AC-P4-01`）**：
+   - 将 `httpapi/singbox_apply.go` 中无 `net/http` 的锁解析、HY2 证书暂存、`core.Txn` 原子切换、`/proc/net` PID+UDP 监听就绪校验与 LIFO 回滚抽入 `internal/dataplane`，让主控本机（`httpapi`）与远端边缘（`nodeagent/apply.go`）共用同一份事务引擎（消除 `2 -> 1` 双重实现，边缘端同步获得 UDP/PID 就绪校验）。
+2. **退休 SSH 推送并瘦身 `internal/httpapi`（`AC-P4-02` / `AC-P4-04`）**：
+   - 在确认线上全部远端节点均已升级至 `config_pull_v1`（满足 `AC-P3A-08`）后，删除 `httpapi/remote_apply.go` 的 SSH 拼 shell 下发分支与 `Server.remoteSSH` 内存密码缓存，将 `internal/httpapi` 非测 LOC 从 `10,820` 压减至 `<= 7,500`，并实现总非测生产代码较过渡期峰值（`~54,000` LOC）净减少。
+3. **本机控制面去自环回并保留全部 AI Agent CLI 能力（`AC-P4-03`）**：
+   - 100% 保留 `ownline` CLI 的 `node-billing`、`attach-agent` 与拓扑编排能力；消除 `localsetup <-> agent` 同进程 TCP HTTP 自环回（改为进程内直接分派），并将 `node_billing.go` 中的 `attach_agent` 状态机拆分至独立文件消除命名混淆。
 
 ---
 
