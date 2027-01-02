@@ -10,13 +10,11 @@ import (
 	"net/url"
 	"strings"
 	"time"
-
-	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/localsetup"
 )
 
 // Only the CLI composition root may spawn its own local setup service.
 type LocalControl struct {
-	Ensure func() (*localsetup.StateInfo, error)
+	Ensure func() (*StateInfo, error)
 }
 
 type Control interface {
@@ -24,32 +22,32 @@ type Control interface {
 }
 
 func (c LocalControl) Request(ctx context.Context, path string, body map[string]any) (int, map[string]any) {
-	var st *localsetup.StateInfo
+	var st *StateInfo
 	if path == "/api/vault/request" && c.Ensure != nil {
 		st, _ = c.Ensure()
 	} else {
-		st = localsetup.ProbeRunningDaemon(localsetup.DefaultStatePath())
+		st = ProbeRunningDaemon(DefaultStatePath())
 	}
 	if st == nil {
 		return 0, nil
 	}
-	return (LoopbackControl{State: *st, OpenBrowser: localsetup.OpenBrowser}).Request(ctx, path, body)
+	return (LoopbackControl{State: *st, OpenBrowser: OpenBrowser}).Request(ctx, path, body)
 }
 
 func (c LocalControl) OpenVault(requestID string) bool {
-	if !validRequest.MatchString(requestID) || !localsetup.IsGUIAvailable() {
+	if !validRequest.MatchString(requestID) || !IsGUIAvailable() {
 		return false
 	}
-	st := localsetup.ProbeRunningDaemon(localsetup.DefaultStatePath())
+	st := ProbeRunningDaemon(DefaultStatePath())
 	if st == nil {
 		return false
 	}
-	return (LoopbackControl{State: *st, OpenBrowser: localsetup.OpenBrowser}).OpenVault(requestID)
+	return (LoopbackControl{State: *st, OpenBrowser: OpenBrowser}).OpenVault(requestID)
 }
 
 // LoopbackControl binds a daemon-owned workflow to its own local server.
 type LoopbackControl struct {
-	State       localsetup.StateInfo
+	State       StateInfo
 	OpenBrowser func(string)
 }
 
@@ -71,12 +69,12 @@ func (c LoopbackControl) Request(ctx context.Context, path string, body map[stri
 	return status, data
 }
 
-func LocalRequest(ctx context.Context, st *localsetup.StateInfo, path string, body map[string]any) (int, map[string]any) {
+func LocalRequest(ctx context.Context, st *StateInfo, path string, body map[string]any) (int, map[string]any) {
 	return LocalRequestWithTimeout(ctx, st, path, body, 45*time.Second)
 }
 
 // LocalRequestWithTimeout invokes a loopback daemon API with an explicit HTTP client timeout.
-func LocalRequestWithTimeout(ctx context.Context, st *localsetup.StateInfo, path string, body map[string]any, timeout time.Duration) (int, map[string]any) {
+func LocalRequestWithTimeout(ctx context.Context, st *StateInfo, path string, body map[string]any, timeout time.Duration) (int, map[string]any) {
 	if st == nil || st.Token == "" || !strings.HasPrefix(path, "/api/") {
 		return 0, nil
 	}

@@ -107,11 +107,175 @@ def _validate_ai_domains(data: dict) -> list[str]:
     return errs
 
 
+_GO_COMMENT_STR_RE = re.compile(
+    r'//[^\n]*|/\*[\s\S]*?\*/|`[^`]*`|"(?:\\.|[^"\\])*"'
+)
+
+
+def _strip_go_comments(src: str) -> str:
+    def _repl(m: re.Match[str]) -> str:
+        tok = m.group(0)
+        if tok.startswith(("//", "/*")):
+            return "\n" * tok.count("\n")
+        return tok
+    return _GO_COMMENT_STR_RE.sub(_repl, src)
+
+
+def _extract_brace_block(src: str, marker: str) -> str:
+    idx = src.find(marker)
+    if idx < 0:
+        return ""
+    open_idx = src.find("{", idx)
+    if open_idx < 0:
+        return ""
+    depth = 0
+    for i in range(open_idx, len(src)):
+        ch = src[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[open_idx : i + 1]
+    return ""
+
+
+def _extract_server_http_routes(server_go: Path) -> set[tuple[str, str]]:
+    """Extract (METHOD, PATH) routes from ServeHTTP and handleDeviceBrowser."""
+    clean = _strip_go_comments(server_go.read_text(encoding="utf-8"))
+    body = _extract_brace_block(clean, "func (s *Server) ServeHTTP(")
+    if not body:
+        return set()
+    routes: set[tuple[str, str]] = set()
+    mode: str | None = None
+    in_route_switch = False
+    switch_depth = 0
+    depth = 0
+    for line in body.splitlines():
+        s = line.strip()
+        # Update mode only at top-level ServeHTTP depth (depth == 1).
+        if depth == 1:
+            if "r.Method == http.MethodGet" in s:
+                mode = "GET"
+            elif "r.Method == http.MethodPost" in s:
+                mode = "POST"
+        if depth == 2 and mode in ("GET", "POST") and s.startswith("switch norm {"):
+            in_route_switch = True
+            switch_depth = depth + 1
+        if depth == 2 and mode == "GET" and s.startswith("if strings.HasPrefix(rawPath,"):
+            m = re.search(r'HasPrefix\(rawPath,\s*"([^"]+)"\)', s)
+            if m:
+                routes.add(("GET", m.group(1) + "*"))
+        if depth == 2 and mode in ("GET", "POST") and "rawPath ==" in s:
+            for m in re.finditer(r'rawPath\s*==\s*"([^"]+)"', s):
+                routes.add((mode, m.group(1)))
+        if in_route_switch and depth == switch_depth and mode in ("GET", "POST") and s.startswith("case ") and s.endswith(":"):
+            for val in re.findall(r'"([^"]*)"', s):
+                routes.add((mode, "/" if val == "" else val))
+        opens = s.count("{")
+        closes = s.count("}")
+        depth += opens - closes
+        if in_route_switch and depth < switch_depth:
+            in_route_switch = False
+        if depth == 1 and mode in ("GET", "POST") and closes > opens:
+            # Leaving method block.
+            mode = None
+
+    # Expand delegated /s/device/* handler accurately from device_browser.go.
+    dev_go = server_go.parent / "device_browser.go"
+    if dev_go.exists():
+        dev_clean = _strip_go_comments(dev_go.read_text(encoding="utf-8"))
+        dev_body = _extract_brace_block(dev_clean, "func (s *Server) handleDeviceBrowser(")
+        for m in re.finditer(r'case\s+path\s*==\s*"(/s/device/[^"]+)"', dev_body):
+            p = m.group(1)
+            routes.add(("GET", p))
+        for m in re.finditer(r'case\s+strings\.HasPrefix\(path,\s*"(/s/device/[^"]+)"\)', dev_body):
+            routes.add(("GET", m.group(1) + "*"))
+        # POST device routes live in `switch path { ... }` inside handleDeviceBrowser.
+        sw_body = _extract_brace_block(dev_body, "switch path {")
+        sw_depth = 0
+        for line in sw_body.splitlines():
+            s = line.strip()
+            if sw_depth == 1 and s.startswith("case ") and s.endswith(":"):
+                for val in re.findall(r'"(/s/device/[^"]+)"', s):
+                    routes.add(("POST", val))
+            sw_depth += s.count("{") - s.count("}")
+    return routes
+
+
+def _extract_yaml_http_entries(text: str) -> tuple[set[str], list[dict[str, str]]]:
+    """Parse entries strictly under http.public_routes and http.authenticated_routes."""
+    sections_seen: set[str] = set()
+    entries: list[dict[str, str]] = []
+    in_http = False
+    cur_section: str | None = None
+    cur_entry: dict[str, str] | None = None
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        if indent == 0:
+            in_http = stripped == "http:"
+            cur_section = None
+            cur_entry = None
+            continue
+        if not in_http:
+            continue
+        if indent == 2 and stripped.endswith(":"):
+            sec = stripped[:-1]
+            cur_section = sec if sec in ("public_routes", "authenticated_routes") else None
+            if cur_section:
+                sections_seen.add(cur_section)
+            cur_entry = None
+            continue
+        if cur_section is None:
+            continue
+        m_meth = re.match(r"-\s+method:\s*([A-Z]+)\s*$", stripped)
+        if indent == 4 and m_meth:
+            cur_entry = {"section": cur_section, "method": m_meth.group(1)}
+            entries.append(cur_entry)
+            continue
+        if indent == 6 and cur_entry is not None and ":" in stripped:
+            k, v = stripped.split(":", 1)
+            cur_entry[k.strip()] = v.strip().strip('"')
+    return sections_seen, entries
+
+
 def _validate_api_contract(text: str) -> list[str]:
     errs = []
     for needle in ("schema_version:", "invariants:", "cli:", "http:", "/ping", "/password/state", "/nodes", "/resetpw", "/removenode"):
         if needle not in text:
             errs.append(f"api-contract.yaml missing required section/entry {needle!r}")
+    sections, entries = _extract_yaml_http_entries(text)
+    for req_sec in ("public_routes", "authenticated_routes"):
+        if req_sec not in sections:
+            errs.append(f"api-contract.yaml missing required section http.{req_sec}")
+    doc_routes: set[tuple[str, str]] = set()
+    by_route: dict[tuple[str, str], dict[str, str]] = {}
+    for e in entries:
+        meth = e.get("method", "")
+        path = e.get("path", "")
+        if meth and path:
+            doc_routes.add((meth, path))
+            by_route[(meth, path)] = e
+    # Validate confirmation redline metadata is not drifted.
+    reset_entry = by_route.get(("POST", "/resetpw"))
+    if not reset_entry or reset_entry.get("unconfirmed_status") != "409" or reset_entry.get("unconfirmed_code") != "CONFIRMATION_REQUIRED":
+        errs.append("api-contract.yaml POST /resetpw must declare unconfirmed_status=409 and unconfirmed_code=CONFIRMATION_REQUIRED")
+    for rm_path in ("/removenode", "/delnode"):
+        rm_entry = by_route.get(("POST", rm_path))
+        if not rm_entry or rm_entry.get("requires_field") != "cleanup_confirmed":
+            errs.append(f"api-contract.yaml POST {rm_path} must declare requires_field=cleanup_confirmed")
+    server_go = ROOT / "go" / "internal" / "httpapi" / "server.go"
+    if server_go.exists():
+        code_routes = _extract_server_http_routes(server_go)
+        missing = sorted(code_routes - doc_routes)
+        stale = sorted(doc_routes - code_routes)
+        for meth, path in missing:
+            errs.append(f"api-contract.yaml missing route implemented in server.go: {meth} {path}")
+        for meth, path in stale:
+            errs.append(f"api-contract.yaml lists stale route not found in server.go: {meth} {path}")
     return errs
 
 

@@ -1,7 +1,6 @@
 package localsetup
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -10,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/agent"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/contracts"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/redact"
 )
@@ -106,39 +106,12 @@ func (d *DiagLogger) Emit(event string, detail map[string]any) {
 }
 
 func (d *DiagLogger) ReadRecent(limit int) []map[string]any {
-	if limit < 1 {
-		limit = 1
-	}
-	if limit > 200 {
-		limit = 200
-	}
 	if d == nil || d.path == "" {
 		return []map[string]any{}
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	f, err := os.Open(d.path)
-	if err != nil {
-		return []map[string]any{}
-	}
-	defer f.Close()
-	out := make([]map[string]any, 0, limit)
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 512*1024)
-	for sc.Scan() {
-		ln := strings.TrimSpace(sc.Text())
-		if ln == "" {
-			continue
-		}
-		var item map[string]any
-		if err := json.Unmarshal([]byte(ln), &item); err == nil && item != nil {
-			out = append(out, item)
-		}
-	}
-	if len(out) > limit {
-		out = out[len(out)-limit:]
-	}
-	return out
+	return agent.ReadRecentDiagEvents(d.path, limit)
 }
 
 func initLocalUXSchemaSets() (map[string]bool, map[string]bool, map[string]bool, map[string]bool, map[string]bool) {

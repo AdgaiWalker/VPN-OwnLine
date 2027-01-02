@@ -549,8 +549,6 @@ func Run(args []string, cfg RunConfig) int {
 		if len(args) == 0 {
 			return localsetup.RunUI(localsetup.RunOptions{
 				Version:           cfg.Version,
-				InstallWorkflow:   CLIInstallWorkflow(cfg.Version, ""),
-				NodeWorkflow:      CLINodeWorkflow(cfg.Version, ""),
 				AutoRegisterSkill: true,
 			})
 		}
@@ -650,8 +648,6 @@ func Run(args []string, cfg RunConfig) int {
 			StateFile:         *stateFile,
 			DiagLog:           *diagLog,
 			Version:           cfg.Version,
-			InstallWorkflow:   CLIInstallWorkflow(cfg.Version, *stateFile),
-			NodeWorkflow:      CLINodeWorkflow(cfg.Version, *stateFile),
 			AutoRegisterSkill: cmd == "ui",
 		})
 

@@ -282,6 +282,44 @@ class BlackBoxHTTPContractTests(unittest.TestCase):
                     st, _, _ = _req(host, port, "POST", "/join/register", json.dumps({"token": jtok, "host": "198.51.100.77"}))
                     self.assertEqual(st, 404, f"{target} join token replay must return 404")
 
+    def test_api_contract_route_index_and_redline_drift(self):
+        repo_root = Path(__file__).resolve().parents[2]
+        if str(repo_root) not in sys.path:
+            sys.path.insert(0, str(repo_root))
+        from scripts.sync_contracts import _validate_api_contract
+
+        contract_text = (repo_root / "contracts" / "api-contract.yaml").read_text(encoding="utf-8")
+        self.assertEqual(_validate_api_contract(contract_text), [])
+
+        # Missing implemented route must fail.
+        missing_diag = contract_text.replace("    - method: POST\n      path: /node/diagnose\n", "", 1)
+        self.assertNotEqual(missing_diag, contract_text)
+        errs = _validate_api_contract(missing_diag)
+        self.assertTrue(any("POST /node/diagnose" in e and "missing route" in e for e in errs), errs)
+
+        # Stale route (including non-GET/POST methods like DELETE) must fail.
+        stale_del = contract_text + "    - method: DELETE\n      path: /nodes\n"
+        errs = _validate_api_contract(stale_del)
+        self.assertTrue(any("DELETE /nodes" in e and "stale route" in e for e in errs), errs)
+
+        # Renamed authenticated_routes section must fail.
+        renamed_sec = contract_text.replace("  authenticated_routes:", "  auth_routes:", 1)
+        errs = _validate_api_contract(renamed_sec)
+        self.assertTrue(any("http.authenticated_routes" in e for e in errs), errs)
+
+        # Drifted confirmation redline metadata must fail.
+        bad_redline = contract_text.replace('requires_field: "cleanup_confirmed"', 'requires_field: "force"', 1)
+        self.assertNotEqual(bad_redline, contract_text)
+        errs = _validate_api_contract(bad_redline)
+        self.assertTrue(any("cleanup_confirmed" in e for e in errs), errs)
+
+        # Delegated /s/device/* POST routes must be recognized as live (not stale).
+        self.assertIn("path: /s/device/claim", contract_text)
+        self.assertEqual(
+            [e for e in _validate_api_contract(contract_text) if "/s/device/claim" in e],
+            [],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

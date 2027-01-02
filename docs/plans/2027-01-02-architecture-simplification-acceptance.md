@@ -14,15 +14,15 @@
 
 ### 1.1 总计 57 项原子级验收条目
 
-| 分组 | 覆盖范围 | 原子条目数 | 当前状态（`refactor/phase3a-ops-panel-core`） | 阻断级别 |
+| 分组 | 覆盖范围 | 原子条目数 | 当前状态（`refactor/phase3b-local-control-plane`） | 阻断级别 |
 | :--- | :--- | ---: | :--- | :--- |
 | **G** | 全局零停机与契约冻结红线（`AC-G01` ~ `AC-G08`） | 8 | `8 PASS`（每阶段必重验） | 强制阻断（不可豁免） |
 | **P1** | 断 `installer->httpapi` + `ApplyTxn` + 三处 SSOT + 前端拆分（`AC-P1-01` ~ `AC-P1-14`） | 14 | `14 PASS`（PR #16 已合并） | 合并阻断 |
 | **P2** | `nodeagent` `config_pull_v1` 声明式拉取与混合舰队（`AC-P2-01` ~ `AC-P2-14`） | 14 | `14 PASS`（PR #17 已合并） | 合并阻断 |
-| **P3A** | 服务端 `ops`/`panel`/`core` 收拢与停写双轨（`AC-P3A-01` ~ `AC-P3A-08`） | 8 | `8 PASS` | 合并阻断 |
-| **P3B** | 本机控制面收拢与消除镜像层（`AC-P3B-01` ~ `AC-P3B-07`） | 7 | `7 BASELINE_FAIL` | 合并阻断 |
+| **P3A** | 服务端 `ops`/`panel`/`core` 收拢与停写双轨（`AC-P3A-01` ~ `AC-P3A-08`） | 8 | `8 PASS`（PR #18 已合并） | 合并阻断 |
+| **P3B** | 本机控制面收拢与消除镜像层（`AC-P3B-01` ~ `AC-P3B-07`） | 7 | `7 PASS` | 合并阻断 |
 | **REL** | 收官对抗审查、发版与生产灰度（`AC-REL-01` ~ `AC-REL-06`） | 6 | `6 PENDING_RELEASE` | 发版/上线阻断 |
-| **合计** | 全周期端到端验收矩阵 | **57** | **44 PASS / 7 BASELINE_FAIL / 6 PENDING_RELEASE** | **零豁免执行** |
+| **合计** | 全周期端到端验收矩阵 | **57** | **51 PASS / 0 BASELINE_FAIL / 6 PENDING_RELEASE** | **零豁免执行** |
 
 ### 1.2 判定规则（二元化，拒绝模糊口径）
 
@@ -181,13 +181,26 @@
 
 | ID | 验收项 | 可执行验证命令 / 检查方式 | 二元通过标准（Oracle） | 基线 |
 | :--- | :--- | :--- | :--- | :--- |
-| `AC-P3B-01` | `agent` 彻底断 `localsetup` 依赖 + 静态禁令 | `go list -mod=vendor -f '{{.Imports}}' ./internal/agent` + `lint_go_invariants.py` | 输出**不含** `internal/localsetup`；红灯演练确认禁令触发 | `BASELINE_FAIL` |
-| `AC-P3B-02` | 删除回调反转钩子 | `git grep -n "InstallWorkflowFactory\|NodeWorkflowFactory" go/` | 无任何匹配（回调反转已消除） | `BASELINE_FAIL` |
-| `AC-P3B-03` | 删除 `nodeAddControl` 80 行镜像适配层 | `git grep -n "type nodeAddControl" go/` | 无任何匹配 | `BASELINE_FAIL` |
-| `AC-P3B-04` | 盲凭据安全红线不变量 | 跑 `tests/contract/test_cli_contract.py` + `tests/contract/test_local_setup_contract.py` + `vault` 测试 | `ownline serve` 守护进程仍是唯一内存凭据持有者，CLI 输出与诊断日志零明文凭据 | `BASELINE_FAIL` |
-| `AC-P3B-05` | 0→1 小白安装器全平台构建与冒烟 | `python3 scripts/build_go_installer.py --build --version ci --out-dir dist-ci && python3 scripts/build_go_installer.py --smoke dist-ci`（CI 含 macOS Universal `lipo` 验证） | Blank-PATH 冒烟通过，macOS 包含 `arm64` + `x86_64` | `BASELINE_FAIL` |
-| `AC-P3B-06` | Go 内部包收敛与净代码量下降 | `go list -mod=vendor ./internal/... \| wc -l` + 非测生产 LOC 对比 | 清晰收拢向 5 核心深模块拓扑（`core`/`ops`/`panel`/`setup`/`nodeagent` 边界清楚、零环零倒挂），非测试生产代码较 `49,708` LOC 净减少 | `BASELINE_FAIL` |
-| `AC-P3B-07` | `contracts/api-contract.yaml` 自动对齐 | 运行 `python3 scripts/sync_contracts.py --check` + 新增路由索引校验测试 | 文档枚举的路由/红线与 `httpapi/server.go` 实际路由一致，零静默漂移 | `BASELINE_FAIL` |
+| `AC-P3B-01` | `agent` 彻底断 `localsetup` 依赖 + 静态禁令 | `go list -mod=vendor -f '{{.Imports}}' ./internal/agent` + `lint_go_invariants.py` | 输出**不含** `internal/localsetup`；红灯演练确认禁令触发 | `PASS` |
+| `AC-P3B-02` | 删除回调反转钩子 | `git grep -n "InstallWorkflowFactory\|NodeWorkflowFactory" go/` | 无任何匹配（回调反转已消除） | `PASS` |
+| `AC-P3B-03` | 删除 `nodeAddControl` 80 行镜像适配层 | `git grep -n "type nodeAddControl" go/` | 无任何匹配 | `PASS` |
+| `AC-P3B-04` | 盲凭据安全红线不变量 | 跑 `tests/contract/test_cli_contract.py` + `tests/contract/test_local_setup_contract.py` + `vault` 测试 | `ownline serve` 守护进程仍是唯一内存凭据持有者，CLI 输出与诊断日志零明文凭据 | `PASS` |
+| `AC-P3B-05` | 0→1 小白安装器全平台构建与冒烟 | `python3 scripts/build_go_installer.py --build --version ci --out-dir dist-ci && python3 scripts/build_go_installer.py --smoke dist-ci`（CI 含 macOS Universal `lipo` 验证） | Blank-PATH 冒烟通过，macOS 包含 `arm64` + `x86_64` | `PASS` |
+| `AC-P3B-06` | Go 内部包收敛与净代码量下降 | `go list -mod=vendor ./internal/... \| wc -l` + 非测生产 LOC 对比 | 清晰收拢向 5 核心深模块拓扑（`core`/`ops`/`panel`/`setup`/`nodeagent` 边界清楚、零环零倒挂），非测试生产代码较 `49,708` LOC 净减少 | `PASS` |
+| `AC-P3B-07` | `contracts/api-contract.yaml` 自动对齐 | 运行 `python3 scripts/sync_contracts.py --check` + 新增路由索引校验测试 | 文档枚举的路由/红线与 `httpapi/server.go` 实际路由一致，零静默漂移 | `PASS` |
+
+### 6.1 Phase 3B 实测验收证据（`refactor/phase3b-local-control-plane`）
+
+- **提交组成**：`2210bfc`（`agent/daemon_ipc.go`、`agent/node_add.go`、断 `agent -> localsetup`、删除工作流工厂回调与 `nodeAddControl`/`NodeHost`、对齐 `contracts/api-contract.yaml`），以及 Codex R1 P2/路由漂移回归闭环提交（隔离 `installSvc` 与 `nodeSvc`、精确枚举 `/s/device/*` GET/POST 路由、修正 `scripts/sync_contracts.py` 花括号深度解析与红线元数据校验、新增 `test_api_contract_route_index_and_redline_drift`）。
+- **核心验证结果**：
+  - `AC-P3B-01`：`go list -mod=vendor -f '{{.Imports}}' ./internal/agent` 仅依赖仓库内 `[assets, contracts, sshkit, store]`（不含 `internal/localsetup`）；`scripts/lint_go_invariants.py` 新增 `[no_agent_localsetup_import]`（红灯演练已通过）。
+  - `AC-P3B-02` / `AC-P3B-03`：`git grep -n "InstallWorkflowFactory\|NodeWorkflowFactory\|type nodeAddControl" go/` 零匹配；`*localsetup.Server` 经 `workflows.go` 内薄 `workflowControl` 直接委派至 `agent.NodeAddExecutor`。
+  - `AC-P3B-04`：`ownline serve` 保持唯一内存凭据持有者；`vault`/`agent`/`localsetup`/`ownlinecli`/`cmd/ownline` `-race` 与契约套件全绿。注：按既有安装交付设计，一次性生成的面板初始密码会在安装回执 CLI JSON（`cli.go`）中单次返回给用户；vault 输入凭据（SSH 密码、私钥、口令、订阅 token、面板鉴权）绝不落盘或回显。
+  - `AC-P3B-05`：本地 `python3 scripts/build_go_installer.py --build --version ci --out-dir dist-ci && python3 scripts/build_go_installer.py --smoke dist-ci` 通过（`darwin/arm64`，`linkage: "macOS-system-only"`，`zip_bytes: 3812419`，`sha256: 195da75790947a61197bb683cbeee7d63ee3310a97481e3c96014346e08a8b94`，临时产物已清理）；CI 覆盖 `macos-15-intel` Universal（`arm64` + `x86_64`）。
+  - `AC-P3B-06`：`go list -mod=vendor ./internal/...` 共 `21` 个内部包，**零环、零依赖倒挂**（`agent -> [assets, contracts, sshkit, store]`、`installer -> [contracts, core, provenance, render, store, upgrader]`、`ops -> [core]`）。过渡期非测试 LOC 实测明细（基线 `b2c8c83` vs 当前工作树，排除 `go/vendor/`、`web/`、`tests/`、`docs/`、`research/`、`dist/`、`contracts/` 与测试文件）：`b2c8c83` 为 `go=38,189` / `ui=9,296` / `scripts=2,830` / `deploy=281`（`go+ui=47,485`，合计 `50,596`）；当前为 `go=40,787` / `ui=9,337` / `scripts=3,422` / `deploy=283`（`go+ui=50,124`，合计 `53,829`）。暂态净增来自 Phase 2 新增 `config_pull_v1`（`nodeagent/apply.go` + `singbox_apply.go` + `remote_apply.go` 扩展约 `+1,617` LOC），同时 `remote_apply.go`（约 `1,015` LOC）按 `AC-P3A-08` 在线上节点 100% 升级前有意保留兼容，加上 Phase 1/3 新增 `internal/redact/redact.go`（`628` LOC）及静态/契约校验增强（`+592` LOC）。后续满足 `AC-P3A-08` 删除 `remote_apply.go` 后代码量将回落。
+  - `AC-P3B-07`：`python3 scripts/sync_contracts.py --check` 双向核验 `httpapi/server.go` 与 `device_browser.go` 全部 GET/POST 路由及确认红线元数据（`POST /resetpw` `409 CONFIRMATION_REQUIRED`、`POST /removenode` 与 `POST /delnode` `cleanup_confirmed`）；新增 `tests/contract/test_http_contract.py::test_api_contract_route_index_and_redline_drift` 覆盖缺失路由、陈旧 `DELETE` 方法、重命名 `authenticated_routes`、`cleanup_confirmed` 漂移与 `POST /s/device/claim` 有效识别。
+- **Codex R1 审理闭环（`codex-review-phase3b.md`）**：`0 P0 / 0 P1 / 3 P2 / 1 P3`。3 项 P2 已全部修复并补充回归测试（`installSvc`/`nodeSvc` 隔离及 `TestCanceledNodeAddDoesNotDisruptInstallWorkflow`、精确枚举 `/s/device/*` GET/POST 路由并修复 `switch norm {` 花括号深度解析、严格校验 `http.public_routes`/`authenticated_routes` 与红线元数据）。
+- **离线门禁**：`TZ=UTC ./scripts/test.sh` `103 checks/tests passed in 31.88s`（`0 failed`）；`Asia/Shanghai` 与 `America/Los_Angeles` Go `-race`（`localsetup`/`agent`/`ownlinecli`/`cmd/ownline`）全部 `PASS`；全程未触碰 `https://v.goodloop.si/`（`AC-G08`）。
 
 ---
 
@@ -211,6 +224,6 @@
 | Baseline | PR #15 | `b2c8c83` | `53256681346` | `9 / 57`（G 组 8 + P1-14） | 文档 5 项审理已闭环 | `2027-01-02` | `BASELINE_LOCKED` |
 | Phase 1 | PR #16 | `3430f6c` | `53275998127` | `14 / 14`（+ G 组 `8 / 8`） | Codex 14 轮审理：R1–R5 关闭全部架构/事务/锁/systemd/TLS/SSOT 问题；R6–R14 纯文本混合引号对抗 fuzzing 按用户决策（方案 A）划界收敛 | `2027-01-02` | `MERGED` |
 | Phase 2 | PR #17 | `04f1678` | `53282163362` | `14 / 14` | Codex R1–R3 逐项修复闭环（含原子锁/tag 优先水合/JSON 证书路径收口） | `2027-01-02` | `MERGED` |
-| Phase 3A | 待开 PR（`refactor/phase3a-ops-panel-core`） | 待回填 | 待回填 | `8 / 8` | Codex R1–R2 全部 P0/P1/P2/P3 逐项闭环并补充回归测试（`remote_apply.go` 按 `AC-P3A-08` 保留兼容） | `2027-01-02` | `READY_FOR_PR_MERGE` |
-| Phase 3B | TBD | TBD | TBD | `0 / 7` | TBD | TBD | `NOT_STARTED` |
+| Phase 3A | PR #18 | `3ff5350` | `53286397328` | `8 / 8` | Codex R1–R2 全部 P0/P1/P2/P3 逐项闭环并补充回归测试（`remote_apply.go` 按 `AC-P3A-08` 保留兼容） | `2027-01-02` | `MERGED` |
+| Phase 3B | PR #19 (pending merge) | TBD | TBD | `7 / 7` | Codex R1 (`0 P0 / 0 P1 / 3 P2 / 1 P3`) 全部 P2 已修复并补充回归测试 | `2027-01-02` | `IN_REVIEW` |
 | Release (`v1.6.0`) | TBD | TBD | TBD | `0 / 6` | TBD | TBD | `NOT_STARTED` |

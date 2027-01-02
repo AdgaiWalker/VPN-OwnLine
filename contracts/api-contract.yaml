@@ -1,6 +1,6 @@
 schema_version: 1
 contract_name: evergreen-ownline-api
-updated_at: "2026-12-08"
+updated_at: "2027-01-02"
 
 invariants:
   dual_http_prefix: "/api/<route> and /<route> must normalize identically"
@@ -68,27 +68,201 @@ http:
       status_when_ready: 204
       status_when_required: 303
       location_when_required: "/change-password"
+    - method: GET
+      path: /user
+    - method: GET
+      path: /join/agent/binary
+    - method: GET
+      path: /join/*
+    - method: GET
+      path: /s/*
+    - method: GET
+      path: /s/device/join
+    - method: GET
+      path: /s/device/feed/*
+    - method: GET
+      path: /sub
+    - method: POST
+      path: /s/device/claim
+      note: "Browser pairing cookie claim authenticated by one-time grant"
+    - method: POST
+      path: /s/device/resume
+      note: "Paired browser cookie authentication"
+    - method: POST
+      path: /s/device/acknowledge
+      note: "Paired browser cookie authentication"
+    - method: POST
+      path: /s/device/challenge
+      note: "Paired browser cookie authentication"
+    - method: POST
+      path: /s/device/prove
+      note: "Paired browser cookie authentication"
+    - method: POST
+      path: /join/agent/heartbeat
+      note: "Per-host Bearer token authentication (config_pull_v1 / telemetry)"
+    - method: POST
+      path: /node/join
+      note: "One-time join token authentication"
+    - method: POST
+      path: /join/register
+      note: "One-time join token authentication alias"
   authenticated_routes:
     - method: GET
-      path: /status.json
-      status: 200
+      path: /
     - method: GET
-      path: /nodes
-      status: 200
+      path: /backup
     - method: GET
-      path: /settings
-      status: 200
+      path: /billing
+    - method: GET
+      path: /bootstrap
+    - method: GET
+      path: /devices
+    - method: GET
+      path: /devices/status
+    - method: GET
+      path: /errors
     - method: GET
       path: /events
       content_type: "text/event-stream"
       note: "Incremental SSE stream; polling routes remain supported"
+    - method: GET
+      path: /feedback
+    - method: GET
+      path: /feedback/analysis
+    - method: GET
+      path: /feedback/summary
+    - method: GET
+      path: /job
+    - method: GET
+      path: /logs
+    - method: GET
+      path: /node/job
+    - method: GET
+      path: /nodes
+      status: 200
+    - method: GET
+      path: /probe/vantage
+    - method: GET
+      path: /qr
+    - method: GET
+      path: /quota.json
+    - method: GET
+      path: /quota/guard
+    - method: GET
+      path: /reconcile/status
+    - method: GET
+      path: /relay/status
+    - method: GET
+      path: /servers.json
+    - method: GET
+      path: /settings
+      status: 200
+    - method: GET
+      path: /status.json
+      status: 200
+    - method: GET
+      path: /syslogs
+    - method: GET
+      path: /system/check_update
+    - method: GET
+      path: /system/dependencies
+    - method: GET
+      path: /system/upgrade-status
+    - method: GET
+      path: /system/version
+    - method: GET
+      path: /traffic/stats
+    - method: GET
+      path: /traffic_stats.json
+    - method: GET
+      path: /usage.json
+    - method: GET
+      path: /ux/summary
+    - method: POST
+      path: /addnode
+    - method: POST
+      path: /api/relay/auto-pair
+    - method: POST
+      path: /billing/calibrate
+    - method: POST
+      path: /billing/resume
+    - method: POST
+      path: /billing/rule
+    - method: POST
+      path: /billing/topup
+    - method: POST
+      path: /credentials/change
+    - method: POST
+      path: /delnode
+      requires_field: "cleanup_confirmed"
+    - method: POST
+      path: /devices/code
+    - method: POST
+      path: /devices/pair
+    - method: POST
+      path: /devices/revoke
+    - method: POST
+      path: /domain/change
+    - method: POST
+      path: /editnode
+    - method: POST
+      path: /feedback
+    - method: POST
+      path: /hy2/toggle
+    - method: POST
+      path: /node/attach-agent
+    - method: POST
+      path: /node/check
+    - method: POST
+      path: /node/diagnose
+    - method: POST
+      path: /node/join-token
+    - method: POST
+      path: /node/warp/toggle
+    - method: POST
+      path: /password/change
+    - method: POST
+      path: /ping
+    - method: POST
+      path: /probe/vantage
+    - method: POST
+      path: /quota/reconcile
+    - method: POST
+      path: /quota/settings
+    - method: POST
+      path: /reconcile/apply
+    - method: POST
+      path: /relay/auto-pair
+    - method: POST
+      path: /relay/bind
+    - method: POST
+      path: /relay/switch
+    - method: POST
+      path: /relay/unbind
+    - method: POST
+      path: /removenode
+      requires_field: "cleanup_confirmed"
+    - method: POST
+      path: /render
+    - method: POST
+      path: /repair
     - method: POST
       path: /resetpw
       unconfirmed_status: 409
       unconfirmed_code: "CONFIRMATION_REQUIRED"
     - method: POST
-      path: /removenode
-      requires_field: "cleanup_confirmed"
+      path: /restore
     - method: POST
-      path: /delnode
-      requires_field: "cleanup_confirmed"
+      path: /rotate
+    - method: POST
+      path: /system/upgrade
+    - method: POST
+      path: /system/upgrade-kernel
+    - method: POST
+      path: /tencent/instances
+    - method: POST
+      path: /ux/episode
+    - method: POST
+      path: /verify
+    - method: POST
+      path: /warp/toggle

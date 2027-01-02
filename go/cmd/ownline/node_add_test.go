@@ -24,7 +24,6 @@ import (
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/core"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/httpapi"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/localsetup"
-	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/ownlinecli"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/store"
 	"golang.org/x/crypto/ssh"
 )
@@ -258,9 +257,9 @@ func newNodeE2EFixture(t *testing.T, nodeName, role string) *nodeE2EFixture {
 	})
 
 	setup, err := localsetup.NewServer(localsetup.ServerOptions{
+		StatePath:      statePath,
 		DiagLogPath:    diagPath,
 		PanelTransport: fx.master.Client().Transport,
-		NodeWorkflow:   ownlinecli.CLINodeWorkflow(Version, statePath),
 		OpenLocal:      func(dest string) { fx.pages <- dest },
 	})
 	if err != nil {

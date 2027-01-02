@@ -61,7 +61,7 @@ func TestCLIInstallLifecycleAndZeroLeak(t *testing.T) {
 		},
 	)
 	setup, err := localsetup.NewServer(localsetup.ServerOptions{
-		Session: session, DiagLogPath: diagPath, InstallWorkflow: cliInstallWorkflow(statePath),
+		Session: session, StatePath: statePath, DiagLogPath: diagPath,
 		OpenLocal: func(location string) { pages <- location },
 	})
 	if err != nil {

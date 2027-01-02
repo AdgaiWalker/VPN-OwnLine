@@ -7,8 +7,6 @@ import (
 	"errors"
 	"regexp"
 	"strings"
-
-	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/localsetup"
 )
 
 // NodeAddParams describes inputs for Service.NodeAdd.
@@ -80,14 +78,52 @@ type NodeStatusResult struct {
 	NextStep          string         `json:"next_step,omitempty"`
 }
 
-// Aliased directly to localsetup's canonical node-add DTOs to eliminate cross-package struct mirroring.
-type (
-	NodeJoinTokenSpec      = localsetup.NodeJoinTokenSpec
-	MasterCheckResult      = localsetup.NodeMasterCheck
-	NodeSSHPreflightResult = localsetup.NodeSSHPreflight
-	NodeSSHJoinResult      = localsetup.NodeSSHJoinOut
-	NodeVerifyResult       = localsetup.NodeVerifyOut
-)
+// Canonical node-add DTOs owned by internal/agent (no dependency on localsetup).
+type MasterCheckResult struct {
+	MasterOrigin   string
+	Version        string
+	Compatible     bool
+	NameConflict   bool
+	NodeCount      int
+	SubTokenDigest string
+}
+
+type NodeJoinTokenSpec struct {
+	Name        string
+	Role        string
+	Port        int
+	AutoPair    bool
+	LandingHost string
+}
+
+type NodeSSHPreflightResult struct {
+	TargetHost       string
+	Port             int
+	Username         string
+	Fingerprint      string
+	HostKeyType      string
+	Ready            bool
+	ExistingConflict bool
+	ConflictReason   string
+}
+
+type NodeSSHJoinResult struct {
+	Joined             bool
+	NodeName           string
+	NodeRole           string
+	PanelInstalled     bool
+	ProvenanceVerified bool
+}
+
+type NodeVerifyResult struct {
+	Joined            bool
+	Verified          bool
+	NodeName          string
+	NodeRole          string
+	NodeCount         int
+	SubTokenUnchanged bool
+	Health            map[string]any
+}
 
 type NodeJoinTokenOutput struct {
 	Token        string `json:"token,omitempty"`
