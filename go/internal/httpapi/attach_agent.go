@@ -412,7 +412,8 @@ unset ATTACH_TOKEN
 __OWNLINED_CONFIG_AND_UNIT__
 
 systemctl daemon-reload
-systemctl enable --now ownline-agent
+systemctl enable ownline-agent
+systemctl restart ownline-agent
 systemctl is-active --quiet ownline-agent
 echo "[INFO] ownline-agent attached for host=${AGENT_HOST}"
 `
@@ -557,11 +558,10 @@ type cachedExeSHA256 struct {
 
 var ownlinedBinaryCache cachedExeSHA256
 
-func serveOwnlinedBinary(w http.ResponseWriter, r *http.Request) {
+func resolveOwnlinedExecutableSHA256() (string, string, error) {
 	exePath, err := os.Executable()
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "master executable unavailable")
-		return
+		return "", "", err
 	}
 	resolved, err := filepath.EvalSymlinks(exePath)
 	if err == nil && resolved != "" {
@@ -569,15 +569,13 @@ func serveOwnlinedBinary(w http.ResponseWriter, r *http.Request) {
 	}
 	f, err := os.Open(exePath)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "master executable unreadable")
-		return
+		return "", "", err
 	}
 	defer f.Close()
 
 	fi, err := f.Stat()
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "master executable stat failed")
-		return
+		return "", "", err
 	}
 	mtimeNS := fi.ModTime().UnixNano()
 	size := fi.Size()
@@ -592,12 +590,7 @@ func serveOwnlinedBinary(w http.ResponseWriter, r *http.Request) {
 	if sumHex == "" {
 		h := sha256.New()
 		if _, err := io.Copy(h, f); err != nil {
-			writeErr(w, http.StatusInternalServerError, "failed hashing master executable")
-			return
-		}
-		if _, err := f.Seek(0, io.SeekStart); err != nil {
-			writeErr(w, http.StatusInternalServerError, "failed rewinding master executable")
-			return
+			return "", "", err
 		}
 		sumHex = hex.EncodeToString(h.Sum(nil))
 		ownlinedBinaryCache.mu.Lock()
@@ -607,6 +600,21 @@ func serveOwnlinedBinary(w http.ResponseWriter, r *http.Request) {
 		ownlinedBinaryCache.sha256 = sumHex
 		ownlinedBinaryCache.mu.Unlock()
 	}
+	return exePath, sumHex, nil
+}
+
+func serveOwnlinedBinary(w http.ResponseWriter, r *http.Request) {
+	exePath, sumHex, err := resolveOwnlinedExecutableSHA256()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "master executable unavailable")
+		return
+	}
+	f, err := os.Open(exePath)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "master executable unreadable")
+		return
+	}
+	defer f.Close()
 
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Cache-Control", "no-store")

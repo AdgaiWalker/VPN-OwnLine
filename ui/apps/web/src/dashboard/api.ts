@@ -181,6 +181,13 @@ export interface BillingHostEntry {
   rule_configured: boolean;
   agent_registered: boolean;
   agent_online: boolean;
+  agent_version?: string;
+  agent_arch?: string;
+  agent_capabilities?: string[];
+  agent_self_update?: boolean;
+  agent_config_pull?: boolean;
+  agent_upgrade_status?: "up_to_date" | "syncing" | "failed" | "manual_upgrade_needed" | "";
+  agent_upgrade_error?: string;
   last_seen_at?: string;
   singbox_active: boolean;
   quota_paused: boolean;

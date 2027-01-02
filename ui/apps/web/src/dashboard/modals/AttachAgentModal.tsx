@@ -36,7 +36,7 @@ export function AttachAgentBody({ host, nodeName, onClose }: { host: string; nod
   return (
     <>
       <p class="small muted" style="margin:0">
-        仅安装轻量流量统计 agent，不重启 sing-box，不影响代理与 SSH 连接；令牌 {mins} 分钟有效且仅可使用一次。
+        安装或升级轻量节点 agent，不重启 sing-box，不影响代理与 SSH 连接；令牌 {mins} 分钟有效且仅可使用一次。
       </p>
       {loadingCmd ? (
         <div class="card-subtle small muted">正在生成一次性接入命令...</div>

@@ -3,6 +3,8 @@ package nodeagent
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
+	"strings"
 )
 
 const (
@@ -14,13 +16,101 @@ const (
 	ServiceStatePaused  = "paused"
 
 	CapabilityConfigPullV1       = "config_pull_v1"
+	CapabilityAgentSelfUpdateV1  = "agent_self_update_v1"
 	RealityPrivateKeyPlaceholder = "__OWNLINE_PRESERVE_REALITY_PRIVATE_KEY__"
 	MaxDesiredConfigBundleBytes  = 128 * 1024
+	MaxAgentBinaryBytes          = 64 << 20
+	DefaultReleaseRepository     = "AdgaiWalker/VPN-OwnLine"
 	ApplyStatusApplied           = "applied"
 	ApplyStatusStaged            = "staged"
 	ApplyStatusRolledBack        = "rolled_back"
 	ApplyStatusFailed            = "failed"
+	UpgradeStatusApplied         = "applied"
+	UpgradeStatusFailed          = "failed"
 )
+
+// DesiredAgentUpgrade instructs a capable remote nodeagent to self-upgrade its
+// ownlined binary without touching sing-box or SSH.
+type DesiredAgentUpgrade struct {
+	Version      string `json:"version"`
+	Arch         string `json:"arch"`
+	SHA256       string `json:"sha256,omitempty"`
+	DownloadPath string `json:"download_path,omitempty"`
+	ReleaseRepo  string `json:"release_repo,omitempty"`
+}
+
+// UpgradeReport summarizes the edge node's latest agent_self_update_v1 attempt.
+type UpgradeReport struct {
+	TargetVersion string `json:"target_version"`
+	BinarySHA256  string `json:"binary_sha256,omitempty"`
+	Status        string `json:"status"` // applied | failed
+	Error         string `json:"error,omitempty"`
+	AttemptedAt   string `json:"attempted_at,omitempty"`
+}
+
+func parseStrictSemver(v string) (major, minor, patch int, ok bool) {
+	s := strings.TrimSpace(v)
+	s = strings.TrimPrefix(s, "v")
+	if s == "" {
+		return 0, 0, 0, false
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) != 3 {
+		return 0, 0, 0, false
+	}
+	vals := [3]int{}
+	for i, p := range parts {
+		if p == "" {
+			return 0, 0, 0, false
+		}
+		for j := 0; j < len(p); j++ {
+			if p[j] < '0' || p[j] > '9' {
+				return 0, 0, 0, false
+			}
+		}
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 0 {
+			return 0, 0, 0, false
+		}
+		vals[i] = n
+	}
+	return vals[0], vals[1], vals[2], true
+}
+
+// CompareSemver compares two strict MAJOR.MINOR.PATCH versions (optional leading 'v').
+// Returns -1, 0, or 1 with ok=true when both strings are valid semver.
+func CompareSemver(a, b string) (int, bool) {
+	aMaj, aMin, aPat, aOK := parseStrictSemver(a)
+	bMaj, bMin, bPat, bOK := parseStrictSemver(b)
+	if !aOK || !bOK {
+		return 0, false
+	}
+	if aMaj != bMaj {
+		if aMaj < bMaj {
+			return -1, true
+		}
+		return 1, true
+	}
+	if aMin != bMin {
+		if aMin < bMin {
+			return -1, true
+		}
+		return 1, true
+	}
+	if aPat != bPat {
+		if aPat < bPat {
+			return -1, true
+		}
+		return 1, true
+	}
+	return 0, true
+}
+
+// IsUpgradeNeeded reports whether target is a valid semver strictly greater than current.
+func IsUpgradeNeeded(current, target string) bool {
+	cmp, ok := CompareSemver(target, current)
+	return ok && cmp > 0
+}
 
 // ApplyReport summarizes the edge node's latest config_pull_v1 reconciliation attempt.
 type ApplyReport struct {
@@ -93,12 +183,14 @@ type HeartbeatRequest struct {
 	SingBoxActive         bool         `json:"singbox_active"`
 	QuotaPaused           bool         `json:"quota_paused"`
 	ConfigSHA256          string       `json:"config_sha256,omitempty"`
-	AgentVersion          string       `json:"agent_version,omitempty"`
-	LastError             string       `json:"last_error,omitempty"`
-	OfflineGuardTripped   bool         `json:"offline_guard_tripped,omitempty"`
-	Capabilities          []string     `json:"capabilities,omitempty"`
-	AppliedTemplateSHA256 string       `json:"applied_template_sha256,omitempty"`
-	LastApply             *ApplyReport `json:"last_apply,omitempty"`
+	AgentVersion          string         `json:"agent_version,omitempty"`
+	Arch                  string         `json:"arch,omitempty"`
+	LastError             string         `json:"last_error,omitempty"`
+	OfflineGuardTripped   bool           `json:"offline_guard_tripped,omitempty"`
+	Capabilities          []string       `json:"capabilities,omitempty"`
+	AppliedTemplateSHA256 string         `json:"applied_template_sha256,omitempty"`
+	LastApply             *ApplyReport   `json:"last_apply,omitempty"`
+	LastUpgrade           *UpgradeReport `json:"last_upgrade,omitempty"`
 }
 
 // LocalGuardPolicy translates any master billing rule (package or prepaid) into
@@ -123,6 +215,7 @@ type HeartbeatResponse struct {
 	PauseReason    string               `json:"pause_reason,omitempty"`
 	LocalGuard     *LocalGuardPolicy    `json:"local_guard,omitempty"`
 	DesiredConfig  *DesiredConfigBundle `json:"desired_config,omitempty"`
+	DesiredUpgrade *DesiredAgentUpgrade `json:"desired_upgrade,omitempty"`
 	PendingTask    *DiagTask            `json:"pending_task,omitempty"`
 	Error          string               `json:"error,omitempty"`
 }

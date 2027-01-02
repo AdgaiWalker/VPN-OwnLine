@@ -283,6 +283,12 @@ export function NodesSection() {
                         ) : bh?.quota_paused || bh?.status.state === "tripped" ? (
                           <span class="tag bad">已熔断</span>
                         ) : null}
+                        {bh?.agent_upgrade_status === "syncing" && (
+                          <span class="tag warn">同步中</span>
+                        )}
+                        {bh?.agent_upgrade_status === "failed" && (
+                          <span class="tag bad" title={bh.agent_upgrade_error || "节点自动同步失败"}>同步失败</span>
+                        )}
                       </div>
                       <div class="node-telemetry mono">
                         {s.host && <span>{s.host}</span>}

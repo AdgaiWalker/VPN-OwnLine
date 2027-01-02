@@ -965,4 +965,66 @@ describe("DashboardApp (Preact 10 single-base console)", () => {
     await Promise.resolve();
     expect(container.querySelector("#settings-dialog")).toBeTruthy();
   });
+
+  it("renders fleet version sync status in Settings and opens one-time bridge upgrade for legacy agents", async () => {
+    const boot = makeBootstrap() as ReturnType<typeof makeBootstrap> & { billing: Record<string, unknown> };
+    boot.settings!.version = "v1.6.1";
+    boot.billing = {
+      ok: true,
+      fleet_total: { host_count: 3, online_agents: 2, this_cycle_rx_gb: 0, this_cycle_tx_gb: 0, this_cycle_billed_gb: 0, by_role_billed_gb: {}, mixed_relay_and_exit: false, estimated_cost_by_currency: {} },
+      hosts: {
+        "198.51.100.1": {
+          host: "198.51.100.1", name: "master-sv", role: "exit", local: true, rule_configured: false,
+          agent_registered: true, agent_online: true, agent_version: "v1.6.1", agent_upgrade_status: "up_to_date",
+          singbox_active: true, quota_paused: false, manual_paused: false, data_source: "tencent",
+          rule: { mode: "unlimited" }, status: { state: "ok" },
+        },
+        "198.51.100.20": {
+          host: "198.51.100.20", name: "synced-node", role: "exit", local: false, rule_configured: false,
+          agent_registered: true, agent_online: true, agent_version: "v1.6.1", agent_upgrade_status: "up_to_date",
+          singbox_active: true, quota_paused: false, manual_paused: false, data_source: "agent",
+          rule: { mode: "unlimited" }, status: { state: "ok" },
+        },
+        "198.51.100.30": {
+          host: "198.51.100.30", name: "syncing-node", role: "exit", local: false, rule_configured: false,
+          agent_registered: true, agent_online: true, agent_version: "v1.6.0", agent_upgrade_status: "syncing",
+          singbox_active: true, quota_paused: false, manual_paused: false, data_source: "agent",
+          rule: { mode: "unlimited" }, status: { state: "ok" },
+        },
+        "198.51.100.40": {
+          host: "198.51.100.40", name: "legacy-or", role: "exit", local: false, rule_configured: false,
+          agent_registered: true, agent_online: true, agent_version: "v1.5.2", agent_upgrade_status: "manual_upgrade_needed",
+          singbox_active: true, quota_paused: false, manual_paused: false, data_source: "agent",
+          rule: { mode: "unlimited" }, status: { state: "ok" },
+        },
+      },
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/api/bootstrap")) return jsonRes(boot);
+        if (url.includes("/api/node/attach-agent")) {
+          return jsonRes({ ok: true, command: "curl -fsSL https://v.example.com/join/attach/tok | bash", expires_in: 900 });
+        }
+        return jsonRes({ ok: true });
+      }),
+    );
+
+    const { activeModal } = await import("../dashboard/state");
+    const { container, getByText } = render(<DashboardApp />);
+    await waitFor(() => expect(container.textContent).toContain("US-Exit-01"), { timeout: 4000 });
+    activeModal.value = { kind: "settings" };
+    await waitFor(() => expect(container.querySelector("#fleet-version-sync")).toBeTruthy(), { timeout: 4000 });
+    const syncText = container.querySelector("#fleet-version-sync")?.textContent || "";
+    expect(syncText).toContain("节点版本同步（1/3 已同步至 v1.6.1）");
+    expect(syncText).toContain("synced-node");
+    expect(syncText).toContain("已同步");
+    expect(syncText).toContain("syncing-node");
+    expect(syncText).toContain("自动同步中...");
+    expect(syncText).toContain("legacy-or");
+    expect(syncText).toContain("旧版需一次性过桥升级");
+    fireEvent.click(getByText("一次性升级"));
+    await waitFor(() => expect(container.querySelector("#attach-agent-command")?.textContent).toContain("/join/attach/tok"), { timeout: 4000 });
+  });
 });
