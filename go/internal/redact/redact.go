@@ -38,11 +38,14 @@ var (
 		"join-token":    true,
 		"agent_token":   true,
 		"sub_url":       true,
-		"command":       true,
 		"vault_handle":  true,
-		"check_token":   true,
-		"approval_id":   true,
-		"proof":         true,
+	}
+
+	diagOnlySensitiveKeys = map[string]bool{
+		"command":     true,
+		"check_token": true,
+		"approval_id": true,
+		"proof":       true,
 	}
 
 	secretKeySubstrs = []string{
@@ -61,8 +64,8 @@ func RedactText(s string) string {
 	return out
 }
 
-// IsSecretKey reports whether a map/object key holds sensitive material that
-// must be masked or stripped in logs, diagnostics, and feedback payloads.
+// IsSecretKey reports whether a map/object key holds credential or secret material
+// that must be rejected in non-vault requests and masked in logs/feedback.
 func IsSecretKey(key string) bool {
 	low := strings.ToLower(strings.TrimSpace(key))
 	if low == "" || safeMetaKeys[low] {
@@ -77,4 +80,11 @@ func IsSecretKey(key string) bool {
 		}
 	}
 	return false
+}
+
+// IsDiagSensitiveKey reports whether a key must be redacted before persisting
+// diagnostic event logs (superset of IsSecretKey including ephemeral handles/commands).
+func IsDiagSensitiveKey(key string) bool {
+	low := strings.ToLower(strings.TrimSpace(key))
+	return IsSecretKey(low) || diagOnlySensitiveKeys[low]
 }

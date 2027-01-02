@@ -23,7 +23,7 @@ func redactDiagValue(v any) any {
 	case map[string]string:
 		out := make(map[string]any, len(val))
 		for k, sv := range val {
-			if redact.IsSecretKey(k) {
+			if redact.IsDiagSensitiveKey(k) {
 				out[k] = "[REDACTED]"
 				continue
 			}
@@ -55,7 +55,7 @@ func RedactDiagDetail(detail map[string]any) map[string]any {
 	}
 	out := make(map[string]any, len(detail))
 	for k, v := range detail {
-		if redact.IsSecretKey(k) {
+		if redact.IsDiagSensitiveKey(k) {
 			out[k] = "[REDACTED]"
 			continue
 		}

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Icon, SecretInput, useAsyncAction } from "../../kit";
 import {
+  APP_VERSION,
   decryptBackupPayload,
   encryptBackupPayload,
   isEncryptedBackupEnvelope,
@@ -111,8 +112,7 @@ export function SettingsBody({ onClose }: { onClose: () => void }) {
     <>
       <div class="card-subtle">
         <div class="banner-row">
-          {/* Coordinator wires APP_VERSION from ../sdk after ssot-unify merge */}
-          <div><strong>系统版本</strong> <span class="version-tag mono num" id="current-version-tag">{settings.value.version || "v1.5.11"}</span></div>
+          <div><strong>系统版本</strong> <span class="version-tag mono num" id="current-version-tag">{settings.value.version || APP_VERSION}</span></div>
           <button class="btn tiny" type="button" id="btn-check-update" disabled={busy || upd.upgrading} onClick={checkUpd}>检查更新</button>
         </div>
         {upd.status && <div class="small muted" style="margin-top:6px">{upd.status}</div>}

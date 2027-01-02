@@ -49,17 +49,26 @@ func TestIsSecretKeyAndSafeMetaKeys(t *testing.T) {
 		"secret", "secret_id", "secret_key", "token", "auth", "authorization",
 		"join_token", "join-token", "agent_token", "sub_token", "sub_url",
 		"cookie", "credential", "credentials", "proxy_url", "isp_proxy",
-		"raw_input", "command", "vault_handle", "check_token", "approval_id", "proof",
+		"raw_input", "vault_handle",
 	}
 	for _, k := range secrets {
-		if !IsSecretKey(k) {
-			t.Fatalf("expected IsSecretKey(%q) == true", k)
+		if !IsSecretKey(k) || !IsDiagSensitiveKey(k) {
+			t.Fatalf("expected IsSecretKey/IsDiagSensitiveKey(%q) == true", k)
+		}
+	}
+	diagOnly := []string{"command", "check_token", "approval_id", "proof"}
+	for _, k := range diagOnly {
+		if IsSecretKey(k) {
+			t.Fatalf("expected IsSecretKey(%q) == false", k)
+		}
+		if !IsDiagSensitiveKey(k) {
+			t.Fatalf("expected IsDiagSensitiveKey(%q) == true", k)
 		}
 	}
 	safe := []string{"", "auth_type", "credential_type", "token_ttl", "status", "node_name", "confirm"}
 	for _, k := range safe {
-		if IsSecretKey(k) {
-			t.Fatalf("expected IsSecretKey(%q) == false", k)
+		if IsSecretKey(k) || IsDiagSensitiveKey(k) {
+			t.Fatalf("expected IsSecretKey/IsDiagSensitiveKey(%q) == false", k)
 		}
 	}
 }
