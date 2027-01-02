@@ -175,9 +175,9 @@ func newCLIBillingFixture(t *testing.T, legacyHost string) *cliBillingFixture {
 	})
 
 	setup, err := localsetup.NewServer(localsetup.ServerOptions{
+		StatePath:      statePath,
 		DiagLogPath:    diagPath,
 		PanelTransport: fx.master.Client().Transport,
-		NodeWorkflow:   CLINodeWorkflow("v1.3.15", statePath),
 		OpenLocal:      func(dest string) { fx.pages <- dest },
 	})
 	if err != nil {

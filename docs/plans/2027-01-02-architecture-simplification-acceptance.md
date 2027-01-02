@@ -211,6 +211,6 @@
 | Baseline | PR #15 | `b2c8c83` | `53256681346` | `9 / 57`（G 组 8 + P1-14） | 文档 5 项审理已闭环 | `2027-01-02` | `BASELINE_LOCKED` |
 | Phase 1 | PR #16 | `3430f6c` | `53275998127` | `14 / 14`（+ G 组 `8 / 8`） | Codex 14 轮审理：R1–R5 关闭全部架构/事务/锁/systemd/TLS/SSOT 问题；R6–R14 纯文本混合引号对抗 fuzzing 按用户决策（方案 A）划界收敛 | `2027-01-02` | `MERGED` |
 | Phase 2 | PR #17 | `04f1678` | `53282163362` | `14 / 14` | Codex R1–R3 逐项修复闭环（含原子锁/tag 优先水合/JSON 证书路径收口） | `2027-01-02` | `MERGED` |
-| Phase 3A | 待开 PR（`refactor/phase3a-ops-panel-core`） | 待回填 | 待回填 | `8 / 8` | Codex R1–R2 全部 P0/P1/P2/P3 逐项闭环并补充回归测试（`remote_apply.go` 按 `AC-P3A-08` 保留兼容） | `2027-01-02` | `READY_FOR_PR_MERGE` |
+| Phase 3A | PR #18 | `3ff5350` | `53286397328` | `8 / 8` | Codex R1–R2 全部 P0/P1/P2/P3 逐项闭环并补充回归测试（`remote_apply.go` 按 `AC-P3A-08` 保留兼容） | `2027-01-02` | `MERGED` |
 | Phase 3B | TBD | TBD | TBD | `0 / 7` | TBD | TBD | `NOT_STARTED` |
 | Release (`v1.6.0`) | TBD | TBD | TBD | `0 / 6` | TBD | TBD | `NOT_STARTED` |

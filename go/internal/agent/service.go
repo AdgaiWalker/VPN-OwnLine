@@ -14,7 +14,6 @@ import (
 
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/assets"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/contracts"
-	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/localsetup"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/sshkit"
 )
 
@@ -203,7 +202,7 @@ func NewService(version string, control Control) *Service {
 	return &Service{
 		Version:         version,
 		Control:         control,
-		Jobs:            Jobs{Dir: filepath.Join(filepath.Dir(localsetup.DefaultStatePath()), "jobs")},
+		Jobs:            Jobs{Dir: filepath.Join(filepath.Dir(DefaultStatePath()), "jobs")},
 		sessions:        map[string]*session{},
 		runningNodeAdds: map[string]bool{},
 	}
@@ -234,7 +233,7 @@ func Doctor(version string) Fields {
 	deps, e3 := contracts.LoadDependencies()
 	bundle := len(assets.LocalSetupHTML()) > 0 && len(assets.LocalVaultHTML()) > 0 && len(assets.DeployPayloadTarGz()) > 0 && len(assets.OwnLineSkillMD()) > 0
 	valid := e1 == nil && e2 == nil && e3 == nil && len(ob.VPSOptions) > 0 && len(cat.Errors) > 0 && len(deps.Components) >= 2
-	return Fields{"ok": bundle && valid, "checked": true, "bundle_ready": bundle, "contracts_ready": valid, "version": version, "arch": runtime.GOARCH, "platform": runtime.GOOS, "go_version": runtime.Version(), "runtime": "go", "frozen": true, "ca_bundle_ready": true, "gui_available": localsetup.IsGUIAvailable(), "daemon_running": localsetup.ProbeRunningDaemon(localsetup.DefaultStatePath()) != nil, "linux_servers_bundled": sshkit.HasBundledServers()}
+	return Fields{"ok": bundle && valid, "checked": true, "bundle_ready": bundle, "contracts_ready": valid, "version": version, "arch": runtime.GOARCH, "platform": runtime.GOOS, "go_version": runtime.Version(), "runtime": "go", "frozen": true, "ca_bundle_ready": true, "gui_available": IsGUIAvailable(), "daemon_running": ProbeRunningDaemon(DefaultStatePath()) != nil, "linux_servers_bundled": sshkit.HasBundledServers()}
 }
 
 var (
@@ -410,7 +409,7 @@ func (s *Service) observe(ctx context.Context, name string, in Input) Result {
 			r.State = Fields{"events": events, "event_count": len(events)}
 			return attach(r, j)
 		}
-		events := SafeEvents(localsetup.NewDiagLogger(localsetup.DefaultDiagLogPath()).ReadRecent(in.Limit))
+		events := SafeEvents(ReadRecentDiagEvents(DefaultDiagLogPath(), in.Limit))
 		r.State = Fields{"events": events, "event_count": len(events)}
 		return r
 	}

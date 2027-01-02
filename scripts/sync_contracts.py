@@ -107,11 +107,79 @@ def _validate_ai_domains(data: dict) -> list[str]:
     return errs
 
 
+def _extract_server_http_routes(server_go: Path) -> set[tuple[str, str]]:
+    """Extract (METHOD, PATH) routes handled by httpapi.Server.ServeHTTP."""
+    src = server_go.read_text(encoding="utf-8")
+    marker = "func (s *Server) ServeHTTP("
+    idx = src.find(marker)
+    if idx < 0:
+        return set()
+    body = src[idx:]
+    routes: set[tuple[str, str]] = set()
+    mode = "PRE"
+    for line in body.splitlines():
+        s = line.strip()
+        if "r.Method == http.MethodGet" in s:
+            mode = "GET"
+            continue
+        if "r.Method == http.MethodPost" in s:
+            mode = "POST"
+            continue
+        if s.startswith("if strings.HasPrefix(rawPath,"):
+            m = re.search(r'HasPrefix\(rawPath,\s*"([^"]+)"\)', s)
+            if m and mode in ("PRE", "GET"):
+                routes.add(("GET", m.group(1) + "*"))
+        if "rawPath ==" in s and mode in ("GET", "POST"):
+            for m in re.finditer(r'rawPath\s*==\s*"([^"]+)"', s):
+                routes.add((mode, m.group(1)))
+        if s.startswith("case ") and s.endswith(":") and mode in ("GET", "POST"):
+            for val in re.findall(r'"([^"]*)"', s):
+                routes.add((mode, "/" if val == "" else val))
+    return routes
+
+
+def _extract_yaml_http_routes(text: str) -> set[tuple[str, str]]:
+    """Extract (METHOD, PATH) entries under http.public_routes/authenticated_routes."""
+    routes: set[tuple[str, str]] = set()
+    in_http = False
+    cur_method: str | None = None
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        if indent == 0:
+            in_http = stripped == "http:"
+            cur_method = None
+            continue
+        if not in_http:
+            continue
+        m_meth = re.match(r"-\s+method:\s*(GET|POST)\s*$", stripped)
+        if m_meth:
+            cur_method = m_meth.group(1)
+            continue
+        m_path = re.match(r"path:\s*(\S+)\s*$", stripped)
+        if m_path and cur_method:
+            routes.add((cur_method, m_path.group(1).strip('"')))
+            cur_method = None
+    return routes
+
+
 def _validate_api_contract(text: str) -> list[str]:
     errs = []
     for needle in ("schema_version:", "invariants:", "cli:", "http:", "/ping", "/password/state", "/nodes", "/resetpw", "/removenode"):
         if needle not in text:
             errs.append(f"api-contract.yaml missing required section/entry {needle!r}")
+    server_go = ROOT / "go" / "internal" / "httpapi" / "server.go"
+    if server_go.exists():
+        code_routes = _extract_server_http_routes(server_go)
+        doc_routes = _extract_yaml_http_routes(text)
+        missing = sorted(code_routes - doc_routes)
+        stale = sorted(doc_routes - code_routes)
+        for meth, path in missing:
+            errs.append(f"api-contract.yaml missing route implemented in server.go: {meth} {path}")
+        for meth, path in stale:
+            errs.append(f"api-contract.yaml lists stale route not found in server.go: {meth} {path}")
     return errs
 
 

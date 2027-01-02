@@ -7,11 +7,12 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/agent"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/sshkit"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/vault"
 )
 
-// NodeOpError is a structured, secret-free error returned by in-process NodeHost operations.
+// NodeOpError is a structured, secret-free error returned by in-process node-add operations.
 type NodeOpError struct {
 	Status  int
 	Code    string
@@ -25,69 +26,63 @@ func (e *NodeOpError) Error() string {
 	return e.Code
 }
 
-type NodeMasterCheck struct {
-	MasterOrigin   string
-	Version        string
-	Compatible     bool
-	NameConflict   bool
-	NodeCount      int
-	SubTokenDigest string
+type (
+	NodeMasterCheck   = agent.MasterCheckResult
+	NodeJoinTokenSpec = agent.NodeJoinTokenSpec
+	NodeJoinTokenOut  = agent.NodeJoinTokenOutput
+	NodeSSHPreflight  = agent.NodeSSHPreflightResult
+	NodeSSHJoinOut    = agent.NodeSSHJoinResult
+	NodeVerifyOut     = agent.NodeVerifyResult
+)
+
+func toAgentNodeErr(err error, fallback string) error {
+	if err == nil {
+		return nil
+	}
+	var op *NodeOpError
+	if errors.As(err, &op) {
+		switch op.Code {
+		case "JOIN_TOKEN_EXPIRED":
+			return agent.ErrJoinTokenExpired
+		case "TARGET_CHANGED", "HOST_KEY_CHANGED":
+			return agent.ErrTargetChanged
+		case "NODE_CONFLICT", "NODE_EXISTS", "EXISTING_INSTALL":
+			return agent.ErrNodeConflict
+		default:
+			return &agent.NodeAddError{Code: op.Code, Message: op.Message}
+		}
+	}
+	return &agent.NodeAddError{Code: fallback, Message: err.Error()}
 }
 
-type NodeJoinTokenSpec struct {
-	Name        string
-	Role        string
-	Port        int
-	AutoPair    bool
-	LandingHost string
+// Direct agent.NodeAddExecutor implementation on *Server (eliminates nodeAddControl mirror adapter).
+func (s *Server) CheckMasterForNodeAdd(ctx context.Context, panelHandle, nodeName string) (agent.MasterCheckResult, error) {
+	res, err := s.NodeCheckMaster(ctx, panelHandle, nodeName)
+	return res, toAgentNodeErr(err, "NODE_ADD_FAILED")
 }
 
-type NodeJoinTokenOut struct {
-	Command      string
-	ExpiresIn    int
-	ExpiresAt    int64
-	MasterOrigin string
+func (s *Server) IssueNodeJoinToken(ctx context.Context, panelHandle string, req agent.NodeJoinTokenSpec) (agent.NodeJoinTokenOutput, error) {
+	res, err := s.NodeIssueJoinToken(ctx, panelHandle, req)
+	return res, toAgentNodeErr(err, "NODE_ADD_FAILED")
 }
 
-type NodeSSHPreflight struct {
-	TargetHost       string
-	Port             int
-	Username         string
-	Fingerprint      string
-	HostKeyType      string
-	Ready            bool
-	ExistingConflict bool
-	ConflictReason   string
+func (s *Server) PreflightNodeSSH(ctx context.Context, sshHandle, pinnedFP string) (agent.NodeSSHPreflightResult, error) {
+	res, err := s.NodeSSHPreflight(ctx, sshHandle, pinnedFP)
+	return res, toAgentNodeErr(err, "SSH_PREFLIGHT_FAILED")
 }
 
-type NodeSSHJoinOut struct {
-	Joined             bool
-	NodeName           string
-	NodeRole           string
-	PanelInstalled     bool
-	ProvenanceVerified bool
+func (s *Server) ExecuteNodeSSHJoin(ctx context.Context, panelHandle, sshHandle, pinnedFP string, req agent.NodeJoinTokenSpec) (agent.NodeSSHJoinResult, error) {
+	res, err := s.NodeSSHJoin(ctx, panelHandle, sshHandle, pinnedFP, req)
+	return res, toAgentNodeErr(err, "NODE_JOIN_FAILED")
 }
 
-type NodeVerifyOut struct {
-	Joined            bool
-	Verified          bool
-	NodeName          string
-	NodeRole          string
-	NodeCount         int
-	SubTokenUnchanged bool
-	Health            map[string]any
+func (s *Server) PairRelayNode(ctx context.Context, panelHandle, nodeName, landingHost string) error {
+	return toAgentNodeErr(s.NodeRelayPair(ctx, panelHandle, nodeName, landingHost), "RELAY_PAIR_FAILED")
 }
 
-// NodeHost provides direct in-process node-add execution on the localsetup Server,
-// eliminating redundant intra-process loopback HTTP hops and short HTTP timeouts.
-type NodeHost interface {
-	NodeCheckMaster(ctx context.Context, panelHandle, nodeName string) (NodeMasterCheck, error)
-	NodeIssueJoinToken(ctx context.Context, panelHandle string, req NodeJoinTokenSpec) (NodeJoinTokenOut, error)
-	NodeSSHPreflight(ctx context.Context, sshHandle, pinnedFP string) (NodeSSHPreflight, error)
-	NodeSSHJoin(ctx context.Context, panelHandle, sshHandle, pinnedFP string, req NodeJoinTokenSpec) (NodeSSHJoinOut, error)
-	NodeRelayPair(ctx context.Context, panelHandle, nodeName, landingHost string) error
-	NodeVerify(ctx context.Context, panelHandle, nodeName string) (NodeVerifyOut, error)
-	ClearVaultHandle(handle string)
+func (s *Server) PollAndVerifyNode(ctx context.Context, panelHandle, nodeName string) (agent.NodeVerifyResult, error) {
+	res, err := s.NodeVerify(ctx, panelHandle, nodeName)
+	return res, toAgentNodeErr(err, "NODE_VERIFY_FAILED")
 }
 
 func (s *Server) recordSubBaseline(origin, subToken string) {

@@ -21,6 +21,7 @@ GO_SECRET_LOG_RE = re.compile(
 ALLOWED_GO_MODS = frozenset({"golang.org/x/crypto", "golang.org/x/sys"})
 HTTPAPI_IMPORT_PATH = "github.com/AdgaiWalker/VPN-OwnLine/go/internal/httpapi"
 HTTPAPI_IMPORT_ALLOWED_PREFIXES = ("go/cmd/ownlined/", "go/internal/httpapi/")
+LOCALSETUP_IMPORT_PATH = "github.com/AdgaiWalker/VPN-OwnLine/go/internal/localsetup"
 NO_NET_HTTP_PREFIXES = (
     "go/internal/core/",
     "go/internal/render/",
@@ -307,11 +308,18 @@ def run_checks(root: Path = ROOT) -> list[str]:
                 if mod and mod not in ALLOWED_GO_MODS:
                     errs.append(f"[go_mod_allowlist] go/go.mod requires disallowed external module: {mod}")
 
-    # Go-specific zero_cgo and raw secret logging checks.
+    # Go-specific zero_cgo, raw secret logging, and package boundary checks.
     for rel in ctx.files("go", (".go",)):
+        txt = ctx.text(rel)
+        if rel.startswith("go/internal/agent/"):
+            for _, imp in _extract_go_import_bindings(txt):
+                if imp == LOCALSETUP_IMPORT_PATH or imp.startswith(LOCALSETUP_IMPORT_PATH + "/"):
+                    errs.append(
+                        f"[no_agent_localsetup_import] {rel} must not import {imp} "
+                        "(agent is a lower layer than localsetup)"
+                    )
         if rel.endswith("_test.go"):
             continue
-        txt = ctx.text(rel)
         if rel.startswith(("go/cmd/ownlined/", "go/internal/")) and CGO_IMPORT_RE.search(txt):
             errs.append(f'[zero_cgo] {rel} must not import "C"')
         if GO_SECRET_LOG_RE.search(txt):
@@ -361,7 +369,7 @@ def main() -> int:
         for e in errs:
             print(f"FAIL {e}", file=sys.stderr)
         return 1
-    print("OK: lint_go_invariants passed (10 invariant groups, 0 violations).")
+    print("OK: lint_go_invariants passed (11 invariant groups, 0 violations).")
     return 0
 
 

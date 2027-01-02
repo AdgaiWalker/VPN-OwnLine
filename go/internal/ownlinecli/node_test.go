@@ -254,9 +254,9 @@ func newCLINodeFixture(t *testing.T, nodeName, role string) *cliNodeFixture {
 	})
 
 	setup, err := localsetup.NewServer(localsetup.ServerOptions{
+		StatePath:      statePath,
 		DiagLogPath:    diagPath,
 		PanelTransport: fx.master.Client().Transport,
-		NodeWorkflow:   CLINodeWorkflow("v1.3.14", statePath),
 		OpenLocal:      func(dest string) { fx.pages <- dest },
 	})
 	if err != nil {
@@ -495,9 +495,9 @@ func TestNodeStatusHeadlessNoBrowser(t *testing.T) {
 	statePath := filepath.Join(dir, "state.json")
 	t.Setenv("OWNLINE_LOCAL_STATE", statePath)
 	setup, err := localsetup.NewServer(localsetup.ServerOptions{
-		DiagLogPath:  filepath.Join(dir, "diag.jsonl"),
-		NodeWorkflow: CLINodeWorkflow("v1.3.14", statePath),
-		OpenLocal:    nil,
+		StatePath:   statePath,
+		DiagLogPath: filepath.Join(dir, "diag.jsonl"),
+		OpenLocal:   nil,
 	})
 	if err != nil {
 		t.Fatal(err)

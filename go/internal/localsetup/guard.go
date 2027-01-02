@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"strings"
+
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/agent"
 )
 
 const CSPHeader = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
@@ -22,7 +24,7 @@ type Guard struct {
 const legacyCookieName = "ownline_setup"
 
 func CookieNameForPort(port int) string {
-	return fmt.Sprintf("ownline_setup_%d", port)
+	return agent.CookieNameForPort(port)
 }
 
 func (g *Guard) CookieName() string {

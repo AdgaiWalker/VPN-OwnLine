@@ -8,8 +8,6 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
-
-	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/localsetup"
 )
 
 type fakeControl struct {
@@ -96,7 +94,7 @@ func TestLiveDoctorDoesNotNeedDaemon(t *testing.T) {
 	if got := Doctor("v-test"); got["version"] != "v-test" || got["runtime"] != "go" {
 		t.Fatalf("unexpected doctor view: %+v", got)
 	}
-	_ = localsetup.DefaultStatePath()
+	_ = DefaultStatePath()
 }
 
 func TestStatusReconcilesPersistedInstallingJobAfterProcessRestart(t *testing.T) {

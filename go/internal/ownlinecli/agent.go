@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"time"
 
@@ -38,32 +37,6 @@ func installStep(step, jobID string) string {
 		}
 	}
 	return ""
-}
-
-// CLIInstallWorkflow keeps transient approval state in the daemon so each CLI invocation can exit.
-func CLIInstallWorkflow(version, statePath string) localsetup.InstallWorkflowFactory {
-	if statePath == "" {
-		statePath = localsetup.DefaultStatePath()
-	}
-	return func(state localsetup.StateInfo, openBrowser func(string)) localsetup.InstallWorkflow {
-		control := agent.LoopbackControl{State: state, OpenBrowser: openBrowser}
-		service := agent.NewService(version, control)
-		service.Jobs.Dir = filepath.Join(filepath.Dir(statePath), "jobs")
-		return func(ctx context.Context, body map[string]any) (int, any) {
-			step, stepOK := body["step"].(string)
-			jobID, jobOK := body["job_id"].(string)
-			tool := installStep(step, jobID)
-			if len(body) != 2 || !stepOK || !jobOK || tool == "" {
-				return http.StatusBadRequest, agent.Fields{"ok": false, "code": "CLI_INVALID_ARGS"}
-			}
-			if openBrowser == nil {
-				return http.StatusOK, agent.Fields{
-					"ok": false, "code": "APPROVAL_UI_UNAVAILABLE", "message": "请在可打开本机 OwnLine 窗口的桌面会话中继续。",
-				}
-			}
-			return http.StatusOK, service.Execute(ctx, tool, agent.Input{JobID: jobID, Slot: "ssh"})
-		}
-	}
 }
 
 func runTrackedInstall(stdout io.Writer, step, jobID string) int {

@@ -2,12 +2,10 @@ package ownlinecli
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -16,31 +14,6 @@ import (
 )
 
 const nodeWorkflowTimeout = 5 * time.Minute
-
-type nodeAddControl struct {
-	agent.LoopbackControl
-	host localsetup.NodeHost
-}
-
-func mapNodeHostErr(err error, fallback string) error {
-	if err == nil {
-		return nil
-	}
-	var op *localsetup.NodeOpError
-	if errors.As(err, &op) {
-		switch op.Code {
-		case "JOIN_TOKEN_EXPIRED":
-			return agent.ErrJoinTokenExpired
-		case "TARGET_CHANGED", "HOST_KEY_CHANGED":
-			return agent.ErrTargetChanged
-		case "NODE_CONFLICT", "NODE_EXISTS", "EXISTING_INSTALL":
-			return agent.ErrNodeConflict
-		default:
-			return &agent.NodeAddError{Code: op.Code, Message: op.Message}
-		}
-	}
-	return &agent.NodeAddError{Code: fallback, Message: err.Error()}
-}
 
 func intField(m map[string]any, k string) int {
 	switch v := m[k].(type) {
@@ -58,107 +31,6 @@ func intField(m map[string]any, k string) int {
 func stringField(m map[string]any, k string) string {
 	s, _ := m[k].(string)
 	return s
-}
-
-func (c nodeAddControl) CheckMasterForNodeAdd(ctx context.Context, panelHandle, nodeName string) (agent.MasterCheckResult, error) {
-	res, err := c.host.NodeCheckMaster(ctx, panelHandle, nodeName)
-	return res, mapNodeHostErr(err, "NODE_ADD_FAILED")
-}
-
-func (c nodeAddControl) IssueNodeJoinToken(ctx context.Context, panelHandle string, req agent.NodeJoinTokenSpec) (agent.NodeJoinTokenOutput, error) {
-	res, err := c.host.NodeIssueJoinToken(ctx, panelHandle, req)
-	if err != nil {
-		return agent.NodeJoinTokenOutput{}, mapNodeHostErr(err, "NODE_ADD_FAILED")
-	}
-	return agent.NodeJoinTokenOutput{
-		Command:      res.Command,
-		ExpiresIn:    res.ExpiresIn,
-		ExpiresAt:    res.ExpiresAt,
-		MasterOrigin: res.MasterOrigin,
-	}, nil
-}
-
-func (c nodeAddControl) PreflightNodeSSH(ctx context.Context, sshHandle, pinnedFP string) (agent.NodeSSHPreflightResult, error) {
-	res, err := c.host.NodeSSHPreflight(ctx, sshHandle, pinnedFP)
-	return res, mapNodeHostErr(err, "SSH_PREFLIGHT_FAILED")
-}
-
-func (c nodeAddControl) ExecuteNodeSSHJoin(ctx context.Context, panelHandle, sshHandle, pinnedFP string, req agent.NodeJoinTokenSpec) (agent.NodeSSHJoinResult, error) {
-	res, err := c.host.NodeSSHJoin(ctx, panelHandle, sshHandle, pinnedFP, req)
-	return res, mapNodeHostErr(err, "NODE_JOIN_FAILED")
-}
-
-func (c nodeAddControl) PairRelayNode(ctx context.Context, panelHandle, nodeName, landingHost string) error {
-	return mapNodeHostErr(c.host.NodeRelayPair(ctx, panelHandle, nodeName, landingHost), "RELAY_PAIR_FAILED")
-}
-
-func (c nodeAddControl) PollAndVerifyNode(ctx context.Context, panelHandle, nodeName string) (agent.NodeVerifyResult, error) {
-	res, err := c.host.NodeVerify(ctx, panelHandle, nodeName)
-	return res, mapNodeHostErr(err, "NODE_VERIFY_FAILED")
-}
-
-func (c nodeAddControl) ClearVaultHandle(handle string) {
-	c.host.ClearVaultHandle(handle)
-}
-
-// CLINodeWorkflow hosts the dual-slot add_node agent.Service inside the local daemon
-// with direct in-process execution on localsetup.NodeHost (no intra-process HTTP hop).
-func CLINodeWorkflow(version, statePath string) localsetup.NodeWorkflowFactory {
-	if statePath == "" {
-		statePath = localsetup.DefaultStatePath()
-	}
-	return func(state localsetup.StateInfo, host localsetup.NodeHost, openBrowser func(string)) localsetup.NodeWorkflow {
-		ctrl := nodeAddControl{
-			LoopbackControl: agent.LoopbackControl{State: state, OpenBrowser: openBrowser},
-			host:            host,
-		}
-		service := agent.NewService(version, ctrl)
-		service.Jobs.Dir = filepath.Join(filepath.Dir(statePath), "jobs")
-		return func(ctx context.Context, body map[string]any) (int, any) {
-			action := stringField(body, "action")
-			switch action {
-			case "add":
-				params := agent.NodeAddParams{
-					Mode:        stringField(body, "mode"),
-					Step:        stringField(body, "step"),
-					JobID:       stringField(body, "job_id"),
-					Name:        stringField(body, "name"),
-					Role:        stringField(body, "role"),
-					Port:        intField(body, "port"),
-					LandingHost: stringField(body, "landing_host"),
-					AutoPair:    body["auto_pair"] == true,
-					ApprovalID:  stringField(body, "approval_id"),
-					CheckToken:  stringField(body, "check_token"),
-				}
-				res := service.NodeAdd(ctx, params)
-				if res.ActionRequired && openBrowser == nil {
-					return http.StatusOK, agent.NodeAddResult{
-						OK:      false,
-						Code:    "APPROVAL_UI_UNAVAILABLE",
-						Message: "请在可打开本机 OwnLine 窗口的桌面会话中完成凭据填写或确认。",
-						JobID:   res.JobID,
-					}
-				}
-				if res.Mode == "ssh" {
-					res.Command = ""
-				}
-				return http.StatusOK, res
-			case "status":
-				res := service.NodeStatus(ctx, stringField(body, "job_id"))
-				if res.ActionRequired && openBrowser == nil {
-					return http.StatusOK, agent.NodeStatusResult{
-						OK:      false,
-						Code:    "APPROVAL_UI_UNAVAILABLE",
-						Message: "缺少本机总控面板授权，请在可打开本机 OwnLine 窗口的桌面会话中先完成登录。",
-						JobID:   res.JobID,
-					}
-				}
-				return http.StatusOK, res
-			default:
-				return http.StatusBadRequest, agent.Fields{"ok": false, "code": "CLI_INVALID_ARGS"}
-			}
-		}
-	}
 }
 
 func runNodeCommand(rest []string, cfg RunConfig) int {

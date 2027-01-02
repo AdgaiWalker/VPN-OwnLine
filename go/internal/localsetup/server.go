@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/agent"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/assets"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/contracts"
 	"github.com/AdgaiWalker/VPN-OwnLine/go/internal/providers"
@@ -27,8 +28,9 @@ import (
 )
 
 type Server struct {
-	installWorkflow  InstallWorkflow
-	nodeWorkflow     NodeWorkflow
+	statePath        string
+	workflowMu       sync.Mutex
+	workflowSvc      *agent.Service
 	approvals        approvalStore
 	openLocal        func(string)
 	noBrowser        bool
@@ -39,23 +41,18 @@ type Server struct {
 	billingAuthReqID string
 	billingAttach    map[string]*attachAgentSession
 	skillOpts        skillreg.Options
-	skillReady      chan struct{}
-	Guard           *Guard
-	Session         *Session
-	Vault           *vault.BlindVault
-	Diag            *DiagLogger
-	Version         string
-	UpdateChecker   func(force bool) map[string]any
-	Capabilities    func() []map[string]any
-	OnQuit          func()
-	httpSrv         *http.Server
-	listener        net.Listener
+	skillReady       chan struct{}
+	Guard            *Guard
+	Session          *Session
+	Vault            *vault.BlindVault
+	Diag             *DiagLogger
+	Version          string
+	UpdateChecker    func(force bool) map[string]any
+	Capabilities     func() []map[string]any
+	OnQuit           func()
+	httpSrv          *http.Server
+	listener         net.Listener
 }
-
-type InstallWorkflow func(context.Context, map[string]any) (int, any)
-type InstallWorkflowFactory func(StateInfo, func(string)) InstallWorkflow
-type NodeWorkflow func(context.Context, map[string]any) (int, any)
-type NodeWorkflowFactory func(StateInfo, NodeHost, func(string)) NodeWorkflow
 
 type ServerOptions struct {
 	// Test fixtures inject an isolated browser and a local TLS trust root.
@@ -65,14 +62,13 @@ type ServerOptions struct {
 	Port              int
 	Token             string
 	Version           string
+	StatePath         string
 	DiagLogPath       string
 	Session           *Session
 	Vault             *vault.BlindVault
 	UpdateChecker     func(force bool) map[string]any
 	Capabilities      func() []map[string]any
 	OnQuit            func()
-	InstallWorkflow   InstallWorkflowFactory
-	NodeWorkflow      NodeWorkflowFactory
 	AutoRegisterSkill bool
 	SkillOptions      *skillreg.Options
 }
@@ -130,6 +126,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 		skillOpts = *opts.SkillOptions
 	}
 	s := &Server{
+		statePath:      opts.StatePath,
 		approvals:      approvalStore{pending: make(map[string]*approval), now: time.Now},
 		openLocal:      openLocal,
 		noBrowser:      opts.NoBrowser,
@@ -159,14 +156,6 @@ func NewServer(opts ServerOptions) (*Server, error) {
 				"skipped":       res.Skipped,
 			})
 		}()
-	}
-	if opts.InstallWorkflow != nil {
-		state := StateInfo{Origin: guard.Origin, Port: actualPort, Token: guard.Token}
-		s.installWorkflow = opts.InstallWorkflow(state, openLocal)
-	}
-	if opts.NodeWorkflow != nil {
-		state := StateInfo{Origin: guard.Origin, Port: actualPort, Token: guard.Token}
-		s.nodeWorkflow = opts.NodeWorkflow(state, s, openLocal)
 	}
 	s.httpSrv = &http.Server{
 		Handler:           s,
@@ -372,19 +361,9 @@ func (s *Server) handlePost(w http.ResponseWriter, r *http.Request) {
 
 	switch path {
 	case "/api/agent/install-workflow":
-		if s.installWorkflow == nil {
-			s.reject(w, http.StatusNotFound, "INSTALL_WORKFLOW_UNAVAILABLE")
-			return
-		}
-		status, result := s.installWorkflow(r.Context(), body)
-		s.writeJSON(w, status, result)
+		s.handleInstallWorkflow(w, r, body)
 	case "/api/agent/node-workflow":
-		if s.nodeWorkflow == nil {
-			s.reject(w, http.StatusNotFound, "NODE_WORKFLOW_UNAVAILABLE")
-			return
-		}
-		status, result := s.nodeWorkflow(r.Context(), body)
-		s.writeJSON(w, status, result)
+		s.handleNodeWorkflow(w, r, body)
 	case "/api/agent/node-billing":
 		s.handleAgentNodeBilling(w, r.Context(), body)
 	case "/api/agent/check":
